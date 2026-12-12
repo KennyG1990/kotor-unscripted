@@ -184,7 +184,8 @@ class RemoteMenusMixin:
             self.last_give_error = f'send_menu {client_ref}: {err}'
             return False
 
-    def redirect_guest(self, client_or_name, target_addr, *, prepared_name=None, session=None):
+    def redirect_guest(self, client_or_name, target_addr, *, prepared_name=None, session=None,
+                       check_destination=None):
         gname = None
         try:
             net = self.host.state('netstatus')
@@ -219,6 +220,8 @@ class RemoteMenusMixin:
         try:
             if gname:
                 self._save_players(names=[gname])
+            if check_destination:
+                check_destination()
             if session is not None and not transit.connected(self, session):
                 return False
             res = self._sandbox_op('redirect', client_or_name, target_addr)

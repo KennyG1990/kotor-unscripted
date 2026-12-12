@@ -13,7 +13,7 @@ def require_connected(source, entry):
         raise HandoffRefused('Traveller no longer connected on the source shard')
 
 
-def prepare_character(source, destination, entry):
+def prepare_character(source, destination, entry, *, check_destination=None):
     """Use the native connection key for vault commands and the character for profiles."""
     require_connected(source, entry)
     name = entry['guest']['name']
@@ -30,6 +30,8 @@ def prepare_character(source, destination, entry):
 
     vaults.persist(source, {name: (key, token, payload)})
     require_connected(source, entry)
+    if check_destination:
+        check_destination()
     reply = destination._sandbox_op('vault_import', key, token, payload)
     if (reply.get('ok') is not True or reply.get('name') != key
             or str(reply.get('token')) != token):

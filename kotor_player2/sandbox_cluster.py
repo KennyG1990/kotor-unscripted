@@ -1,7 +1,7 @@
 """Demand-Paged Multi-Shard Galaxy Coordinator (`SandboxClusterCoordinator`).
 
 Hosts up to 16 independent players across demand-paged KotOR planet shards.
-Player A can travel to Korriban (`!travel korr_m33aa`) via `NoticeKind::Redirect`
+Player A can travel to Korriban via the Ebon Hawk and `NoticeKind::Redirect`
 without pulling Player B off Dantooine; players traveling to the same planet
 meet automatically on the same live shard, and empty non-gateway shards
 hibernate cleanly after `idle_shard_ttl_sec`.
@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import checkpoint, restart, transit, weekly_claims, world_slots
+from .mmo_server import capacity, checkpoint, restart, transit, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1252,66 +1252,47 @@ class SandboxClusterCoordinator:
         return self.ensure_shard(self.gateway_zone)
 
     def _select_destination_shard_key(self, source_daemon: sbx_srv.SandboxServerDaemon, gname: str, base_zid: str, dest_spec) -> tuple[str | None, str]:
-        """Select a non-full shard instance for `base_zid`, opening a horizontal `#N` overflow shard when needed."""
-        max_p = max(1, int(getattr(self.config, 'max_players', 16) or 16))
-        max_shards = max(1, int(getattr(self.config, 'shard_port_span', 16) or 16))
-        matching = sorted(
-            (
-                (parse_shard_key(k)[1], k, sh)
-                for k, sh in self.shards.items()
-                if parse_shard_key(k)[0] == base_zid and sh.get('daemon') is not source_daemon
-            ),
-            key=lambda row: row[0],
-        )
-        if not matching:
-            return base_zid, ''
-        available = [row for row in matching if not row[2].get('restart_uncertain')]
-        if not available:
-            return None, f'[TRANSIT] {dest_spec.label} is restarting. Try again shortly.'
+        teammates = capacity.raid_members(source_daemon, gname, dest_spec)
+        with self._boot_lock:
+            return self._choose_destination(base_zid, dest_spec, teammates)
 
-        if getattr(dest_spec, 'kind', '') == 'raid' and hasattr(source_daemon, 'ops_mgr'):
-            teammate_names = set()
-            ops = source_daemon.ops_mgr.ops_of(gname)
-            if ops:
-                teammate_names.update(m.lower() for m in source_daemon.ops_mgr.members_of(ops))
-            party = source_daemon._party_of(gname) if hasattr(source_daemon, '_party_of') else None
-            if party:
-                teammate_names.update(m.lower() for m in party.get('members', ()))
-            if teammate_names:
-                for _, skey, sh in available:
-                    clients = sh.get('last_clients') or ()
-                    if len(clients) >= max_p:
-                        continue
-                    cnames = {
-                        str((c.get('guest') or {}).get('name') or c.get('name') or '').strip().lower()
-                        for c in clients
-                    }
-                    if cnames & teammate_names:
-                        return skey, ''
+    def _choose_destination(self, base_zid, spec, teammates):
+        return capacity.choose(self._transit, self.shards, base_zid, spec.label, teammates,
+                               self.config.max_players, self.config.shard_port_span,
+                               parse_shard_key, format_shard_key)
 
-        for _, skey, sh in available:
-            if len(sh.get('last_clients') or ()) < max_p:
-                return skey, ''
+    def _require_seat(self, key, dest, name):
+        clients = dest['daemon'].host.state('netstatus')['clients']
+        if not isinstance(clients, list):
+            raise HandoffRefused('Could not confirm destination capacity')
+        with self._boot_lock:
+            if (self.shards.get(key) is not dest or dest.get('restart_uncertain')
+                    or self._transit.active.get(name) != key or self._transit.paused
+                    or capacity.seats_used(self._transit, key, clients, departing=name) >= self.config.max_players):
+                raise HandoffRefused('Destination no longer has a free seat')
 
-        if len(self.shards) + len(self._booting_shards) >= max_shards:
-            return None, f"[SHARD FULL] {dest_spec.label} shards are at capacity ({max_p}/{max_p}) and shard_port_span is exhausted."
-        next_idx = max((inst for inst, _, _ in matching), default=1) + 1
-        return format_shard_key(base_zid, next_idx), ''
-
-    def _can_depart(self, source, name):
+    def _can_depart(self, source, name, entry):
         # Checked under the boot lock before both scheduling and dispatch.
         expected = self._expected_shard_for_player.get(name)
+        connection = entry.get('name') or (entry.get('guest') or {}).get('name')
         return (not self._transit.paused and self._live_source(source)
                 and name not in self._transit.active
-                and (not expected or self.shards.get(expected, {}).get('daemon') is source))
+                and (not expected or (self.shards.get(expected, {}).get('daemon') is source
+                                      and self._transit.arrival_keys.get(name, connection) == connection)))
 
     def _complete_player_transfer(self, source_daemon, guest_entry, dest_key, *, allow_nat_defer=True, now=None):
         name = ((guest_entry.get('guest') or {}).get('name') or guest_entry.get('name') or '').lower()
         with self._boot_lock:
-            if not self._can_depart(source_daemon, name):
+            if not self._can_depart(source_daemon, name, guest_entry):
                 return False
-            self._transit.active.add(name)
+            self._transit.active[name] = dest_key
+        return self._dispatch_reserved(source_daemon, guest_entry, name, dest_key, allow_nat_defer, now)
+
+    def _dispatch_reserved(self, source_daemon, guest_entry, name, dest_key, allow_nat_defer=True, now=None,
+                           *, start=False):
         try:
+            if start:
+                self.ensure_shard(dest_key)
             entry = transit.snapshot(guest_entry)
             if not transit.connected(source_daemon, entry):
                 return False
@@ -1321,7 +1302,7 @@ class SandboxClusterCoordinator:
             return False
         finally:
             with self._boot_lock:
-                self._transit.active.discard(name)
+                self._transit.active.pop(name, None)
 
     def _redirect_player(
         self,
@@ -1371,16 +1352,26 @@ class SandboxClusterCoordinator:
         dest['last_occupied_at'] = now
         cid = guest_entry.get('id')
         authoritative = self.config.authoritative_vault
+
+        def check_destination():
+            self._require_seat(dest_key, dest, gname.lower())
+
         try:
+            check_destination()
             if authoritative:
-                prepare_character(source_daemon, dest['daemon'], guest_entry)
+                prepare_character(source_daemon, dest['daemon'], guest_entry, check_destination=check_destination)
             else:
                 # Optional seeding for hosts that allow client-owned characters.
                 try:
                     source_daemon.sync_vault_snapshots()
-                    dest['daemon'].import_player_vault(gname)
                 except Exception as exc:
                     self._record_error(dest_key, 'optional_vault', type(exc).__name__)
+                else:
+                    check_destination()
+                    try:
+                        dest['daemon'].import_player_vault(gname)
+                    except Exception as exc:
+                        self._record_error(dest_key, 'optional_vault', type(exc).__name__)
             if sandbox_mod.is_ship_zone(zid):
                 require_connected(source_daemon, guest_entry)
                 sinfo = source_daemon._ship_instance_for(gname, refresh_owner=True)
@@ -1413,12 +1404,15 @@ class SandboxClusterCoordinator:
                 if (self.shards.get(dest_key) is not dest or not self._live_source(source_daemon)
                         or not transit.connected(source_daemon, guest_entry)):
                     raise HandoffRefused('Transfer session changed')
+                check_destination()
                 ok = source_daemon.redirect_guest(
                     tref, redirect_target, prepared_name=gname if authoritative else None, session=guest_entry,
+                    check_destination=check_destination,
                 )
                 if ok:
                     with self._boot_lock:
                         self._expected_shard_for_player[gname.lower()] = dest_key
+                        self._transit.arrival_keys[gname.lower()] = guest_entry.get('name') or gname
                         self._expected_shard_expiry[gname.lower()] = now + 120.0
         except Exception as exc:
             self._record_error(dest_key, 'redirect', type(exc).__name__)
@@ -1474,35 +1468,39 @@ class SandboxClusterCoordinator:
         if att_blk:
             source_daemon._say_to_player(gname, guest_entry, att_msg)
             return False
-        dest_key, err_msg = self._select_destination_shard_key(source_daemon, gname, zid, dest_spec)
-        if not dest_key:
-            source_daemon._say_to_player(gname, guest_entry, err_msg)
-            return False
-        if dest_key not in self.shards:
-            try:
-                if not transit.connected(source_daemon, guest_entry):
-                    return False
-            except Exception as exc:
-                self._record_error(dest_key, 'transfer_source', type(exc).__name__)
+        try:
+            if not transit.connected(source_daemon, guest_entry):
                 return False
+        except Exception as exc:
+            self._record_error(zid, 'transfer_source', type(exc).__name__)
+            return False
+        teammates = capacity.raid_members(source_daemon, gname, dest_spec)
+        name = gname.lower()
         with self._boot_lock:
-            if not self._can_depart(source_daemon, gname.lower()):
+            self._transit.expire(time.monotonic())
+            if not self._can_depart(source_daemon, name, guest_entry):
                 return False
             queued = self._transit.queued_destination(source_daemon, guest_entry)
             if queued is not None:
-                return queued == dest_key
+                return parse_shard_key(queued)[0] == zid
+            if self._transit.queued(name):
+                return False
+            dest_key, err_msg = self._choose_destination(zid, dest_spec, teammates)
             ready = dest_key in self.shards
             notify_player = self.async_shard_boot and not ready
-            if notify_player:
+            if dest_key and notify_player:
                 ticket = self._booting_shards.get(dest_key)
                 if ticket is None:
                     plan = self._build_shard_plan(dest_key)
                     ticket = self._transit.begin(plan, self._boot_executor.submit(self._spawn_and_init_shard, plan))
                 ticket['waiters'].append((source_daemon, transit.snapshot(guest_entry), gname))
+            elif dest_key:
+                self._transit.active[name] = dest_key
+        if not dest_key:
+            source_daemon._say_to_player(gname, guest_entry, err_msg)
+            return False
         if not notify_player:
-            if not ready:
-                self.ensure_shard(dest_key)
-            return self._complete_player_transfer(source_daemon, guest_entry, dest_key)
+            return self._dispatch_reserved(source_daemon, guest_entry, name, dest_key, start=not ready)
         try:
             source_daemon._say_to_player(gname, guest_entry, f"[TRANSIT] Charting hyperspace coordinates for {dest_spec.label}...")
         except Exception:
@@ -1786,8 +1784,8 @@ class SandboxClusterCoordinator:
 
         for zid, shard, (net, dstate, proc) in step_results:
             clients = list((net or {}).get('clients') or ())
-            shard['last_clients'] = clients
             with self._boot_lock:
+                shard['last_clients'] = clients
                 self._transit.observe_arrivals(zid, clients, observed)
             shard['last_netstatus'] = net or {}
             shard['last_dstate'] = dstate or {}

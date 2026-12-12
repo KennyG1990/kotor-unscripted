@@ -77,7 +77,8 @@ class Transit:
         self.lock = lock
         self.booting = {}
         self.pending = []
-        self.active = set()
+        self.active = {}  # Character to destination, including synchronous startup.
+        self.arrival_keys = {}
         self.arrivals = {}
         self.expires = {}
         self.redirect_gate = threading.RLock()
@@ -96,13 +97,20 @@ class Transit:
 
     def arrived(self, name):
         self.arrivals.pop(name, None)
+        self.arrival_keys.pop(name, None)
         self.expires.pop(name, None)
+
+    def matches_arrival(self, name, client):
+        guest = client.get('guest') or {}
+        key = client.get('name') or guest.get('name')
+        return (client.get('welcomed') and guest.get('id')
+                and str(guest.get('name') or '').lower() == name
+                and self.arrival_keys.get(name, key) == key)
 
     def observe_arrivals(self, key, clients, observed):
         for client in clients:
-            guest = client.get('guest') or {}
-            name = str(guest.get('name') or '').lower()
-            if (client.get('welcomed') and guest.get('id') and name in observed
+            name = str((client.get('guest') or {}).get('name') or '').lower()
+            if (self.matches_arrival(name, client) and name in observed
                     and observed[name] == self.expires.get(name) and self.arrivals.get(name) == key):
                 self.arrived(name)
 
@@ -200,6 +208,10 @@ class Transit:
         else:
             release_finished(future)
 
+    def queued(self, name):
+        return (any(owner.lower() == name for ticket in self.booting.values() for _, _, owner in ticket['waiters'])
+                or any(item['gname'].lower() == name for batch in (self.pending, self.draining) for item in batch))
+
     def queued_destination(self, source, entry):
         for key, ticket in self.booting.items():
             for owner, original, _ in ticket['waiters']:
@@ -218,9 +230,9 @@ class Transit:
                 return
             self.draining = list(self.pending)
             self.pending.clear()
-            batch = self.draining
+            remaining = self.draining
         try:
-            for item in batch:
+            for item in remaining.copy():
                 if self.paused:
                     break
                 key, source, entry = item['dest_key'], item['source_daemon'], item['guest_entry']
@@ -239,9 +251,12 @@ class Transit:
                     dispatch(source, entry, key, allow_nat_defer=not deferred, now=now)
                 except Exception as exc:
                     error(key, 'transfer_callback', type(exc).__name__)
+                finally:
+                    with self.lock:
+                        remaining.pop(0)
         finally:
             with self.lock:
-                self.draining = []
+                remaining.clear()
 
     def close(self):
         with self.lock:
