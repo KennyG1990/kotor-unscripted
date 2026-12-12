@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import time
 
+from .mmo_server import transit
+
 from . import (
     conquest as conquest_mod,
     destiny as destiny_mod,
@@ -859,6 +861,54 @@ def open_influence_book_menu(daemon, cid: int, pname: str, guest_entry: dict, pa
 
 
 
+def _party_action(daemon, cid, pname, entry, party):
+    """Freeze both the original session and the party displayed to that player."""
+    original = transit.snapshot(entry)
+    members = tuple(party['members']) if party else ()
+    leader = party.get('leader') if party else None
+    pid = party.get('id') if party else None
+
+    def current():
+        clients = daemon._latest_clients()
+        live = [c for c in clients if transit.same_session(original, c)]
+        if (len(live) != 1 or original['id'] != cid or original['guest'].get('name') != pname
+                or not live[0].get('welcomed') or not live[0]['guest'].get('id')
+                or daemon._party_of(pname) is not party):
+            return None
+        if party and (party.get('id') != pid or party.get('leader') != leader or tuple(party['members']) != members):
+            return None
+        if any(c is not live[0] and str(c.get('name') or (c.get('guest') or {}).get('name')) == str(cid)
+               for c in clients):
+            return None
+        return live[0], clients
+
+    def leave():
+        state = current()
+        if not state:
+            return False
+        guest, clients = state
+        return daemon._handle_party_command(pname, guest, 'leave', clients)
+
+    def back():
+        if not current():
+            return False
+        return open_social_menu(daemon, cid, pname, original)
+
+    def open_party():
+        state = current()
+        if not state:
+            return False
+        guest, clients = state
+        if not party:
+            return daemon._handle_party_command(pname, guest, 'create', clients)
+        spec = dict(button='Strike Party', title=f'STRIKE PARTY #{pid}',
+                    text=f"Leader: {leader}\nMembers: {', '.join(members)}\nLeaving aboard a ship can separate you from the crew.",
+                    rows=['1. Back to Party, Jobs & Factions', '2. Leave Strike Party'], back='Close')
+        return daemon.send_remote_menu(cid, spec, [back, leave], menu_kind='strike_party')
+
+    return open_party
+
+
 def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     party = daemon._party_of(pname)
     p_txt = f"Party #{party['id']}: {', '.join(party['members'])}" if party else 'Solo'
@@ -869,7 +919,7 @@ def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
         'title': 'PARTY, GUILD & FACTIONS',
         'text': _clip(f'{p_txt}\n{g_txt}\nUse /w <p> <msg> or !g <msg> for private chat.', 2000),
         'rows': [
-            '1. Form / View Strike Party',
+            '1. View Strike Party' if party else '1. Form Strike Party',
             '2. Open Bounty & Job Board',
             '3. Weekly Bounties & Titles (>View)',
             '4. Hired Mercenary Squad (>Roster)',
@@ -881,9 +931,7 @@ def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
         int(cid),
         spec,
         [
-            lambda c=int(cid), p=pname, g=guest_entry: (
-                daemon._handle_party_command(p, g, 'create' if daemon._party_of(p) is None else 'status', daemon._latest_clients()),
-            ),
+            _party_action(daemon, int(cid), pname, guest_entry, party),
             lambda c=int(cid), p=pname, g=guest_entry: daemon._open_job_board_menu(c, p, g),
             lambda c=int(cid), p=pname, g=guest_entry: open_bounties_and_titles_menu(daemon, c, p, g),
             lambda c=int(cid), p=pname, g=guest_entry: open_mercenary_menu(daemon, c, p, g, page=0),

@@ -236,6 +236,10 @@ class ChatDispatchMixin:
                     continue
                 is_bound = hasattr(actions, 'player_name') and hasattr(actions, 'created_at')
                 if is_bound:
+                    # The native client sends a row index. A click already in this batch
+                    # cannot have been made on a party menu we just opened.
+                    if getattr(actions, 'menu_kind', '') == 'strike_party' and actions.created_at >= now:
+                        continue
                     if actions.player_name and actions.player_name.lower() != speaker.lower():
                         # Bound to another player (e.g. stale reused cid) -> drop mismatching cid entry
                         if isinstance(menu_key, int):

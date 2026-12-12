@@ -11,7 +11,7 @@ Proves on a single shared `ebo_m12aa` dedicated shard + 3 live `1920x1080` `engi
   6. Negative checks: Kira cannot chart Galaxy Map / `!travel` on Aria's ship; SoloVex's course & ship chat do not leak to Aria/Kira.
   7. Simultaneous `1920x1080` screenshots (`mmo-ebon-hawk-party-instance.png` and `mmo-ebon-hawk-solo-instance.png`).
   8. Travel isolation: SoloVex disembarks alone to `tat_m17aa`; Aria charts `danm13` and disembarks with Kira together.
-  9. Dynamic mid-ship re-phasing: Aria & Kira re-board `ebo_m12aa`, Kira runs `!party leave`, and both vanish from each other's 3D world without disconnecting.
+  9. Dynamic mid-ship re-phasing: Aria & Kira re-board `ebo_m12aa`, Kira leaves using the Comlink, and both vanish from each other's 3D world without disconnecting.
 """
 from datetime import datetime, timezone
 import json
@@ -97,6 +97,9 @@ def main():
             max_players=16,
             zone_id='manm26aa',
             bot_count=0,
+            max_llm_calls_per_hour=0,
+            council_enabled=False,
+            council_max_llm_calls_per_hour=0,
             xp_multiplier=1.0,
             authoritative_vault=True,
             shard_port_span=12,
@@ -434,7 +437,7 @@ def main():
               and 'SoloVex' in tat_clients,
               dict(danm13=sorted(dan_clients), tat_m17aa=sorted(tat_clients)))
 
-        # 9. Dynamic mid-ship re-phasing: Aria & Kira re-board ebo_m12aa, then Kira runs `!party leave` aboard!
+        # 9. Dynamic mid-ship re-phasing: Aria & Kira re-board ebo_m12aa, then Kira leaves from the Comlink.
         dan_daemon = cluster.shards['danm13']['daemon']
         dan_net = (cluster.shards['danm13']['host'].state('netstatus') or {}).get('clients') or ()
         for pname in ('AriaVanguard', 'KiraSentinel'):
@@ -445,11 +448,38 @@ def main():
         mmo_h._pump_cluster(cluster, 1.2)
         ebo_daemon2 = cluster.shards['ebo_m12aa']['daemon']
         ebo_host2 = cluster.shards['ebo_m12aa']['host']
-        try:
-            c2.cmd('coopsay !party leave')
-        except RuntimeError:
-            pass
+        c2.cmd('coopsay !party leave')
         mmo_h._pump_cluster(cluster, 1.8)
+        before_leave = ebo_daemon2._party_of('KiraSentinel')
+        check('retired_party_chat_does_not_change_membership',
+              before_leave is not None and before_leave['leader'] == 'AriaVanguard'
+              and any('!party leave' in str(line) for line in ebo_daemon2.seen_chat_events_window
+                      + ebo_daemon2.seen_chat_window))
+        vault_pos = ebo_daemon2.terminals['ship_vault']['pos']
+        ebo_daemon2._move_guest('KiraSentinel', (vault_pos[0] - 1.0, vault_pos[1] + 1.0, vault_pos[2]))
+        mmo_h._pump_cluster(cluster, 0.8)
+        vault = eng_mod.wait_for(lambda: mmo_h._find_client_object(c2, 'mmo_ship_vault'),
+                                 lambda obj: obj is not None, timeout=15)
+        screen = mmo_h._open_terminal_menu(cluster, c2, int(vault['id']))
+        assert screen == 'in_game_menu', f'Ship vault did not open: {screen}'
+        # Vault -> Comlink -> Party, Jobs & Factions -> View Strike Party.
+        for button in ('BTN_SOUND', 'BTN_SOUND', 'BTN_GAMEPLAY'):
+            prev = ebo_daemon2.menus_opened
+            c2.cmd(f'guiclick {button}')
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                mmo_h._pump_cluster(cluster, 0.25)
+                if ebo_daemon2.menus_opened > prev and c2.state('dumpstate').get('screen') == 'in_game_menu':
+                    break
+            else:
+                raise AssertionError(f'Comlink did not advance after {button}')
+        shots['leave_party'] = mmo_h._capture_png(c2, client_defs[1]['dir'], 'leave_party',
+                                                   ARTIFACT_DIR / 'mmo-leave-party.png')
+        c2.cmd('guiclick BTN_FEEDBACK')
+        mmo_h._pump_cluster(cluster, 1.8)
+        check('comlink_removed_only_the_departing_guest',
+              ebo_daemon2._party_of('KiraSentinel') is None
+              and (ebo_daemon2._party_of('AriaVanguard') or {}).get('members') == ['AriaVanguard'])
         phase2 = {
             row['name']: int(row['phase_id'])
             for row in ((ebo_daemon2._sandbox_op('phase', 'status') or {}).get('guests') or ())
