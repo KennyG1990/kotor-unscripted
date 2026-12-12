@@ -25,6 +25,7 @@ import sqlite3
 import threading
 import time
 
+from . import world_identity
 from .mmo_server import vaults
 
 
@@ -211,6 +212,22 @@ def _json_dumps_compact(obj) -> str:
     return json.dumps(obj, separators=_COMPACT_SEPARATORS, ensure_ascii=True, allow_nan=False)
 
 
+def _enable_wal(conn):
+    """A competing first opener can make journal_mode return SQLITE_BUSY immediately."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            mode = conn.execute('PRAGMA journal_mode=WAL').fetchone()
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, 'sqlite_errorcode', None) != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
+        else:
+            if not mode or mode[0] != 'wal':
+                raise sqlite3.OperationalError('Could not enable cluster database journal')
+            return
+
+
 def _bound_vault(conn, name):
     row = conn.execute('SELECT connection_name FROM player_vaults WHERE name = ?', (name,)).fetchone()
     return row[0] if row else ''
@@ -246,6 +263,7 @@ class ClusterStore:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / 'cluster.db'
+        self._world_id = world_identity.preflight(self.db_path)
         self._db_identity = self.db_path.stat() if self.db_path.is_file() else None
         self.lock = lock if lock is not None else threading.RLock()
         self.keep_open = bool(keep_open)
@@ -260,13 +278,19 @@ class ClusterStore:
         self.vendor_listing_row_writes: int = 0
         self.migrated_domains: list[str] = []
         with self.lock:
-            self._ensure_schema_unlocked()
-            self.migrate_legacy_json_if_needed_unlocked()
+            try:
+                self._ensure_schema_unlocked()
+                self.migrate_legacy_json_if_needed_unlocked()
+            except BaseException:
+                if self._conn is not None:
+                    self._conn.close()
+                    self._conn = None
+                raise
 
     def _configure_connection(self, conn: sqlite3.Connection, *, init_wal: bool = False) -> None:
         conn.execute('PRAGMA busy_timeout=5000')
         if init_wal or not self._wal_configured:
-            conn.execute('PRAGMA journal_mode=WAL')
+            _enable_wal(conn)
             self._wal_configured = True
         conn.execute('PRAGMA synchronous=NORMAL')
         conn.execute('PRAGMA foreign_keys=ON')
@@ -283,7 +307,7 @@ class ClusterStore:
         raise sqlite3.OperationalError('Cluster database missing or replaced') from None
 
     def _open_new_connection(self, *, init_wal: bool = False) -> sqlite3.Connection:
-        mode = 'rwc' if self._db_identity is None else 'rw'
+        mode = 'rwc' if self._db_identity is None and self._world_id is None else 'rw'
         conn = sqlite3.connect(
             self.db_path.absolute().as_uri() + '?mode=' + mode,
             uri=True,
@@ -296,6 +320,8 @@ class ClusterStore:
                 self._db_identity = self.db_path.stat()
             else:
                 self.require_database()
+            if not self._schema_ready and self._world_id is not None:
+                world_identity.verify(conn, self._world_id)
             self._configure_connection(conn, init_wal=init_wal)
             return conn
         except BaseException:
@@ -382,8 +408,6 @@ class ClusterStore:
         if self._schema_ready:
             return
         with self._use_conn_unlocked() as conn:
-            conn.execute('PRAGMA journal_mode=WAL')
-            self._wal_configured = True
             conn.execute('BEGIN IMMEDIATE')
             try:
                 for stmt in _SCHEMA_STATEMENTS:
@@ -394,6 +418,7 @@ class ClusterStore:
                 conn.execute(
                     "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '1')"
                 )
+                identity = world_identity.establish(conn, self._world_id)
                 conn.execute('COMMIT')
             except Exception:
                 try:
@@ -401,6 +426,13 @@ class ClusterStore:
                 except Exception:
                     pass
                 raise
+            self.require_database()
+            if self._world_id is None:
+                # A later cold start must be able to recognize the base without its WAL.
+                conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
+                world_identity.verify_disk(self.db_path, identity, base_only=True)
+            world_identity.publish(self.db_path, identity)
+            self._world_id = identity
         self._schema_ready = True
 
     def set_keep_open(self, keep_open: bool) -> None:
