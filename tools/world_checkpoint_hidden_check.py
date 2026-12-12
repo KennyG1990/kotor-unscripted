@@ -18,15 +18,64 @@ def require(condition, label):
         raise RuntimeError(label)
 
 
-def marker(host):
+def marker(host, expected):
     lines = host.cmd('listglobals')['output']
-    return any(part.strip().lower() == 'dan_path_state = 3' for line in lines for part in line.splitlines())
+    return any(part.strip().lower() == f'dan_path_state = {expected}' for line in lines for part in line.splitlines())
+
+
+def start_areas(cluster, areas, cold):
+    cluster.boot_gateway()
+    for zone in (reversed(areas) if cold else areas):
+        shard = cluster.ensure_shard(zone)
+        host = shard['host']
+        status = host.state('dedicated status')
+        require(status['resumed'] is cold, f'{zone} resumed={cold}')
+        if cold:
+            require(marker(host, areas[zone]), f'{zone} restored the original marker')
+        else:
+            require(not marker(host, areas[zone]), f'{zone} marker absent before test')
+            host.cmd(f'setglobal number DAN_PATH_STATE {areas[zone]}')
+            require(marker(host, areas[zone]), f'{zone} marker present before save')
+
+
+def checkpoint_and_interrupt(cluster, areas, run, report):
+    result = cluster.execute_rcon('save')
+    require(result['ok'] and set(result['data']['accepted']) == set(areas), result['output_text'])
+    receipts = {}
+    for zone, expected in areas.items():
+        host = cluster.shards[zone]['host']
+        status = host.state('dedicated status')
+        require(status['manualSave']['result'] == 'durable', f'{zone} native durable result')
+        receipts[zone] = dict(receipt=status['manualSave'], slot=status['saveSlot'])
+    report.update(receipts=receipts)
+    if len(areas) > 1:
+        zone = 'danm14aa'
+        cluster._close_shard(cluster.shards.pop(zone))
+        host = cluster.ensure_shard(zone)['host']
+        require(host.state('dedicated status')['resumed'] and marker(host, areas[zone]),
+                f'{zone} reopened with saved state after idle close')
+    for zone, expected in areas.items():
+        shard = cluster.shards[zone]
+        host = shard['host']
+        host.cmd('setglobal number DAN_PATH_STATE 4')
+        require(not marker(host, expected), f'{zone} unsaved change visible in memory')
+        # No shutdown save may turn a failed checkpoint into a passing result.
+        proc = shard['proc']
+        require(Path(proc.args[0]).resolve().is_relative_to(run) and proc.poll() is None,
+                f'{zone} own disposable server')
+        proc.terminate()
+        proc.wait(timeout=15)
 
 
 def exercise():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lab', type=Path, default=ROOT)
-    root = parser.parse_args().lab.resolve()
+    parser.add_argument('--secondary', action='store_true', help='Reopen two more areas in reverse order')
+    args = parser.parse_args()
+    root = args.lab.resolve()
+    areas = {'danm13': 3}
+    if args.secondary:
+        areas.update(danm14aa=5, tar_m02aa=6)
     run = root / 'local/player2-engine-runs' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-checkpoint')
     run.mkdir(parents=True)
     port = engine.available_port(socket.SOCK_DGRAM)
@@ -43,31 +92,11 @@ def exercise():
             cluster = sandbox_cluster.SandboxClusterCoordinator(
                 root, run, cfg, seed=303, loopback_only=True, isolated_runtime=True, game_dir=root / 'test-install')
             try:
-                cluster.boot_gateway()
-                shard = cluster.shards[cluster.gateway_zone]
-                host = shard['host']
-                status = host.state('dedicated status')
-                require(status['resumed'] is cold, 'Resumed from disk' if cold else 'Started with an empty slot')
+                start_areas(cluster, areas, cold)
                 if cold:
-                    require(marker(host), 'Restored the earlier world marker')
                     report.update(passed=True)
-                    break
-                require(not marker(host), 'Marker absent before test')
-                host.cmd('setglobal number DAN_PATH_STATE 3')
-                require(marker(host), 'Marker present before save')
-                result = cluster.execute_rcon('save')
-                require(result['ok'], result['output_text'])
-                status = host.state('dedicated status')
-                require(status['manualSave']['result'] == 'durable', 'Native durable result')
-                report.update(receipt=status['manualSave'], slot=status['saveSlot'])
-                host.cmd('setglobal number DAN_PATH_STATE 4')
-                require(not marker(host), 'Unsaved change visible in memory')
-                # Simulate a crash only in the private child we just launched.
-                proc = shard['proc']
-                require(Path(proc.args[0]).resolve().is_relative_to(run)
-                        and proc.poll() is None, 'Own disposable server')
-                proc.terminate()
-                proc.wait(timeout=15)
+                else:
+                    checkpoint_and_interrupt(cluster, areas, run, report)
             finally:
                 cluster.shutdown()
     finally:

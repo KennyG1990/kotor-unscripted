@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import checkpoint
+from .mmo_server import checkpoint, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -824,7 +824,6 @@ class SandboxClusterCoordinator:
             lock=self.players_lock,
         )
         self.shards = {}  # zone_id -> shard dict
-        self._next_slot_offset = 1
         self._boot_lock = threading.RLock()
         self._boot_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=3,
@@ -921,6 +920,9 @@ class SandboxClusterCoordinator:
 
     def _default_spawn_shard(self, shard_cfg: sbx_srv.SandboxServerConfig, shard_dir: Path):
         eset = eng_mod.engine_set(self.root)
+        prior_slot = world_slots.existing_slot(shard_dir)
+        if prior_slot is not None and prior_slot != shard_cfg.save_slot:
+            raise ValueError('World slot changed during server startup.')
         runtime_dir = shard_dir / 'host'
         if self.isolated_runtime:
             eng_mod.copy_runtime(eset['host'], runtime_dir)
@@ -1045,12 +1047,15 @@ class SandboxClusterCoordinator:
             raise TimeoutError(msg)
         try:
             wait_for_dedicated_world(host, shard_cfg.zone_id, telemetry_path=telemetry_path, proc=proc)
+            if prior_slot is not None:
+                world_slots.check_resumed(host.state('dedicated status'), prior_slot)
         except Exception as err:
             tail = self._read_shard_log_tails(shard_dir, runtime_dir)
             detail = f'{err}\n{tail}' if tail else str(err)
             self._close_shard(
                 dict(host=host, proc=proc, log_handle=out_log),
-                shutdown_sent=False,
+                # A normal shutdown saves. Never let a failed restore replace the old world.
+                shutdown_sent=prior_slot is not None,
             )
             self._record_error(shard_cfg.zone_id, 'world_boot', detail)
             raise RuntimeError(detail) from err
@@ -1075,21 +1080,13 @@ class SandboxClusterCoordinator:
                 and zid not in self._booting_shards
             )
             single_mux = bool(getattr(self.config, 'single_port_mux', False))
-            if is_gateway and not single_mux:
-                port = self.config.port
-                save_slot = self.config.save_slot
-            elif is_gateway and single_mux:
-                port = self._allocate_shard_port()
-                save_slot = self.config.save_slot
-            else:
-                port = self._allocate_shard_port()
-                save_slot = self.config.save_slot + self._next_slot_offset
-                self._next_slot_offset += 1
+            port = self.config.port if is_gateway and not single_mux else self._allocate_shard_port()
+            shard_dir = self.state_dir / f"shard_{zid.replace('#', '_')}"
+            save_slot = world_slots.choose_slot(shard_dir, self.config.save_slot, gateway=is_gateway)
 
             cfg_dict = asdict(self.config)
             cfg_dict.update(zone_id=base_zid, port=port, save_slot=save_slot)
             shard_cfg = sbx_srv.SandboxServerConfig(**cfg_dict).clean()
-            shard_dir = self.state_dir / f"shard_{zid.replace('#', '_')}"
             shard_dir.mkdir(parents=True, exist_ok=True)
             return dict(
                 shard_key=zid,
