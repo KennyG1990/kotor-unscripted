@@ -21,7 +21,7 @@ from . import (
     story_director as story_mod,
 )
 from .mmo_director import is_unique_item
-from .mmo_server import item_receipt
+from .mmo_server import item_receipt, rewards
 
 
 D20_LEVEL_THRESHOLDS = tuple(lvl * (lvl - 1) * 500 for lvl in range(1, 21))
@@ -223,36 +223,7 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(int(cid), spec, callbacks)
 
     def _grant_xp_and_credits(self, guest_entry, xp_delta, credit_delta):
-        guest = guest_entry.get('guest') or {}
-        cid = guest_entry.get('id')
-        gname = guest.get('name') or guest_entry.get('name')
-        tref = str(int(cid)) if cid is not None else gname
-        prec = self._ensure_player(gname, mark_dirty=True)
-
-        bonuses = factions_mod.passive_bonuses_for_player(prec)
-        scaled_xp = (
-            int(round(max(0, xp_delta) * self.config.xp_multiplier * bonuses['xp_mult']))
-            if xp_delta > 0 else 0
-        )
-        credit_mult = float(getattr(self.config, 'credit_multiplier', 1.0))
-        cr_delta = (
-            int(round(max(0, credit_delta) * credit_mult * bonuses['credit_mult']))
-            if credit_delta > 0 else 0
-        )
-        if (scaled_xp > 0 or cr_delta > 0) and tref:
-            try:
-                res = self._sandbox_op('grant', tref, scaled_xp, cr_delta, '-')
-                if scaled_xp > 0:
-                    prec['xp_granted'] += scaled_xp
-                if cr_delta > 0:
-                    prec['credits_granted'] += cr_delta
-                    if 'credits' in res:
-                        prec['server_credits'] = int(res['credits'])
-                    else:
-                        prec['server_credits'] = int(prec.get('server_credits') or 0) + cr_delta
-            except RuntimeError as err:
-                self.last_give_error = f'{tref} grant: {err}'
-        return scaled_xp
+        return rewards.grant(self, guest_entry, xp_delta, credit_delta).xp
 
     def _give_item_to_guest(self, client_or_name, tpl, *, expected_name=None):
         problem = item_receipt.deliver(self, client_or_name, tpl, expected_name)
@@ -653,7 +624,7 @@ class ProgressionAndQuestsMixin:
         if isinstance(fq, dict):
             spec = factions_mod.FACTION_BY_ID.get(fq.get('faction_id', ''))
             if spec and int(fq.get('progress', 0)) >= int(fq.get('target', 3)):
-                xp_got = self._grant_xp_and_credits(guest_entry, int(fq.get('xp_reward', 650)), int(fq.get('credit_reward', 350)))
+                award = rewards.grant(self, guest_entry, int(fq.get('xp_reward', 650)), int(fq.get('credit_reward', 350)))
                 rep_gain = int(fq.get('rep_reward', 125))
                 rep_res = factions_mod.apply_reputation_delta(prec, spec.faction_id, rep_gain)
                 rep_map = dict(prec.get('reputation') or {})
@@ -666,7 +637,7 @@ class ProgressionAndQuestsMixin:
                     if rep_res.get('rival_changes')
                     else ''
                 )
-                self._say(f"[FACTION QUEST COMPLETE] {gname}: +{rep_gain} {spec.name} rep ({rep_map[spec.faction_id]}), {xp_got} XP, Rank {rank_title}{rc_txt}!")
+                self._say(f"[FACTION QUEST COMPLETE] {gname}: +{rep_gain} {spec.name} rep ({rep_map[spec.faction_id]}), {award.summary}, Rank {rank_title}{rc_txt}!")
                 return dict(completed=True, faction=spec.faction_id, rep=rep_map[spec.faction_id], rank=rank_title)
             self._say(f"{gname}, active faction contract ({(spec.name if spec else fq.get('faction_id'))}): {fq.get('title')} ({fq.get('progress', 0)}/{fq.get('target', 3)}).")
             return dict(assigned=False, quest=fq)
@@ -764,7 +735,7 @@ class ProgressionAndQuestsMixin:
         hq = spec.hidden_quest
         prec = self._ensure_player(gname, mark_dirty=True)
 
-        xp_got = self._grant_xp_and_credits(guest_entry, 900, 500)
+        award = rewards.grant(self, guest_entry, 900, 500)
         factions_mod.apply_reputation_delta(prec, fid, 200)
         rep_map = dict(prec.get('reputation') or {})
         for tpl in hq.reward_items:
@@ -785,7 +756,7 @@ class ProgressionAndQuestsMixin:
         rank_title, _ = self._sync_faction_rank_and_perks(guest_entry, spec, prec)
         self._save_players()
         self._say(
-            f"[SECRET VICTORY] {gname} completed '{hq.title}' ({xp_got} XP, +200 {spec.name} rep -> {rank_title})! Earned {hq.perk_label or 'Relic Cache'}!"
+            f"[SECRET VICTORY] {gname} completed '{hq.title}' ({award.summary}, +200 {spec.name} rep -> {rank_title})! Earned {hq.perk_label or 'Relic Cache'}!"
         )
 
     def _dispatch_grounded_npc_dialogue(self, guest_entry, npc_rec: dict, speech: str) -> dict:
@@ -1840,11 +1811,13 @@ class ProgressionAndQuestsMixin:
             if rep_amt > 0:
                 rep_amt = int(round(rep_amt * 1.20))
 
-        xp_got = 0
+        award = rewards.Reward(xp_amt, cr_amt)
+        item_note = ', No Bonus Gear'
         if guest_entry is not None:
-            xp_got = self._grant_xp_and_credits(guest_entry, xp_amt, cr_amt)
+            award = rewards.grant(self, guest_entry, xp_amt, cr_amt, expected=pname)
             if grant_item and item_tpl and not is_unique_item(item_tpl):
-                self._give_item_to_guest(tref, item_tpl)
+                delivered = self._give_item_to_guest(tref, item_tpl, expected_name=pname)
+                item_note = f', Item={item_tpl}' if delivered else ', Gear delivery unconfirmed'
             if resolution != 'false_accuse' and getattr(self, 'craft_mgr', None) is not None:
                 self.craft_mgr.grant_salvage_core(pname, 'salvage_core_t1', 1)
                 planet = getattr(self.zone, 'planet', 'Dantooine') or 'Dantooine'
@@ -1922,10 +1895,9 @@ class ProgressionAndQuestsMixin:
         self._sync_player_dynamic_journals(pname, guest_entry=guest_entry, notify=True)
         self._save_players()
         tag_lbl = '[BOTCHED ARBITRATION]' if resolution == 'false_accuse' else '[CONTRACT COMPLETE]'
-        item_note = f", Item={item_tpl}" if grant_item else ', No Bonus Gear'
         self._say(
             f"{tag_lbl} {pname} resolved '{quest.get('title')}': "
-            f"+{xp_got or xp_amt} XP, +{cr_amt} cr{item_note}, {rep_amt:+d} Rep({fid or 'Local'}), "
+            f"{award.summary}{item_note}, {rep_amt:+d} Rep({fid or 'Local'}), "
             f"{inf_amt:+d} Influence, Opinion({patron})={opinions[patron]}, Align={new_align}."
         )
         self._dispatch_quest_beat_voice(
@@ -2360,7 +2332,7 @@ class ProgressionAndQuestsMixin:
         prec = self._ensure_player(gname)
         q = prec.get('active_quest')
         if q and q.get('kills', 0) >= q.get('target', 3):
-            xp_got = self._grant_xp_and_credits(guest_entry, 650, 300)
+            award = rewards.grant(self, guest_entry, 650, 300)
             prec['quests_completed'] += 1
             prec['active_quest'] = None
             if not prec.get('composed_title'):
@@ -2371,7 +2343,7 @@ class ProgressionAndQuestsMixin:
                 elif prec['faction'] == 'sith' and prec['quests_completed'] >= 4:
                     prec['rank'] = 'Sith Marauder'
             self._save_players()
-            self._say(f"[BOUNTY COMPLETE] {gname} earned {xp_got} XP, 300 cr — Rank: {prec['rank']}!")
+            self._say(f"[BOUNTY COMPLETE] {gname} {award.summary} — Rank: {prec['rank']}!")
             return dict(completed=True, rank=prec['rank'])
         if q:
             self._say(f"{gname}, bounty active: {q['title']} ({q['kills']}/{q['target']} kills).")

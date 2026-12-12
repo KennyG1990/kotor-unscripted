@@ -175,3 +175,96 @@ def test_world_boss_announces_individual_gear_only(tmp_path, monkeypatch, missin
         assert 'WORLD BOSS SLAIN' in admin and 'looted' not in admin
     finally:
         daemon.ai_router.shutdown(wait=True)
+
+
+@pytest.mark.parametrize('fault', ['empty', 'denied', 'wrong_owner', 'wrong_xp', 'wrong_credits',
+                                   'float', 'mixed', 'lost', 'expired_guest', 'unreadable'])
+def test_reward_needs_exact_live_balances(world, monkeypatch, fault):
+    cluster, daemon, entry = world
+    entry['guest'].update(xp=500, credits=125)
+    player = daemon._ensure_player('PrivateGuest')
+    snapshot = (player['xp_granted'], player['credits_granted'], player.get('server_credits'))
+    response = dict(ok=True, guest='PrivateGuest', xp=600, credits=175, items=[], skipped=[])
+    if fault == 'denied':
+        response['ok'] = False
+    elif fault == 'wrong_owner':
+        response['guest'] = 'Other'
+    elif fault == 'wrong_xp':
+        response['xp'] = 100
+    elif fault == 'wrong_credits':
+        response['credits'] += 1
+    elif fault == 'float':
+        response['xp'] = 600.0
+    elif fault == 'mixed':
+        response['items'] = [ITEM]
+    elif fault == 'unreadable':
+        del entry['guest']['xp']
+    send = Mock(return_value=dict(ok=True, output=[] if fault == 'empty' else [json.dumps(response)]))
+    if fault == 'lost':
+        send.side_effect = RuntimeError('private error')
+    if fault == 'expired_guest':
+        daemon.host.clients = [dict(id=7, guest=dict(entry['guest'], id=200))]
+    monkeypatch.setattr(daemon.config, 'xp_multiplier', 1)
+    monkeypatch.setattr(daemon.config, 'credit_multiplier', 1)
+    with monkeypatch.context() as scope:
+        scope.setattr(daemon.host, 'cmd', send)
+        assert daemon._grant_xp_and_credits(entry, 100, 50) == 0
+    assert send.call_count == (0 if fault in ('expired_guest', 'unreadable') else 1)
+    assert (player['xp_granted'], player['credits_granted'], player.get('server_credits')) == snapshot
+    assert len(cluster.recent_errors) == 1 and cluster.recent_errors[0]['source'] == 'reward.grant'
+    assert 'private' not in str((cluster.recent_errors, daemon.last_give_error)).lower()
+
+
+def test_reward_counts_only_room_under_each_limit(world, monkeypatch):
+    cluster, daemon, entry = world
+    entry['guest'].update(xp=2147483640, credits=9999997)
+    player = daemon._ensure_player('PrivateGuest')
+    assert daemon._grant_xp_and_credits(entry, 100, 50) == 7
+    assert daemon._grant_xp_and_credits(entry, 100, 50) == 0
+    grants = [s for s in daemon.host.commands if s.startswith('coopsandbox grant ')]
+    assert grants == ['coopsandbox grant 7 7 3 -']
+    assert (player['xp_granted'], player['credits_granted'], player['server_credits']) == (7, 3, 10000000)
+    assert not cluster.recent_errors
+
+
+@pytest.mark.parametrize('denied', [True, False])
+def test_bounty_retains_clear_and_reports_only_confirmed_reward(world, monkeypatch, denied):
+    cluster, daemon, entry = world
+    entry['guest'].update(xp=500, credits=125)
+    monkeypatch.setattr(daemon.config, 'xp_multiplier', 2)
+    monkeypatch.setattr(daemon.config, 'credit_multiplier', 0.5)
+    player = daemon._ensure_player('PrivateGuest')
+    player['active_quest'] = dict(kills=3, target=3, title='A trial')
+    monkeypatch.setattr(daemon, '_say', Mock())
+    with monkeypatch.context() as scope:
+        if denied:
+            scope.setattr(daemon.host, 'cmd', Mock(return_value=dict(ok=True, output=[])))
+        assert daemon._assign_or_turn_in_bounty(entry)['completed']
+    assert player['active_quest'] is None and player['quests_completed'] == 1
+    notice = daemon._say.call_args.args[0]
+    if denied:
+        assert 'unconfirmed' in notice and '1300' not in notice and '300 cr' not in notice
+        assert player['xp_granted'] == player['credits_granted'] == 0
+    else:
+        assert '1300 XP' in notice and '150 cr' in notice
+        assert (player['xp_granted'], player['credits_granted']) == (1300, 150)
+        assert not cluster.recent_errors
+
+
+@pytest.mark.parametrize('bad', [False, True])
+def test_legacy_counters_are_checked_before_payment(world, bad):
+    cluster, daemon, entry = world
+    entry['guest'].update(xp=1000, credits=250)
+    player = daemon._ensure_player('PrivateGuest')
+    del player['credits_granted']
+    if bad:
+        player['xp_granted'] = 'invalid'
+    before = len(daemon.host.commands)
+    received = daemon._grant_xp_and_credits(entry, 10, 0)
+    grants = [s for s in daemon.host.commands[before:] if s.startswith('coopsandbox grant ')]
+    if bad:
+        assert not grants and not received and len(cluster.recent_errors) == 1
+        assert entry['guest']['xp'] == 1000
+    else:
+        assert len(grants) == 1 and received == 10 and not cluster.recent_errors
+        assert (player['xp_granted'], player['credits_granted']) == (10, 0)

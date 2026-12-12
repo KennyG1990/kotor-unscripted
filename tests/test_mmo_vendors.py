@@ -56,6 +56,7 @@ class _VendorFakeHost:
                 'name': name,
                 'guest': {
                     'id': 100 + cid,
+                    'xp': 0,
                     'name': name,
                     'level': level,
                     'credits': credits,
@@ -175,8 +176,9 @@ class _VendorFakeHost:
                     self.fail_next_grant_items = False
                     raise RuntimeError('simulated item grant failure')
                 if cr_delta != 0:
-                    self.wallets[pn] = max(0, self.wallets[pn] + cr_delta)
+                    self.wallets[pn] = min(10000000, max(0, self.wallets[pn] + cr_delta))
                     c['guest']['credits'] = self.wallets[pn]
+                c['guest']['xp'] += max(0, int(parts[3]))
                 added, skipped = [], []
                 if csv_items not in ('', '-'):
                     for rr in [x.strip().lower() for x in csv_items.split(',') if x.strip()]:
@@ -185,7 +187,7 @@ class _VendorFakeHost:
                             continue
                         self.bags[pn].append({'resref': rr, 'name': rr, 'stack': 1, 'equipped': False, 'slot': 255})
                         added.append(rr)
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': added, 'skipped': skipped})]}
+                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'xp': c['guest']['xp'], 'credits': self.wallets[pn], 'items': added, 'skipped': skipped})]}
             if op == 'take_item':
                 c = self._find_client(parts[2])
                 if not c:

@@ -2,7 +2,7 @@
 import re
 
 
-def _recipient(host, target, expected):
+def recipient(host, target, expected):
     # The engine matches a name before it tries a numeric client ID.
     clients = host.state('netstatus')['clients']
     matches = []
@@ -11,16 +11,21 @@ def _recipient(host, target, expected):
         connection = client.get('name', character)
         same_id = str(client.get('id')) == target
         if same_id or (connection and connection.casefold() == target.casefold()):
-            matches.append((same_id, connection, character))
+            matches.append((same_id, connection, character, client.get('guest') or {}))
     if len(matches) != 1:
         return None
-    same_id, connection, character = matches[0]
+    same_id, connection, character, guest = matches[0]
     if target.isdecimal() and not same_id:
         return None
     if expected is not None and character != expected:
         return None
     # Native grant echoes the connection name, which may differ from the character.
-    return connection
+    return connection, guest
+
+
+def _recipient(host, target, expected):
+    match = recipient(host, target, expected)
+    return match[0] if match else None
 
 
 def deliver(daemon, target, template, expected=None):

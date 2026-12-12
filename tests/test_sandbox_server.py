@@ -122,9 +122,9 @@ class FakeDedicatedHost:
                 c = self._find_client(who)
                 if c:
                     c['guest']['xp'] = int(c['guest'].get('xp') or 0) + max(0, xp_d)
-                    c['guest']['credits'] = int(c['guest'].get('credits') or 0) + cr_d
+                    c['guest']['credits'] = min(10000000, max(0, int(c['guest'].get('credits') or 0) + cr_d))
                 recipient = (c.get('name') or (c.get('guest') or {}).get('name')) if c else who
-                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=recipient, xp=xp_d,
+                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=recipient, xp=(c['guest']['xp'] if c else xp_d),
                             credits=(c['guest']['credits'] if c else cr_d), items=added, skipped=[]))])
             if op == 'move':
                 who = parts[2]
