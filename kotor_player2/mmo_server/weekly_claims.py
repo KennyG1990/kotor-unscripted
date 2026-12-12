@@ -83,8 +83,10 @@ def health_check(store):
         # mistake an uncommitted confirmation for a successful payout.
         if store._tx_conn is not None:
             return False, unavailable
-        uri = store.db_path.resolve().as_uri() + '?mode=ro'
+        store.require_database()
+        uri = store.db_path.absolute().as_uri() + '?mode=ro'
         with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+            store.require_database()
             count, = db.execute('SELECT COUNT(*) FROM weekly_claims WHERE confirmed=0').fetchone()
     except (sqlite3.Error, OSError):
         return False, unavailable

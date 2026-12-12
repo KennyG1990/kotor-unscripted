@@ -12,6 +12,8 @@ database at `<state_dir>/cluster.db`:
 """
 from __future__ import annotations
 
+from collections import ChainMap
+from collections.abc import MutableMapping
 import contextlib
 import hashlib
 import json
@@ -236,6 +238,7 @@ class ClusterStore:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / 'cluster.db'
+        self._db_identity = self.db_path.stat() if self.db_path.is_file() else None
         self.lock = lock if lock is not None else threading.RLock()
         self.keep_open = bool(keep_open)
         self._conn: sqlite3.Connection | None = None
@@ -243,7 +246,7 @@ class ClusterStore:
         self._tx_depth: int = 0
         self._schema_ready: bool = False
         self._wal_configured: bool = False
-        self._vault_hashes: dict[str, str] = {}
+        self._vault_hashes: MutableMapping[str, str] = {}
         self.hot_player_writes: int = 0
         self.vault_blob_writes: int = 0
         self.vendor_listing_row_writes: int = 0
@@ -260,19 +263,40 @@ class ClusterStore:
         conn.execute('PRAGMA synchronous=NORMAL')
         conn.execute('PRAGMA foreign_keys=ON')
 
+    def require_database(self) -> None:
+        """An initialized store must never bootstrap another world during recovery."""
+        if self._db_identity is None:
+            return
+        try:
+            if os.path.samestat(self._db_identity, self.db_path.stat()):
+                return
+        except OSError:
+            pass
+        raise sqlite3.OperationalError('Cluster database missing or replaced') from None
+
     def _open_new_connection(self, *, init_wal: bool = False) -> sqlite3.Connection:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        mode = 'rwc' if self._db_identity is None else 'rw'
         conn = sqlite3.connect(
-            str(self.db_path),
+            self.db_path.absolute().as_uri() + '?mode=' + mode,
+            uri=True,
             timeout=15.0,
             isolation_level=None,
             check_same_thread=False,
         )
-        self._configure_connection(conn, init_wal=init_wal)
-        return conn
+        try:
+            if self._db_identity is None:
+                self._db_identity = self.db_path.stat()
+            else:
+                self.require_database()
+            self._configure_connection(conn, init_wal=init_wal)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
 
     @contextlib.contextmanager
     def _use_conn_unlocked(self):
+        self.require_database()
         if self._tx_conn is not None:
             yield self._tx_conn
             return
@@ -292,24 +316,35 @@ class ClusterStore:
 
     @contextlib.contextmanager
     def transaction_unlocked(self):
-        """Run atomic SQLite transaction (`BEGIN IMMEDIATE`) supporting nested savepoints under the same lock."""
+        """Publish changed vault digests only after SQLite commits this level."""
+        parent = self._vault_hashes
+        changes = {}
+        self._vault_hashes = ChainMap(changes, parent)
+        try:
+            with self._sql_transaction_unlocked() as conn:
+                yield conn
+            parent.update(changes)
+        finally:
+            self._vault_hashes = parent
+
+    @contextlib.contextmanager
+    def _sql_transaction_unlocked(self):
+        """Use BEGIN IMMEDIATE and nested savepoints under the same store lock."""
         self._ensure_schema_unlocked()
         if self._tx_conn is not None:
+            self.require_database()
             self._tx_depth += 1
             sp_name = f'sp_{self._tx_depth}'
             self._tx_conn.execute(f'SAVEPOINT {sp_name}')
             try:
                 yield self._tx_conn
-            except Exception:
-                try:
-                    self._tx_conn.execute(f'ROLLBACK TO SAVEPOINT {sp_name}')
-                    self._tx_conn.execute(f'RELEASE SAVEPOINT {sp_name}')
-                except Exception:
-                    pass
-                self._tx_depth -= 1
-                raise
-            else:
+                self.require_database()
                 self._tx_conn.execute(f'RELEASE SAVEPOINT {sp_name}')
+            except BaseException:
+                self._tx_conn.execute(f'ROLLBACK TO SAVEPOINT {sp_name}')
+                self._tx_conn.execute(f'RELEASE SAVEPOINT {sp_name}')
+                raise
+            finally:
                 self._tx_depth -= 1
             return
 
@@ -319,14 +354,12 @@ class ClusterStore:
             self._tx_depth = 0
             try:
                 yield conn
-            except Exception:
-                try:
-                    conn.execute('ROLLBACK')
-                except Exception:
-                    pass
-                raise
-            else:
+                self.require_database()
                 conn.execute('COMMIT')
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute('ROLLBACK')
+                raise
             finally:
                 self._tx_conn = None
                 self._tx_depth = 0
@@ -338,7 +371,7 @@ class ClusterStore:
                 yield conn
 
     def _ensure_schema_unlocked(self) -> None:
-        if self._schema_ready and self.db_path.is_file():
+        if self._schema_ready:
             return
         with self._use_conn_unlocked() as conn:
             conn.execute('PRAGMA journal_mode=WAL')
@@ -373,6 +406,7 @@ class ClusterStore:
         with self.lock:
             if self._conn is not None:
                 try:
+                    self.require_database()
                     self._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
                 except Exception:
                     pass
