@@ -52,9 +52,12 @@ jobs:
           tests/test_server_checkpoint.py
           tests/test_world_slots.py
           tests/test_companion_launch.py
+          tests/test_player2_attribution.py
           tests/test_controller_modules.py
           tests/test_timeline.py
           tests/test_timeline_retention.py
+          tests/test_transit.py
+          tests/test_comlink_party.py
           tests/test_travel_handoff.py
           tests/test_travel_inventory.py
           tests/test_raid_loot_split.py

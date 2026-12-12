@@ -59,3 +59,26 @@ def test_solo_create_stays_available(crew):
     assert 'Form' in page['rows'][0] and len(actions) == 5
     actions[0]()
     host._handle_party_command.assert_called_once_with('Aria', guest, 'create', [guest])
+
+
+def test_old_input_batch_cannot_activate_the_new_leave_row():
+    import time
+    from kotor_player2.mmo_chat.dispatch import ChatDispatchMixin
+    from kotor_player2.mmo_server.menu_actions import _BoundMenuActions
+
+    daemon = ChatDispatchMixin()
+    daemon._active_guest_names = set()
+    leave = Mock()
+    net = dict(clients=[dict(id=7, name='Aria', guest=dict(id=77, name='Aria'))])
+
+    def open_menu():
+        daemon._pending_menus[7] = _BoundMenuActions([Mock(), leave], cid=7, player_name='Aria',
+                                                    created_at=time.monotonic(), menu_kind='strike_party')
+
+    daemon._pending_menus = {7: [open_menu]}
+    first = [dict(sender=7, text='!_menu 0', time=1), dict(sender=7, text='!_menu 1', time=2)]
+    daemon._process_chat_and_clicks(net, chat_events=first)
+    leave.assert_not_called()
+    daemon._pending_menus[7].created_at -= .01
+    daemon._process_chat_and_clicks(net, chat_events=first + [dict(sender=7, text='!_menu 1', time=3)])
+    leave.assert_called_once()
