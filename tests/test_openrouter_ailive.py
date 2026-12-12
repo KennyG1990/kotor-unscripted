@@ -548,7 +548,8 @@ class LiveTranscriptRegressionTests(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         # Negative check: without OPENROUTER_API_KEY and when backend=player2, returns 1 cleanly instead of throwing
-        with mock.patch.dict(os.environ, {'KOTOR_PLAYER2_BACKEND': 'player2', 'OPENROUTER_API_KEY': ''}, clear=False):
+        with mock.patch.object(os, 'environ', dict(os.environ, KOTOR_PLAYER2_BACKEND='player2',
+                                                   OPENROUTER_API_KEY='')):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = mod.main([])
