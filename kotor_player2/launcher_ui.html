@@ -899,7 +899,7 @@
         <span>Test Companion Voice</span><span>🔊</span>
       </button>
       <button class="side-btn" onclick="runVerify(true)">
-        <span>Deep AI &amp; File Check</span><span>✓</span>
+        <span>Test AI reply · May use credits</span><span>✓</span>
       </button>
       <button class="side-btn" onclick="makeShortcut()">
         <span>Create Desktop Shortcut</span><span>✦</span>
@@ -1101,7 +1101,7 @@
 
     <div class="btn-row" style="justify-content:flex-end;margin-top:4px;">
       <button class="btn btn-holo" onclick="closeAiModal()">Cancel</button>
-      <button class="btn btn-gold" id="saveAiBtn" onclick="saveAiConfig()">Save &amp; Verify AI</button>
+      <button class="btn btn-gold" id="saveAiBtn" onclick="saveAiConfig()">Save &amp; Check Connection</button>
     </div>
   </div>
 </div>
@@ -2035,8 +2035,10 @@ function renderHeaderStatus() {
   const checks = appState.preflight.checks || [];
   const ai = checks.find(c => c.id === 'ai_service');
   if (ai && (ai.status === 'pass' || ai.status === 'warn')) {
-    badge.className = 'ai-pill-live pill-ready';
-    badge.textContent = '● ' + (ai.provider === 'openrouter' ? 'OpenRouter Ready' : 'Player2 AI Ready');
+    const provider = ai.provider === 'openrouter' ? 'OpenRouter' : 'Player2';
+    badge.className = 'ai-pill-live ' + (ai.status === 'warn' ? 'pill-setup' : 'pill-ready');
+    badge.textContent = (ai.status === 'warn' ? '▲ ' : '● ') + provider +
+      (ai.sample_line ? ' replied' : ' connected') + (ai.status === 'warn' ? ' · Low balance' : '');
   } else {
     badge.className = 'ai-pill-live pill-setup';
     badge.textContent = '▲ AI Service Needs Attention';
@@ -2113,7 +2115,7 @@ function renderStageContent() {
             <button class="btn btn-gold" onclick="goStep(${pf.game_installed ? 4 : 2})">
               ${pf.game_installed ? 'Game Already Copied — Go to Launch Deck ▶' : 'Next: Locate Your KotOR I Folder ▶'}
             </button>
-            <button class="btn btn-holo" onclick="runVerify(true)">Run Live AI Smoke Ping</button>
+            <button class="btn btn-holo" onclick="runVerify(true)">Test AI reply · May use credits</button>
           </div>
         </div>
 
@@ -2260,16 +2262,18 @@ function renderStageContent() {
         ${srvOnlineBanner}
         ${coopOnlineBanner}
         ${thumbsReady ? `
-          <div class="thumbs-badge" title="All 5 Pre-Launch Gates Verified!">
+          <div class="thumbs-badge" title="Review the pre-launch checks">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#34e09b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path>
             </svg>
           </div>
           <div style="font-size:16px;font-weight:800;color:var(--emerald);letter-spacing:0.04em;">
-            THUMBS UP — ALL SYSTEMS GO!
+            ${pf.checks.some(c => c.status === 'warn') ? 'READY WITH WARNINGS' : 'READY TO LAUNCH'}
           </div>
           <p style="font-size:12px;color:var(--text-muted);max-width:340px;">
-            Engine SHA-256, isolated KotOR data, and live AI service are verified ready.
+            ${pf.checks.some(c => c.id === 'ai_service' && c.sample_line)
+              ? 'Game files checked. The AI returned a test reply.'
+              : 'Game files checked. AI connected. No test prompt sent.'}
           </p>
         ` : `
           <div style="font-size:28px;">🛠</div>
@@ -2303,7 +2307,7 @@ function renderStageContent() {
           ${running && appState.companion_panel_url ? `
             <button class="btn btn-holo" type="button" data-open-external="${escapeHtml(appState.companion_panel_url)}">Open Companion Panel</button>
           ` : `
-            <button class="btn btn-holo" onclick="runVerify(true)">Re-Verify</button>
+            <button class="btn btn-holo" onclick="runVerify(false)">Re-Verify</button>
           `}
           <button class="btn btn-holo" id="readyDeckSettingsBtn" onclick="openModSettingsModal()">🎛 Mod Settings</button>
         </div>
@@ -2392,16 +2396,18 @@ async function pollCopyLoop() {
   }
 }
 
-async function runVerify(deep = true) {
-  showToast(deep ? 'Running 5-point file & live LLM smoke test…' : 'Refreshing status…');
+async function runVerify(deep = false) {
+  showToast(deep ? 'Requesting a live AI reply…' : 'Refreshing status…');
   const res = await apiPost('/api/verify', { deep, game_id: selectedGameId });
   if (res.preflight) {
     appState.preflight = res.preflight;
     renderAll();
     const ai = res.preflight.checks.find(c => c.id === 'ai_service');
-    showToast(res.preflight.thumbs_up
-      ? 'Thumbs Up! ' + (ai && ai.sample_line ? `AI replied: "${ai.sample_line}"` : 'All systems verified.')
-      : 'Check finished — review highlighted items.');
+    if (!res.preflight.thumbs_up || res.preflight.checks.some(c => c.status === 'warn')) {
+      showToast('Check finished. Review the highlighted items.');
+    } else {
+      showToast(ai && ai.sample_line ? `AI replied: "${ai.sample_line}"` : 'Connection checked. No test prompt sent.');
+    }
   }
 }
 
@@ -2944,7 +2950,7 @@ async function saveAiConfig() {
     await pollState();
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Save & Verify AI';
+    btn.textContent = 'Save & Check Connection';
   }
 }
 
@@ -4757,9 +4763,6 @@ async function pollState() {
       openSandboxModal(params.get('tab') || 'client');
     } else if (params.get('modal') === 'coop') {
       openCoopJoinModal(params.get('tab') || 'host');
-    }
-    if (params.get('autodeep') === '1') {
-      await runVerify(true);
     }
     checkGithubUpdate(false).catch(() => {});
   }

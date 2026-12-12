@@ -603,7 +603,7 @@ class LauncherState:
                     self.copy_job['phase'] = 'verifying'
                     self.copy_job['logs'].append('Running 5-point post-install & AI verification...')
                 try:
-                    self.refresh_preflight(deep_ai=True, game_id=game_id)
+                    self.refresh_preflight(deep_ai=False, game_id=game_id)
                 except Exception as error:
                     raise ValueError(f'Game data installed. Post-install verification failed: {error}') from error
                 with self._lock:
@@ -686,9 +686,9 @@ class LauncherState:
             self.root, True, model,
             layers=layers_arg, efforts=efforts_arg, usd_hour_cap=cap_arg,
         )
-        pf = self.refresh_preflight(deep_ai=True)
+        pf = self.refresh_preflight(deep_ai=False)
         chosen_label = model or 'Account Default'
-        return dict(ok=True, message=f'OpenRouter verified & active ({chosen_label}).', preflight=pf)
+        return dict(ok=True, message=f'OpenRouter key checked. Saved {chosen_label}.', preflight=pf)
 
     @_serialize_game_launch
     def launch_game(self, *, allow_unverified_ai=False):
@@ -2497,7 +2497,7 @@ def make_launcher_server(state, port=0):
 
             try:
                 if route == '/api/verify':
-                    deep = bool(body.get('deep', True))
+                    deep = body.get('deep') is True
                     gid = str(body.get('game_id') or state.selected_game)
                     report = state.refresh_preflight(deep_ai=deep, game_id=gid)
                     self._send_json(dict(ok=True, preflight=report))

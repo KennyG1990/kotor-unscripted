@@ -296,7 +296,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
 
     base_info = dict(
         id='ai_service',
-        label='Live AI Brain & Voice Service',
+        label='AI connection and voice',
         provider=active_provider,
         openrouter_model=or_model,
         openrouter_key_hint=or_key_hint,
@@ -359,10 +359,10 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
             status=status,
             latency_ms=health_ms,
             summary=summary,
-            detail='Click "Run Deep AI Smoke Test" to verify a live structured character reply before launching.',
+            detail='Use "Test AI reply" for a live prompt. This may use credits.',
         )
 
-    # Deep live LLM structured JSON completion smoke test (~40 tokens, < 0.2 joules)
+    # Only the optional live check asks the model to generate a reply.
     messages = [
         dict(
             role='system',
