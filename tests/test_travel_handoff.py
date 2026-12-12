@@ -214,7 +214,7 @@ def test_restart_declines_before_notices_with_inflight_boot(route):
     ready_boot(route)
     result = cluster.perform_rolling_update_restart(apply_update=False)
     assert not result['ok']
-    assert not any('prepare_restart' in cmd for cmd in source.host.commands)
+    assert not any('prepare_restart' in cmd or 'stage_restart' in cmd for cmd in source.host.commands)
     cluster._poll_pending_transfers()
     assert len(source.host.redirects) == 1
 
@@ -309,7 +309,7 @@ def test_rolling_restart_cannot_overtake_an_inflight_arrival(route):
     assert not cluster._booting_shards
     assert len(source.host.redirects) == 1
     assert not cluster.perform_rolling_update_restart(apply_update=False)['ok']
-    assert not any('prepare_restart' in cmd for cmd in source.host.commands)
+    assert not any('prepare_restart' in cmd or 'stage_restart' in cmd for cmd in source.host.commands)
     assert cluster._expected_shard_for_player['aria'] == 'ebo_m12aa'
 
 

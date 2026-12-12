@@ -84,7 +84,7 @@ def test_restart_refusal_preserves_every_live_host(cluster, monkeypatch):
         assert 'private' not in str(reply)
     update.assert_not_called()
     assert cluster.update_restarts == 0 and cluster.shards['tar_m02aa'] is shard
-    assert not any('prepare_restart' in c or 'dedicated shutdown' in c for c in shard['host'].commands)
+    assert not any('prepare_restart' in c or 'stage_restart' in c or 'dedicated shutdown' in c for c in shard['host'].commands)
 
 
 def test_log_unavailable_and_partial_save(cluster, monkeypatch):
@@ -128,7 +128,7 @@ def test_failed_second_shard_never_sends_first_restart_notice(cluster, monkeypat
         assert not reply['ok']
         assert reply['data']['accepted'] == ['tar_m02aa']
         assert cluster.shards['tar_m02aa'] is first
-        assert not any('prepare_restart' in cmd or 'dedicated shutdown' in cmd for cmd in first['host'].commands)
+        assert not any('prepare_restart' in cmd or 'stage_restart' in cmd or 'dedicated shutdown' in cmd for cmd in first['host'].commands)
 
 
 def test_noop_write_cannot_report_a_successful_checkpoint(cluster, monkeypatch):
@@ -225,7 +225,7 @@ def test_restart_waits_for_a_confirmed_save_before_disconnect(cluster, monkeypat
     monkeypatch.setattr(host, 'state', reject)
     for verb in ('restart', 'update_restart'):
         assert not cluster.execute_rcon(verb)['ok']
-    assert not any('prepare_restart' in c or 'dedicated shutdown' in c for c in host.commands)
+    assert not any('prepare_restart' in c or 'stage_restart' in c or 'dedicated shutdown' in c for c in host.commands)
     assert cluster.shards['tar_m02aa']['host'] is host
 
 
@@ -282,7 +282,7 @@ def test_expired_restart_after_preflight_preserves_host(cluster, monkeypatch, wh
     reply = cluster.execute_rcon('update_restart', deadline=120)
     assert not reply['ok'] and 'expired' in reply['error'].lower()
     assert updater.call_count == int(when == 'update')
-    assert not any('prepare_restart' in c or 'dedicated shutdown' in c for c in host.commands)
+    assert not any('prepare_restart' in c or 'stage_restart' in c or 'dedicated shutdown' in c for c in host.commands)
     assert cluster.shards['tar_m02aa']['host'] is host
 
 
@@ -310,3 +310,69 @@ def test_world_save_deadline_is_shared_between_areas(cluster, monkeypatch):
         result = checkpoint.request_saves(cluster, 'test')
         assert result['accepted'] == ['tar_m02aa']
         assert result['failed'] == {'other': 'world save completion'}
+
+
+@pytest.mark.parametrize('fault', ['deadline', 'flush', 'lost', 'empty', 'wrong', 'cancel'])
+def test_restart_refusal_disarms_every_contacted_area(cluster, monkeypatch, fault):
+    from copy import copy
+    from kotor_player2 import sandbox_cluster
+
+    first = cluster.shards['tar_m02aa']
+    other = copy(first['daemon'])
+    other.host = FakeDedicatedHost()
+    import time
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = 100
+    stage = other._sandbox_op
+
+    def interrupt(op, *args):
+        result = stage(op, *args)
+        if op == 'stage_restart':
+            if fault in ('deadline', 'cancel'):
+                clock.monotonic.return_value = 121
+            elif fault == 'lost':
+                raise TimeoutError('private')
+            elif fault == 'empty':
+                return {'ok': True}
+            elif fault == 'wrong':
+                result['attempt'] = 'wrong'
+        if op == 'cancel_restart' and fault == 'cancel':
+            return {'ok': True}
+        return result
+
+    def expire(seconds):
+        assert seconds == 0.75
+        clock.monotonic.return_value = 121
+
+    clock.sleep.side_effect = expire
+    with monkeypatch.context() as scope:
+        scope.setattr(sandbox_cluster, 'time', clock)
+        scope.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                      lambda *args, **kw: dict(accepted=['tar_m02aa', 'second'], failed={}))
+        scope.setitem(cluster.shards, 'second', dict(daemon=other, host=other.host))
+        scope.setattr(other, '_sandbox_op', interrupt)
+        reply = cluster.execute_rcon('restart', deadline=120)
+        assert not reply['ok'] and 'private' not in str(reply)
+        assert reply['data']['unconfirmed_cancellations'] == (['second'] if fault == 'cancel' else [])
+        assert ('unconfirmed' in reply['error']) == (fault == 'cancel')
+        assert len(cluster.recent_errors) == 1
+        assert clock.sleep.call_count == int(fault == 'flush')
+        assert cluster.shards['tar_m02aa'] is first and cluster.shards['second']['host'] is other.host
+        for host in (first['host'], other.host):
+            lines = [c.split() for c in host.commands if '_restart' in c]
+            assert [c[1] for c in lines] == ['stage_restart', 'cancel_restart']
+            assert lines[0][2] == lines[1][2]
+            assert host.prepared is None and 'dedicated shutdown' not in host.commands
+            assert not any('holding your connection' in c for c in host.commands)
+
+
+def test_retry_after_cancel_uses_new_attempt(cluster, monkeypatch):
+    from kotor_player2.mmo_server import restart
+
+    clock = Mock()
+    clock.monotonic.side_effect = [1, 2, 20, 21, 22, 23]
+    assert restart.prepare(cluster.shards, 'same reason', 10, clock)['unconfirmed'] == []
+    assert restart.prepare(cluster.shards, 'same reason', 30, clock) is None
+    host = cluster.shards['tar_m02aa']['host']
+    attempts = [s.split()[2] for s in host.commands if 'stage_restart' in s]
+    assert len(set(attempts)) == 2 and host.prepared == attempts[1]

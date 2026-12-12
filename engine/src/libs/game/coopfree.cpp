@@ -4834,6 +4834,40 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    if (op == "stage_restart" || op == "cancel_restart") {
+        const bool stage = op == "stage_restart";
+        if (!_config.dedicated || args.size() < (stage ? 3u : 2u) || args[1].size() != 32 ||
+            args[1].find_first_not_of("0123456789abcdef") != std::string::npos) {
+            return "Expected dedicated restart request and attempt ID";
+        }
+        if (_restartingServer && (stage || _pendingRestartId != args[1])) {
+            return "Another restart is already pending";
+        }
+        if (_restartingServer || stage) {
+            _restartingServer = stage;
+            _pendingRestartId = stage ? args[1] : "";
+            _restartByePayload.clear();
+            if (stage) {
+                std::string reason = args[2];
+                for (size_t i = 3; i < args.size(); ++i) {
+                    reason += " " + args[i];
+                }
+                std::replace(reason.begin(), reason.end(), '|', '/');
+                _restartByePayload = "server_restarting:180|" + reason.substr(0, 140);
+            }
+            const auto flags = hostSessionFlagsPayload() + (stage ? "|stage=" : "|cancel=") + args[1];
+            for (auto &[connection, client] : _clients) {
+                if (client.welcomed) {
+                    hostNotice(client, NoticeKind::SessionFlags, flags);
+                }
+            }
+        }
+        out["ok"] = true;
+        out["restartPending"] = _restartingServer;
+        out["attempt"] = args[1];
+        return "";
+    }
+
     if (op == "prepare_restart") {
         int eta = 180;
         if (args.size() >= 2) {

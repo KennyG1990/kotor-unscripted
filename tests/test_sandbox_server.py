@@ -91,6 +91,13 @@ class FakeDedicatedHost:
         verb = parts[0] if parts else ''
         if verb == 'coopsandbox' and len(parts) >= 2:
             op = parts[1].lower()
+            if op in ('stage_restart', 'cancel_restart'):
+                pending = op == 'stage_restart'
+                if (pending and getattr(self, 'prepared', None)) or (
+                        not pending and getattr(self, 'prepared', None) not in (None, parts[2])):
+                    return dict(ok=False)
+                self.prepared = parts[2] if pending else None
+                return dict(ok=True, output=[json.dumps(dict(ok=True, attempt=parts[2], restartPending=pending))])
             if op == 'init_host':
                 return dict(ok=True, output=[json.dumps(dict(ok=True, module=self.module, leader=1, neutralized=0))])
             if op == 'spawn':
@@ -1829,7 +1836,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(applied['updated'])
             self.assertEqual((server_repo / 'version.txt').read_text(encoding='utf-8').strip(), 'v2')
 
-            # Rolling restart emits prepare_restart notice + reboots gateway on same port
+            # Rolling restart stages a cancellable notice + reboots gateway on same port
             mod_root = _make_fake_mod_root(Path(tmp) / 'mod')
             (mod_root / 'test-install' / 'modules').mkdir(parents=True, exist_ok=True)
             (mod_root / 'test-install' / 'modules' / 'danm14aa.rim').write_bytes(b'RIM ')
@@ -1850,7 +1857,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(res['ok'])
             self.assertEqual(res['update_restarts'], 1)
             self.assertEqual(len(hosts_seen), 2)
-            self.assertTrue(any(c.startswith('coopsandbox prepare_restart 180 ') for c in hosts_seen[0].commands))
+            self.assertTrue(any(c.startswith('coopsandbox stage_restart ') for c in hosts_seen[0].commands))
             self.assertIn('dedicated shutdown', hosts_seen[0].commands)
             self.assertEqual(cluster.shards['danm14aa']['port'], 27044)
 

@@ -1257,6 +1257,7 @@ private:
     std::map<uint32_t, std::chrono::steady_clock::time_point> _lastAutoBarkByCreature;
     bool _restartingServer {false};
     std::string _restartByePayload;
+    std::string _pendingRestartId;
     bool _serverRestarting {false};
     std::string _serverRestartMessage;
     bool _hostRestartedPendingModule {false};

@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import checkpoint, transit, world_slots
+from .mmo_server import checkpoint, restart, transit, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1647,7 +1647,7 @@ class SandboxClusterCoordinator:
         return sorted(by_id.values(), key=lambda x: x['id'])
 
     def perform_rolling_update_restart(self, reason='Applying update from GitHub and restarting...', *, apply_update: bool | None = None, deadline=None):
-        """Warn all players via NoticeKind::ServerRestarting + Bye so clients hold connection,
+        """Stage a cancellable warning and send a restart Bye on shutdown,
         optionally apply a clean fast-forward Git update, then reboot the gateway on the same UDP port."""
         with self._transit.restart() as allowed:
             if not allowed or self._closing:
@@ -1688,20 +1688,13 @@ class SandboxClusterCoordinator:
 
         if time.monotonic() >= deadline:
             return expired()
-        for shard in list(self.shards.values()):
-            try:
-                shard['daemon']._sandbox_op('prepare_restart', 180, clean_reason)
-            except Exception:
-                pass
-            try:
-                shard['daemon']._say(f"[SERVER UPDATE] {clean_reason} — holding your connection.")
-            except Exception:
-                pass
-
-        # Allow ENet to flush reliable ServerRestarting notices before shutting down shards cleanly
-        time.sleep(0.75)
-        if time.monotonic() >= deadline:
-            return expired()
+        refusal = restart.prepare(self.shards, clean_reason, deadline, time)
+        if refusal:
+            saved['failed']['cluster'] = refusal['error']
+            saved['unconfirmed_cancellations'] = refusal['unconfirmed']
+            self._record_error('cluster', 'restart.prepare', refusal['error'])
+            return dict(ok=False, gateway=None, update_result=update_result, update_restarts=self.update_restarts,
+                        checkpoint=saved, error=refusal['error'])
 
         active_shards = []
         for zid in list(self.shards.keys()):

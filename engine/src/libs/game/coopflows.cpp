@@ -1215,6 +1215,20 @@ void CoopSession::clientHandleSessionFlags(const std::string &payload) {
     _clientNoPause = true;
     _clientNoStory = payload.find("noStory=1") != std::string::npos;
     _clientHostDedicated = payload.find("dedicated=1") != std::string::npos;
+    // Older clients ignore additional flags. Only a committed shutdown sends
+    // them a restart Bye. A cancelled warning must never arm reconnect.
+    if (_clientHostDedicated && !_reconnecting) {
+        const auto stage = payload.find("|stage=");
+        if (stage != std::string::npos && payload.size() == stage + 7 + 32) {
+            clientHandleRestartNotice("180|Server restarting - holding your session...");
+            _pendingRestartId = payload.substr(stage + 7);
+        } else if (!_pendingRestartId.empty() && boost::ends_with(payload, "|cancel=" + _pendingRestartId)) {
+            _pendingRestartId.clear();
+            _serverRestarting = false;
+            _serverRestartMessage.clear();
+            _reconnectDeadline = {};
+        }
+    }
     syncNoStoryState();
     if (_clientHostDedicated) {
         auto controlled = localObjectForHost(controlledHostId());
@@ -1320,6 +1334,7 @@ void CoopSession::prepareForServerRestart(int etaSeconds, const std::string &rea
     int eta = std::clamp(etaSeconds, 5, 600);
     std::string clean = reason.empty() ? std::string("Applying update from GitHub and restarting...") : reason.substr(0, 140);
     std::replace(clean.begin(), clean.end(), '|', '/');
+    _pendingRestartId.clear();
     _restartingServer = true;
     _restartByePayload = "server_restarting:" + std::to_string(eta) + "|" + clean;
     if (!isHost()) {
@@ -1347,6 +1362,7 @@ void CoopSession::clientHandleRestartNotice(const std::string &payload) {
         }
         msg = payload.substr(sep + 1);
     }
+    _pendingRestartId.clear();
     _serverRestarting = true;
     _serverRestartMessage = msg.empty() ? std::string("Server updating and restarting — holding your session...") : msg;
     auto targetDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(eta);

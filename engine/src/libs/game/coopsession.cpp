@@ -2754,7 +2754,10 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
             _reconnecting = false;
             _everJoined = true;
             uint64_t prevToken = _rejoinToken;
-            bool wasRestarting = _serverRestarting;
+            // A dropped connection may miss cancellation. A staged warning
+            // extends the retry window but does not establish a new host.
+            bool wasRestarting = _serverRestarting && _pendingRestartId.empty();
+            _pendingRestartId.clear();
             bool hostRestarted = back && (wasRestarting ||
                                           (prevToken != 0 && _welcome.rejoinToken != prevToken) ||
                                           (_applied && _welcome.hostTick < _appliedTick));
@@ -2901,6 +2904,7 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
                     }
                     msg = rest.substr(sep + 1);
                 }
+                _pendingRestartId.clear();
                 _serverRestarting = true;
                 _serverRestartMessage = msg.empty() ? std::string("Server updating — holding your connection...") : msg;
                 _reconnectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(eta);
