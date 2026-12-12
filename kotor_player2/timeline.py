@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS bodies (
     id INTEGER PRIMARY KEY AUTOINCREMENT, branch INTEGER NOT NULL, played INTEGER NOT NULL, wall REAL NOT NULL,
     name TEXT NOT NULL, digest TEXT NOT NULL, data BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS bodies_by_time ON bodies (branch, played);
+CREATE TABLE IF NOT EXISTS save_points (
+    mark TEXT PRIMARY KEY, branch INTEGER NOT NULL, state_id INTEGER NOT NULL,
+    body_id INTEGER NOT NULL, entry_id INTEGER NOT NULL,
+    UNIQUE(branch, state_id, body_id, entry_id));
+CREATE INDEX IF NOT EXISTS pinned_states ON save_points (state_id);
 '''
 
 
@@ -105,7 +110,8 @@ class Timeline:
             if last and last[2] == digest and last[1] <= played:
                 return False
             blob = zlib.compress(json.dumps(state).encode('utf-8'), 6)
-            if last and last[1] == played:
+            if last and last[1] == played and not self.db.execute(
+                    'SELECT 1 FROM save_points WHERE state_id = ? LIMIT 1', (last[0],)).fetchone():
                 self.db.execute('UPDATE states SET wall = ?, digest = ?, data = ? WHERE id = ?', (time.time(), digest, blob, last[0]))
             else:
                 self.db.execute('INSERT INTO states (branch, played, wall, digest, data) VALUES (?, ?, ?, ?, ?)',

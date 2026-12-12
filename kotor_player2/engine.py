@@ -1908,6 +1908,18 @@ class GameBridge:
             self.last_place=None
         return self.last_place
 
+    def mark_checkpoint(self, mark, previous, serial):
+        """Write only if the same session and mark are still current."""
+        if not self.host or type(serial) is not int or serial < 0:
+            return False
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,48}', mark) or not re.fullmatch(r'[A-Za-z0-9._-]{0,48}', previous):
+            return False
+        try:
+            reply = self.host.cmd(f"companiontag {mark} {serial} {previous or '-'}")
+            return reply.get('ok') is True and 'companiontag ' + mark in (reply.get('output') or [])
+        except (RuntimeError, OSError, ValueError):
+            return False
+
     def mark_save(self,mark):
         """Have the game carry a mark in the saves made from now on, so that one loaded says which point of which
         journey it was made at. False for an engine that cannot."""

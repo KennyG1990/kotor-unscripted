@@ -230,6 +230,7 @@ class Controller:
         self.post_turns=[]                  # (future, epoch, whose, before, message, reply, intent, played) async slim classifiers
         self.timeline=None                  # their state at each point of the journey, opened on first use beside the profile
         self.body_seen=None                 # their own character file as last kept: (whose, when it was written)
+        self.savepoint_blocked=False
         self.mark_refused=False             # an engine that reports a mark on its saves but would not take ours
         self.out_for_journey=False          # they stepped out because the game stood where nobody was with the player yet
         self.journey_turning=False          # they are being put back just now: where the game stands is not looked at again meanwhile
@@ -710,6 +711,8 @@ class Controller:
             # game back from a crash at its last save must not be joined by who they were hours later.
             if self.bridge.host and getattr(self.bridge,'where_in_journey',lambda:None)():
                 self._journey(time.monotonic())
+                if self.savepoint_blocked and not self.journey_turning:
+                    raise ValueError('Cannot join until companion memory matches the loaded save.')
                 if not self.profile.snapshot().get('sheet') and self.out_for_journey:
                     self._set(error='',last_action='Nobody travels with you at this point of the journey yet.')
                     return
@@ -734,6 +737,13 @@ class Controller:
             self._player_levels(payload)
 
     def tick(self):
+        if self.savepoint_blocked and self.bridge.host:
+            now = time.monotonic()
+            if now - self.last_place_look > 0.5:
+                self.last_place_look = now
+                if self.bridge.where_in_journey():
+                    self._journey(now)
+            return
         try:
             verb,payload=self.queue.get_nowait()
         except queue.Empty:
@@ -841,6 +851,8 @@ class Controller:
             self.last_place_look=now
             if self.bridge.where_in_journey():
                 self._journey(now)
+                if self.savepoint_blocked:
+                    return
         if self.bridge.guest and now-self.last_chat>CHAT_LOOK_SECONDS:
             lines=self.bridge.guest.cmd('coopchat 30').get('output',[])
             fresh=new_chat_lines(self.previous_chat,lines)

@@ -1,7 +1,7 @@
 """Companion memory. Methods share the active Controller instance."""
 from . import interject
 from . import party_views
-from . import retire
+from . import retire, savepoints
 from .persona import SINCE_MOST, body_line
 from .player2 import EMBED_MODEL, Player2Error
 from .recall import VectorIndex, label, remember_for, unit
@@ -65,29 +65,55 @@ def _journey(self,now):
     played=place.get('playedSeconds') if isinstance(place,dict) else None
     if type(played) is not int or not place.get('module',True) or self.journey_turning:
         return False   # the game cannot say, or no game is in play (its menu counts no seconds: that is not a new game)
+    precise = type(place.get('loadSerial')) is int
     try:
         record,timeline=self._memory(),self._timeline()
         tag=place.get('tag') if isinstance(place.get('tag'),str) and not self.mark_refused else None
         raw_tag=tag
+        if not precise and '.s' in (place.get('tag') or ''):
+            self.savepoint_blocked = True
+            raise ValueError('This save needs the companion snapshot engine')
+        if precise and raw_tag is None:
+            raise ValueError('The host has not reported a companion mark')
+        point = None
         if self.company is not None and tag is not None:
             self.company.join(self.profile.snapshot()['name'],self)
-            tag=self.company.own_mark(self.profile.snapshot()['name'],raw_tag)   # their own part of it (company.py)
+            if not precise:
+                tag=self.company.own_mark(self.profile.snapshot()['name'],raw_tag)
+        if precise:
+            tag = savepoints.own(raw_tag, record.store_id(), self.company is not None)
         player=place.get('player') if isinstance(place.get('player'),str) else None
         whose=record.player()
-        happened,branch=what_happened(played,record.last_played,tag,(record.store_id(),record.branch),record.known,
-                                      record.tagged(),other_player=bool(player and whose and player!=whose))
+        if tag and tag.startswith(record.store_id() + '.s'):
+            active = savepoints.identity(self, place, tag)
+            if active != getattr(self, 'active_savepoint', None):
+                point = savepoints.resolve(record, timeline, tag, played)
+                happened, branch = 'load', point.branch
+            else:
+                happened, branch = 'on', None
+        else:
+            happened,branch=what_happened(played,record.last_played,tag,(record.store_id(),record.branch),record.known,
+                                          record.tagged(),other_player=bool(player and whose and player!=whose))
         if happened!='on':
             # Seen in a hidden game, 2026-11-14: coming back in looks at where the game stands as well, found the
             # save's old mark still there, and turned the journey a second time. One turn at a time.
             self.journey_turning=True
             try:
-                self._journey_turn(happened,branch,played,now)
+                self._journey_turn(happened,branch,played,now,point=point)
+                if precise:
+                    self.active_savepoint = savepoints.identity(self, place, tag)
+                    self.body_seen = None
             finally:
                 self.journey_turning=False
         record.player(player)   # whose journey it is, kept the first time it is known
         record.note_played(played)
         self.profile.place(record.branch,played)
         self.profile._keep()   # as they are at this second, if that differs from what was last kept
+        if precise:
+            self._keep_body(played)
+            savepoints.synchronize(self, place)
+            self.savepoint_blocked = False
+            return happened != 'on'
         mark=record.store_id()+'.'+str(record.branch)
         if raw_tag is not None and tag!=mark:
             # The save the player makes next carries this, so that loading it says which branch it was made on.
@@ -97,13 +123,17 @@ def _journey(self,now):
             else:
                 self.mark_refused=True
         self._keep_body(played)
+        self.savepoint_blocked = False
         return happened!='on'
     except Exception as error:
         self._set(memory='Their place in the journey could not be kept: '+str(error)[:160])
+        if precise or self.savepoint_blocked:
+            self.savepoint_blocked = True
+            return True  # do not witness events against the previous save
         return False
 
 
-def _journey_turn(self,happened,branch,played,now):
+def _journey_turn(self,happened,branch,played,now,*,point=None):
     """The game stands somewhere else in the journey: an earlier or another save was loaded (or it came back
         from a crash at its last save), or a new game was begun. Their record goes on from that point on a branch of
         its own, and everything else about them is as that point can see it."""
@@ -112,6 +142,9 @@ def _journey_turn(self,happened,branch,played,now):
     found=body=None
     if happened=='new':
         record.new_journey()
+    elif point is not None:
+        record.fork(branch, played, last_entry=point.last_entry)
+        found, body = point.state, point.body
     else:
         record.fork(branch,played)
         lineage=record.lineage()
@@ -198,8 +231,8 @@ def _keep_body(self,played):
     stat=file.stat()
     seen=(profile['name'],stat.st_mtime_ns,stat.st_size)  # the clock alone can read the same for two writes close together
     if seen!=self.body_seen:
-        self.body_seen=seen
         self.timeline.keep_body(self.record.branch,played,profile['name'],file.read_bytes())
+        self.body_seen=seen
 
 
 def _body_back(self,before,after,body):
@@ -234,6 +267,7 @@ def _body_back(self,before,after,body):
 
 def _retire_memory(self):
     """A new person starts with no memories. The old record is set aside, never deleted."""
+    self.retired_store = self.record.store_id() if self.record else None
     self.close_memory()
     path=self.profile.path.with_name(self.profile.path.stem+'.record.sqlite')
     retire.rename_archived(path,'retired')
@@ -262,6 +296,10 @@ def _sync_host_journey_mark(self,departed_name='',*,only_if_marked=False):
     rec.note_played(played_now)
     self.profile.place(rec.branch,played_now)
     self.profile._keep()
+    if type(cur_place.get('loadSerial')) is int and isinstance(cur_place.get('tag'), str):
+        self._keep_body(played_now)
+        savepoints.synchronize(self, cur_place, departing=bool(departed_name))
+        return
     if self.company is not None and departed_name:
         raw_tag=self.company.drop_mark(departed_name,raw_tag)
     snap=self.profile.snapshot()

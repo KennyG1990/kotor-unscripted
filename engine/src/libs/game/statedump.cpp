@@ -834,6 +834,7 @@ void Game::consoleCompanionState(const ConsoleArgs &args) {
     // The mark the companion program set with companiontag, as the loaded save
     // carried it. Empty when none was ever set.
     root["tag"] = _party.persistedState().companionTag;
+    root["loadSerial"] = _runtimeSessionGeneration;
     root["module"] = _module ? json::value(_module->name()) : json::value(nullptr);
     // The names the game shows the player for where the party is.
     root["moduleName"] = _module ? json::value(_module->localizedName()) : json::value(nullptr);
@@ -887,10 +888,19 @@ void Game::consoleCompanionTag(const ConsoleArgs &args) {
     // companionstate, so that a save loaded says which point of which journey
     // it was made at. Nothing sets it unless this command is called, and an
     // empty mark writes no field at all, so saves stay exactly as they were.
-    if (args.size() > 2) {
-        throw std::runtime_error("Usage: companiontag [mark]");
+    if (args.size() > 2 && args.size() != 4) {
+        throw std::runtime_error("Usage: companiontag [mark [load_serial previous_mark]]");
     }
-    if (args.size() == 2) {
+    if (args.size() == 4) {
+        // A second companion or a reload may have changed state since the last poll.
+        const auto &current = _party.persistedState().companionTag;
+        const std::string previous(args[3].value());
+        if (std::string(args[2].value()) != std::to_string(_runtimeSessionGeneration) ||
+            previous != (current.empty() ? "-" : current)) {
+            throw std::runtime_error("companiontag: the active save changed");
+        }
+    }
+    if (args.size() >= 2) {
         std::string mark(args[1].value());
         bool ok = !mark.empty() && mark.size() <= 48 &&
                   std::all_of(mark.begin(), mark.end(), [](unsigned char c) {
