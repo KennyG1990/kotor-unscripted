@@ -3,7 +3,7 @@
 Runs an isolated, memory-guarded Combined K1+K2 scaling sweep (`visible=False`,
 ephemeral UDP port != 27015, `REONE_COOP_LOOPBACK=1`) on the local host:
   Phase 0: Host idle CPU / RAM / RTX GPU baseline (3s)
-  Phase 1: Single idle Gateway shard (`tar_m02aa`, Combined K1+K2, 0 clients, 10s)
+  Phase 1: Single idle Gateway shard (`tar_m02aa`, Combined K1+K2, 0 clients, 8s)
   Phase 2: Gateway density ramp via `ClusterUdpMux` (1 -> 4 -> 8 clients @ 800x600)
   Phase 3: Multi-zone concurrent cold-boot storm (6 shards active: 4 K1 + 2 K2)
   Phase 4: Full-scale active combat (Lv-50 Darth Malak) + cross-shard soak (25s)
@@ -11,11 +11,8 @@ ephemeral UDP port != 27015, `REONE_COOP_LOOPBACK=1`) on the local host:
   Phase 5: Return-wave churn to Gateway, empty-shard hibernation (`idle_shard_ttl_sec=30`),
            and post-hibernation RAM/VRAM recovery measurement
 
-Safety guarantees:
-  - Never mutates `local/player2/`, `play/fork/`, or external user game install directories.
-  - Checks available system RAM (>= 2048 MB) and GPU VRAM (>= 768 MiB) before every wave.
-  - Guarantees clean shard/client teardown and asserts `orphan_engine_count == 0`.
-  - Writes sanitized telemetry to `validation/2026-12-08-fullscale-load-profile.json`.
+Use fresh paths under local/ by default. Keep prior evidence intact. Missing GPU
+telemetry, an interrupted run or unknown process cleanup cannot yield a pass.
 """
 from __future__ import annotations
 
@@ -48,10 +45,9 @@ from kotor_player2 import (  # noqa: E402
     sandbox_server as sbx_srv,
 )
 from kotor_player2.profile import ProfileStore  # noqa: E402
+import scale_outcomes as evidence  # noqa: E402
 import mmo_systematic_overhaul_harness as msys  # noqa: E402
 from sandbox_client import build_client_args  # noqa: E402
-
-VALIDATION_JSON = ROOT / 'validation' / '2026-12-08-fullscale-load-profile.json'
 
 CLIENT_SPECS = [
     dict(tag='c1', name='LoadHero01', class_name='soldier', gender='female', target_zone='tar_m02aa', target_mod='tar_m02aa', target_game='k1'),
@@ -69,12 +65,7 @@ MULTIZONE_CLIENT_SPECS = [
     dict(tag='c2', name='LoadHero02', class_name='scout', gender='male', target_zone='raid_star_forge', target_mod='sta_m45ad', target_game='k1'),
 ]
 
-SERVER_SCALE_WAVES = [
-    ('server_wave1_1_shard', [], 8.0),
-    ('server_wave2_4_shards', ['danm13', 'manm26aa', 'tat_m17aa'], 10.0),
-    ('server_wave3_6_shards', ['301nar', '501ond'], 10.0),
-    ('server_wave4_8_shards', ['201tel', 'raid_star_forge'], 14.0),
-]
+SERVER_SCALE_WAVES = evidence.SERVER_WAVES
 
 
 def _pick_udp_port() -> int:
@@ -97,15 +88,17 @@ def _sanitize_value(obj):
     return obj
 
 
-def _count_engine_processes() -> int:
-    if os.name == 'nt':
-        res = subprocess.run(
-            ['tasklist', '/FI', 'IMAGENAME eq engine.exe', '/NH'],
-            capture_output=True, text=True, check=False,
-        )
-        return sum(1 for ln in res.stdout.splitlines() if 'engine.exe' in ln.lower())
-    res = subprocess.run(['pgrep', '-x', 'engine'], capture_output=True, text=True, check=False)
-    return len([ln for ln in res.stdout.splitlines() if ln.strip()])
+def _finish_run(path, report, baseline, stop):
+    time.sleep(0.8)
+    try:
+        count = len(evidence.engine_ids() - baseline)
+    except (psutil.Error, OSError):
+        count = None
+    report.update(orphan_engine_count=count, safety_stop_reason=stop)
+    report.update(evidence.outcome(report['mode'], report))
+    result = evidence.finish_report(path, _sanitize_value(report))
+    print(f"{report['mode']} status={report['status']} stop={stop!r} orphans={count} -> {path.name}", flush=True)
+    return result
 
 
 def _try_channel(port: int):
@@ -260,8 +253,10 @@ def _sample_per_pid_vram_mb(pids: list[int]) -> dict[int, float]:
         return {}
 
 
-def _sample_host_and_gpu(proc_cache: dict[int, psutil.Process], shard_pids: dict[str, int], client_pids: dict[str, int]) -> dict:
+def _sample_host_and_gpu(proc_cache: dict[int, psutil.Process], shard_pids: dict[str, int], client_pids: dict[str, int], reserve) -> dict:
     vm = psutil.virtual_memory()
+    gpu = _sample_nvidia_gpu()
+    _require_reserve(reserve, vm, gpu)
     per_core = psutil.cpu_percent(interval=None, percpu=True)
     host_cpu = round(statistics.fmean(per_core), 1) if per_core else psutil.cpu_percent(interval=None)
     max_core = round(max(per_core), 1) if per_core else 0.0
@@ -324,25 +319,27 @@ def _sample_host_and_gpu(proc_cache: dict[int, psutil.Process], shard_pids: dict
             ram_used_mb=round((vm.total - vm.available) / (1024 * 1024), 1),
             ram_free_mb=round(vm.available / (1024 * 1024), 1),
         ),
-        gpu=_sample_nvidia_gpu(),
+        gpu=gpu,
         coordinator=coord_m or {},
         shards=shards_m,
         clients=clients_m,
     )
 
 
-def _check_host_headroom(min_free_ram_mb: int = 2048, min_free_vram_mib: int = 768) -> tuple[bool, dict]:
-    vm = psutil.virtual_memory()
-    free_ram_mb = round(vm.available / (1024 * 1024), 1)
-    gpu = _sample_nvidia_gpu()
-    free_vram_mib = gpu.get('vram_free_mib', 999999)
-    ok = (free_ram_mb >= min_free_ram_mb) and (free_vram_mib >= min_free_vram_mib)
-    reason = ''
-    if free_ram_mb < min_free_ram_mb:
-        reason = f'free_ram_mb={free_ram_mb} < {min_free_ram_mb}'
-    elif free_vram_mib < min_free_vram_mib:
-        reason = f'free_vram_mib={free_vram_mib} < {min_free_vram_mib}'
-    return ok, dict(ok=ok, reason=reason, free_ram_mb=free_ram_mb, gpu=gpu)
+class _HeadroomStop(Exception):
+    pass
+
+
+def _require_reserve(reserve, vm=None, gpu=None):
+    ram, vram = reserve
+    available = (vm or psutil.virtual_memory()).available / (1024 * 1024)
+    if available < ram:
+        raise _HeadroomStop(f'free RAM {available:.1f} MB below {ram}')
+    free = (_sample_nvidia_gpu() if gpu is None else gpu).get('vram_free_mib')
+    if free is None:
+        raise _HeadroomStop('GPU memory reading unavailable')
+    if free < vram:
+        raise _HeadroomStop(f'free VRAM {free} MiB below {vram}')
 
 
 def _sample_engine_perf(ch: eng_mod.Channel, reset_after: bool = False) -> dict:
@@ -397,33 +394,37 @@ def _sample_window(
     seconds: float,
     proc_cache: dict,
     client_procs: dict[str, subprocess.Popen],
+    reserve,
     *,
     prof: cProfile.Profile | None = None,
     periodic_fn=None,
 ) -> tuple[list[float], list[dict]]:
     step_ms: list[float] = []
     samples: list[dict] = []
-    deadline = time.monotonic() + float(seconds)
-    next_sys = time.monotonic() + 0.1
+    start = next_sys = time.monotonic()
+    deadline = float("inf")
     next_periodic = time.monotonic() + 2.5
-    while time.monotonic() < deadline:
+    while True:
         _step_once_timed(cluster, step_ms, prof=prof)
         now = time.monotonic()
         if periodic_fn is not None and now >= next_periodic:
             periodic_fn(now)
             next_periodic = now + 3.5
-        if now >= next_sys:
-            shard_pids = {
-                zid: int(sh['proc'].pid)
-                for zid, sh in cluster.shards.items()
-                if sh.get('proc') is not None
-            }
-            client_pids = {
-                name: int(p.pid)
-                for name, p in client_procs.items()
-                if p.poll() is None
-            }
-            samples.append(_sample_host_and_gpu(proc_cache, shard_pids, client_pids))
+        if now >= next_sys or now >= deadline:
+            hosts = {zid: evidence.roster(sh['host'].state('netstatus')) for zid, sh in cluster.shards.items()}
+            shard_pids = {zid: sh['proc'].pid for zid, sh in cluster.shards.items() if sh['proc'].poll() is None}
+            client_pids = {name: p.pid for name, p in client_procs.items() if p.poll() is None}
+            measured = time.monotonic()
+            if not samples:
+                start = measured
+                deadline = start + seconds
+            obs = dict(hosts=hosts, elapsed_sec=measured - start, ticks=evidence.tick_sample(cluster),
+                       hosts_alive=len(shard_pids) == len(hosts), clients_alive=len(client_pids))
+            sample = _sample_host_and_gpu(proc_cache, shard_pids, client_pids, reserve)
+            sample['observation'] = obs
+            samples.append(sample)
+            if now >= deadline:
+                break
             next_sys = now + 1.0
         time.sleep(0.12)
     return step_ms, samples
@@ -443,6 +444,7 @@ def _launch_batch_clients(
     client_procs: dict[str, subprocess.Popen],
     client_chans: dict[str, eng_mod.Channel],
     step_latencies: list[float],
+    reserve,
 ) -> dict[str, dict]:
     pending = {}
     t_batch0 = time.monotonic()
@@ -467,6 +469,7 @@ def _launch_batch_clients(
         log_path = run_dir / f'{sp["tag"]}_client.log'
         clog = log_path.open('ab')
         log_files.append(clog)
+        _require_reserve(reserve)
         t_spawn = time.monotonic()
         proc = subprocess.Popen(
             cmd, cwd=str(cdir), stdout=clog, stderr=subprocess.STDOUT,
@@ -546,6 +549,7 @@ def _wait_all_transfers(
     proc_cache: dict,
     client_procs: dict[str, subprocess.Popen],
     t_req: float,
+    reserve,
     timeout: float = 120.0,
 ) -> dict:
     done_sec: dict[str, float] = {}
@@ -567,7 +571,7 @@ def _wait_all_transfers(
                 for name, p in client_procs.items()
                 if p.poll() is None
             }
-            sys_samples.append(_sample_host_and_gpu(proc_cache, shard_pids, client_pids))
+            sys_samples.append(_sample_host_and_gpu(proc_cache, shard_pids, client_pids, reserve))
             next_sys = now + 1.0
         pending = False
         for cname, (ch, exp_mod, exp_game) in targets.items():
@@ -645,10 +649,13 @@ def _summarize_samples(samples: list[dict]) -> dict:
 def _run_server_scale_mode(out_path: Path) -> int:
     os.environ['REONE_COOP_LOOPBACK'] = '1'
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    evidence.start_report(out_path, 'server_scale')
+    reserve = evidence.RESERVES['server_scale']
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     run_dir = ROOT / 'local' / 'player2-engine-runs' / f'{stamp}-server-scale-bench'
     cluster_dir = run_dir / 'cluster-state'
-    cluster_dir.mkdir(parents=True, exist_ok=True)
+    cluster_dir.mkdir(parents=True)
+    baseline = evidence.engine_ids()
 
     ipc = _IpcProfiler()
     ipc.install()
@@ -656,7 +663,8 @@ def _run_server_scale_mode(out_path: Path) -> int:
     cluster = None
     safety_stop_reason = ''
     report: dict = dict(
-        date='2026-12-08',
+        date=datetime.now(timezone.utc).date().isoformat(),
+        errors=[],
         mode='server_scale',
         suite='Dedicated Server-Only 1->4->6->8 Planet Shard Scaling (0 Local Clients)',
         config=dict(
@@ -680,13 +688,14 @@ def _run_server_scale_mode(out_path: Path) -> int:
             single_port_mux=False,
             galaxy_mode='combined',
             zone_id='tar_m02aa',
-            bot_count=0,
+            bot_count=0, council_enabled=False, max_llm_calls_per_hour=0, council_max_llm_calls_per_hour=0,
             enforce_raid_level_gate=False,
             enforce_raid_attunement=False,
             idle_shard_ttl_sec=600,
         ).clean()
 
         t_gw0 = time.monotonic()
+        _require_reserve(reserve)
         cluster = sbx_clu.SandboxClusterCoordinator(
             ROOT, cluster_dir, cfg, seed=888, loopback_only=True, isolated_runtime=True,
             game_dir=iso_k1, k2_game_dir=iso_k2,
@@ -699,24 +708,18 @@ def _run_server_scale_mode(out_path: Path) -> int:
             if not extra_zones:
                 zone_boot_sec['tar_m02aa'] = gw_boot_sec
             for zid in extra_zones:
-                ok_hr, hr_detail = _check_host_headroom(min_free_ram_mb=1536, min_free_vram_mib=768)
-                if not ok_hr:
-                    safety_stop_reason = f'before_{wave_key}_{zid}: {hr_detail["reason"]}'
-                    print(f"[SAFETY STOP] {safety_stop_reason}", flush=True)
-                    break
+                _require_reserve(reserve)
                 ipc.phase = f'{wave_key}_boot'
                 t_b0 = time.monotonic()
                 cluster.ensure_shard(zid)
                 zone_boot_sec[zid] = round(time.monotonic() - t_b0, 2)
                 cluster.step_all()
-            if safety_stop_reason:
-                break
 
             ipc.phase = wave_key
             shard_chans = [sh['host'] for sh in cluster.shards.values() if sh.get('host') is not None]
             _reset_all_perf(shard_chans)
             prof = cProfile.Profile() if wave_key == 'server_wave4_8_shards' else None
-            step_ms, samples = _sample_window(cluster, sample_sec, proc_cache, {}, prof=prof)
+            step_ms, samples = _sample_window(cluster, sample_sec, proc_cache, {}, reserve, prof=prof)
             snap = _attach_per_pid_vram(samples[-1])
             shard_perf = {
                 zid: _sample_engine_perf(sh['host'], reset_after=True)
@@ -729,6 +732,7 @@ def _run_server_scale_mode(out_path: Path) -> int:
             vram_sum = round(sum(v.get('vram_mb', 0.0) for v in shards_map.values()), 1)
             cpu_sum = round(sum(v['cpu_pct'] for v in shards_map.values()), 1)
             phase_rec = dict(
+                observations=[s['observation'] for s in samples],
                 shard_count=len(cluster.shards),
                 shards_active=sorted(cluster.shards.keys()),
                 zone_boot_sec=zone_boot_sec,
@@ -754,65 +758,34 @@ def _run_server_scale_mode(out_path: Path) -> int:
                 f"step p95={phase_rec['step_all']['p95_ms']}ms IPC={phase_rec['ipc']['total_calls']}",
                 flush=True,
             )
+    except _HeadroomStop as exc:
+        safety_stop_reason = str(exc)
+    except KeyboardInterrupt:
+        safety_stop_reason = 'cancelled'
+    except Exception as exc:
+        report['errors'].append(f'{type(exc).__name__}: {exc}')
     finally:
         ipc.uninstall()
         if cluster is not None:
             try:
                 cluster.shutdown()
-            except Exception:
-                pass
-    time.sleep(0.8)
-    orphans = _count_engine_processes()
-    report['safety_stop_reason'] = safety_stop_reason
-    report['orphan_engine_count'] = orphans
-    report['all_passed'] = (orphans == 0) and (not safety_stop_reason) and (len(report['phases']) == len(SERVER_SCALE_WAVES))
-    out_path.write_text(json.dumps(_sanitize_value(report), indent=2), encoding='utf-8')
-    print(f"SERVER_SCALE_DONE all_passed={report['all_passed']} safety_stop={safety_stop_reason!r} orphans={orphans} -> {out_path.name}", flush=True)
-    return 0 if report['all_passed'] else 1
+            except Exception as exc:
+                report['errors'].append(f'cluster shutdown: {exc}')
+    if cluster is not None and cluster.recent_errors:
+        report['errors'].append('coordinator recorded an error')
+    return _finish_run(out_path, report, baseline, safety_stop_reason)
 
 
 def _run_merge_mode(out_path: Path, run1_path: Path, suite_a_path: Path, suite_b_path: Path) -> int:
-    run1 = json.loads(run1_path.read_text(encoding='utf-8'))
-    suite_a = json.loads(suite_a_path.read_text(encoding='utf-8'))
-    suite_b = json.loads(suite_b_path.read_text(encoding='utf-8'))
-    orphans = max(
-        int(run1.get('orphan_engine_count', 0)),
-        int(suite_a.get('orphan_engine_count', 0)),
-        int(suite_b.get('orphan_engine_count', 0)),
-    )
-    merged = dict(
-        date='2026-12-08',
-        suite='Combined Full-Scale Hardware Benchmark (8-Client Gateway Density + 4-Shard Dedicated Server Ramp + 3-Shard/2-Client K1+K2+Raid Soak)',
-        all_passed=bool(suite_a.get('all_passed')) and (orphans == 0),
-        orphan_engine_count=orphans,
-        subrun_outcomes=dict(
-            gateway_8client_density=dict(
-                completed_phases=sorted((run1.get('phases') or {}).keys()),
-                safety_stop_reason=run1.get('safety_stop_reason') or '',
-                orphan_engine_count=int(run1.get('orphan_engine_count', 0)),
-            ),
-            dedicated_server_scale=dict(
-                completed_phases=sorted((suite_b.get('phases') or {}).keys()),
-                safety_stop_reason=suite_b.get('safety_stop_reason') or '',
-                orphan_engine_count=int(suite_b.get('orphan_engine_count', 0)),
-            ),
-            multizone_3shard_2client_soak=dict(
-                all_passed=bool(suite_a.get('all_passed')),
-                completed_phases=sorted((suite_a.get('phases') or {}).keys()),
-                safety_stop_reason=suite_a.get('safety_stop_reason') or '',
-                orphan_engine_count=int(suite_a.get('orphan_engine_count', 0)),
-            ),
-        ),
-        runs=dict(
-            gateway_8client_density=run1,
-            dedicated_server_scale=suite_b,
-            multizone_3shard_2client_soak=suite_a,
-        ),
-    )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(_sanitize_value(merged), indent=2), encoding='utf-8')
-    print(f"MERGED_OK all_passed={merged['all_passed']} orphans={merged['orphan_engine_count']} -> {out_path.name}", flush=True)
-    return 0 if merged['all_passed'] else 1
+    paths = [run1_path, suite_a_path, suite_b_path]
+    if any(a.samefile(b) for i, a in enumerate(paths) for b in paths[i+1:]):
+        raise ValueError('Expected three distinct benchmark inputs')
+    evidence.start_report(out_path, 'merge')
+    runs = {key: json.loads(p.read_text(encoding='utf-8')) for key, p in zip(evidence.RUN_KEYS, paths)}
+    merged = evidence.combine(runs)
+    result = evidence.finish_report(out_path, _sanitize_value(merged))
+    print(f"MERGED status={merged['status']} all_passed={merged['all_passed']} -> {out_path.name}", flush=True)
+    return result
 
 
 def main() -> int:
@@ -820,13 +793,16 @@ def main() -> int:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     ap = argparse.ArgumentParser()
     ap.add_argument('--mode', choices=('full', 'multizone', 'server_scale', 'merge'), default='full')
-    ap.add_argument('--out', default=str(VALIDATION_JSON))
+    ap.add_argument('--out', type=Path, help='New report path (must not exist)')
     ap.add_argument('--merge-run1', default='')
     ap.add_argument('--merge-suite-a', default='')
     ap.add_argument('--merge-suite-b', default='')
     args = ap.parse_args()
-    out_path = Path(args.out)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    out_path = args.out or ROOT / 'local' / f'{stamp}-{args.mode}-benchmark.json'
     if args.mode == 'merge':
+        if not all([args.merge_run1, args.merge_suite_a, args.merge_suite_b]):
+            ap.error('merge requires three reports')
         return _run_merge_mode(out_path, Path(args.merge_run1), Path(args.merge_suite_a), Path(args.merge_suite_b))
     if args.mode == 'server_scale':
         return _run_server_scale_mode(out_path)
@@ -835,10 +811,12 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     specs = MULTIZONE_CLIENT_SPECS if args.mode == 'multizone' else CLIENT_SPECS
 
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    evidence.start_report(out_path, args.mode)
+    reserve = evidence.RESERVES[args.mode]
     run_dir = ROOT / 'local' / 'player2-engine-runs' / f'{stamp}-{args.mode}-load-bench'
     cluster_dir = run_dir / 'cluster-state'
-    cluster_dir.mkdir(parents=True, exist_ok=True)
+    cluster_dir.mkdir(parents=True)
+    baseline = evidence.engine_ids()
 
     ipc = _IpcProfiler()
     ipc.install()
@@ -851,7 +829,8 @@ def main() -> int:
     cluster = None
     safety_stop_reason = ''
     report: dict = dict(
-        date='2026-12-08',
+        date=datetime.now(timezone.utc).date().isoformat(),
+        errors=[],
         mode=args.mode,
         suite=f'Full-Scale Multi-Client, Multi-Zone Cluster Load & Profiling Benchmark ({args.mode})',
         config=dict(
@@ -874,7 +853,7 @@ def main() -> int:
         ipc.phase = 'phase0_idle'
         p0_samples = []
         for _ in range(4):
-            p0_samples.append(_sample_host_and_gpu(proc_cache, {}, {}))
+            p0_samples.append(_sample_host_and_gpu(proc_cache, {}, {}, reserve))
             time.sleep(0.75)
         p0_last = _attach_per_pid_vram(p0_samples[-1])
         report['phases']['phase0_idle'] = dict(
@@ -900,7 +879,7 @@ def main() -> int:
             single_port_mux=True,
             galaxy_mode='combined',
             zone_id='tar_m02aa',
-            bot_count=0,
+            bot_count=0, council_enabled=False, max_llm_calls_per_hour=0, council_max_llm_calls_per_hour=0,
             xp_multiplier=1.0,
             authoritative_vault=True,
             enforce_raid_level_gate=False,
@@ -908,6 +887,7 @@ def main() -> int:
             idle_shard_ttl_sec=30,
         ).clean()
         t_gw0 = time.monotonic()
+        _require_reserve(reserve)
         cluster = sbx_clu.SandboxClusterCoordinator(
             ROOT, cluster_dir, cfg, seed=777, loopback_only=True, isolated_runtime=True,
             game_dir=iso_k1, k2_game_dir=iso_k2,
@@ -919,10 +899,11 @@ def main() -> int:
             cluster._udp_mux.max_pps_per_ip = 8000
         gw_host = gw['host']
         _reset_all_perf([gw_host])
-        p1_step_ms, p1_samples = _sample_window(cluster, 8.0, proc_cache, client_procs)
+        p1_step_ms, p1_samples = _sample_window(cluster, 8.0, proc_cache, client_procs, reserve)
         p1_snap = _attach_per_pid_vram(p1_samples[-1])
         p1_perf = _sample_engine_perf(gw_host, reset_after=True)
         report['phases']['phase1_idle_gateway'] = dict(
+            observations=[s['observation'] for s in p1_samples],
             gw_boot_sec=gw_boot_sec,
             step_all=_summarize_ms(p1_step_ms),
             summary=_summarize_samples(p1_samples),
@@ -952,7 +933,6 @@ def main() -> int:
                 ('phase2a_1_client', specs[0:1], 6.0),
                 ('phase2b_2_clients', specs[1:2], 8.0),
             ]
-            hr_ram, hr_vram = 512, 512
         else:
             waves = [
                 ('phase2a_1_client', specs[0:1], 8.0),
@@ -960,19 +940,14 @@ def main() -> int:
             ]
             if len(specs) > 4:
                 waves.append(('phase2c_8_clients', specs[4:8], 10.0))
-            hr_ram, hr_vram = 2048, 768
         active_specs: list[dict] = []
         for phase_key, wave_specs, sample_sec in waves:
-            ok_hr, hr_detail = _check_host_headroom(min_free_ram_mb=hr_ram, min_free_vram_mib=hr_vram)
-            if not ok_hr:
-                safety_stop_reason = f'before_{phase_key}: {hr_detail["reason"]}'
-                print(f"[SAFETY STOP] {safety_stop_reason}", flush=True)
-                break
+            _require_reserve(reserve)
             ipc.phase = phase_key
             join_steps: list[float] = []
             joins = _launch_batch_clients(
                 wave_specs, cdirs, iso_k1, iso_k2, addr, run_dir, cluster,
-                procs, log_files, channels, client_procs, client_chans, join_steps,
+                procs, log_files, channels, client_procs, client_chans, join_steps, reserve,
             )
             active_specs.extend(wave_specs)
             _reset_all_perf([gw_host] + list(client_chans.values()))
@@ -986,13 +961,14 @@ def main() -> int:
                         pass
 
             step_ms, samples = _sample_window(
-                cluster, sample_sec, proc_cache, client_procs, periodic_fn=_light_activity,
+                cluster, sample_sec, proc_cache, client_procs, reserve, periodic_fn=_light_activity,
             )
             snap = _attach_per_pid_vram(samples[-1])
             gw_perf = _sample_engine_perf(gw_host, reset_after=True)
             c1_perf = _sample_engine_perf(client_chans['LoadHero01'], reset_after=True)
             mux_snap = _mux_metrics(cluster)
             report['phases'][phase_key] = dict(
+                observations=[s['observation'] for s in samples],
                 client_count=len(active_specs),
                 joins=joins,
                 join_step_all=_summarize_ms(join_steps),
@@ -1017,11 +993,7 @@ def main() -> int:
         # ------------------------------------------------------------------
         # Phase 3: Multi-Zone Concurrent Cold-Boot Storm
         # ------------------------------------------------------------------
-        ok_hr, hr_detail = _check_host_headroom(min_free_ram_mb=hr_ram, min_free_vram_mib=hr_vram)
-        if not ok_hr and not safety_stop_reason:
-            safety_stop_reason = f'before_phase3_storm: {hr_detail["reason"]}'
-            print(f"[SAFETY STOP] {safety_stop_reason}", flush=True)
-
+        _require_reserve(reserve)
         p3_targets: dict[str, tuple[eng_mod.Channel, str, str]] = {}
         if not safety_stop_reason and len(active_specs) == len(specs):
             ipc.phase = 'phase3_multizone_boot_storm'
@@ -1035,11 +1007,12 @@ def main() -> int:
                 cname = sp['name']
                 g_raw = gw_daemon._find_guest_by_name(gw_clients, cname)
                 assert g_raw is not None, f'Missing {cname} on gateway before transfer'
+                _require_reserve(reserve)
                 ok_tr = cluster.request_player_transfer(gw_daemon, g_raw, sp['target_zone'])
                 assert ok_tr, f'Transfer request failed for {cname} -> {sp["target_zone"]}'
                 p3_targets[cname] = (client_chans[cname], sp['target_mod'], sp['target_game'])
-            storm_res = _wait_all_transfers(cluster, p3_targets, proc_cache, client_procs, t_req, timeout=150.0)
-            p3_snap = _attach_per_pid_vram(storm_res['samples'][-1] if storm_res['samples'] else _sample_host_and_gpu(proc_cache, {}, {}))
+            storm_res = _wait_all_transfers(cluster, p3_targets, proc_cache, client_procs, t_req, reserve, timeout=150.0)
+            p3_snap = _attach_per_pid_vram(storm_res['samples'][-1] if storm_res['samples'] else _sample_host_and_gpu(proc_cache, {}, {}, reserve))
             shard_boot_times = {
                 zid: round(float(sh.get('booted_at') or t_req) - t_req, 2)
                 for zid, sh in cluster.shards.items()
@@ -1119,7 +1092,7 @@ def main() -> int:
                         pass
 
             p4_step_ms, p4_samples = _sample_window(
-                cluster, 25.0, proc_cache, client_procs, prof=prof, periodic_fn=_soak_pulse,
+                cluster, 25.0, proc_cache, client_procs, reserve, prof=prof, periodic_fn=_soak_pulse,
             )
             p4_snap = _attach_per_pid_vram(p4_samples[-1])
             shard_perf = {
@@ -1148,6 +1121,7 @@ def main() -> int:
 
             mux_snap = _mux_metrics(cluster)
             report['phases']['phase4_active_soak'] = dict(
+                observations=[s['observation'] for s in p4_samples],
                 boss_id=boss_id,
                 step_all=_summarize_ms(p4_step_ms),
                 summary=_summarize_samples(p4_samples),
@@ -1202,7 +1176,7 @@ def main() -> int:
                         ok_tr = cluster.request_player_transfer(d_sh, g_raw, 'tar_m02aa')
                         assert ok_tr, f'Return transfer failed for {sp["name"]} from {zid}'
                         ret_targets[sp['name']] = (client_chans[sp['name']], 'tar_m02aa', 'k1')
-            ret_res = _wait_all_transfers(cluster, ret_targets, proc_cache, client_procs, t_ret, timeout=120.0)
+            ret_res = _wait_all_transfers(cluster, ret_targets, proc_cache, client_procs, t_ret, reserve, timeout=120.0)
 
             # Wait up to 55s for idle_shard_ttl_sec=30 hibernation of all non-gateway shards
             t_hib0 = time.monotonic()
@@ -1214,14 +1188,18 @@ def main() -> int:
                 if len(cluster.shards) <= 1:
                     break
                 time.sleep(0.25)
+            hibernated = list(cluster.shards) == [evidence.GATEWAY] and time.monotonic() <= hib_deadline
+            hibernation_sec = round(time.monotonic() - t_hib0, 2) if hibernated else None
             # Sample 4s post-hibernation state
-            p5_step_ms, hib_samples = _sample_window(cluster, 4.0, proc_cache, client_procs)
+            p5_step_ms, hib_samples = _sample_window(cluster, 4.0, proc_cache, client_procs, reserve)
             p5_snap = _attach_per_pid_vram(hib_samples[-1])
             mux_snap = _mux_metrics(cluster)
             report['phases']['phase5_return_and_hibernate'] = dict(
+                observations=[s['observation'] for s in hib_samples],
                 return_arrivals_sec=ret_res['arrivals_sec'],
                 return_step_all=_summarize_ms(ret_res['step_ms']),
-                hibernated_in_sec=round(time.monotonic() - t_hib0, 2),
+                hibernated=hibernated,
+                hibernated_in_sec=hibernation_sec,
                 remaining_shards=sorted(cluster.shards.keys()),
                 post_hibernation_step_all=_summarize_ms(p5_step_ms),
                 snapshot=_sanitize_value(p5_snap),
@@ -1229,11 +1207,17 @@ def main() -> int:
                 ipc=ipc.snapshot_phase('phase5_return_and_hibernate'),
             )
             print(
-                f"[PHASE 5] Returned & Hibernated in {report['phases']['phase5_return_and_hibernate']['hibernated_in_sec']}s -> "
+                f"[PHASE 5] hibernated={hibernated} elapsed= {report['phases']['phase5_return_and_hibernate']['hibernated_in_sec']}s -> "
                 f"remaining={list(cluster.shards.keys())}, RAM free={p5_snap['host']['ram_free_mb']}MB, VRAM free={p5_snap['gpu'].get('vram_free_mib')}MiB",
                 flush=True,
             )
 
+    except _HeadroomStop as exc:
+        safety_stop_reason = str(exc)
+    except KeyboardInterrupt:
+        safety_stop_reason = 'cancelled'
+    except Exception as exc:
+        report['errors'].append(f'{type(exc).__name__}: {exc}')
     finally:
         ipc.uninstall()
         for ch in list(channels):
@@ -1245,8 +1229,8 @@ def main() -> int:
         if cluster is not None:
             try:
                 cluster.shutdown()
-            except Exception:
-                pass
+            except Exception as exc:
+                report['errors'].append(f'cluster shutdown: {exc}')
         for p in procs:
             try:
                 p.wait(timeout=6)
@@ -1262,14 +1246,9 @@ def main() -> int:
             except Exception:
                 pass
 
-    time.sleep(0.8)
-    orphans = _count_engine_processes()
-    report['safety_stop_reason'] = safety_stop_reason
-    report['orphan_engine_count'] = orphans
-    report['all_passed'] = (orphans == 0) and (not safety_stop_reason) and (len(report['phases']) >= 5)
-    out_path.write_text(json.dumps(_sanitize_value(report), indent=2), encoding='utf-8')
-    print(f"BENCH_DONE all_passed={report['all_passed']} safety_stop={safety_stop_reason!r} orphans={orphans} -> {out_path.name}", flush=True)
-    return 0 if report['all_passed'] else 1
+    if cluster is not None and cluster.recent_errors:
+        report['errors'].append('coordinator recorded an error')
+    return _finish_run(out_path, report, baseline, safety_stop_reason)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -34,6 +35,7 @@ from kotor_player2 import (  # noqa: E402
     sandbox_server as sbx_srv,
 )
 from kotor_player2.profile import ProfileStore  # noqa: E402
+import scale_outcomes as evidence  # noqa: E402
 import mmo_systematic_overhaul_harness as msys  # noqa: E402
 from sandbox_client import build_client_args  # noqa: E402
 
@@ -53,24 +55,14 @@ def _try_channel(port: int) -> eng_mod.Channel | None:
         return None
 
 
-def _engine_pids(run_dir: Path | None = None) -> tuple[list[int], list[int]]:
-    all_pids: list[int] = []
-    run_pids: list[int] = []
-    needle = str(run_dir).lower() if run_dir is not None else ''
-    for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
-        try:
-            name = (proc.info.get('name') or '').strip().lower()
-            if name != 'engine.exe':
-                continue
-            pid = int(proc.info['pid'])
-            all_pids.append(pid)
-            if needle:
-                joined = ' '.join(proc.info.get('cmdline') or []).lower()
-                if needle in joined:
-                    run_pids.append(pid)
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            continue
-    return all_pids, run_pids
+class _HeadroomStop(Exception):
+    pass
+
+
+def _guard_memory(stage, minimum):
+    free = psutil.virtual_memory().available / (1024 * 1024)
+    if free < minimum:
+        raise _HeadroomStop(f'{stage}: free_ram_mb={free:.1f} < {minimum}')
 
 
 def _summarize_ms(values: list[float]) -> dict:
@@ -136,18 +128,21 @@ def main() -> int:
     ap.add_argument('--wave-size', type=int, default=4, help='Clients launched per wave.')
     ap.add_argument('--soak-sec', type=float, default=8.0, help='Steady-state soak window in seconds.')
     ap.add_argument('--min-free-ram-mb', type=int, default=1200, help='Stop spawning extra clients if host free RAM drops below this MB.')
-    ap.add_argument('--out', type=Path, default=ROOT / 'local' / 'mmo_scale32_soak.json', help='Path for full run report JSON.')
+    ap.add_argument('--out', type=Path, default=None, help='Path for full run report JSON.')
     args = ap.parse_args()
 
-    target_clients = max(1, min(32, int(args.target_clients)))
-    wave_size = max(1, min(8, int(args.wave_size)))
+    target_clients, wave_size = args.target_clients, args.wave_size
+    if not 1 <= target_clients <= 32 or not 1 <= wave_size <= 8:
+        ap.error('target must be 1..32 and wave size 1..8')
+    if not math.isfinite(args.soak_sec) or args.soak_sec < 2 or args.min_free_ram_mb < 1200:
+        ap.error('require at least two seconds and 1200 MB free RAM reserve')
 
-    baseline_all_pids, _ = _engine_pids()
-    baseline_set = set(baseline_all_pids)
-
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
+    args.out = args.out or ROOT / 'local' / f'mmo_scale32_soak_{stamp}.json'
+    evidence.start_report(args.out, 'zone')
+    baseline = evidence.engine_ids()
     run_dir = ROOT / 'local' / 'player2-engine-runs' / f'scale32_soak_{stamp}'
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True)
     cluster_dir = run_dir / 'cluster'
 
     report: dict = dict(
@@ -156,7 +151,9 @@ def main() -> int:
         wave_size=wave_size,
         soak_sec=float(args.soak_sec),
         min_free_ram_mb=int(args.min_free_ram_mb),
-        baseline_engine_pids=baseline_all_pids,
+        mode='zone',
+        scope='connection_only',
+        baseline_engine_pids=sorted(pid for pid, _ in baseline),
         headroom_stop_reason='',
         checks={},
         errors=[],
@@ -171,7 +168,11 @@ def main() -> int:
     cdirs: list[Path] = []
     proc_cache: dict[int, psutil.Process] = {}
 
+    joined_clients: list[dict] = []
+    samples: list[dict] = []
+    report.update(joined_clients=joined_clients, samples=samples)
     try:
+        _guard_memory('before gateway', args.min_free_ram_mb)
         eset = eng_mod.engine_set(ROOT)
         iso_k1 = msys._build_isolated_game_dir(ROOT / 'test-install', run_dir / 'iso_k1')
         iso_k2 = msys._build_isolated_game_dir(ROOT / 'games' / 'k2', run_dir / 'iso_k2')
@@ -187,7 +188,7 @@ def main() -> int:
             galaxy_mode='combined',
             zone_id='tar_m02aa',
             bot_count=0,
-            council_enabled=False,
+            council_enabled=False, max_llm_calls_per_hour=0, council_max_llm_calls_per_hour=0,
             public_listing=False,
         ).clean()
         assert cfg.max_players == 32, f'Expected cfg.max_players=32, got {cfg.max_players}'
@@ -247,24 +248,14 @@ def main() -> int:
         specs = _client_specs(target_clients)
         addr = f'127.0.0.1:{gw_port}'
         step_latencies: list[float] = []
-        joined_clients: list[dict] = []
 
         for wave_start in range(0, len(specs), wave_size):
-            if report['headroom_stop_reason']:
-                break
             batch = specs[wave_start:wave_start + wave_size]
             pending: dict[str, dict] = {}
             t_wave0 = time.monotonic()
 
             for sp in batch:
-                free_ram_mb = round(psutil.virtual_memory().available / (1024.0 * 1024.0), 1)
-                if free_ram_mb < args.min_free_ram_mb:
-                    report['headroom_stop_reason'] = (
-                        f"before_{sp['tag']}: free_ram_mb={free_ram_mb} < {args.min_free_ram_mb}"
-                    )
-                    print(f"[HEADROOM STOP] {report['headroom_stop_reason']}", flush=True)
-                    break
-
+                _guard_memory(f"before_{sp['tag']}", args.min_free_ram_mb)
                 cd = run_dir / sp['tag']
                 eng_mod.copy_runtime(eset['join'], cd)
                 cdirs.append(cd)
@@ -289,6 +280,7 @@ def main() -> int:
                 clog = (run_dir / f"{sp['tag']}_client.log").open('ab')
                 log_files.append(clog)
                 t_spawn = time.monotonic()
+                _guard_memory('launch', args.min_free_ram_mb)
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(cd),
@@ -314,6 +306,7 @@ def main() -> int:
 
             wave_deadline = t_wave0 + 120.0
             while time.monotonic() < wave_deadline:
+                _guard_memory('joining', args.min_free_ram_mb)
                 _step_timed(cluster, step_latencies)
                 all_done = True
                 for cname, item in pending.items():
@@ -379,7 +372,7 @@ def main() -> int:
                 flush=True,
             )
 
-        assert joined_clients, 'Zero clients connected during scale soak'
+        _guard_memory('before soak', args.min_free_ram_mb)
 
         # Reset perf counters right before measured soak window
         for ch in [gw_host] + list(client_chans.values())[:1]:
@@ -389,17 +382,26 @@ def main() -> int:
                 pass
 
         soak_latencies: list[float] = []
-        samples: list[dict] = []
-        soak_deadline = time.monotonic() + float(args.soak_sec)
-        next_sample = time.monotonic() + 0.5
-        while time.monotonic() < soak_deadline:
+        start = next_sample = time.monotonic()
+        soak_deadline = float("inf")
+        while True:
+            _guard_memory('during soak', args.min_free_ram_mb)
             _step_timed(cluster, soak_latencies)
             now = time.monotonic()
-            if now >= next_sample:
+            if now >= next_sample or now >= soak_deadline:
+                hosts = {evidence.GATEWAY: evidence.roster(gw_host.state('netstatus'))}
                 gw_m = _proc_metrics(gw_pid, proc_cache)
                 cli_ms = [_proc_metrics(int(p.pid), proc_cache) for p in client_procs.values()]
                 vm = psutil.virtual_memory()
+                measured = time.monotonic()
+                if not samples:
+                    start = measured
+                    soak_deadline = start + args.soak_sec
                 samples.append(dict(
+                    ticks=evidence.tick_sample(cluster),
+                    elapsed_sec=measured - start,
+                    hosts=hosts,
+                    hosts_alive=gw_m['alive'],
                     host_cpu_pct=round(psutil.cpu_percent(interval=None), 1),
                     host_free_ram_mb=round(vm.available / (1024.0 * 1024.0), 1),
                     gw_rss_mb=gw_m['rss_mb'],
@@ -410,6 +412,8 @@ def main() -> int:
                     clients_avg_cpu_pct=round(sum(m['cpu_pct'] for m in cli_ms) / max(1, len(cli_ms)), 1),
                     packets_dropped=int(cluster._udp_mux.packets_dropped),
                 ))
+                if now >= soak_deadline:
+                    break
                 next_sample = now + 1.0
             time.sleep(0.12)
 
@@ -434,6 +438,7 @@ def main() -> int:
             samples=samples,
             last_sample=last_sample,
             netstatus_summary=dict(
+                hosts={evidence.GATEWAY: evidence.roster(final_netstatus)},
                 role=final_netstatus.get('role'),
                 mode=final_netstatus.get('mode'),
                 players=final_netstatus.get('players'),
@@ -444,17 +449,17 @@ def main() -> int:
             server_status_caps=dict(
                 max_players=server_status.get('max_players'),
                 max_galaxy_players=server_status.get('max_galaxy_players'),
-                players=server_status.get('players'),
+                players=[row['name'] for row in server_status['players']],
             ),
             gateway_perf=gw_perf,
             sample_client_perf=dict(client=sample_client_name, perf=sample_client_perf),
             packets_dropped=dropped,
         )
-        assert dropped == 0, f'Mux dropped {dropped} packets'
-        assert len(final_netstatus.get('clients') or []) == len(joined_clients), final_netstatus
-        assert int(final_netstatus.get('guestRecords') or 0) == len(joined_clients), final_netstatus
-        assert len(server_status.get('players') or []) == len(joined_clients), server_status
-        assert int(final_netstatus.get('players') or 0) == len(joined_clients) + 1, final_netstatus
+    except _HeadroomStop as exc:
+        report['headroom_stop_reason'] = str(exc)
+        print(f'[HEADROOM STOP] {exc}', flush=True)
+    except KeyboardInterrupt:
+        report['headroom_stop_reason'] = 'cancelled'
     except Exception as exc:
         report['errors'].append(f'{type(exc).__name__}: {exc}')
         print(f'[ERROR] {type(exc).__name__}: {exc}', flush=True)
@@ -492,32 +497,27 @@ def main() -> int:
                 pass
 
     time.sleep(0.8)
-    post_all_pids, run_orphans = _engine_pids(run_dir)
-    stray_new_pids = [pid for pid in post_all_pids if pid not in baseline_set]
-    orphan_count = max(len(run_orphans), len(stray_new_pids))
+    if cluster is not None and cluster.recent_errors:
+        report['errors'].append('coordinator recorded an error')
+    report['joined_count'] = len(joined_clients)
+    try:
+        remaining = evidence.engine_ids() - baseline
+        report['post_stray_new_engine_pids'] = sorted(pid for pid, _ in remaining)
+        orphan_count = len(remaining)
+    except (psutil.Error, OSError):
+        orphan_count = None
     report['orphan_engine_count'] = orphan_count
-    report['post_run_engine_pids'] = run_orphans
-    report['post_stray_new_engine_pids'] = stray_new_pids
-    report['all_passed'] = (
-        not report['errors']
-        and orphan_count == 0
-        and report.get('packets_dropped', -1) == 0
-        and report.get('connected_clients', 0) > 0
-        and report.get('server_status_caps', {}).get('max_players') == 32
-        and report.get('server_status_caps', {}).get('max_galaxy_players') == 64
-    )
-
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2), encoding='utf-8')
+    report.update(evidence.outcome('zone', report))
+    result = evidence.finish_report(args.out, report)
     ls = report.get('last_sample') or {}
     print(
-        f"SOAK_DONE all_passed={report['all_passed']} connected={report.get('connected_clients', 0)}/{target_clients} "
+        f"SOAK_DONE status={report['status']} report={args.out.name} all_passed={report['all_passed']} connected={report.get('connected_clients', 0)}/{target_clients} "
         f"dropped={report.get('packets_dropped')} gw_rss={ls.get('gw_rss_mb')}MB "
         f"cli_avg_rss={ls.get('clients_avg_rss_mb')}MB cli_avg_cpu={ls.get('clients_avg_cpu_pct')}% "
         f"step_p95={report.get('soak_step_all', {}).get('p95_ms')}ms orphans={orphan_count}",
         flush=True,
     )
-    return 0 if report['all_passed'] else 1
+    return result
 
 
 if __name__ == '__main__':
