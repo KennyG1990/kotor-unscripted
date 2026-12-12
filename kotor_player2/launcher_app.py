@@ -36,7 +36,7 @@ from . import epilogue
 from . import games
 from . import github_updater
 from . import hype_deck
-from . import install
+from . import install_repair
 from . import join_code as join_code_mod
 from . import mmo_directory as dir_mod
 from . import network_access
@@ -207,6 +207,11 @@ def _serialize_game_launch(method):
     def launch(self, *args, **kwargs):
         # Preflight also takes the state lock. Keep status and heartbeat requests responsive.
         with self._game_launch_lock:
+            with self._lock:
+                if self.copy_job['state'] == 'running':
+                    raise ValueError('Wait for the game copy or repair to finish before launching.')
+            for game_id in games.GAME_PROFILES:
+                install_repair.require_clear(self.root, game_id)
             return method(self, *args, **kwargs)
     return launch
 
@@ -223,7 +228,8 @@ class LauncherState:
                  sandbox_server_dir=None, sandbox_loopback_only=False):
         self.root = Path(root).resolve()
         self._lock = threading.Lock()
-        self._game_launch_lock = threading.Lock()
+        self._game_launch_lock = threading.RLock()
+        self._closing_children = []
         self._client_factory = client_factory
         self._balance_fn = balance_fn
         self._voice_client_factory = voice_client_factory
@@ -302,13 +308,15 @@ class LauncherState:
 
     def has_active_children(self) -> bool:
         with self._lock:
+            self._closing_children = [p for p in self._closing_children if p.poll() is None]
+            closing = bool(self._closing_children)
             copy_running = self.copy_job.get('state') == 'running'
             srv_alive = self.sandbox_server_proc is not None and self.sandbox_server_proc.poll() is None
             game_alive = self.game_proc is not None and self.game_proc.poll() is None
             coop_host_alive = self.coop_host_proc is not None and self.coop_host_proc.poll() is None
             coop_join_alive = self.coop_join_proc is not None and self.coop_join_proc.poll() is None
             coop_relay_alive = self.coop_relay_proc is not None and self.coop_relay_proc.poll() is None
-        return bool(copy_running or srv_alive or game_alive or coop_host_alive or coop_join_alive or coop_relay_alive)
+        return bool(closing or copy_running or srv_alive or game_alive or coop_host_alive or coop_join_alive or coop_relay_alive)
 
     def _preflight_kwargs(self, *, deep_ai=False, game_id=None):
         kw = dict(game_id=game_id or self.selected_game, deep_ai=deep_ai)
@@ -530,6 +538,14 @@ class LauncherState:
         )
 
     def start_copy(self, source_folder, *, game_id='k1', repair=False):
+        with self._game_launch_lock:
+            if self.has_active_children():
+                if self.copy_job['state'] == 'running':
+                    return dict(started=False, message='Game data copy is already in progress.')
+                raise ValueError('Close the game and server before starting a copy or repair.')
+            return self._start_copy(source_folder, game_id=game_id, repair=repair)
+
+    def _start_copy(self, source_folder, *, game_id='k1', repair=False):
         spec = games.profile_for(game_id)
         if not spec['enabled']:
             raise ValueError(f'{spec["short_title"]} support is Coming Soon.')
@@ -540,7 +556,8 @@ class LauncherState:
         reason = games.check_game_source(game_id, src)
         if reason:
             raise ValueError(reason)
-        dest = self.root / spec['install_subdir']
+        install_repair.require_clear(self.root, game_id)
+        dest = install_repair.destination(self.root, game_id)
         with self._lock:
             if self.copy_job['state'] == 'running':
                 return dict(started=False, message='Game data copy is already in progress.')
@@ -563,19 +580,6 @@ class LauncherState:
 
         def worker():
             try:
-                if dest.exists() and (repair or games.check_game_source(game_id, dest) is not None):
-                    # Preserve any player saves inside test-install/saves before repairing game data!
-                    saved_backup = None
-                    saves_dir = dest / 'saves'
-                    if saves_dir.is_dir() and any(saves_dir.iterdir()):
-                        saved_backup = self.root / 'local' / 'saves-repair-backup'
-                        if saved_backup.exists():
-                            shutil.rmtree(saved_backup)
-                        shutil.copytree(saves_dir, saved_backup)
-                    shutil.rmtree(dest)
-                else:
-                    saved_backup = None
-
                 def log_line(msg):
                     with self._lock:
                         self.copy_job['logs'].append(str(msg))
@@ -594,23 +598,14 @@ class LauncherState:
                             mb_per_sec=round(mb_s, 1),
                         )
 
-                install.copy_game(
-                    src,
-                    dest,
-                    progress=log_line,
-                    on_progress=on_prog,
-                    validator=lambda p: games.check_game_source(game_id, p),
-                )
-                if saved_backup and saved_backup.is_dir():
-                    target_saves = dest / 'saves'
-                    target_saves.mkdir(exist_ok=True)
-                    for item in saved_backup.iterdir():
-                        shutil.move(str(item), str(target_saves / item.name))
-                    shutil.rmtree(saved_backup, ignore_errors=True)
+                install_repair.copy_verified(self.root, game_id, src, dest, log_line, on_prog)
                 with self._lock:
                     self.copy_job['phase'] = 'verifying'
                     self.copy_job['logs'].append('Running 5-point post-install & AI verification...')
-                self.refresh_preflight(deep_ai=True, game_id=game_id)
+                try:
+                    self.refresh_preflight(deep_ai=True, game_id=game_id)
+                except Exception as error:
+                    raise ValueError(f'Game data installed. Post-install verification failed: {error}') from error
                 with self._lock:
                     self.copy_job['state'] = 'done'
                     self.copy_job['phase'] = 'done'
@@ -960,11 +955,13 @@ class LauncherState:
             client_factory=self._sandbox_client_factory,
         )
 
+    @_serialize_game_launch
     def start_sandbox_server(self, payload):
         with self._lock:
-            if self.sandbox_server_proc is not None and self.sandbox_server_proc.poll() is None:
-                return dict(ok=True, already_running=True, server=self.sandbox_server_snapshot(),
-                            message='Dedicated Sandbox Server is already running.')
+            running = self.sandbox_server_proc is not None and self.sandbox_server_proc.poll() is None
+        if running:
+            return dict(ok=True, already_running=True, server=self.sandbox_server_snapshot(),
+                        message='Dedicated Sandbox Server is already running.')
         cfg = self._load_sandbox_cfg()
         next_mode = sandbox_mod.normalize_galaxy_mode((payload or {}).get('galaxy_mode', cfg.galaxy_mode) if isinstance(payload, dict) else cfg.galaxy_mode)
         self._require_core_install(galaxy_mode=next_mode)
@@ -1038,6 +1035,8 @@ class LauncherState:
     def stop_sandbox_server(self):
         with self._lock:
             proc = self.sandbox_server_proc
+            if proc is not None:
+                self._closing_children.append(proc)
             self.sandbox_server_proc = None
         shard_pids = []
         status_file = self.sandbox_server_dir / 'server-status.json'
@@ -1863,6 +1862,7 @@ class LauncherState:
             rejoin=rejoin_info,
         )
 
+    @_serialize_game_launch
     def start_coop_host(self, payload: dict) -> dict:
         body = payload if isinstance(payload, dict) else {}
         cfg = self._load_coop_join_cfg()
@@ -1879,21 +1879,22 @@ class LauncherState:
             validated_srv, _, _ = join_code_mod.validate_coop_server(str(raw_srv or ''))
 
         with self._lock:
-            if self.coop_host_proc is not None and self.coop_host_proc.poll() is None:
-                snap = self.coop_status_snapshot()
-                return dict(
-                    ok=True,
-                    already_running=True,
-                    code=snap['host']['code'],
-                    coop_server=snap['host']['coop_server'],
-                    coop_mode=snap['host']['coop_mode'],
-                    max_players=snap['host']['max_players'],
-                    relay_only=snap['host']['relay_only'],
-                    online=snap['host']['online'],
-                    state=snap['host']['state'],
-                    status=snap,
-                    message='Friends Co-Op host is already running.',
-                )
+            running = self.coop_host_proc is not None and self.coop_host_proc.poll() is None
+        if running:
+            snap = self.coop_status_snapshot()
+            return dict(
+                ok=True,
+                already_running=True,
+                code=snap['host']['code'],
+                coop_server=snap['host']['coop_server'],
+                coop_mode=snap['host']['coop_mode'],
+                max_players=snap['host']['max_players'],
+                relay_only=snap['host']['relay_only'],
+                online=snap['host']['online'],
+                state=snap['host']['state'],
+                status=snap,
+                message='Friends Co-Op host is already running.',
+            )
 
         self._require_core_install(galaxy_mode='k1')
         if use_local_relay:
@@ -2018,6 +2019,7 @@ class LauncherState:
             message=msg,
         )
 
+    @_serialize_game_launch
     def start_coop_join(self, payload: dict) -> dict:
         body = payload if isinstance(payload, dict) else {}
         cfg = self._load_coop_join_cfg()
@@ -2042,19 +2044,20 @@ class LauncherState:
         password = join_code_mod._sanitize_password(body.get('password') or '')
 
         with self._lock:
-            if self.coop_join_proc is not None and self.coop_join_proc.poll() is None:
-                snap = self.coop_status_snapshot()
-                return dict(
-                    ok=True,
-                    already_running=True,
-                    code=display_code,
-                    coop_server=snap['join']['coop_server'],
-                    coop_mode=snap['join']['coop_mode'],
-                    player_name=snap['join']['player_name'],
-                    relay_only=snap['join']['relay_only'],
-                    status=snap,
-                    message='Friends Co-Op client is already running.',
-                )
+            running = self.coop_join_proc is not None and self.coop_join_proc.poll() is None
+        if running:
+            snap = self.coop_status_snapshot()
+            return dict(
+                ok=True,
+                already_running=True,
+                code=display_code,
+                coop_server=snap['join']['coop_server'],
+                coop_mode=snap['join']['coop_mode'],
+                player_name=snap['join']['player_name'],
+                relay_only=snap['join']['relay_only'],
+                status=snap,
+                message='Friends Co-Op client is already running.',
+            )
 
         self._require_core_install(galaxy_mode='k1')
         eset = engine_mod.engine_set(self.root)
@@ -2171,6 +2174,7 @@ class LauncherState:
             host_proc = self.coop_host_proc if which in ('all', 'host') else None
             join_proc = self.coop_join_proc if which in ('all', 'join') else None
             relay_proc = self.coop_relay_proc if which in ('all', 'relay') else None
+            self._closing_children.extend(p for p in (host_proc, join_proc, relay_proc) if p is not None)
             if which in ('all', 'host'):
                 self.coop_host_proc = None
                 self.coop_host_control_port = 0
