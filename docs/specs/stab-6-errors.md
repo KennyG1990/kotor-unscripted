@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd
 validation: Partial, see #284
 ---
 
@@ -44,7 +44,9 @@ Under #308 the launcher refuses a live restart if it cannot request a checkpoint
 
 Under #335 each scheduled restart has an attempt ID. All contacted areas must explicitly acknowledge the same attempt. On refusal or expiry they receive cancellation and keep running. An operator sees which cancellations were unconfirmed. This requires a host supporting staged restart. Older guests ignore the provisional flag. The existing shutdown message still identifies a committed restart.
 
-A hidden guest on build 45b692904f dropped during the warning and rejoined with zero restart events. A saved restart then produced exactly one event and an automatic rejoin. A lost final shutdown message with an unchanged player token and a new host already past the prior tick remains untested.
+A hidden guest on build 45b692904f dropped during the warning and rejoined with zero restart events. A saved restart then produced exactly one event and an automatic rejoin. The missed shutdown case failed with a restored token and a new host past the previous tick.
+
+Under #337 a compatible dedicated server includes a fresh instance identifier in its welcome flags. It takes precedence over token and tick guesses. On build 5efb3bd01c the replacement advanced past tick 536 to 547 while the guest was suspended. The guest returned with the same token and detected one restart. Another ordinary drop kept the count at one. A guest without a prior marker still relies on the legacy checks. Second-PC and mixed-build behavior remain unverified.
 
 Under #307 the host directory identifies the area. New areas use the configured slot in their separate directories. Existing secondary areas use their single identifiable manual save. Conflicting or incomplete worlds stop startup. An unexpected fresh world on resume is closed without requesting a shutdown save. Seven baseline cases failed, including reopening slot 1004 instead of 1001. The focused set passed 68 checks. A three-host run with separate markers restored all three from disk after forced exits and reversed secondary startup order. The idle area also reopened correctly.
 
