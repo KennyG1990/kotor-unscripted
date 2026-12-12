@@ -1,10 +1,10 @@
-"""Match a single seller payment to its native receipt, even after a lost reply."""
+"""Match a single credit change to its native receipt, even after a lost reply."""
 import re
 
 
 def wallet(daemon, target, name):
     if not re.fullmatch('[1-9][0-9]*', str(target)):
-        raise ValueError('Missing seller connection')
+        raise ValueError('Missing customer connection')
     view = daemon._sandbox_op('inventory', target, 'vendor')
     if (view.get('ok') is not True or view.get('guest') != name or str(view.get('clientId')) != str(target)
             or type(view.get('credits')) is not int or not isinstance(view.get('vendorCredits'), dict)):
@@ -15,9 +15,8 @@ def wallet(daemon, target, name):
     return view['credits'], last
 
 
-def pay(daemon, target, name, previous, receipt):
+def apply(daemon, target, name, previous, key, initial, amount):
     """Never repeat the mutation. Only query the same connection on a lost reply."""
-    key, initial, amount = receipt['id'], receipt['wallet'], receipt['amount']
     try:
         response = daemon._sandbox_op('vendor_credits', target, name, previous.get('id', '-'),
                                       key, initial, amount)

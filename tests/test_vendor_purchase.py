@@ -49,7 +49,7 @@ def test_missing_refund_must_not_be_reported_or_resold(shop):
     original = daemon._sandbox_op
 
     def no_refund(op, *args):
-        if op == 'grant' and args[2] == 400:
+        if op == 'vendor_credits' and args[-1] == 400:
             raise RuntimeError('offline')
         return original(op, *args)
 
@@ -94,7 +94,8 @@ def test_lost_reply_must_not_repeat_a_completed_action(shop, phase):
 
     def drop_reply(op, *args):
         result = original(op, *args)
-        if op == 'grant' and args[2] == {'debit': -400, 'delivery': 0, 'refund': 400}[phase]:
+        if ((op == 'grant' and phase == 'delivery' and args[2] == 0)
+                or (op == 'vendor_credits' and args[-1] == {'debit': -400, 'refund': 400}.get(phase))):
             raise RuntimeError('reply lost')
         return result
 
@@ -105,6 +106,58 @@ def test_lost_reply_must_not_repeat_a_completed_action(shop, phase):
     else:
         assert ok, message
         assert balance(host) == (before[0] - 400, before[1] + 1)
+
+
+@pytest.mark.parametrize('event', ['deposit', 'spend', 'before', 'missing', 'refund deposit', 'refund full'])
+def test_buyer_wallet_changes_require_distinct_operation_receipts(shop, event):
+    host, daemon, manager = shop
+    original = daemon._sandbox_op
+    actions = []
+    if event.startswith('refund'):
+        host.skip_grant_resrefs.add(ITEM)
+
+    def simulate(op, *args):
+        delta = args[-1] if op == 'vendor_credits' else args[2] if op == 'grant' else 0
+        if delta == -400 and event == 'before':
+            host.wallets['Bastila'] += 20
+        result = original(op, *args)
+        if delta:
+            actions.append((op, delta, args[3]))
+        if delta == -400:
+            if event in ('deposit', 'refund deposit'):
+                host.wallets['Bastila'] += 400
+            elif event == 'spend':
+                host.wallets['Bastila'] -= 20
+            elif event == 'refund full':
+                host.wallets['Bastila'] = 10_000_000
+            elif event == 'missing':
+                host.vendor_receipts.clear()
+                raise RuntimeError('readback lost')
+        return result
+
+    with patch.object(daemon, '_sandbox_op', simulate):
+        ok, message = buy(shop)
+    reopened = VendorManager(manager.server_dir)
+    row = reopened.data['listings']['L0001']
+    if event in ('deposit', 'spend'):
+        assert ok and balance(host) == (5000 if event == 'deposit' else 4580, 1)
+        assert row['status'] == 'sold_player'
+    elif event in ('missing', 'refund full'):
+        assert not ok and row['status'] == 'purchase_pending'
+        assert 'refunded' not in message and not buy(shop, 2)[0]
+    else:
+        assert not ok and row['status'] == 'listed'
+        assert balance(host) == (5020 if event == 'before' else 5400, 0)
+        assert row['purchase']['outcome'] == ('declined' if event == 'before' else 'refunded')
+    assert actions[0] == ('vendor_credits', -400, row['purchase']['id'])
+    if event == 'refund deposit':
+        assert actions[1] == ('vendor_credits', 400, row['purchase']['refund_id'])
+        assert actions[0][2] != actions[1][2]
+    if row['status'] != 'purchase_pending':
+        import base64
+        import json
+        snapshot = reopened.cluster_store.load_player_vault('Bastila')[1]
+        assert json.loads(base64.b64decode(snapshot)) == [host.wallets['Bastila'], host.bags['Bastila']]
 
 
 def test_two_buyers_only_one_payment(shop):

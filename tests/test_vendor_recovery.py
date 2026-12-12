@@ -31,7 +31,7 @@ def interrupt(shop, *, payout=False, live=False, strict=True):
         result = original(op, *args)
         if op == 'vault_export' and args[0] == 'Bastila':
             result['players'][0]['token'] = '456'
-        if (payout and op == 'vendor_credits') or (not payout and op == 'grant' and args[2] == -400):
+        if op == 'vendor_credits' and args[-1] == (380 if payout else -400):
             stopped = True
             if not live:
                 daemon.market_process.poll.return_value = 9

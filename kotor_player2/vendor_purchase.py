@@ -137,12 +137,12 @@ def _credit_sellers(manager):
         manager._save_unlocked()
 
 
-def _move_credits(daemon, target, delta):
-    try:
-        daemon._sandbox_op('grant', target, 0, delta, '-')
-    except (RuntimeError, OSError):
-        # The engine can apply the change before the reply is lost. Always read back.
-        return
+def _relist(manager, daemon, row, before, outcome):
+    after = _export(daemon, row['purchase']['buyer'])
+    if before and (not after or after[0] != before[0]):
+        raise ValueError('Buyer identity changed')
+    row['purchase']['outcome'] = outcome
+    _record(manager, daemon, row, 'listed', after)
 
 
 def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, ts):
@@ -178,7 +178,7 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
             manager._save_unlocked()
         if before and speaker in daemon.players:
             daemon.players[speaker].update(owner_token=before[0], vault_b64=before[1])
-        applied = vendor_credits.pay(daemon, target, speaker, previous, receipt)
+        applied = vendor_credits.apply(daemon, target, speaker, previous, receipt['id'], wallet, amount)
         snapshot = _export(daemon, speaker)
         if snapshot and snapshot[0] != before[0]:
             raise ValueError('Seller identity changed')
@@ -209,7 +209,7 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
     return amount, ''
 
 
-def _deliver_once(manager, daemon, row, buyer, target, before, paid, count, deliver):
+def _deliver_once(manager, daemon, row, buyer, target, before, count, deliver):
     # Crafting uses the same store. A failed receipt must roll its locker change back too.
     locker = (row.get('metadata') or {}).get('craft_kind') in ('subcomponent', 'essence', 'schematic')
     with _transaction(manager) if locker else nullcontext():
@@ -217,10 +217,10 @@ def _deliver_once(manager, daemon, row, buyer, target, before, paid, count, deli
             deliver(daemon, buyer, target, row['resref'], row.get('metadata'))
         except (RuntimeError, OSError):
             pass  # A dropped reply does not establish whether the item was granted.
-        observed = _observe(daemon, buyer, target, row)
-        if observed == (paid, count):
+        _, observed = _observe(daemon, buyer, target, row)
+        if observed == count:
             return False
-        if observed != (paid, count + 1):
+        if observed != count + 1:
             raise ValueError('Unexpected inventory change')
         after = _export(daemon, buyer)
         if before and (after[0] != before[0] or after[1] == before[1]):
@@ -241,14 +241,17 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         if getattr(getattr(daemon, 'craft_mgr', None), 'cluster_store', None) is not manager.cluster_store:
             return False, f'{buyer}: crafting storage unavailable. No payment attempted.'
     try:
-        wallet, count = _observe(daemon, buyer, target, row)
+        wallet, previous = vendor_credits.wallet(daemon, target, buyer)
+        observed, count = _observe(daemon, buyer, target, row)
+        if observed != wallet:
+            raise ValueError('Wallet changed before reservation')
         if wallet < price:
             return False, f"{buyer}: need {price} cr for {row['name']} (you have {wallet} cr)."
         before = _export(daemon, buyer)
     except Exception:
         return False, f'{buyer}: cannot confirm your wallet or character. No payment attempted.'
 
-    receipt = dict(id=uuid4().hex, buyer=buyer, at=ts, price=price, fee=fee,
+    receipt = dict(id=uuid4().hex, refund_id=uuid4().hex, buyer=buyer, at=ts, price=price, fee=fee,
                    slots=slots, wallet=wallet, quantity=count)
     row['purchase'] = receipt
     try:
@@ -259,32 +262,29 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
 
     pending = f'{buyer}: purchase {lid} needs review. The listing is on hold.'
     try:
-        _move_credits(daemon, target, -price)
-        paid = wallet - price
-        observed = _observe(daemon, buyer, target, row)
-        if observed == (wallet, count):
-            receipt['outcome'] = 'declined'
-            _record(manager, daemon, row, 'listed', before)
+        if not vendor_credits.apply(daemon, target, buyer, previous, receipt['id'], wallet, -price):
+            _relist(manager, daemon, row, before, 'declined')
             return False, f'{buyer}: payment failed. No credits deducted.'
-        if observed != (paid, count):
+        if _observe(daemon, buyer, target, row)[1] != count:
             return False, pending
 
         try:
-            delivered = _deliver_once(manager, daemon, row, buyer, target, before, paid, count, deliver)
+            delivered = _deliver_once(manager, daemon, row, buyer, target, before, count, deliver)
         except Exception:
             # Re-read both stores after rollback. Compensate only a confirmed missing item.
             manager._load_unlocked(recover=False)
             if manager.data['listings'][lid]['status'] != 'purchase_pending':
                 raise
-            if _observe(daemon, buyer, target, row) != (paid, count):
-                raise
             delivered = False
         if not delivered:
-            _move_credits(daemon, target, price)
-            if _observe(daemon, buyer, target, row) != (wallet, count):
+            if _observe(daemon, buyer, target, row)[1] != count:
                 return False, pending
-            receipt['outcome'] = 'refunded'
-            _record(manager, daemon, row, 'listed', _export(daemon, buyer))
+            current, debit = vendor_credits.wallet(daemon, target, buyer)
+            if debit.get('id') != receipt['id'] or debit.get('applied') is not True:
+                return False, pending
+            if not vendor_credits.apply(daemon, target, buyer, debit, receipt['refund_id'], current, price):
+                return False, pending
+            _relist(manager, daemon, row, before, 'refunded')
             return False, f'{buyer}: delivery failed — refunded {price} cr.'
         settle_deliveries(manager)
     except Exception as err:
