@@ -1260,6 +1260,10 @@ private:
     std::string _pendingRestartId;
     bool _serverRestarting {false};
     std::string _serverRestartMessage;
+    // Dedicated hosts advertise a fresh, non-secret instance marker at Welcome.
+    // Unlike a guest token, it never follows a character into a restored world.
+    std::string _dedicatedBoot;
+    bool _compareBootOnRejoin {false};
     bool _hostRestartedPendingModule {false};
     uint32_t _hostRestartRejoins {0};
     bool _authoritativeVault {false};

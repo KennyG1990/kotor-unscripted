@@ -257,6 +257,11 @@ CoopSession::CoopSession(Game &game, CoopConfig config, std::unique_ptr<ITranspo
                            ? _config.rejoinTokenOverride
                            : loadRejoinToken(_config.rejoinStore, _config.sessionKey, _config.playerName, unixNow());
     } else if (isHost()) {
+        if (_config.dedicated) {
+            std::random_device random;
+            const uint64_t high = random();
+            _dedicatedBoot = std::to_string((high << 32) | random());
+        }
         // Party wipe (co-op design notes): the host chooses; clients are told and
         // follow whatever the host loads.
         _game.setPartyDefeatHandler([this]() { hostPartyDefeated(); });
@@ -990,7 +995,13 @@ void CoopSession::hostHandleHello(HostClient &client, const Hello &hello) {
     welcome.rejoinToken = client.rejoinToken;
     send(client.connection, encode(welcome));
     if (pauseDisabled() || sandboxNoStory() || _config.dedicated) {
-        hostNotice(client, NoticeKind::SessionFlags, hostSessionFlagsPayload());
+        // Reliable ordering puts these flags between Welcome and the first
+        // module. Existing peers ignore the extra field.
+        auto flags = hostSessionFlagsPayload();
+        if (_config.dedicated) {
+            flags += "|boot=" + _dedicatedBoot;
+        }
+        hostNotice(client, NoticeKind::SessionFlags, flags);
     }
     info("Co-op: welcomed client " + std::to_string(client.clientId) + " (" + client.name + ")");
     if (_ready.active()) {
@@ -2758,12 +2769,15 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
             // extends the retry window but does not establish a new host.
             bool wasRestarting = _serverRestarting && _pendingRestartId.empty();
             _pendingRestartId.clear();
-            bool hostRestarted = back && (wasRestarting ||
-                                          (prevToken != 0 && _welcome.rejoinToken != prevToken) ||
-                                          (_applied && _welcome.hostTick < _appliedTick));
+            // A just-restored client can still have a snapshot from the prior
+            // host. Do not let that tick (or token rotation) override boot identity.
+            _compareBootOnRejoin = back && !_dedicatedBoot.empty();
+            bool hostRestarted = back && !_compareBootOnRejoin &&
+                                 (wasRestarting || (prevToken != 0 && _welcome.rejoinToken != prevToken) ||
+                                  (_applied && _welcome.hostTick < _appliedTick));
             _serverRestarting = false;
             _serverRestartMessage.clear();
-            if (hostRestarted) {
+            if (hostRestarted && !_hostRestartedPendingModule) {
                 _hostRestartedPendingModule = true;
                 ++_hostRestartRejoins;
             }
@@ -2786,7 +2800,7 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
             if (freeMode()) {
                 clientAfterWelcomeFree();
             }
-            if (back) {
+            if (back && !_compareBootOnRejoin) {
                 showNotice(NoticeKind::Info, hostRestarted ? "Server updated — back in the galaxy" : "Reconnected to the host");
             }
         }

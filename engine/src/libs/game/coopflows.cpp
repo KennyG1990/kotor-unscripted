@@ -1215,6 +1215,30 @@ void CoopSession::clientHandleSessionFlags(const std::string &payload) {
     _clientNoPause = true;
     _clientNoStory = payload.find("noStory=1") != std::string::npos;
     _clientHostDedicated = payload.find("dedicated=1") != std::string::npos;
+    // Check boot identity only on the flag record accompanying Welcome.
+    // Ordinary session updates and cancellation notices omit the marker.
+    const auto boot = payload.find("|boot=");
+    if (_compareBootOnRejoin || (_clientHostDedicated && boot != std::string::npos)) {
+        std::string marker;
+        if (boot != std::string::npos) {
+            const auto first = boot + 6;
+            marker = payload.substr(first, payload.find('|', first) - first);
+            if (marker.size() > 20 || marker.find_first_not_of("0123456789") != std::string::npos) {
+                marker.clear();
+            }
+        }
+        if (_compareBootOnRejoin) {
+            // A downgrade to an older dedicated server also replaces the host.
+            const bool changed = marker != _dedicatedBoot;
+            if (changed && !_hostRestartedPendingModule) {
+                _hostRestartedPendingModule = true;
+                ++_hostRestartRejoins;
+            }
+            _compareBootOnRejoin = false;
+            showNotice(NoticeKind::Info, changed ? "Server restarted - back in the galaxy" : "Reconnected to the host");
+        }
+        _dedicatedBoot = std::move(marker);
+    }
     // Older clients ignore additional flags. Only a committed shutdown sends
     // them a restart Bye. A cancelled warning must never arm reconnect.
     if (_clientHostDedicated && !_reconnecting) {
