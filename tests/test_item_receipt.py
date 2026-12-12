@@ -268,3 +268,97 @@ def test_legacy_counters_are_checked_before_payment(world, bad):
     else:
         assert len(grants) == 1 and received == 10 and not cluster.recent_errors
         assert (player['xp_granted'], player['credits_granted']) == (10, 0)
+
+
+def _invasion(daemon):
+    daemon.event_mgr.active_event = dict(event_id='abc', stage='chest', chest_id=108,
+                                        chest_expires_at=100, claimed=set(), participants={'PrivateGuest'})
+    return daemon.event_mgr.active_event
+
+
+@pytest.mark.parametrize('fault', ['expired', 'time', 'reused', 'actor', 'chest', 'connection'])
+def test_cache_requires_current_interaction_and_deadline(world, fault):
+    cluster, daemon, entry = world
+    entry['guest'].update(xp=1000, credits=360)
+    event = _invasion(daemon)
+    click = dict(clientId=7, actorId=100, targetId=108, role='event_chest_abc', player='PrivateGuest')
+    now = 50
+    if fault == 'expired':
+        now = 100
+    elif fault == 'time':
+        now = float('nan')
+    elif fault == 'reused':
+        click['clientId'] = 9
+    elif fault == 'actor':
+        click['actorId'] = 302
+    elif fault == 'chest':
+        click['targetId'] = 209
+    else:
+        entry['name'] = 'Account'
+    daemon._poll_interactions([entry], {}, now, polled_events=[click])
+    assert not event['claimed'] and entry['guest']['credits'] == 360
+    assert not any(s.startswith('coopsandbox grant ') for s in daemon.host.commands)
+
+
+@pytest.mark.parametrize('kind', ['weekly', 'cache'])
+@pytest.mark.parametrize('outcome', ['paid', 'denied', 'stale', 'capped', 'changed_connection'])
+def test_reward_claim_uses_fresh_session_and_direct_totals(world, monkeypatch, kind, outcome):
+    from kotor_player2 import mmo_comlink
+    cluster, daemon, entry = world
+    entry['name'] = 'Account'
+    name = entry['guest']['name']
+    entry['guest'].update(xp=1000, credits=9999999 if outcome == 'capped' else 360)
+    initial = entry['guest']['credits']
+    monkeypatch.setattr(daemon.config, 'credit_multiplier', 2)
+    monkeypatch.setattr(daemon.config, 'xp_multiplier', 1)
+    monkeypatch.setattr(daemon, '_say', Mock())
+    original = daemon.host.cmd
+    grants = []
+    def observe(command):
+        if command.startswith('coopsandbox grant '):
+            grants.append(command)
+            if outcome == 'denied':
+                return dict(ok=True, output=[])
+        return original(command)
+    monkeypatch.setattr(daemon.host, 'cmd', observe)
+    menus = []
+    if kind == 'weekly':
+        manager = daemon.bounty_mgr
+        manager.record_progress(daemon, name, 'cull', 20)
+        daemon._save_players()
+        monkeypatch.setattr(daemon, 'send_remote_menu', lambda cid, spec, actions: menus.append(actions) or True)
+        mmo_comlink.open_bounties_and_titles_menu(daemon, 7, name, entry)
+        callback = menus[0][0]
+        def claim():
+            callback()
+    else:
+        event = _invasion(daemon)
+        click = dict(clientId=7, actorId=100, targetId=108, role='event_chest_abc', player='Account')
+        def claim():
+            daemon._poll_interactions([entry], {}, 10, polled_events=[click])
+    if outcome == 'stale':
+        entry['guest']['id'] = 102
+    if outcome == 'changed_connection':
+        daemon.host.clients = [dict(entry, name='DifferentAccount')]
+    claim()
+    if outcome in ('stale', 'changed_connection'):
+        assert not grants
+        if kind == 'weekly':
+            assert len(menus) == 1
+            assert not daemon._ensure_player(name)['weekly_bounties']['claimed']
+        else:
+            assert not event['claimed']
+        return
+    assert len(grants) == 1
+    messages = [text for who, text in daemon.host.direct_messages if who == '7']
+    assert messages and not daemon._say.called
+    if outcome == 'denied':
+        assert 'unconfirmed' in messages[-1] and entry['guest']['credits'] == initial
+        assert len(cluster.recent_errors) == 1
+    else:
+        delta = entry['guest']['credits'] - initial
+        assert delta > 0 and f'+{delta} cr' in messages[-1]
+        if outcome == 'capped':
+            assert delta == 1 and 'limit reached' in messages[-1]
+    claim()
+    assert len(grants) == 1

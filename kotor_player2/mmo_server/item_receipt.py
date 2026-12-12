@@ -1,8 +1,10 @@
 """Single-item loot acknowledgements from the dedicated host."""
 import re
 
+from . import transit
 
-def recipient(host, target, expected):
+
+def recipient(host, target, expected, *, session=None):
     # The engine matches a name before it tries a numeric client ID.
     clients = host.state('netstatus')['clients']
     matches = []
@@ -11,16 +13,19 @@ def recipient(host, target, expected):
         connection = client.get('name', character)
         same_id = str(client.get('id')) == target
         if same_id or (connection and connection.casefold() == target.casefold()):
-            matches.append((same_id, connection, character, client.get('guest') or {}))
+            matches.append((same_id, connection, character, client))
     if len(matches) != 1:
         return None
-    same_id, connection, character, guest = matches[0]
+    same_id, connection, character, client = matches[0]
+    if session is not None:
+        if not transit.same_session(session, client) or session.get('name') != client.get('name'):
+            return None
     if target.isdecimal() and not same_id:
         return None
     if expected is not None and character != expected:
         return None
     # Native grant echoes the connection name, which may differ from the character.
-    return connection, guest
+    return connection, client.get('guest') or {}
 
 
 def _recipient(host, target, expected):
@@ -59,9 +64,10 @@ def notify(daemon, entry, expected, message):
         return False
     try:
         target = str(int(cid))
-        name = _recipient(daemon.host, target, expected)
-        if not name:
+        match = recipient(daemon.host, target, expected, session=entry)
+        if not match or not match[0]:
             return False
+        name = match[0]
         text = ' '.join(message.split())[:180]
         reply = daemon._sandbox_op('say_to', target, text, require_receipt=True)
         return reply.get('ok') is True and reply.get('guest') == name

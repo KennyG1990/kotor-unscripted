@@ -75,9 +75,23 @@ class InteractionsMixin:
             cid = ev.get('clientId')
             pname = str(ev.get('player') or '').strip()
             role = str(ev.get('role') or '').strip()
-            target_id = int(ev.get('targetId') or 0)
             if not pname or cid is None:
                 continue
+            if role.startswith('event_chest_'):
+                manager = getattr(self, 'event_mgr', None)
+                event = manager.active_event if manager else None
+                if not event or not ev.get('targetId') or ev['targetId'] != event.get('chest_id'):
+                    continue
+                # The interaction identifies the connection, not its character name.
+                entry = next((c for c in clients if c.get('id') == cid), None)
+                character = (entry or {}).get('guest') or {}
+                if (not entry or entry.get('name', character.get('name')) != pname
+                        or not character.get('id') or ev.get('actorId') != character['id']):
+                    continue
+                self.interactions_handled += 1
+                manager.handle_chest_interact(self, entry, character.get('name'), role[len('event_chest_'):], now)
+                continue
+            target_id = int(ev.get('targetId') or 0)
             guest = self._find_guest_by_name(clients, pname)
             if guest is None:
                 continue
@@ -500,8 +514,6 @@ class InteractionsMixin:
                 comlink_mod.open_field_quartermaster_menu(self, int(cid), pname, guest)
             elif role == 'rift_holo':
                 self._handle_claim_command(pname, guest, now)
-            elif role.startswith('event_chest_') and hasattr(self, 'event_mgr') and self.event_mgr is not None:
-                self.event_mgr.handle_chest_interact(self, guest, pname, role[len('event_chest_'):], now)
             elif role.startswith('merc_') and hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
                 self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)
             elif role == 'player' and target_id > 0:

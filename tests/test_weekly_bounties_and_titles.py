@@ -31,6 +31,14 @@ class _BountyFakeHost:
 
     def cmd(self, text: str) -> dict:
         self.commands.append(str(text))
+        if text.startswith('coopsandbox grant '):
+            parts = text.split()
+            entry = self.clients[0]
+            guest = entry['guest']
+            guest['xp'] += int(parts[3])
+            guest['credits'] += int(parts[4])
+            data = dict(ok=True, guest=entry['name'], xp=guest['xp'], credits=guest['credits'], items=[], skipped=[])
+            return dict(ok=True, output=[json.dumps(data)])
         return {'ok': True, 'output': [json.dumps({'ok': True})]}
 
     def state(self, what: str) -> dict:
@@ -91,6 +99,8 @@ class WeeklyBountyAndTitleTests(unittest.TestCase):
 
             ok_claim, msg_claim = daemon.bounty_mgr.claim_completed(daemon, g, 'Vader')
             self.assertTrue(ok_claim, msg_claim)
+            self.assertGreater(g['guest']['xp'], 66000)
+            self.assertIn(f"+{g['guest']['credits'] - 1000} cr", msg_claim)
             self.assertEqual(daemon._ensure_player('Vader')['weekly_bounties']['bounty_streak'], 3)
             # Duplicate claim blocked cleanly!
             ok_dup, msg_dup = daemon.bounty_mgr.claim_completed(daemon, g, 'Vader')

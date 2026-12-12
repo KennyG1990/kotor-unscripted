@@ -64,7 +64,12 @@ class _EventFakeHost:
             parts = s.split()
             tok = int(parts[2])
             self.wallets[tok] = max(0, self.wallets.get(tok, 0) + int(parts[4]))
-            return {'ok': True, 'output': [json.dumps({'ok': True, 'credits': self.wallets[tok]})]}
+            client = next(c for c in self.clients if c['id'] == tok)
+            guest = client['guest']
+            guest['credits'] = self.wallets[tok]
+            guest['xp'] += int(parts[3])
+            data = dict(ok=True, guest=client['name'], xp=guest['xp'], credits=guest['credits'], items=[], skipped=[])
+            return dict(ok=True, output=[json.dumps(data)])
         if s.startswith('coopsandbox remove_object '):
             oid = int(s.split()[2])
             self.nearby = [o for o in self.nearby if int(o.get('id') or 0) != oid]
@@ -160,6 +165,7 @@ class GalaxyInvasionTests(unittest.TestCase):
             # Defender claims chest cleanly (+Salvage Cores, XP, credits) and duplicate claim is rejected
             ok_c1, msg_c1 = daemon.event_mgr.handle_chest_interact(daemon, host.clients[0], 'Defender', eid, 107.0)
             self.assertTrue(ok_c1, msg_c1)
+            self.assertIn('+420 XP, +275 cr', msg_c1)
             self.assertEqual(daemon.craft_mgr.salvage_balance('Defender').get('salvage_core_t1', 0), 2)
             ok_c2, msg_c2 = daemon.event_mgr.handle_chest_interact(daemon, host.clients[0], 'Defender', eid, 108.0)
             self.assertFalse(ok_c2)

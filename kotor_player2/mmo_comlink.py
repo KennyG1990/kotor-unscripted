@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from .mmo_server import transit
+from .mmo_server import item_receipt, rewards, transit
 
 from . import (
     conquest as conquest_mod,
@@ -1207,14 +1207,23 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
         ],
         'back': 'Close',
     })
+    original = transit.snapshot(guest_entry)
+
+    def claim_ready():
+        if original['id'] != int(cid) or not rewards.claimant(daemon, original, pname):
+            return
+        _, message = bmgr.claim_completed(daemon, original, pname)
+        name = rewards.claimant(daemon, original, pname)
+        if name:
+            item_receipt.notify(daemon, original, name, message)
+            if rewards.claimant(daemon, original, name):
+                open_bounties_and_titles_menu(daemon, cid, name, original)
+
     return daemon.send_remote_menu(
         int(cid),
         spec,
         [
-            lambda c=int(cid), p=pname, g=guest_entry: (
-                daemon._say_to_player(p, g, bmgr.claim_completed(daemon, g, p)[1]),
-                open_bounties_and_titles_menu(daemon, c, p, g),
-            ),
+            claim_ready,
             lambda c=int(cid), p=pname, g=guest_entry: open_titles_menu(daemon, c, p, g, page=0),
             lambda p=pname, g=guest_entry: daemon._say_to_player(
                 p, g, daemon.event_mgr.status_summary(daemon) if hasattr(daemon, 'event_mgr') and daemon.event_mgr else 'Events offline.'

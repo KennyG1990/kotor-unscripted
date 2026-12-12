@@ -35,6 +35,20 @@ def _balance(value, limit):
     return type(value) is int and 0 <= value <= limit
 
 
+def claimant(daemon, entry, requested):
+    """Bind a delayed claim to a live session. Keep the actual character spelling."""
+    try:
+        guest = entry['guest']
+        name = guest['name']
+        if guest.get('id') and name and name.casefold() == requested.casefold():
+            match = recipient(daemon.host, str(entry['id']), name, session=entry)
+            if match and match[0]:
+                return name
+    except Exception:
+        pass
+    return None
+
+
 def grant(daemon, entry, xp, credits, *, expected=None):
     """Account only for observed changes from fresh pre-grant balances."""
     guest = entry.get('guest') or {}
@@ -53,7 +67,7 @@ def grant(daemon, entry, xp, credits, *, expected=None):
     if not target or any(c.isspace() for c in target):
         return _failed(daemon, 'Invalid reward target')
     try:
-        connection, current = recipient(daemon.host, target, name)
+        connection, current = recipient(daemon.host, target, name, session=entry)
         before_xp, before_cr = current['xp'], current['credits']
     except Exception:
         return _failed(daemon, 'Reward recipient or balance unavailable')

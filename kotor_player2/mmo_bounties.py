@@ -13,6 +13,8 @@ import datetime as _dt
 import math
 import random
 
+from .mmo_server import rewards
+
 
 def _safe_int(val, default: int = 0) -> int:
     if isinstance(val, bool) or val is None:
@@ -265,6 +267,10 @@ class WeeklyBountyManager:
         *,
         ts: float | None = None,
     ) -> tuple[bool, str]:
+        if guest_entry is not None:
+            pname = rewards.claimant(daemon, guest_entry, pname)
+            if not pname:
+                return False, 'Weekly claim cancelled. Reopen the menu with the active character.'
         prec = daemon._ensure_player(pname, mark_dirty=True)
         wb = self.ensure_state(prec, ts=ts)
         contracts = self.contracts_for_daemon(daemon, ts=ts)
@@ -300,9 +306,10 @@ class WeeklyBountyManager:
             total_cores += max(1, int(round(c['salvage_cores'] * mult)))
             claimed_names.append(c['title'])
 
-        if guest_entry is not None and hasattr(daemon, '_grant_xp_and_credits'):
-            daemon._grant_xp_and_credits(guest_entry, total_xp, total_cr)
+        if guest_entry is not None:
+            award = rewards.grant(daemon, guest_entry, total_xp, total_cr, expected=pname)
         else:
+            award = rewards.Reward(total_xp, total_cr)
             prec['xp_granted'] = int(prec.get('xp_granted') or 0) + total_xp
             prec['credits_granted'] = int(prec.get('credits_granted') or 0) + total_cr
         if getattr(daemon, 'craft_mgr', None) is not None and total_cores > 0:
@@ -323,7 +330,7 @@ class WeeklyBountyManager:
             t_note = f" | Unlocked Title: {labels}"
         return (
             True,
-            f"[WEEKLY BOUNTY] {pname} claimed {', '.join(claimed_names)}: +{total_cr} cr, +{total_xp} XP, +{total_cores} Salvage Cores{streak_note}{t_note}!",
+            f"[WEEKLY BOUNTY] {award.summary}, +{total_cores} Salvage Cores. {pname} claimed {', '.join(claimed_names)}{streak_note}{t_note}!",
         )
 
     @staticmethod
