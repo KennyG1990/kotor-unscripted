@@ -285,7 +285,7 @@ def check_workspace(root):
     )
 
 
-def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_fn=joules_balance,
+def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_fn=None,
                      voice_client_factory=VoiceClient):
     """Gate 5: Verify Player2 or OpenRouter reachability, auth, credits/joules, and optional live LLM smoke ping."""
     root = Path(root)
@@ -332,7 +332,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
     # Check Joule balance & TTS voice catalog when Player2 is reachable
     if active_provider == 'player2':
         try:
-            bal = balance_fn()
+            bal = joules_balance(root) if balance_fn is None else balance_fn()
             if isinstance(bal, (int, float)):
                 base_info['joules'] = float(bal)
         except Exception:
@@ -411,7 +411,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
 
 
 def run_preflight(root, *, game_id='k1', deep_ai=False, client_factory=Player2Client,
-                  balance_fn=joules_balance, voice_client_factory=VoiceClient):
+                  balance_fn=None, voice_client_factory=VoiceClient):
     """Execute all 5 post-install & pre-launch gates and compute overall readiness (`thumbs_up`)."""
     root = Path(root)
     ensure_shipped_id_saved(root)

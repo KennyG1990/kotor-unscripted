@@ -19,7 +19,8 @@ import re
 import threading
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
-from uuid import UUID
+
+from .registration import valid_game_id
 
 SPEAK_OR_TYPE = '[Speak or type something else]'
 SPEAK_OR_TYPE_SAID = 'Hear me out.'
@@ -360,10 +361,10 @@ class VoiceClient:
 
     @staticmethod
     def _checked_id(game_client_id):
-        try:
-            return str(UUID(str(game_client_id)))
-        except (ValueError, TypeError, AttributeError) as error:
-            raise VoiceError("Enter this KotOR project's Player2 Game Client ID first.") from error
+        gid = valid_game_id(game_client_id)
+        if not gid:
+            raise VoiceError("Enter this KotOR project's Player2 Game Client ID first.")
+        return gid
 
     def list_voices(self, game_client_id):
         gid = self._checked_id(game_client_id)
