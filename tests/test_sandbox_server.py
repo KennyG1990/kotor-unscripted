@@ -85,7 +85,8 @@ class FakeDedicatedHost:
     def cmd(self, command):
         self.commands.append(command)
         if command == 'dedicated save':
-            return dict(ok=True, output=[json.dumps(dict(ok=True, saving=True, slot=1))])
+            self.request_id = getattr(self, 'request_id', 0) + 1
+            return dict(ok=True, output=[json.dumps(dict(ok=True, saving=True, slot=getattr(self, 'save_slot', 1000), requestId=self.request_id))])
         parts = command.split()
         verb = parts[0] if parts else ''
         if verb == 'coopsandbox' and len(parts) >= 2:
@@ -396,6 +397,8 @@ class FakeDedicatedHost:
         return dict(ok=True, output=[])
 
     def state(self, command='netstatus'):
+        if command == 'dedicated status':
+            return dict(state='running', saveSlot=getattr(self, 'save_slot', 1000), manualSave=dict(id=self.request_id, result='durable'))
         if command == 'netstatus':
             return dict(clients=list(self.clients), legends=list(self.legends))
         if command.startswith('dumpstate'):

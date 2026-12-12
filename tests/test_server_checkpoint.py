@@ -14,6 +14,7 @@ def cluster(tmp_path):
 
     def spawn(config, folder):
         host = FakeDedicatedHost(module=config.zone_id)
+        host.save_slot = config.save_slot
         host.clients = [dict(id=5, guest=dict(name='PrivateGuest', level=5, id=22))]
         return dict(host=host, proc=None, log_handle=None, runtime_dir=folder, control_port=0)
 
@@ -67,7 +68,7 @@ def test_failed_checkpoint_and_retry(cluster, fault, monkeypatch):
 
     retry = cluster.execute_rcon('save')
     assert retry['ok'] and retry['data']['accepted'] == ['tar_m02aa']
-    assert 'requested' in retry['output_text'].lower()
+    assert 'confirmed' in retry['output_text'].lower()
     assert cluster.cluster_store.load_player_vault('PrivateGuest')[1]
 
 
@@ -151,7 +152,7 @@ def test_idle_shard_with_dirty_copy_cannot_overwrite_live_vault(cluster, monkeyp
     idle._dirty_players = {'PrivateGuest'}
     idle._active_guest_names = set()
     with monkeypatch.context() as scope:
-        scope.setitem(cluster.shards, 'idle', dict(daemon=idle, host=idle.host))
+        scope.setitem(cluster.shards, 'idle', dict(daemon=idle, host=idle.host, save_slot=1000))
         if unreadable:
             cluster.cluster_store.save_player_vault('PrivateGuest', '5', 'CURRENT')
             scope.setattr(owner['host'], 'state', Mock(side_effect=TimeoutError('PrivateGuest')))
@@ -164,3 +165,82 @@ def test_idle_shard_with_dirty_copy_cannot_overwrite_live_vault(cluster, monkeyp
         assert cluster.cluster_store.load_player_vault('PrivateGuest')[1] == 'RkFLRV9WQVVMVA=='
         assert result['data']['failed'] == {'idle': 'conflicting profile'}
     assert 'PrivateGuest' in idle._dirty_players
+
+
+@pytest.mark.parametrize('fault', ['failed', 'wrong_id', 'wrong_slot', 'no_id', 'timeout', 'lost', 'late', 'old_engine', 'unexpected_slot'])
+def test_only_matching_terminal_save_may_proceed(cluster, monkeypatch, fault):
+    from kotor_player2.mmo_server import checkpoint
+
+    shard = cluster.shards['tar_m02aa']
+    host = shard['host']
+    original, command = host.state, host.cmd
+    with monkeypatch.context() as scope:
+        clock = Mock()
+        clock.monotonic.return_value = 100
+        clock.sleep.return_value = None
+        scope.setattr(checkpoint, 'time', clock)
+        if fault == 'unexpected_slot':
+            scope.setattr(host, 'save_slot', 42)
+        if fault == 'old_engine':
+            scope.setattr(host, 'cmd', lambda line: dict(ok=True, output=['{"ok":true,"saving":true,"slot":1}'])
+                          if line == 'dedicated save' else command(line))
+
+        def status(line):
+            if line != 'dedicated status':
+                return original(line)
+            if fault == 'lost':
+                raise TimeoutError('PrivateGuest')
+            state = original(line)
+            if fault in ('timeout', 'late'):
+                clock.monotonic.return_value = 121
+            if fault == 'wrong_id':
+                state['manualSave']['id'] += 1
+            if fault == 'wrong_slot':
+                state['saveSlot'] += 1
+            if fault == 'no_id':
+                del state['manualSave']['id']
+            if fault in ('failed', 'timeout'):
+                state['manualSave']['result'] = 'failed' if fault == 'failed' else 'pending'
+            return state
+
+        scope.setattr(host, 'state', status)
+        reply = cluster.execute_rcon('save')
+        assert not reply['ok'] and not reply['data']['accepted']
+        assert reply['data']['failed'] == {'tar_m02aa': 'world save completion'}
+        assert 'PrivateGuest' not in str((reply, cluster.recent_errors))
+    assert cluster.shards['tar_m02aa'] is shard
+    assert cluster.execute_rcon('save')['ok']
+
+
+def test_restart_waits_for_a_confirmed_save_before_disconnect(cluster, monkeypatch):
+    host = cluster.shards['tar_m02aa']['host']
+    original = host.state
+
+    def reject(line):
+        state = original(line)
+        if line == 'dedicated status':
+            state['manualSave']['result'] = 'failed'
+        return state
+
+    monkeypatch.setattr(host, 'state', reject)
+    for verb in ('restart', 'update_restart'):
+        assert not cluster.execute_rcon(verb)['ok']
+    assert not any('prepare_restart' in c or 'dedicated shutdown' in c for c in host.commands)
+    assert cluster.shards['tar_m02aa']['host'] is host
+
+
+def test_pending_then_durable_save_is_confirmed(cluster, monkeypatch):
+    host = cluster.shards['tar_m02aa']['host']
+    original = host.state
+    results = ['pending', 'durable']
+
+    def delayed(line):
+        state = original(line)
+        if line == 'dedicated status':
+            state['manualSave']['result'] = results.pop(0)
+        return state
+
+    monkeypatch.setattr(host, 'state', delayed)
+    reply = cluster.execute_rcon('save')
+    assert reply['ok'] and not results
+    assert 'confirmed' in reply['output_text'].lower()

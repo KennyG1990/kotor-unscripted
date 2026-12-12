@@ -278,8 +278,10 @@ void DedicatedHost::updateRunning(double dt) {
             if (_autosave.saving()) {
                 _autosave.finished(ok);
             }
-            _manualSaveRunning = false;
-            _lastSaveMessage = ok ? "saved" : "save failed";
+            if (_manualSaveRunning) {
+                _manualSaveDurable = ok && _backend.saveRequestId() == _manualSaveId;
+                _manualSaveRunning = false;
+            }
             if (!ok) {
                 warn("Dedicated host: the save to slot " + std::to_string(_settings.saveSlot) + " failed");
             }
@@ -372,6 +374,8 @@ bool DedicatedHost::saveNow(std::string &problem) {
     if (!requestSaveNow("Dedicated save", problem)) {
         return false;
     }
+    _manualSaveId = _backend.saveRequestId();
+    _manualSaveDurable = false;
     _manualSaveRunning = true;
     return true;
 }
@@ -411,6 +415,12 @@ std::string DedicatedHost::statusJson() {
     autosave["failures"] = static_cast<int64_t>(_autosave.failures());
     autosave["saving"] = _autosave.saving() || _manualSaveRunning;
     status["autosave"] = std::move(autosave);
+    if (_manualSaveId) {
+        boost::json::object manual;
+        manual["id"] = _manualSaveId;
+        manual["result"] = _manualSaveRunning ? "pending" : (_manualSaveDurable ? "durable" : "failed");
+        status["manualSave"] = std::move(manual);
+    }
     if (!_error.empty()) {
         status["error"] = _error;
     }
@@ -517,6 +527,7 @@ AdminReply executeDedicatedAdmin(DedicatedHost &host, const std::string &line) {
         }
         boost::json::object obj;
         obj["saving"] = true;
+        obj["requestId"] = host.manualSaveId();
         obj["slot"] = static_cast<int64_t>(host.settings().saveSlot);
         return success(std::move(obj));
     }

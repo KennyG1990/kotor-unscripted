@@ -116,6 +116,8 @@ SaveOutcome DedicatedGameBackend::requestSave(uint32_t slot, const std::string &
     auto result = _game.requestManualSave(slot, name);
     switch (result.status) {
     case SaveStatus::Accepted:
+        _saveId = result.requestId;
+        _saveSlot = slot;
         return SaveOutcome::Accepted;
     case SaveStatus::Busy:
         return SaveOutcome::Busy;
@@ -130,7 +132,10 @@ bool DedicatedGameBackend::saveBusy() {
 
 bool DedicatedGameBackend::lastSaveSucceeded() {
     const auto &result = _game.lastSaveResult();
-    return result && (result->status == SaveStatus::DurableSuccess || result->status == SaveStatus::DurableSuccessCleanupPending);
+    return result && result->durable && _saveId != 0 &&
+           result->requestId == _saveId && result->slot == _saveSlot &&
+           (result->status == SaveStatus::DurableSuccess ||
+            result->status == SaveStatus::DurableSuccessCleanupPending);
 }
 
 std::vector<DedicatedPlayer> DedicatedGameBackend::players() {

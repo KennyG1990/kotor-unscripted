@@ -51,6 +51,28 @@ def _scan_shards(shards):
     return rosters, conflicts, owners
 
 
+def _confirm_world_save(host, reply, expected_slot, deadline):
+    """Poll on the original control connection. An unrelated autosave cannot confirm this request."""
+    request, slot = reply.get('requestId'), reply.get('slot')
+    if type(request) is not int or request <= 0 or type(slot) is not int or slot != expected_slot:
+        raise ValueError('Missing save identity')
+    while time.monotonic() < deadline:
+        state = host.state('dedicated status')
+        receipt = state.get('manualSave') or {}
+        if (state.get('state') != 'running' or type(state.get('saveSlot')) is not int
+                or state['saveSlot'] != slot or type(receipt.get('id')) is not int or receipt['id'] != request):
+            raise ValueError('Mismatched save result')
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        if receipt.get('result') == 'durable':
+            return
+        if receipt.get('result') != 'pending':
+            raise ValueError('Unconfirmed save')
+        time.sleep(min(0.1, left))
+    raise TimeoutError('World save not confirmed')
+
+
 def request_saves(cluster, source):
     accepted, failed = [], {}
     written = {}
@@ -85,10 +107,13 @@ def request_saves(cluster, source):
             stage = 'profile storage'
             daemon._save_players()
             stage = 'world save request'
+            deadline = time.monotonic() + 20
             response = host.cmd('dedicated save')
             reply = json.loads(''.join(response.get('output') or []))
             if response.get('ok') is not True or reply.get('ok') is not True or reply.get('saving') is not True:
                 raise ValueError('Save not accepted')
+            stage = 'world save completion'
+            _confirm_world_save(host, reply, shard['save_slot'], deadline)
             accepted.append(key)
         except Exception as exc:
             # Never include command text, exports, names or database contents in diagnostics.
@@ -112,7 +137,7 @@ def request_saves(cluster, source):
 
 
 def describe(checkpoint):
-    message = f"World save requested on {len(checkpoint['accepted'])} shard(s)."
+    message = f"World save confirmed on {len(checkpoint['accepted'])} shard(s)."
     if checkpoint['failed']:
         details = ', '.join(f'{key} ({stage})' for key, stage in checkpoint['failed'].items())
         message += f' Save failed on {details}. Retry before restarting.'
