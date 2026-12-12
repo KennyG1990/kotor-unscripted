@@ -1196,6 +1196,7 @@ def main() -> int:
             mux_snap = _mux_metrics(cluster)
             report['phases']['phase5_return_and_hibernate'] = dict(
                 observations=[s['observation'] for s in hib_samples],
+                summary=_summarize_samples(hib_samples),
                 return_arrivals_sec=ret_res['arrivals_sec'],
                 return_step_all=_summarize_ms(ret_res['step_ms']),
                 hibernated=hibernated,

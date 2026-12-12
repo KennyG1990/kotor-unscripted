@@ -231,9 +231,12 @@ def outcome(mode, report, *, replay=False):
         if mode in RESERVES and not stop:
             ram, vram = RESERVES[mode]
             for row in phases.values():
-                summary = row.get('summary')
-                if summary is not None and (summary['min_free_ram_mb'] < ram
-                                            or summary['gpu']['min_vram_free_mib'] < vram):
+                summary = row['summary']
+                free = summary['min_free_ram_mb']
+                video = summary['gpu']['min_vram_free_mib']
+                if (not _count(summary['sample_count']) or not _seconds(free) or not _seconds(video)
+                        or free < ram or video < vram or ('observations' in row
+                        and summary['sample_count'] != len(row['observations']))):
                     gaps.append('resource reserve was breached')
         if _has_error(report) or any(row.get('udp_mux', {}).get('packets_dropped')
                or row.get('packets_dropped') for row in rows):

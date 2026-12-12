@@ -38,6 +38,13 @@ def zone_report():
                 checks=dict(mux_max_sessions=80, gw_cmdline_has_coop_max_players_32=True))
 
 
+def _with_resources(report):
+    for phase in report['phases'].values():
+        phase['summary'] = dict(sample_count=len(phase.get('observations', [0])),
+                                min_free_ram_mb=8192, gpu=dict(min_vram_free_mib=2048))
+    return report
+
+
 def benchmark(mode):
     phases = {}
     report = dict(mode=mode, phases=phases, all_passed=True, status='PASS', safety_stop_reason='',
@@ -48,7 +55,7 @@ def benchmark(mode):
             key = f'server_wave{wave}_{n}_shard' + ('s' if n > 1 else '')
             phases[key] = dict(shards_active=sorted(zones[:n]), shard_count=n, step_all=TIMING,
                                observations=samples(sec, {}, zones[:n]))
-        return report
+        return _with_resources(report)
     small = mode == 'multizone'
     zones = ('301nar', 'raid_star_forge') if small else ROUTE
     report['config'] = dict(target_clients=len(zones))
@@ -69,7 +76,7 @@ def benchmark(mode):
     phases[HOME] = dict(return_arrivals_sec=times.copy(), remaining_shards=[GATEWAY], hibernated=True,
                         return_step_all=TIMING, post_hibernation_step_all=TIMING,
                         observations=samples(4, crew), udp_mux=dict(packets_dropped=0))
-    return report
+    return _with_resources(report)
 
 
 def test_original_false_positive_is_partial_and_preserved():
@@ -99,7 +106,10 @@ def test_requires_all_three_sources(mode):
 @pytest.mark.parametrize('change', [
     lambda p: p.pop(SOAK),
     lambda p: p[SOAK].update(shard_perf={'301nar': {'error': 'timeout'}}),
-    lambda p: p[SOAK].update(summary=dict(min_free_ram_mb=100, gpu=dict(min_vram_free_mib=2048))),
+    lambda p: p[SOAK]['summary'].update(min_free_ram_mb=100),
+    lambda p: p[HOME].pop('summary'),
+    lambda p: p[SOAK]['summary'].pop('gpu'),
+    lambda p: p[HOME]['summary'].update(sample_count=1),
     lambda p: p[SOAK].update(boss_id=0),
     lambda p: p[SOAK].update(step_all=dict(count=0, p95_ms=0)),
     lambda p: p[HOME]['return_arrivals_sec'].pop('LoadHero02'),
@@ -116,6 +126,13 @@ def test_incomplete_phases_cannot_pass_by_count(change):
     change(report['phases'])
     report['phases']['unrelated'] = {}
     assert not scale.outcome('multizone', report)['all_passed']
+
+
+def test_each_server_wave_must_show_its_memory_reserve():
+    for key in benchmark('server_scale')['phases']:
+        report = benchmark('server_scale')
+        del report['phases'][key]['summary']
+        assert not scale.outcome('server_scale', report)['all_passed']
 
 
 def test_stalled_server_and_wrong_shard():
