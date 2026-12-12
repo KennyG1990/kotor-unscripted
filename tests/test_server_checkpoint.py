@@ -244,3 +244,69 @@ def test_pending_then_durable_save_is_confirmed(cluster, monkeypatch):
     reply = cluster.execute_rcon('save')
     assert reply['ok'] and not results
     assert 'confirmed' in reply['output_text'].lower()
+
+
+def test_expired_queued_restart_is_never_dispatched(cluster, monkeypatch):
+    import threading
+    command = Mock(return_value=dict(ok=True))
+    monkeypatch.setattr(cluster, 'execute_rcon', command)
+    job = dict(event=threading.Event(), result=None, deadline=0.0)
+    cluster._rcon_queue.put_nowait(('restart', job))
+    cluster._drain_rcon_queue()
+    command.assert_not_called()
+    assert job['event'].is_set() and not job['result']['ok']
+
+
+@pytest.mark.parametrize('when', ['save', 'update'])
+def test_expired_restart_after_preflight_preserves_host(cluster, monkeypatch, when):
+    import time
+    from kotor_player2 import sandbox_cluster
+
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(sandbox_cluster, 'time', clock)
+    host = cluster.shards['tar_m02aa']['host']
+
+    def save(*args, **kwargs):
+        if when == 'save':
+            clock.monotonic.return_value = 121
+        return dict(accepted=['tar_m02aa'], failed={})
+
+    def update():
+        clock.monotonic.return_value = 121
+        return dict(ok=True)
+
+    updater = Mock(side_effect=update)
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves', save)
+    monkeypatch.setattr(cluster.updater, 'apply_update', updater)
+    reply = cluster.execute_rcon('update_restart', deadline=120)
+    assert not reply['ok'] and 'expired' in reply['error'].lower()
+    assert updater.call_count == int(when == 'update')
+    assert not any('prepare_restart' in c or 'dedicated shutdown' in c for c in host.commands)
+    assert cluster.shards['tar_m02aa']['host'] is host
+
+
+def test_world_save_deadline_is_shared_between_areas(cluster, monkeypatch):
+    from kotor_player2.mmo_server import checkpoint
+    from copy import copy
+
+    first = cluster.shards['tar_m02aa']
+    second = copy(first['daemon'])
+    second.host = FakeDedicatedHost()
+    second.host.clients = []
+    second._dirty_players = second._active_guest_names = set()
+    second.players = {}
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(checkpoint, 'time', clock)
+    with monkeypatch.context() as scope:
+        scope.setitem(cluster.shards, 'other', dict(daemon=second, host=second.host, save_slot=1000))
+        for host in (first['host'], second.host):
+            def advance(line, state=host.state):
+                if line == 'dedicated status':
+                    clock.monotonic.return_value += 14
+                return state(line)
+            scope.setattr(host, 'state', advance)
+        result = checkpoint.request_saves(cluster, 'test')
+        assert result['accepted'] == ['tar_m02aa']
+        assert result['failed'] == {'other': 'world save completion'}

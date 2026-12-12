@@ -1081,6 +1081,32 @@ class SandboxLauncherConfigTests(unittest.TestCase):
             finally:
                 state.stop_sandbox_server()
 
+class TestRestartCheckpoint(unittest.TestCase):
+    def test_no_control_keeps_running_server_and_update_untouched(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            state = Mock(_lock=threading.RLock(), sandbox_server_dir=Path(folder), _local_rcon_fn=None)
+            state.sandbox_server_proc.poll.return_value = None
+            state.start_sandbox_server.return_value = dict(ok=True)
+            state.updater.apply_update.return_value = dict(ok=True)
+            state.updater.is_git_checkout.return_value = True
+            for method in (launcher_app.LauncherState.restart_sandbox_server,
+                           launcher_app.LauncherState.apply_github_update):
+                with self.assertRaisesRegex(ValueError, 'checkpoint'):
+                    method(state)
+                state.stop_sandbox_server.assert_not_called()
+                state.updater.apply_update.assert_not_called()
+                state.start_sandbox_server.assert_not_called()
+
+    def test_no_control_allows_starting_a_stopped_server(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            state = Mock(_lock=threading.RLock(), sandbox_server_dir=Path(folder),
+                         _local_rcon_fn=None, sandbox_server_proc=None)
+            state.start_sandbox_server.return_value = dict(ok=True)
+            self.assertTrue(launcher_app.LauncherState.restart_sandbox_server(state)['ok'])
+            state.start_sandbox_server.assert_called_once_with({})
+
 
 if __name__ == '__main__':
     unittest.main()

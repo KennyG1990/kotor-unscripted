@@ -73,15 +73,22 @@ def _confirm_world_save(host, reply, expected_slot, deadline):
     raise TimeoutError('World save not confirmed')
 
 
-def request_saves(cluster, source):
+def request_saves(cluster, source, *, deadline=None):
+    # The operator waits for the whole cluster. A later area never gets a
+    # fresh window, and late replies cannot authorize a restart.
+    if deadline is None:
+        deadline = time.monotonic() + 20
     accepted, failed = [], {}
     written = {}
     shards = list(cluster.shards.items())
     if cluster.config.authoritative_vault:
         rosters, conflicts, owners = _scan_shards(shards)
     for key, shard in shards:
-        stage = 'roster'
+        stage = 'checkpoint deadline'
         try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Checkpoint expired')
+            stage = 'roster'
             host, daemon = shard['host'], shard['daemon']
             if cluster.config.authoritative_vault:
                 if key not in rosters or key in conflicts:
@@ -107,7 +114,8 @@ def request_saves(cluster, source):
             stage = 'profile storage'
             daemon._save_players()
             stage = 'world save request'
-            deadline = time.monotonic() + 20
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Checkpoint expired')
             response = host.cmd('dedicated save')
             reply = json.loads(''.join(response.get('output') or []))
             if response.get('ok') is not True or reply.get('ok') is not True or reply.get('saving') is not True:

@@ -1665,13 +1665,24 @@ class SandboxClusterCoordinator:
                 )
         return sorted(by_id.values(), key=lambda x: x['id'])
 
-    def perform_rolling_update_restart(self, reason='Applying update from GitHub and restarting...', *, apply_update: bool | None = None):
+    def perform_rolling_update_restart(self, reason='Applying update from GitHub and restarting...', *, apply_update: bool | None = None, deadline=None):
         """Warn all players via NoticeKind::ServerRestarting + Bye so clients hold connection,
         optionally apply a clean fast-forward Git update, then reboot the gateway on the same UDP port."""
         clean_reason = ' '.join(str(reason or 'Server updating...').split())[:140]
         should_apply = bool(self.updater and (self.config.auto_update_enabled or self.config.github_remote_url)) if apply_update is None else bool(apply_update)
         update_result = None
-        saved = checkpoint.request_saves(self, 'restart.save')
+        if deadline is None:
+            deadline = time.monotonic() + 20
+        saved = checkpoint.request_saves(self, 'restart.save', deadline=deadline)
+
+        def expired():
+            saved['failed']['cluster'] = 'restart expired'
+            self._record_error('cluster', 'restart.save', 'Restart expired before disconnect')
+            return dict(ok=False, gateway=None, update_result=update_result, update_restarts=self.update_restarts,
+                        checkpoint=saved, error='Restart expired. Server left running. Check status before retrying.')
+
+        if time.monotonic() >= deadline:
+            return expired()
         if saved['failed']:
             return dict(ok=False, gateway=None, update_result=None, update_restarts=self.update_restarts,
                         checkpoint=saved, error='Restart blocked. ' + checkpoint.describe(saved))
@@ -1687,6 +1698,8 @@ class SandboxClusterCoordinator:
                     error=update_result.get('error') or 'update_failed',
                 )
 
+        if time.monotonic() >= deadline:
+            return expired()
         for shard in list(self.shards.values()):
             try:
                 shard['daemon']._sandbox_op('prepare_restart', 180, clean_reason)
@@ -1699,6 +1712,8 @@ class SandboxClusterCoordinator:
 
         # Allow ENet to flush reliable ServerRestarting notices before shutting down shards cleanly
         time.sleep(0.75)
+        if time.monotonic() >= deadline:
+            return expired()
 
         active_shards = []
         for zid in list(self.shards.keys()):
@@ -2129,7 +2144,7 @@ class SandboxClusterCoordinator:
                 pass
         return lines[-limit_lines:]
 
-    def execute_rcon(self, command_line: str) -> dict:
+    def execute_rcon(self, command_line: str, *, deadline=None) -> dict:
         """Execute an Arma-3 style admin RCON command synchronously on the cluster coordinator."""
         raw = str(command_line or '').strip()
         if not raw:
@@ -2379,7 +2394,7 @@ class SandboxClusterCoordinator:
             self._log_event(f'[RCON SAY] {msg}')
             output_lines = [f'Broadcasted to {len(self.shards)} shard(s): [SERVER] {msg}']
         elif verb == 'save':
-            data = checkpoint.request_saves(self, 'rcon.save')
+            data = checkpoint.request_saves(self, 'rcon.save', deadline=deadline)
             output_lines = [checkpoint.describe(data)]
             success = not data['failed']
         elif verb == 'revive':
@@ -2438,7 +2453,7 @@ class SandboxClusterCoordinator:
         elif verb in ('restart', 'update_restart'):
             updating = verb == 'update_restart'
             reason = 'Applying GitHub update from RCON...' if updating else (' '.join(args) or 'Admin rolling restart via RCON')
-            res = self.perform_rolling_update_restart(reason=reason, apply_update=updating)
+            res = self.perform_rolling_update_restart(reason=reason, apply_update=updating, deadline=deadline)
             if not res.get('ok') and res.get('checkpoint'):
                 success = False
                 output_lines = [res['error']]
@@ -2560,7 +2575,11 @@ class SandboxClusterCoordinator:
             except queue.Empty:
                 break
             try:
-                fut['result'] = self.execute_rcon(cmd_line)
+                deadline = fut.get('deadline')
+                if deadline is not None and time.monotonic() >= deadline:
+                    fut['result'] = dict(ok=False, error='Command expired before execution.')
+                    continue
+                fut['result'] = self.execute_rcon(cmd_line, deadline=deadline)
             except Exception as err:
                 err_txt = str(err)
                 self._record_error('cluster', 'rcon', err_txt)
@@ -2637,7 +2656,7 @@ class SandboxClusterCoordinator:
                     self._send(HTTPStatus.BAD_REQUEST, dict(ok=False, error='Expected JSON object.'))
                     return
                 cmd_line = str(body.get('command') or '').strip()
-                fut = {'event': threading.Event(), 'result': None}
+                fut = {'event': threading.Event(), 'result': None, 'deadline': time.monotonic() + 20}
                 try:
                     coord._rcon_queue.put_nowait((cmd_line, fut))
                 except queue.Full:

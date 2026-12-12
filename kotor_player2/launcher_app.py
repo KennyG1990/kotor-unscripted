@@ -1138,7 +1138,7 @@ class LauncherState:
             clean_reason = ' '.join(str(reason or 'Admin restart').split())[:140]
             return self.send_sandbox_rcon(f'restart {clean_reason}')
         if srv_running:
-            self.stop_sandbox_server()
+            raise ValueError('Restart blocked. Wait for server controls to confirm a save checkpoint.')
         res = self.start_sandbox_server({})
         res['output_text'] = res.get('message', 'Dedicated Server restarted.')
         return res
@@ -1189,7 +1189,7 @@ class LauncherState:
             raise ValueError('Use Update & Restart Server while Dedicated Server is running.')
 
         if srv_running and restart_server:
-            self.stop_sandbox_server()
+            raise ValueError('Update blocked. The running server cannot confirm a save checkpoint through this path.')
         upd = dict(self.updater.apply_update())
         self._last_github_check_ts = 0.0
         chk = self.check_github_update(force=True)
