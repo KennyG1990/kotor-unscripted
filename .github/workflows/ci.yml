@@ -50,6 +50,7 @@ jobs:
           tests/test_vendor_recovery.py
           tests/test_savepoints.py
           tests/test_server_checkpoint.py
+          tests/test_scale_outcomes.py
           tests/test_world_slots.py
           tests/test_companion_launch.py
           tests/test_player2_attribution.py
