@@ -47,6 +47,10 @@ jobs:
           tests/test_mmo_crafting.py
           tests/test_mmo_vendors.py
           tests/test_vendor_purchase.py
+          tests/test_vendor_recovery.py
+          tests/test_savepoints.py
+          tests/test_server_checkpoint.py
+          tests/test_world_slots.py
           tests/test_companion_launch.py
           tests/test_controller_modules.py
           tests/test_timeline.py
