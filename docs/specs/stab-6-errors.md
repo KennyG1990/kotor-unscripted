@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303
 validation: Partial, see #284
 ---
 
@@ -53,6 +53,8 @@ Under #341 the coordinator stops secondary areas first and requires an explicit 
 Under #342 a single-item pickup needs a matching connection, the requested template and no skipped items. Duplicate pickup events in one batch issue at most one grant. Combat drop counters and quest progress stay unchanged after refusal. A hidden host rejected an absent template and delivered one medpac without changing credits. This does not rule out a disconnect between the roster check and delivery or a later manual retry after a lost reply. Bulk rewards and persistence need separate evidence.
 
 Under #347 an encounter clear still counts if a gear grant fails. Only confirmed items enter the earned list. A public clear does not promise equipment. Personal notices use a fresh recipient check and never fall back to a broadcast. The raid tests compare actual inventory changes, including parties where one player misses an item. These tests do not establish durable inventory or automatic recovery after a disconnect.
+
+Under #353 online XP and credits use the current character and absolute balances. Limit each amount before sending, reject incomplete or contradictory replies, and report only confirmed deltas. Earlier profiles may omit a counter. A corrupt counter stops the grant before dispatch. Four quest messages now use the outcome, including capped and unconfirmed rewards. No automatic retries. A competing change can still cause an unconfirmed result.
 
 Under #307 the host directory identifies the area. New areas use the configured slot in their separate directories. Existing secondary areas use their single identifiable manual save. Conflicting or incomplete worlds stop startup. An unexpected fresh world on resume is closed without requesting a shutdown save. Seven baseline cases failed, including reopening slot 1004 instead of 1001. The focused set passed 68 checks. A three-host run with separate markers restored all three from disk after forced exits and reversed secondary startup order. The idle area also reopened correctly.
 
