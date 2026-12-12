@@ -13,14 +13,49 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import mmo_crafting_live_probe as probe
+from hidden_clients import _launch_client
 import mmo_systematic_overhaul_harness as harness
 from kotor_player2 import engine, mmo_economy, mmo_vendors, sandbox_cluster, sandbox_server
 
 ITEM = 'g_i_medeqpmnt01'
 
 
-def trade(daemon, check, recovery):
+def snapshot(shop, recovery):
+    # Capture only the durable state, before normal disconnect can save either character.
+    recovery.mkdir()
+    with closing(sqlite3.connect(shop.cluster_store.db_path)) as src, closing(sqlite3.connect(recovery / 'cluster.db')) as dst:
+        src.backup(dst)
+
+
+def interrupt_purchase(phase, daemon, seller, buyer, listing, check):
+    """Stop at a known boundary without letting the purchase code attempt compensation."""
+    class Interrupted(BaseException):
+        pass
+
+    shop = daemon.vendor_mgr
+    original = daemon._sandbox_op
+
+    def operation(op, *args):
+        if op != 'grant':
+            return original(op, *args)
+        credits = args[2]
+        if phase == 'reserve' and credits == -400:
+            raise Interrupted
+        result = original(op, *args)
+        if credits == {'debit': -400, 'grant': 0, 'collect': 380}.get(phase):
+            raise Interrupted
+        return result
+
+    with patch.object(daemon, '_sandbox_op', operation):
+        try:
+            check('sale confirmed before collection', shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
+            shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')
+        except Interrupted:
+            return
+        raise RuntimeError('Did not reach the requested interruption')
+
+
+def trade(daemon, check, recovery, phase):
     clients = {c['guest']['name']: c for c in daemon.host.state('netstatus')['clients']}
     seller, buyer = clients['Vex'], clients['Lyra']
     shop = daemon.vendor_mgr
@@ -42,15 +77,24 @@ def trade(daemon, check, recovery):
         original()
 
     initial, qty = wallet(buyer)
+    if phase:
+        interrupt_purchase(phase, daemon, seller, buyer, listing, check)
+        snapshot(shop, recovery)
+        paid = phase != 'reserve'
+        delivered = phase in ('grant', 'collect')
+        collected = phase == 'collect'
+        seller_state = (seller_start[0], seller_start[1] - 1)
+        check('buyer at interruption', wallet(buyer) == (initial - 400 * paid, qty + int(delivered)), wallet(buyer))
+        check('seller at interruption', wallet(seller) == (seller_state[0] + 380 * collected, seller_state[1]), wallet(seller))
+        # Only collection follows a durable delivery receipt. Other cuts precede it.
+        return ((initial - 400, qty + 1) if collected else (initial, qty)), seller_state, listing
+
     with patch.object(shop, '_save_unlocked', blocked_ledger):
         ok, message = shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)
     check('settlement interrupted after delivery', not ok and
           shop.data['listings'][listing]['status'] == 'delivered', message)
     check('one debit and one item', wallet(buyer) == (initial - 400, qty + 1), wallet(buyer))
-    # Snapshot now, before normal disconnect handling can save either character again.
-    recovery.mkdir()
-    with closing(sqlite3.connect(shop.cluster_store.db_path)) as src, closing(sqlite3.connect(recovery / 'cluster.db')) as dst:
-        src.backup(dst)
+    snapshot(shop, recovery)
     for attempt in (1, 2):
         reopened = mmo_vendors.VendorManager(shop.server_dir)
         ledger = reopened.get_owner_ledger('Vex')
@@ -59,10 +103,10 @@ def trade(daemon, check, recovery):
         check(f'open {attempt} saved the buyer', bool(reopened.cluster_store.load_player_vault('Lyra')[1]))
     check('repeat purchase refused', not shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
     check('buyer unchanged', wallet(buyer) == (initial - 400, qty + 1))
-    return (initial - 400, qty + 1), (seller_start[0], seller_start[1] - 1)
+    return (initial - 400, qty + 1), (seller_start[0], seller_start[1] - 1), listing
 
 
-def verify_restart(daemon, check, buyer_state, seller_state):
+def verify_restart(daemon, check, phase, buyer_state, seller_state, listing):
     clients = {c['guest']['name']: c for c in daemon.host.state('netstatus')['clients']}
     seller, buyer = clients['Vex'], clients['Lyra']
     shop = daemon.vendor_mgr
@@ -73,13 +117,27 @@ def verify_restart(daemon, check, buyer_state, seller_state):
 
     check('buyer restored after restart', wallet(buyer) == buyer_state, wallet(buyer))
     check('seller restored without consigned item', wallet(seller) == seller_state, wallet(seller))
+    if phase:
+        collecting = phase == 'collect'
+        row = shop.data['listings'][listing]
+        check('durable receipt state', row['status'] == ('sold_player' if collecting else 'purchase_pending'))
+        check('reservation retained', bool(row['purchase']['id']))
+        check('unavailable for resale', not shop.browse_vendor_stock('hub_manm26aa'))
+        check('repeat purchase refused after restart', not shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
+        check('no unconfirmed payout', not shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
+        if collecting:
+            hold = shop.data['shelves']['hub_manm26aa']['vex']['pending_payout']
+            check('payout retained for review', hold['amount'] == 380 and bool(hold['id']))
+        check('no second debit or grant', wallet(buyer) == buyer_state)
+        check('no repeated collection', wallet(seller) == seller_state)
+        return
     check('one payout after restart', shop.get_owner_ledger('Vex')['accrued_credits'] == 380)
     check('collect', shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
     check('seller net', wallet(seller) == (seller_state[0] + 380, seller_state[1]), wallet(seller))
     check('nothing remains to collect', shop.get_owner_ledger('Vex')['accrued_credits'] == 0)
 
 
-def main(lab):
+def main(lab, phase=None):
     os.environ.update(REONE_COOP_LOOPBACK='1', NO_PROXY='127.0.0.1,localhost')
     runs = ROOT / 'local' / 'player2-engine-runs'
     run = runs / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-vendor-purchase')
@@ -117,12 +175,12 @@ def main(lab):
             daemon = cluster.boot_gateway()['daemon']
             for name in ('Vex', 'Lyra'):
                 spec = dict(tag=name, dir=run / name, name=name, gender='female', class_name='soldier')
-                probe._launch_client(cluster, engines, game, port, spec, run, procs, logs, channels, galaxy_mode='k1')
+                _launch_client(cluster, engines, game, port, spec, run, procs, logs, channels, galaxy_mode='k1')
             harness._pump_cluster(cluster, 1.5)
             return daemon
 
         recovery = run / 'recovery'
-        expected = trade(start(run / 'cluster'), check, recovery)
+        expected = trade(start(run / 'cluster'), check, recovery, phase)
         for channel in channels:
             try:
                 channel.cmd('quit')
@@ -135,11 +193,11 @@ def main(lab):
         cluster = None
         check('client profiles survived shutdown',
               all((run / name / 'coop_rejoin.json').is_file() for name in ('Vex', 'Lyra')))
-        verify_restart(start(recovery), check, *expected)
+        verify_restart(start(recovery), check, phase, *expected)
     finally:
         for name in ('Vex', 'Lyra'):
             engine.discard_engine_copy_at_exit(run / name)
-        report = dict(engine=engines['sha256'], results=results)
+        report = dict(engine=engines['sha256'], interruption=phase, results=results)
         (run / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf8')
         print(run.name, len(results), 'checks')
         for channel in channels:
@@ -164,4 +222,6 @@ def main(lab):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--lab', type=Path, required=True)
-    main(parser.parse_args().lab)
+    parser.add_argument('--interrupt', choices=('reserve', 'debit', 'grant', 'collect'))
+    args = parser.parse_args()
+    main(args.lab, args.interrupt)
