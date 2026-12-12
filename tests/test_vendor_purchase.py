@@ -176,6 +176,61 @@ def test_payout_reply_lost_cannot_be_collected_twice(shop):
     assert host.wallets['Revan'] == before + 380
 
 
+@pytest.mark.parametrize('room', [0, 1, 100, 379, 380, 381])
+def test_wallet_limit_rejects_before_any_partial_payment(shop, room):
+    host, daemon, manager = shop
+    assert buy(shop)[0]
+    seller = host.clients[0]
+    host.wallets['Revan'] = start = 10_000_000 - room
+    original = daemon._sandbox_op
+    grants = []
+
+    def clamping_host(op, *args):
+        if op == 'grant':
+            grants.append(args[2])
+            args = (*args[:2], min(args[2], 10_000_000 - host.wallets['Revan']), *args[3:])
+        return original(op, *args)
+
+    with patch.object(daemon, '_sandbox_op', clamping_host):
+        ok, message = manager.collect_earnings(daemon, seller, 'Revan')
+        if room < 380:
+            assert not ok and not grants and '380' in message
+            assert host.wallets['Revan'] == start
+            state = VendorManager(manager.server_dir).data
+            shelf = state['shelves']['hub_tar_m02aa']['revan']
+            assert shelf['accrued_credits'] == 380 and not shelf.get('pending_payout')
+            assert not state['payout_history']
+            host.wallets['Revan'] = start = 9_999_620
+            assert manager.collect_earnings(daemon, seller, 'Revan')[0]
+        else:
+            assert ok
+        assert not manager.collect_earnings(daemon, seller, 'Revan')[0]
+    assert grants == [380] and host.wallets['Revan'] == start + 380
+
+
+def test_oversized_earnings_preserve_uncollected_portion(shop):
+    host, daemon, manager = shop
+    total = 10_001_000
+    manager.data['shelves']['hub_tar_m02aa']['revan']['accrued_credits'] = total
+    manager._save_unlocked()
+    seller = host.clients[0]
+    host.wallets['Revan'] = 200
+    host.fail_next_grant_credits = True
+    assert not manager.collect_earnings(daemon, seller, 'Revan')[0]
+    assert VendorManager(manager.server_dir).get_owner_ledger('Revan')['accrued_credits'] == total
+    assert host.wallets['Revan'] == 200
+    ok, message = manager.collect_earnings(daemon, seller, 'Revan')
+    assert ok and '+9999800 cr' in message and '1200 cr' in message
+    assert host.wallets['Revan'] == 10_000_000
+    reopened = VendorManager(manager.server_dir)
+    assert reopened.get_owner_ledger('Revan')['accrued_credits'] == 1200
+    assert not reopened.collect_earnings(daemon, seller, 'Revan')[0]
+    host.wallets['Revan'] = 0
+    assert reopened.collect_earnings(daemon, seller, 'Revan')[0]
+    assert host.wallets['Revan'] == 1200
+    assert sum(r['amount'] for r in reopened.data['payout_history']) == total
+
+
 def test_wrong_live_identity_cannot_be_charged(shop):
     host, daemon, manager = shop
     assert not manager.buy_from_vendor(daemon, host.clients[2], 'Bastila', 'L0001')[0]

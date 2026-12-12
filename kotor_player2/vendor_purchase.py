@@ -10,6 +10,9 @@ from uuid import uuid4
 
 from . import vendor_recovery
 
+# Native grant clamps to kMaxGuestCredits in coopfree.cpp.
+MAX_GUEST_CREDITS = 10_000_000
+
 
 def _inventory(daemon, buyer, target):
     view = daemon._sandbox_op('inventory', target)
@@ -148,19 +151,26 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
         before = _export(daemon, speaker)
     except Exception:
         return False, f'{speaker}: cannot verify wallet. Credits remain on {display}.'
+
+    room = MAX_GUEST_CREDITS - wallet
+    if wallet < 0 or room <= 0 or (room < accrued <= MAX_GUEST_CREDITS):
+        return False, f'{speaker}: make room in your wallet. {accrued} cr remain on {display}.'
+    # Only earnings too large for even an empty wallet need installments.
+    amount = min(accrued, room)
+
     def current_holder():
         state = manager._load_unlocked(recover=False)
         if vid in state['player_vendors']:
             return state['player_vendors'][vid]
         return state['shelves'][vid][speaker.lower()]
 
-    receipt = dict(id=uuid4().hex, amount=accrued, wallet=wallet, at=ts)
+    receipt = dict(id=uuid4().hex, amount=amount, wallet=wallet, at=ts)
     try:
         with _transaction(manager) as conn:
             current = current_holder()
             if current != holder or current.get('pending_payout'):
                 return False, f'{speaker}: balance changed. Refresh the ledger.'
-            current.update(accrued_credits=0, pending_payout=receipt)
+            current.update(accrued_credits=accrued - amount, pending_payout=receipt)
             if before:
                 manager.cluster_store.save_player_vault_unlocked(speaker, *before)
                 kind = 'stall' if vid in manager.data['player_vendors'] else 'shelf'
@@ -168,9 +178,9 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
             manager._save_unlocked()
         if before and speaker in daemon.players:
             daemon.players[speaker].update(owner_token=before[0], vault_b64=before[1])
-        _move_credits(daemon, target, accrued)
+        _move_credits(daemon, target, amount)
         observed = _inventory(daemon, speaker, target)['credits']
-        if observed not in (wallet, wallet + accrued):
+        if observed not in (wallet, wallet + amount):
             return False, f'{speaker}: payout needs review on {display}.'
         snapshot = _export(daemon, speaker) if observed != wallet else None
         if snapshot and (snapshot[0] != before[0] or snapshot[1] == before[1]):
@@ -181,11 +191,11 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
                 return False, f'{speaker}: payout needs review on {display}.'
             current.pop('pending_payout')
             if observed == wallet:
-                current['accrued_credits'] += accrued
+                current['accrued_credits'] += amount
                 manager._save_unlocked()
                 return False, f'{speaker}: payout failed. Credits preserved on {display}.'
             history = manager.data['payout_history']
-            history.append(dict(vendor_id=vid, vendor_name=display, owner=speaker, amount=accrued,
+            history.append(dict(vendor_id=vid, vendor_name=display, owner=speaker, amount=amount,
                                 collected_at=ts, payout_id=receipt['id']))
             manager.data['payout_history'] = history[-200:]
             if snapshot:
@@ -198,7 +208,7 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
         return False, f'{speaker}: payout needs review on {display}.'
     finally:
         vendor_recovery.observe_exit(daemon, manager, receipt['id'])
-    return True, ''
+    return amount, ''
 
 
 def _deliver_once(manager, daemon, row, buyer, target, before, paid, count, deliver):

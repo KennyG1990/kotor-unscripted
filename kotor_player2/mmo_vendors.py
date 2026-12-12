@@ -1037,6 +1037,7 @@ class VendorManager:
                 return False, f'{speaker}: previous payout needs review on {display_vendor}.'
             if accrued <= 0 and not claim_list:
                 return False, f'{speaker}: 0 cr waiting for collection on {display_vendor}.'
+            paid = 0
             if accrued > 0:
                 paid, message = vendor_purchase.pay_seller(
                     self, daemon, holder, speaker, tref, accrued, vid, display_vendor, ts)
@@ -1067,7 +1068,8 @@ class VendorManager:
                 f"from {display_vendor} — kept safely for later."
             )
         item_note = f' + {delivered_items} returned item(s)' if delivered_items else ''
-        return True, f'[VENDOR] {speaker} collected +{accrued} cr{item_note} from {display_vendor}.'
+        remaining = f' {accrued - paid} cr still waiting.' if accrued > paid else ''
+        return True, f'[VENDOR] {speaker} collected +{paid} cr{item_note} from {display_vendor}.{remaining}'
 
     # ------------------------------------------------------------------
     # MARKET-2: Player-Owned Vendor NPCs, Stronghold Shop Hooks & Bazaar Stalls

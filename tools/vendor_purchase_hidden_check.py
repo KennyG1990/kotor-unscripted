@@ -128,7 +128,7 @@ def trade(daemon, check, recovery, phase, stop_engine):
     return (initial - 400, qty + 1), (seller_start[0], seller_start[1] - 1), listing
 
 
-def verify_restart(daemon, check, phase, buyer_state, seller_state, listing, operation=None, *, engine_exit=False):
+def verify_restart(daemon, check, phase, buyer_state, seller_state, listing, operation=None, *, engine_exit=False, wallet_limit=False):
     clients = {c['guest']['name']: c for c in daemon.host.state('netstatus')['clients']}
     seller, buyer = clients['Vex'], clients['Lyra']
     shop = daemon.vendor_mgr
@@ -169,6 +169,17 @@ def verify_restart(daemon, check, phase, buyer_state, seller_state, listing, ope
         check('no repeated collection', wallet(seller) == seller_state)
         return
     check('one payout after restart', shop.get_owner_ledger('Vex')['accrued_credits'] == 380)
+    if wallet_limit:
+        daemon._sandbox_op('grant', seller['id'], 0, 9_999_900 - seller_state[0], '-')
+        check('wallet near limit', wallet(seller) == (9_999_900, seller_state[1]))
+        check('payment too large refused', not shop.collect_earnings(
+            daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
+        check('no partial payment', wallet(seller) == (9_999_900, seller_state[1]))
+        shelf = shop.cluster_store.load_vendors()['shelves']['hub_manm26aa']['vex']
+        check('all earnings still available', shelf['accrued_credits'] == 380 and not shelf.get('pending_payout'))
+        daemon._sandbox_op('grant', seller['id'], 0, -280, '-')
+        seller_state = (9_999_620, seller_state[1])
+        check('exact room available', wallet(seller) == seller_state)
     check('collect', shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
     check('seller net', wallet(seller) == (seller_state[0] + 380, seller_state[1]), wallet(seller))
     check('nothing remains to collect', shop.get_owner_ledger('Vex')['accrued_credits'] == 0)
@@ -178,7 +189,7 @@ def verify_restart(daemon, check, phase, buyer_state, seller_state, listing, ope
           and wallet(seller) == (seller_state[0] + 380, seller_state[1]))
 
 
-def main(lab, phase=None, engine_exit=False):
+def main(lab, phase=None, engine_exit=False, wallet_limit=False):
     os.environ.update(REONE_COOP_LOOPBACK='1', NO_PROXY='127.0.0.1,localhost')
     runs = ROOT / 'local' / 'player2-engine-runs'
     run = runs / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-vendor-purchase')
@@ -242,11 +253,11 @@ def main(lab, phase=None, engine_exit=False):
         cluster = None
         check('client profiles survived shutdown',
               all((run / name / 'coop_rejoin.json').is_file() for name in ('Vex', 'Lyra')))
-        verify_restart(start(recovery), check, phase, *expected, engine_exit=engine_exit)
+        verify_restart(start(recovery), check, phase, *expected, engine_exit=engine_exit, wallet_limit=wallet_limit)
     finally:
         for name in ('Vex', 'Lyra'):
             engine.discard_engine_copy_at_exit(run / name)
-        report = dict(engine=engines['sha256'], interruption=phase, engine_exit=engine_exit, results=results)
+        report = dict(engine=engines['sha256'], interruption=phase, engine_exit=engine_exit, wallet_limit=wallet_limit, results=results)
         (run / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf8')
         print(run.name, len(results), 'checks')
         for channel in channels:
@@ -273,7 +284,10 @@ if __name__ == '__main__':
     parser.add_argument('--lab', type=Path, required=True)
     parser.add_argument('--interrupt', choices=('reserve', 'debit', 'grant', 'collect'))
     parser.add_argument('--engine-exit', action='store_true', help='Stop only the disposable dedicated child and reopen its database')
+    parser.add_argument('--wallet-limit', action='store_true', help='Check near-full refusal and exact-fit collection')
     args = parser.parse_args()
+    if args.wallet_limit and args.interrupt and not args.engine_exit:
+        parser.error('--wallet-limit requires a collectible payout')
     if args.engine_exit and not args.interrupt:
         parser.error('--engine-exit requires --interrupt')
-    main(args.lab, args.interrupt, args.engine_exit)
+    main(args.lab, args.interrupt, args.engine_exit, args.wallet_limit)
