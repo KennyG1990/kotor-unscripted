@@ -9,6 +9,7 @@ import random
 import threading
 import time
 
+from .mmo_server import item_receipt
 from . import boss_checks as checks_mod, cluster_store as store_mod, factions as factions_mod, mmo_crafting as craft_mod, mmo_economy as econ
 
 
@@ -443,6 +444,21 @@ def _record_trophy_and_title(prec: dict, trophy: str, title: str, *, grants_fp_m
         prec['raid_attunements'] = sorted(set(att))
 
 
+def _deliver_gear(daemon, guest_entry, gname, templates):
+    """One attempt per allowed item. A clear and a delivery are separate facts."""
+    cid = (guest_entry or {}).get('id')
+    target = str(int(cid)) if cid is not None else gname
+    delivered, missing = [], []
+    for tpl in dict.fromkeys(template.lower() for template in templates):
+        if econ.is_raid_restricted(tpl):
+            continue
+        if daemon._give_item_to_guest(target, tpl, expected_name=gname) is True:
+            delivered.append(tpl)
+        else:
+            missing.append(tpl)
+    return tuple(delivered), tuple(missing)
+
+
 def award_raid_rewards(daemon, guest_entry: dict, gname: str, encounter_key: str, *, rng=None, practice: bool = False) -> dict:
     """Grant non-BiS chassis, BoP Catalysts, tradeable Schematic scroll, Trophy, and Title."""
     if practice:
@@ -450,12 +466,7 @@ def award_raid_rewards(daemon, guest_entry: dict, gname: str, encounter_key: str
     tbl = RAID_REWARD_TABLES.get(str(encounter_key or '').strip().lower()) or RAID_REWARD_TABLES['fp_enclave']
     gid = str(getattr(getattr(daemon, 'zone', None), 'game_id', 'k1') or 'k1').lower()
     phys_items = tuple(tbl['physical_k2'] if gid == 'k2' else tbl['physical_k1'])
-    cid = (guest_entry or {}).get('id')
-    tref = str(int(cid)) if cid is not None else gname
-
-    for tpl in phys_items:
-        if not econ.is_raid_restricted(tpl):
-            daemon._give_item_to_guest(tref, tpl)
+    delivered, missing = _deliver_gear(daemon, guest_entry, gname, phys_items)
 
     r_rng = rng or getattr(daemon, 'rng', None) or random.Random(7)
     pool = tuple(tbl.get('schematics_pool') or ALL_RAID_SCHEMATIC_IDS)
@@ -480,14 +491,20 @@ def award_raid_rewards(daemon, guest_entry: dict, gname: str, encounter_key: str
         grants_fp_mastery=bool(tbl.get('grants_fp_mastery')),
     )
     uniques = list(prec.get('uniques_earned') or [])
-    for tpl in phys_items:
+    for tpl in delivered:
         if tpl not in uniques:
             uniques.append(tpl)
     prec['uniques_earned'] = uniques
     daemon._dirty_players.add(gname)
 
+    if missing:
+        item_receipt.notify(daemon, guest_entry, gname,
+                            f'Encounter cleared. Gear delivery unconfirmed for {len(missing)} of '
+                            f'{len(delivered) + len(missing)} items. Check your inventory.')
+
     return {
-        'items': phys_items,
+        'items': delivered,
+        'unconfirmed_items': missing,
         'catalysts': tuple(cats_granted),
         'schematic': bp_id,
         'trophy': str(tbl.get('trophy') or ''),
@@ -503,10 +520,7 @@ def award_world_boss_rewards(daemon, guest_entry: dict, gname: str, *, rng=None,
     gid = str(getattr(getattr(daemon, 'zone', None), 'game_id', 'k1') or 'k1').lower()
     table = WORLD_BOSS_NON_BIS_LOOT_K2 if gid == 'k2' else WORLD_BOSS_NON_BIS_LOOT_K1
     loot_tpl, loot_label = r_rng.choice(table)
-    cid = (guest_entry or {}).get('id')
-    tref = str(int(cid)) if cid is not None else gname
-    if not econ.is_raid_restricted(loot_tpl):
-        daemon._give_item_to_guest(tref, loot_tpl)
+    delivered, missing = _deliver_gear(daemon, guest_entry, gname, (loot_tpl,))
 
     bp_id = r_rng.choice(ALL_RAID_SCHEMATIC_IDS)
     cmgr = getattr(daemon, 'craft_mgr', None)
@@ -537,8 +551,9 @@ def award_world_boss_rewards(daemon, guest_entry: dict, gname: str, *, rng=None,
     daemon._dirty_players.add(gname)
 
     return {
-        'item': loot_tpl,
-        'label': loot_label,
+        'item': loot_tpl if delivered else None,
+        'label': loot_label if delivered else None,
+        'unconfirmed_items': missing,
         'schematic': bp_id,
         'trophy': trophy,
         'ward': ward,

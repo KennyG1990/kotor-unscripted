@@ -7,6 +7,7 @@ from .. import dynamic_quests as dq_mod
 from .. import factions as factions_mod
 from .. import mmo_crafting as craft_mod
 from .. import mmo_raids as raids_mod
+from ..mmo_server import item_receipt
 from .. import world_news as news_mod
 
 from .catalog import MOB_LOOT_TABLE
@@ -548,7 +549,6 @@ class CombatLoopMixin:
                     self.boss_kills += 1
                     raid_heroes = list(living_guests or clients)
                     raid_names = {((c.get('guest') or {}).get('name') or c.get('name')) for c in raid_heroes}
-                    last_wb = None
                     for c in raid_heroes:
                         cname = (c.get('guest') or {}).get('name') or c.get('name')
                         party = self._party_of(cname)
@@ -564,17 +564,19 @@ class CombatLoopMixin:
                         self._grant_xp_and_credits(
                             c, int(round(self.boss['xp'] * synergy)), int(round(self.boss['credits'] * synergy)),
                         )
-                        last_wb = raids_mod.award_world_boss_rewards(self, c, cname, rng=self.rng)
-                        if last_wb and cname and hasattr(self, '_say_private'):
-                            self._say_private(cname, c, f"{self.boss['name']} falls. You take {last_wb.get('label')}, "
-                                                        f"{last_wb.get('trophy')} and a schematic.")
+                        reward = raids_mod.award_world_boss_rewards(self, c, cname, rng=self.rng)
+                        if reward and cname:
+                            notice = f"{self.boss['name']} falls. You earned {reward['trophy']}."
+                            if reward.get('item'):
+                                notice += f" You received {reward['label']}."
+                            elif reward.get('unconfirmed_items'):
+                                notice += " Gear delivery unconfirmed. Check your inventory."
+                            item_receipt.notify(self, c, cname, notice)
                         if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None and cname:
                             self.bounty_mgr.record_progress(self, cname, 'elite', 1)
                     self._save_players()
-                    lbl = last_wb['label'] if last_wb else 'Chassis & Schematic'
-                    tr_lbl = last_wb['trophy'] if last_wb else 'Trophy'
                     self._boss_news('fallen', f"{self.boss['name']} was brought down in the {news_mod.place_of(self.zone.zone_id)}",
-                                    admin_line=f"[WORLD BOSS SLAIN] {self.boss['name']} defeated! Heroes looted: {lbl}, {tr_lbl} & Schematic!")
+                                    admin_line=f"[WORLD BOSS SLAIN] {self.boss['name']} defeated!")
                     if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
                         self.merc_mgr.on_boss_slain(self, self.boss['name'], raid_heroes, now=now)
                 else:

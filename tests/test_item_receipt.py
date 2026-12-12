@@ -138,3 +138,40 @@ def test_connection_name_and_character_name_are_distinct(world, fault):
     assert daemon._give_item_to_guest(7, ITEM, expected_name='PrivateGuest') is allowed
     assert len(cluster.recent_errors) == int(not allowed)
     assert sum(line == 'coopsandbox grant 7 0 0 ' + ITEM for line in daemon.host.commands) == int(allowed)
+
+
+@pytest.mark.parametrize('missing_id', [7, 8])
+def test_world_boss_announces_individual_gear_only(tmp_path, monkeypatch, missing_id):
+    root = _make_fake_mod_root(tmp_path / 'mod')
+    host = FakeDedicatedHost()
+    host.clients.append(dict(id=8, name='Lyra', guest=dict(id=201, name='Lyra', level=5,
+                            xp=10000, credits=200, hp=60, position=[13., 12., 0.])))
+    config = sbx_srv.SandboxServerConfig(zone_id='danm14aa', bot_count=0, boss_force_ward=False).clean()
+    daemon = sbx_srv.SandboxServerDaemon(root, host, tmp_path / 'srv', config, seed=7)
+    try:
+        daemon.initialize_world()
+        daemon.step()
+        news = Mock()
+        monkeypatch.setattr(daemon, '_boss_news', news)
+        send = host.cmd
+        notes = []
+
+        def skip_one(command):
+            if command.startswith(f'coopsandbox grant {missing_id} 0 0 '):
+                return reply([], [command.split()[-1]])
+            if command.startswith('coopsandbox say_to ') and ' falls.' in command:
+                notes.append(command)
+            return send(command)
+
+        monkeypatch.setattr(host, 'cmd', skip_one)
+        host.boss_hp, host.boss_dead = 0, True
+        daemon.step()
+        assert daemon.boss_kills == 1 and len(notes) == 2
+        for note in notes:
+            missed = int(note.split()[2]) == missing_id
+            assert ('unconfirmed' in note) == missed
+            assert ('You received' in note) != missed
+        admin = news.call_args.kwargs['admin_line']
+        assert 'WORLD BOSS SLAIN' in admin and 'looted' not in admin
+    finally:
+        daemon.ai_router.shutdown(wait=True)

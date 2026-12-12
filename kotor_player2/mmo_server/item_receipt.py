@@ -45,3 +45,21 @@ def deliver(daemon, target, template, expected=None):
     if result.get('items') != [template.lower()] or result.get('skipped') != []:
         return 'Requested item missing from receipt'
     return None
+
+
+def notify(daemon, entry, expected, message):
+    """Best effort, direct only. General chat can fall back to a broadcast."""
+    cid = entry.get('id') if isinstance(entry, dict) else None
+    if cid is None or not expected:
+        return False
+    try:
+        target = str(int(cid))
+        name = _recipient(daemon.host, target, expected)
+        if not name:
+            return False
+        text = ' '.join(message.split())[:180]
+        reply = daemon._sandbox_op('say_to', target, text, require_receipt=True)
+        return reply.get('ok') is True and reply.get('guest') == name
+    except Exception:
+        # The grant outcome is already recorded. Never replay a grant or a notice.
+        return False
