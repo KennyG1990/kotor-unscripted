@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051
 validation: Partial, see #284
 ---
 
@@ -41,6 +41,10 @@ Inject faults into representative operations and assert player state, operator o
 Manual save and rolling restart now share a checkpoint. An unknown roster blocks authoritative writes. A stale area cannot flush a cached profile over a known active owner. Final readback checks the character vault. Eight baseline rejection cases reported success incorrectly. The expanded set passed 89 checks, including rejection and retry, on disposable storage. The original native response only confirmed queueing. In #303 the host now reports the manual request ID and terminal status. The coordinator requires a matching durable result in the expected slot. Build f534486d29 restored the earlier marker after an unsaved edit and forced exit on the test host. A first fixture discarded its saves between runs. The rerun retained the private runtime until after reopen. Other dispatch and encounter paths remain open.
 
 Under #308 the launcher refuses a live restart if it cannot request a checkpoint. Queued requests and all areas share a deadline. Late replies do not authorize restart. The 88 local checks include queued expiry, missing controls and a slow update. The deadline bounds acceptance. A blocked socket can still return later. The operator must check server state if a notice or an update takes longer than the client timeout.
+
+Under #335 each scheduled restart has an attempt ID. All contacted areas must explicitly acknowledge the same attempt. On refusal or expiry they receive cancellation and keep running. An operator sees which cancellations were unconfirmed. This requires a host supporting staged restart. Older guests ignore the provisional flag. The existing shutdown message still identifies a committed restart.
+
+A hidden guest on build 45b692904f dropped during the warning and rejoined with zero restart events. A saved restart then produced exactly one event and an automatic rejoin. A lost final shutdown message with an unchanged player token and a new host already past the prior tick remains untested.
 
 Under #307 the host directory identifies the area. New areas use the configured slot in their separate directories. Existing secondary areas use their single identifiable manual save. Conflicting or incomplete worlds stop startup. An unexpected fresh world on resume is closed without requesting a shutdown save. Seven baseline cases failed, including reopening slot 1004 instead of 1001. The focused set passed 68 checks. A three-host run with separate markers restored all three from disk after forced exits and reversed secondary startup order. The idle area also reopened correctly.
 
