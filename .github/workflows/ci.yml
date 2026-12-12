@@ -62,6 +62,10 @@ jobs:
           tests/test_travel_handoff.py
           tests/test_travel_inventory.py
           tests/test_item_receipt.py
+          tests/test_weekly_claims.py
+          tests/test_weekly_bounties_and_titles.py
+          tests/test_galaxy_invasions.py
+          tests/test_cluster_store.py
           tests/test_raid_loot_split.py
           tests/test_spec_sheets.py
           tests/test_sync_github_projects.py
