@@ -14,8 +14,8 @@ dist/<package>-sources/, to be attached to the same GitHub release (Ken, 2026-11
 download cache, the archives the engine was built from; the build stops if one is missing.
 
 The game's Player2 Game Client ID goes in, as player2-game.json (Ken, 2026-11-22: "publish a player 2 game record.
-Allow it to use this"). It is read from --game-client-id, else from the lab's own private profile, and is never
-committed. A new player's profile takes it on first run (tools/companion.py).
+Allow it to use this"). An explicit ID overrides the local registration, then the lab profile.
+The registration file stays outside source control.
 
 What never goes in: game files (the player's own KotOR is copied on first run), saves, logs, tests, the lab's private
 local/ folder, or any key.
@@ -29,10 +29,13 @@ import re
 import shutil
 import subprocess
 import sys
-from uuid import UUID
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from kotor_player2.registration import project_game_id, valid_game_id  # noqa: E402
+
 NAME = 'KotOR-Unscripted'
 ENGINE_SOURCE = ROOT / 'engine'                      # integrated GPL-3.0 engine source tree: licences and notices
 # The Python bundled with the package: python.org's official embeddable build of the version the mod is tested on,
@@ -162,16 +165,10 @@ def forbidden(path):
 
 
 def game_client_id(given=None):
-    """The game's Player2 Game Client ID: the one given, else the lab's own (local/player2/profile.json)."""
-    if not given:
-        try:
-            given = json.loads((ROOT / 'local/player2/profile.json').read_text(encoding='utf-8')).get('game_client_id')
-        except (OSError, ValueError, AttributeError):
-            given = None
-    try:
-        return str(UUID(str(given)))
-    except ValueError:
-        raise SystemExit('No Player2 Game Client ID: give --game-client-id, or set it in the lab\'s profile.') from None
+    selected = project_game_id(ROOT) if given is None else valid_game_id(given)
+    if not selected:
+        raise SystemExit('Supply a valid --game-client-id or configure the lab registration.')
+    return selected
 
 
 def vc_runtime_folder(given=None):
@@ -349,6 +346,7 @@ def _resolve_release_tag(given=None):
 
 def build(out_dir, python_zip=None, licences=(), version=None, *, game_id=None, vc_folder=None, launcher_exe=True,
           lab_commit=None, release_tag=None):
+    game_id = game_client_id(game_id)
     manifest = json.loads((ROOT / 'play/fork/engine.json').read_text(encoding='utf-8'))
     engine = ROOT / 'play/fork/host/engine.exe'
     if hashlib.sha256(engine.read_bytes()).hexdigest() != manifest['sha256']:
@@ -447,7 +445,7 @@ def main(argv=None):
                         '(default: found in Visual Studio 2022)')
     parser.add_argument('--no-vc-runtime', action='store_true', help='leave the C++ runtime out; players install it')
     parser.add_argument('--no-launcher-exe', action='store_true', help='skip compiling native KotOR Unscripted.exe')
-    parser.add_argument('--game-client-id', help='the Player2 Game Client ID to ship (default: the lab\'s own)')
+    parser.add_argument('--game-client-id', help='the Player2 Game Client ID to ship (default: registration file, then lab profile)')
     parser.add_argument('--licence', action='append', default=[], help='another licence file to include (repeat)')
     parser.add_argument('--version')
     parser.add_argument('--lab-commit', help='explicit 40-char commit sha of kotor-unscripted to record in build-version.json')

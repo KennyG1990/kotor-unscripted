@@ -405,6 +405,8 @@ class DaemonCoreMixin:
             self.player_id = int(dump.get('player') or self.leader_id)
 
         clients_pre = net.get('clients') or []
+        if hasattr(self.ai_router, 'heartbeat'):
+            self.ai_router.heartbeat(clients_pre, now=now)
         last_container_scan = float(getattr(self, '_last_container_scan_at', 0.0) or 0.0)
         if clients_pre or last_container_scan <= 0.0 or ((now - last_container_scan) >= 2.0):
             stripped, seeded = strip_and_seed_containers(

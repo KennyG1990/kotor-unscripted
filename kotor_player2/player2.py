@@ -9,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler
 from uuid import UUID
 
+from .registration import SHIPPED_GAME_FILE, shipped_game_id, valid_game_id
+
 from . import backend as backends
 from . import banter
 from . import bench
@@ -495,18 +497,6 @@ MEANINGS = dict(
 )
 
 
-SHIPPED_GAME_FILE = 'player2-game.json'
-
-
-def shipped_game_id(root):
-    """The game's Player2 Game Client ID as the player package ships it (tools/package.py writes player2-game.json
-    beside the launcher), or '' when there is none or it is not one."""
-    try:
-        return str(UUID(str(json.loads((Path(root) / SHIPPED_GAME_FILE).read_text(encoding='utf-8'))['game_client_id'])))
-    except (OSError, ValueError, KeyError, TypeError):
-        return ''
-
-
 def api_base(ai_profile=None):
     """The Player2 app's local API. ai_profile: the name of an "AI config profile" the player made in the
     app; calls through it use the models that profile names (used by the test tools to compare models)."""
@@ -628,16 +618,18 @@ class Player2Client:
         """route: where the calls go (backend.py); by default the model service the player chose (Player2, or
         OpenRouter in local/player2/openrouter.json under root, the project folder). A test's opener without a
         route talks to Player2."""
+        if route is None:
+            route = backends.active(root) if opener is None else backends.player2_route()
+        if route.provider == 'player2':
+            game_client_id = shipped_game_id(root) or valid_game_id(game_client_id)
         try:
             self.game_client_id = str(UUID(game_client_id))
         except (ValueError,TypeError,AttributeError) as error:
-            raise Player2Error('Enter this KotOR project\'s Player2 Game Client ID first.') from error
+            raise Player2Error("Enter this KotOR project's Player2 Game Client ID first.") from error
         self.opener = opener or build_opener(ProxyHandler({}))
         # A Player2 "AI config profile" to call through, for comparing models in the test tools. Play uses none:
         # the player chooses the model for each of the mod's features in the Player2 app.
         self.ai_profile = ai_profile or os.environ.get('KOTOR_PLAYER2_AI_PROFILE') or None
-        if route is None:
-            route = backends.active(root) if opener is None else backends.player2_route()
         self.route = route
         self.last_usage = self.last_model = None
         # Waiting between tries; a real opener waits, a test's does not. Only a real one counts against the day's
@@ -670,7 +662,7 @@ class Player2Client:
         """
         if self.route.provider == 'openrouter':
             return self._openrouter_health()
-        request = Request(api_base()+'/health', headers={'player2-game-key':self.game_client_id}, method='GET')
+        request = Request(api_base()+'/health', headers=self.route.headers(self.game_client_id), method='GET')
         try:
             with self.opener.open(request,timeout=8) as response:
                 return str(json.loads(response.read(64*1024))['client_version'])

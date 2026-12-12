@@ -19,6 +19,7 @@ from . import games
 from . import openrouter_setup
 from .budget import joules_balance
 from .player2 import Player2Client, Player2Error, shipped_game_id
+from .registration import UNREGISTERED, project_game_id
 from .profile import ProfileStore
 from .voice import VoiceClient, VoiceError
 
@@ -38,18 +39,8 @@ PLAYER2_URL = 'https://player2.game'
 
 
 def resolve_game_client_id(root):
-    """Resolve the active Player2 Game Client ID from `local/player2/profile.json` or shipped `player2-game.json`."""
-    root = Path(root)
-    profile_path = root / 'local' / 'player2' / 'profile.json'
-    if profile_path.is_file():
-        try:
-            data = json.loads(profile_path.read_text(encoding='utf-8'))
-            gid = str(data.get('game_client_id') or '').strip()
-            if gid:
-                return gid
-        except (OSError, ValueError, AttributeError):
-            pass
-    return shipped_game_id(root) or '00000000-0000-0000-0000-000000000000'
+    # OpenRouter can run without a Player2 game. Player2 itself rejects the nil ID.
+    return project_game_id(root) or UNREGISTERED
 
 
 def ensure_shipped_id_saved(root):
@@ -63,7 +54,7 @@ def ensure_shipped_id_saved(root):
     store = ProfileStore(private / 'profile.json')
     if not store.snapshot().get('game_client_id'):
         store.configure({'game_client_id': shipped})
-    return store.snapshot().get('game_client_id') or shipped
+    return shipped
 
 
 def find_player2_executable(env=None):

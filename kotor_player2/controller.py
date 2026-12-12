@@ -30,7 +30,7 @@ from . import trade
 from . import voice as voices
 from .life import CHAPTER_KEYS, journal
 from .persona import INTRODUCTION, bond_seen
-from .player2 import Player2Client, Player2Error
+from .player2 import Player2Client, Player2Error, shipped_game_id
 from .profile import glad, lingering
 from . import talk as talking
 from .recall import VectorIndex
@@ -118,6 +118,10 @@ class Controller:
         """company: what this companion shares with another one in the same game (company.py): who answers the
         player, hearing each other, and one limit on Player2 calls for both. None for a companion on its own."""
         self.profile=profile
+        registration = shipped_game_id(root)
+        self.registration_bound = bool(registration)
+        if registration:
+            profile.bind_registration(registration)
         self.bridge=bridge or GameBridge(root,profile)
         self.company=company
         self._known_partner=''
@@ -338,6 +342,7 @@ class Controller:
         with self.lock:
             result=copy.deepcopy(self.state)
         result['profile']=self.profile.snapshot()
+        result['profile']['registration_bound']=self.registration_bound
         life=result['profile'].get('life')
         # The panel is told only how much of their life has been written. What it says is theirs to tell, and
         # what is hidden about it never leaves the profile.

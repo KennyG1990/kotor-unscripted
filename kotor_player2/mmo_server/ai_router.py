@@ -4,11 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 import collections
 import concurrent.futures
-import json
 import os
 import threading
 import time
 from .. import backend
+from ..registration import project_game_id
 from .. import locker as locker_mod
 
 from .config import (
@@ -20,14 +20,8 @@ from .constants import DEFAULT_PROJECT_GAME_ID
 
 
 def _project_game_client_id(root):
-    try:
-        raw = json.loads((Path(root) / 'player2-game.json').read_text(encoding='utf-8'))
-        gid = str(raw.get('game_client_id') or '').strip()
-        if gid:
-            return gid
-    except (OSError, ValueError):
-        pass
-    return DEFAULT_PROJECT_GAME_ID
+    return project_game_id(root) or DEFAULT_PROJECT_GAME_ID
+
 
 def _resolve_openrouter_key(root, explicit_key=''):
     key = str(explicit_key or '').strip()
@@ -75,6 +69,10 @@ class SandboxAiRouter:
         self._completed = collections.deque()
         self._player_cooldowns = {} # player_lower -> monotonic_ready_at
         self._closed = False
+        self._health_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix='p2_health')
+        self._health_pending = None
+        self._last_health = float('-inf')
+        self._health_status = 'idle'
         self._call_timestamps = {
             'npc': collections.deque(),
             'council': collections.deque(),
@@ -134,6 +132,7 @@ class SandboxAiRouter:
                 while dq and (ts - dq[0]) >= 3600.0:
                     dq.popleft()
             return {
+                'player2_health': self._health_status,
                 'attempted': int(self._npcCalls['attempted']),
                 'executed': int(self._npcCalls['executed']),
                 'fallback': int(self._npcCalls['fallback']),
@@ -147,6 +146,38 @@ class SandboxAiRouter:
                 'council_max_llm_calls_per_hour': int(self.config.council_max_llm_calls_per_hour),
                 'skip_reasons': dict(self._npcCalls['skip_reasons']),
             }
+
+    def heartbeat(self, clients, *, now=None):
+        """At most one local health request a minute for the entire active cluster."""
+        if self.config.ai_provider != 'player2' or self.game_client_id == DEFAULT_PROJECT_GAME_ID:
+            return False
+        if not any(c.get('welcomed') and (c.get('guest') or {}).get('id') for c in clients):
+            return False
+        ts = time.monotonic() if now is None else float(now)
+        with self._async_lock:
+            if self._closed or ts - self._last_health < 60:
+                return False
+            if self._health_pending is not None and not self._health_pending.done():
+                return False
+            self._last_health = ts
+            self._health_status = 'pending'
+            self._health_pending = self._health_executor.submit(self._check_health)
+            return True
+
+    def _check_health(self):
+        with self._async_lock:
+            if self._closed or self.config.ai_provider != 'player2':
+                self._health_status = 'idle'
+                return
+        try:
+            client = self.client_factory(self.game_client_id, route=backend.player2_route(), root=self.root)
+            client.health()
+            result = 'reachable'
+        except Exception as exc:
+            # No raw exception text or credentials in public server diagnostics.
+            result = type(exc).__name__
+        with self._async_lock:
+            self._health_status = result
 
     def has_live_backend(self) -> bool:
         """Return True when a live AI route (or test client factory) is active for async dispatch."""
@@ -250,6 +281,7 @@ class SandboxAiRouter:
             self._closed = True
             self._inflight.clear()
             self._completed.clear()
+        self._health_executor.shutdown(wait=wait, cancel_futures=True)
         try:
             self._executor.shutdown(wait=wait, cancel_futures=True)
         except TypeError:

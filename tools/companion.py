@@ -16,11 +16,8 @@ from kotor_player2.server import make_server
 
 
 def take_shipped_id(profile, root=ROOT):
-    """A profile with no Game Client ID takes the one the package ships (player2-game.json). One the player set is
-    kept."""
-    shipped = shipped_game_id(root)
-    if shipped and not profile.snapshot().get('game_client_id'):
-        profile.configure({'game_client_id': shipped})
+    """Use the package registration for this session without replacing saved preferences."""
+    profile.bind_registration(shipped_game_id(root))
     return profile.snapshot().get('game_client_id') or ''
 
 

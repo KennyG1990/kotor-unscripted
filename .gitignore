@@ -20,3 +20,4 @@ __pycache__/
 /engine/out/
 /engine/.vs/
 /engine/CMakeUserPresets.json
+/player2-game.json
