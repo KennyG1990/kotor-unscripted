@@ -764,7 +764,10 @@ class Player2Client:
             messages[0]['content'] = messages[0]['content'] + '\n\n' + note
         else:
             messages.insert(0, dict(role='system', content=note))
-        room = max(int(max_tokens), 1500)
+        # The optional solo conversation charges one bounded attempt per explicit click.
+        single = name == 'sandbox_bot_reply'
+        room = min(int(max_tokens), 100) if single else max(int(max_tokens), 1500)
+        retry_limit = 0 if single else UPSTREAM_TRIES
         extras = dict(temperature=temperature, response_format=dict(type='json_object'))
         active_model = self.route.model if model_override is None else model_override
         if self.route.provider == 'openrouter':
@@ -786,7 +789,7 @@ class Player2Client:
         retry_hint = None
         refusals = 0
         got = False                                   # whether any try reached a model that answered
-        for attempt in range(1, 3 + UPSTREAM_TRIES):
+        for attempt in range(1, 2 if single else 3 + UPSTREAM_TRIES):
             if attempt - refusals > 3:
                 break  # three answers that could not be used; faults on the provider's side are counted apart
             sent_messages = [dict(m) for m in messages]
@@ -809,7 +812,7 @@ class Player2Client:
                     # OpenRouter's answer when the model's own provider failed: no model answered; the same
                     # request goes through on another try as a provider fault does.
                     problem = 'provider error: ' + ' '.join(self.route.scrub(str(data['error'].get('message', '')))[:160].split())
-                    if refusals < UPSTREAM_TRIES:
+                    if refusals < retry_limit:
                         refusals += 1
                         self.sleep(_upstream_backoff(refusals))
                         continue
@@ -836,7 +839,7 @@ class Player2Client:
                 except Exception:
                     reason=''
                 upstream=error.code>=500 or any(mark in reason for mark in UPSTREAM_MARKS)
-                if (upstream or error.code in (400,422)) and refusals<UPSTREAM_TRIES:
+                if (upstream or error.code in (400,422)) and refusals < retry_limit:
                     # Two different things answer 400. A model that refuses a schema or a temperature: asked again
                     # without them (the plain-words note still says what is wanted). And a fault on the provider's
                     # side that comes and goes at random, which the owner's AiLive mod measured on a third to two

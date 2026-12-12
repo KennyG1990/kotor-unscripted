@@ -48,7 +48,7 @@ WAIT_SECONDS = 30        # how long a call the player is waiting on may wait for
 # always finds room: seen 2026-11-17, two companions written at once, each sheet retried after Player2 turned one away,
 # used the six calls of the minute, and the next waited 30 s, found none, and no character was made. A pazaak turn
 # waits less than the game's own 20 s before it plays the turn itself.
-WAITS = {'companion_character': 61, 'companion_pazaak': 12}
+WAITS = {'companion_character': 61, 'companion_pazaak': 12, 'sandbox_bot_reply': 0}
 JOULES_LOOK_SECONDS = 30 # how often the balance is looked at, when there is a floor
 # A pazaak turn is not background: the player is at the table waiting on it. As background it got half the minute
 # (three calls at the default six), and a refused turn handed the whole match to the game after about three moves.
@@ -397,7 +397,7 @@ def daily_joules(chosen=DAILY_JOULES):
 def joules_balance(root=None):
     """The player's Player2 joule balance, or None when the app cannot say. None too while OpenRouter answers
     (backend.py): a Player2 balance then says nothing of what calls cost, and its floor must not stop them."""
-    from urllib.request import ProxyHandler, build_opener
+    from urllib.request import ProxyHandler, Request, build_opener
     from .backend import provider
     try:
         if provider(root) != 'player2':
@@ -406,7 +406,12 @@ def joules_balance(root=None):
         pass
     from .player2 import api_base
     try:
-        with build_opener(ProxyHandler({})).open(api_base() + '/joules', timeout=5) as response:
+        from .registration import project_game_id
+        game = project_game_id(root or Path(__file__).resolve().parents[1])
+        if not game:
+            return None
+        request = Request(api_base() + '/joules', headers={'player2-game-key': game})
+        with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
             value = json.loads(response.read(4096)).get('joules')
             return value if _finite_num(value) is not None else None
     except Exception:

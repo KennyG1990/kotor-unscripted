@@ -7,8 +7,9 @@ in the active module via `cooplegend`, and the remainder simulated off-world).
 
 Wandering, idling, and `coopduel` sparring cost zero LLM tokens. Clicking a bot
 to talk opens KotOR's native conversation screen (`talkopen`) with optional
-on-demand OpenRouter / Player2 dialogue.
+on-demand Player2 dialogue.
 """
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -1661,15 +1662,32 @@ def fallback_bot_chat(bot_entry, zone: SandboxZoneSpec, player_name):
     )
 
 
-def on_demand_bot_reply(root, bot_entry, zone: SandboxZoneSpec, player_name):
-    """Optional on-demand LLM reply via OpenRouter or Player2; gracefully falls back offline."""
+def _sandbox_reply(value):
+    line = value.get('reply') if isinstance(value, dict) else None
+    if isinstance(line, str):
+        line = ' '.join(line.replace('<', '').replace('>', '').split())
+    if not isinstance(line, str) or not line.isprintable() or not 8 <= len(line) <= 240:
+        raise ValueError('Expected a short line of dialogue.')
+    return line.strip()
+
+
+def _chat_registration(root):
+    from .registration import project_game_id
+    return project_game_id(root) if backend.provider(root) == 'player2' else ''
+
+
+def on_demand_bot_reply(root, bot_entry, zone: SandboxZoneSpec, player_name, *, requested=False):
+    """Use a model only when the player selects the labelled Player2 option."""
     fallback = fallback_bot_chat(bot_entry, zone, player_name)
+    if not requested:
+        return fallback
+    from . import budget, player2
     try:
-        route = backend.active(root)
-        if route.provider == 'openrouter' and not route.key:
+        game_id = _chat_registration(root)
+        if not game_id:
             return fallback
-        from . import player2
-        client = player2.Client('00000000-0000-4000-8000-000000000001', root=root)
+        client = player2.Player2Client(game_id, root=root, route=backend.player2_route())
+        client = budget.day_budget(root).guard(client, 'sandbox')
         cls_label = CLASS_BY_KEY[bot_entry['class_key']].label
         prompt = (
             f"You are {bot_entry['name']}, a {cls_label} in Star Wars: KotOR Galaxy Sandbox mode on {zone.label}. "
@@ -1681,16 +1699,15 @@ def on_demand_bot_reply(root, bot_entry, zone: SandboxZoneSpec, player_name):
             properties=dict(reply=dict(type='string', minLength=8, maxLength=240)),
             required=['reply'],
         )
-        out = client._structured_call(
+        out = client._structured(
             [dict(role='system', content=prompt), dict(role='user', content='Say hello in character.')],
             'sandbox_bot_reply',
             schema,
-            resource='sandbox_chat',
-            check=lambda v: str(v['reply']).strip(),
-            timeout=12,
+            resource='sandbox', check=_sandbox_reply, temperature=0.65, max_tokens=100,
+            wait=12, failed='No sandbox reply.',
         )
-        return str(out).strip() or fallback
-    except Exception:
+        return _sandbox_reply({'reply': out})
+    except (player2.Player2Error, OSError, ValueError):
         return fallback
 
 
@@ -1718,6 +1735,7 @@ class SandboxDirector:
         self.anchors = []
         self.seen_clicks = {}
         self.active_talk = None   # dict(bot_tag, bot_id, opened, mode, rows)
+        self._reply_pending = None
         self.last_offworld_tick = 0.0
         self.next_anchor_idx = 0
 
@@ -1874,6 +1892,9 @@ class SandboxDirector:
             dict(kind='transit_menu', bot_tag=bot_tag),
             dict(kind='leave', bot_tag=bot_tag),
         ]
+        if _chat_registration(self.root):
+            wire.insert(-1, dict(label='[Ask for a Player2 reply (uses credits)]', line='What have you heard lately?'))
+            rows.insert(-1, dict(kind='player2_chat', bot_tag=bot_tag))
         spec = dict(line=greeting, playerTag='', hold=45, read=3, mouth=0.9, options=wire)
         opened = json.loads(''.join(self.host.cmd(f"talkopen {bot['id']} {talking.encode(spec)}").get('output', [])))
         self.active_talk = dict(bot_tag=bot_tag, bot_id=bot['id'], opened=opened.get('opened'), mode='root', rows=rows)
@@ -1894,9 +1915,24 @@ class SandboxDirector:
         opened = json.loads(''.join(self.host.cmd(f"talkopen {bot['id']} {talking.encode(spec)}").get('output', [])))
         self.active_talk = dict(bot_tag=bot_tag, bot_id=bot['id'], opened=opened.get('opened'), mode='transit', rows=rows)
 
-    def _open_chat_reply(self, bot_tag):
+    def _request_chat_reply(self, bot_tag):
         bot = self.local_bots[bot_tag]
-        line = on_demand_bot_reply(self.root, bot['entry'], self.zone, self.player_name)
+        if self._reply_pending and not self._reply_pending.done():
+            self._open_chat_reply(bot_tag)
+            return
+        # Never queue another charge behind a slow or abandoned conversation.
+        worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='solo_dialogue')
+        try:
+            self._reply_pending = worker.submit(on_demand_bot_reply, self.root, dict(bot['entry']),
+                                                self.zone, self.player_name, requested=True)
+        finally:
+            worker.shutdown(wait=False)
+        self.active_talk['mode'] = 'pending'
+        self.active_talk['reply'] = self._reply_pending
+
+    def _open_chat_reply(self, bot_tag, line=None):
+        bot = self.local_bots[bot_tag]
+        line = line or fallback_bot_chat(bot['entry'], self.zone, self.player_name)
         wire = [
             dict(label='[Back]', line='Good to know.'),
             dict(label="That's all for now.", line="That's all for now.", end=True),
@@ -1914,6 +1950,18 @@ class SandboxDirector:
                 if bot:
                     bot['state'] = 'roaming'
                 self.active_talk = None
+                return
+            if self.active_talk['mode'] == 'pending':
+                tag = self.active_talk['bot_tag']
+                bot = self.local_bots.get(tag)
+                future = self.active_talk['reply']
+                if not tstate.get('running') or not bot or bot['id'] != self.active_talk['bot_id']:
+                    future.cancel()
+                    if bot and bot['id'] == self.active_talk['bot_id']:
+                        bot['state'] = 'roaming'
+                    self.active_talk = None
+                elif future.done():
+                    self._open_chat_reply(tag, None if future.exception() else future.result())
                 return
             done = talking.outcome(tstate, self.active_talk['rows'])
             if not done:
@@ -1935,6 +1983,14 @@ class SandboxDirector:
                 self._open_root_talk(btag)
             elif kind == 'chat':
                 self._open_chat_reply(btag)
+            elif kind == 'player2_chat':
+                if (tstate.get('running') and self.active_talk.get('opened') and bot
+                        and bot['id'] == self.active_talk['bot_id']):
+                    self._request_chat_reply(btag)
+                else:
+                    if bot and bot['id'] == self.active_talk['bot_id']:
+                        bot['state'] = 'roaming'
+                    self.active_talk = None
             elif kind == 'transit_menu':
                 self._open_transit_submenu(btag)
             elif kind == 'toggle_follow' and bot:

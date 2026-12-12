@@ -154,3 +154,129 @@ def test_unregistered_server_never_counts_playtime(tmp_path, gid):
         client.assert_not_called()
     finally:
         server.shutdown()
+
+
+def test_balance_check_uses_registration(tmp_path, monkeypatch):
+    import urllib.request
+    from kotor_player2 import budget
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    opener = Mock()
+    opener.open.return_value = io.BytesIO(b'{"joules": 500}')
+    monkeypatch.setattr(urllib.request, 'build_opener', lambda *args: opener)
+    assert budget.joules_balance(tmp_path) is None
+    opener.open.assert_not_called()
+    registration(tmp_path)
+    assert budget.joules_balance(tmp_path) == 500
+    assert key(opener.open.call_args.args[0]) == GAME
+
+
+def test_solo_chat_is_explicit_and_budgeted(tmp_path, monkeypatch):
+    from kotor_player2 import budget, player2, sandbox
+    bot = dict(name='Ari', class_key='soldier', bio='A local guide.')
+    args = bot, sandbox.ZONE_BY_ID['danm13'], 'Tess'
+    fallback = sandbox.fallback_bot_chat(*args)
+    model = Mock()
+    model._structured.return_value = 'Welcome to the enclave.'
+    factory = Mock(return_value=model)
+    limit = Mock()
+    limit.guard.return_value = model
+    monkeypatch.setattr(player2, 'Player2Client', factory)
+    monkeypatch.setattr(budget, 'day_budget', lambda root: limit)
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    assert sandbox.on_demand_bot_reply(tmp_path, *args, requested=True) == fallback
+    registration(tmp_path)
+    assert sandbox.on_demand_bot_reply(tmp_path, *args) == fallback
+    factory.assert_not_called()
+    assert sandbox.on_demand_bot_reply(tmp_path, *args, requested=True) == 'Welcome to the enclave.'
+    assert factory.call_args.args == (GAME,)
+    limit.guard.assert_called_once()
+    assert model._structured.call_args.kwargs['resource'] == 'sandbox'
+    check = model._structured.call_args.kwargs['check']
+    with pytest.raises(ValueError):
+        check({'reply': ' '})
+    model._structured.side_effect = budget.OverBudget('limit')
+    assert sandbox.on_demand_bot_reply(tmp_path, *args, requested=True) == fallback
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'openrouter')
+    assert sandbox.on_demand_bot_reply(tmp_path, *args, requested=True) == fallback
+    assert factory.call_count == 2
+
+
+@pytest.mark.parametrize('payload', [{'error': {'message': 'unavailable'}},
+                                     {'choices': [{'message': {'content': '{"reply":"<<<<<<<<"}'}}]}])
+def test_one_paid_choice_never_retries_invalid_answers(tmp_path, payload):
+    from kotor_player2 import sandbox
+    registration(tmp_path)
+    wire = Mock()
+    wire.open.side_effect = lambda *a, **kw: io.BytesIO(json.dumps(payload).encode())
+    client = Player2Client(GAME, root=tmp_path, opener=wire)
+    from kotor_player2.player2 import Player2Error
+    with pytest.raises(Player2Error):
+        client._structured([dict(role='user', content='test')], 'sandbox_bot_reply', {'type': 'object'},
+                           'sandbox', sandbox._sandbox_reply, temperature=.6, max_tokens=100, failed='No reply')
+    assert wire.open.call_count == 1
+    assert json.loads(wire.open.call_args.args[0].data)['max_tokens'] == 100
+
+
+def test_pending_player2_turn_does_not_block_requeue_or_reopen_closed_talk(tmp_path, monkeypatch):
+    from kotor_player2 import sandbox
+    from threading import Event
+    registration(tmp_path)
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    started, release = Event(), Event()
+    calls = []
+
+    def stall(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(2)
+        return 'Hello there.'
+
+    monkeypatch.setattr(sandbox, 'on_demand_bot_reply', stall)
+    host = Mock()
+    director = sandbox.SandboxDirector(tmp_path, host, 'Tess', 'guardian', 'danm13')
+    director.local_bots = {'ari': dict(id=7, state='talking', entry=dict(name='Ari', class_key='soldier'))}
+    turn = dict(bot_tag='ari', bot_id=7, opened=9, mode='root', rows=[dict(kind='player2_chat')])
+    director.active_talk = turn.copy()
+    state = dict(opened=9, node='waiting', option=0, running=False)
+    host.state.return_value = state
+    director._poll_talk({})
+    assert not calls
+    assert director.local_bots['ari']['state'] == 'roaming'
+    director.local_bots['ari']['state'] = 'talking'
+    state['running'] = True
+    director.active_talk = turn.copy()
+    try:
+        director._poll_talk({})
+        assert started.wait(1)
+        director._poll_talk({})
+        assert calls == [1]
+        state['running'] = False
+        director._poll_talk({})
+    finally:
+        release.set()
+    director._reply_pending.result(timeout=2)
+    director._poll_talk({})
+    host.cmd.assert_not_called()
+
+
+def test_selected_solo_reply_reaches_open_dialog_once(tmp_path, monkeypatch):
+    from test_sandbox import FakeHostChannel
+    from kotor_player2 import sandbox
+    registration(tmp_path)
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    answer = Mock(return_value='Visit the enclave.')
+    monkeypatch.setattr(sandbox, 'on_demand_bot_reply', answer)
+    host = FakeHostChannel()
+    director = sandbox.SandboxDirector(tmp_path, host, 'Tess', 'guardian', 'danm13')
+    director.local_bots = {'ari': dict(id=7, name='Ari', state='talking', following=False,
+                                       entry=dict(name='Ari', class_key='soldier'))}
+    director._open_root_talk('ari')
+    answer.assert_not_called()
+    labels = [row['label'] for row in host.open_talks[-1]['options']]
+    index = next(i for i, label in enumerate(labels) if 'Player2' in label and 'credits' in label)
+    host.talk_state.update(node='said', option=index)
+    director._poll_talk({})
+    director._reply_pending.result(timeout=2)
+    director._poll_talk({})
+    assert host.open_talks[-1]['line'] == 'Visit the enclave.'
+    assert answer.call_count == 1 and answer.call_args.kwargs == {'requested': True}
