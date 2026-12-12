@@ -1,0 +1,37 @@
+---
+id: STAB-4-REPAIR
+title: Preserve saved games through launcher repair and interrupted installation
+repo: kotor-unscripted
+milestone: v0.9.0-stabilization
+status: In Progress
+labels: spec-sheet, repo:kotor-unscripted
+source_ref: kotor_player2/install_repair.py
+commits: 65b0b01
+validation: Partial, see #381
+---
+
+# [STAB-4-REPAIR] Preserve saved games through launcher repair and interrupted installation
+
+## Problem
+
+A failed copy could overwrite an older recovery folder and leave the current character outside the game. A retry could appear successful with an empty save list.
+
+## Scope & Target Functions
+
+The launcher copy worker, its process checks and the installation switch. Cover both game profiles and the alternate K1 folder. See #381 under #285. Separate applications and externally started processes remain outside the launcher lock.
+
+## Design & Contracts
+
+Build a checked replacement in private storage. Verify the previous save tree against the staged files before and during the switch. Keep the previous installation in a unique archive under `local/install-repair`. Budget disk space for both copies. Never clear an older backup automatically.
+
+## Acceptance Criteria
+
+An ordinary failure leaves the current game in place. A successful repair preserves the character and retains a separate recovery copy. If rollback fails or the process exits mid-switch, block new launcher sessions and copies that could hide the affected saves. Tell the operator where the pending files are.
+
+## Negative & Edge-Case Checks
+
+Reject overlapping folders, redirected storage, changed saves, damaged copies and a running or closing game. Distinguish post-install verification errors from copy failures. Never choose between ambiguous saves automatically.
+
+## Validation
+
+Run `tests/test_install_repair.py` and the coupled launcher checks with temporary installations. Interrupt a child after the first rename. Check both save trees and prove recovery with disposable files. Operator review of a packaged build and protected verification remain pending. On rollback retain all recovery directories.
