@@ -21,6 +21,7 @@ from . import (
     story_director as story_mod,
 )
 from .mmo_director import is_unique_item
+from .mmo_server import item_receipt
 
 
 D20_LEVEL_THRESHOLDS = tuple(lvl * (lvl - 1) * 500 for lvl in range(1, 21))
@@ -253,13 +254,15 @@ class ProgressionAndQuestsMixin:
                 self.last_give_error = f'{tref} grant: {err}'
         return scaled_xp
 
-    def _give_item_to_guest(self, client_or_name, tpl):
-        try:
-            res = self._sandbox_op('grant', client_or_name, 0, 0, tpl)
-            return bool(res.get('ok', True))
-        except RuntimeError as err:
-            self.last_give_error = f'{client_or_name} {tpl}: {err}'
-            return False
+    def _give_item_to_guest(self, client_or_name, tpl, *, expected_name=None):
+        problem = item_receipt.deliver(self, client_or_name, tpl, expected_name)
+        if problem is None:
+            return True
+        self.last_give_error = problem
+        report = getattr(self, 'report_item_error', None)
+        if report is not None:
+            report(problem)
+        return False
 
     def _find_guest_by_name(self, clients, name):
         for c in clients or ():

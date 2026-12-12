@@ -1,0 +1,47 @@
+"""Single-item loot acknowledgements from the dedicated host."""
+import re
+
+
+def _recipient(host, target, expected):
+    # The engine matches a name before it tries a numeric client ID.
+    clients = host.state('netstatus')['clients']
+    matches = []
+    for client in clients:
+        character = (client.get('guest') or {}).get('name') or client.get('name')
+        connection = client.get('name', character)
+        same_id = str(client.get('id')) == target
+        if same_id or (connection and connection.casefold() == target.casefold()):
+            matches.append((same_id, connection, character))
+    if len(matches) != 1:
+        return None
+    same_id, connection, character = matches[0]
+    if target.isdecimal() and not same_id:
+        return None
+    if expected is not None and character != expected:
+        return None
+    # Native grant echoes the connection name, which may differ from the character.
+    return connection
+
+
+def deliver(daemon, target, template, expected=None):
+    """Send once. Return a fixed diagnostic or None for confirmed delivery."""
+    target = str(target)
+    if not target or any(c.isspace() for c in target) or '\x00' in target:
+        return 'Invalid loot target'
+    if not isinstance(template, str) or not re.fullmatch(r'[a-zA-Z0-9_]{1,16}', template):
+        return 'Invalid loot template'
+    try:
+        name = _recipient(daemon.host, target, expected)
+    except Exception:
+        return 'Could not check loot recipient'
+    if not name:
+        return 'Loot recipient missing or ambiguous'
+    try:
+        result = daemon._sandbox_op('grant', target, 0, 0, template, require_receipt=True)
+    except Exception:
+        return 'Item delivery unconfirmed'
+    if not isinstance(result, dict) or result.get('ok') is not True or result.get('guest') != name:
+        return 'Item recipient unconfirmed'
+    if result.get('items') != [template.lower()] or result.get('skipped') != []:
+        return 'Requested item missing from receipt'
+    return None

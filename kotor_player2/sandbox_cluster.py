@@ -1134,6 +1134,7 @@ class SandboxClusterCoordinator:
                 council_mgr=self.council_mgr,
             )
             daemon.shard_key = zid
+            daemon.report_item_error = lambda problem: self._record_error(zid, 'loot.grant', problem)
             # Only the direct child handle can establish an exit during a trade.
             child = spawned.get('proc')
             if (self.shard_spawner is None and isinstance(child, subprocess.Popen)

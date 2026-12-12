@@ -196,7 +196,7 @@ class DaemonCoreMixin:
         self.interactions_handled = 0
         self.events = []
 
-    def _sandbox_op(self, op, *args):
+    def _sandbox_op(self, op, *args, require_receipt=False):
         op_s = str(op or '')
         if not _SANDBOX_OP_NAME_RE.fullmatch(op_s):
             raise RuntimeError(f'sandbox_op: invalid op {op!r}')
@@ -209,6 +209,9 @@ class DaemonCoreMixin:
         cmd_str = 'coopsandbox ' + ' '.join((op_s, *clean_args))
         res = self.host.cmd(cmd_str)
         out_lines = (res or {}).get('output') or []
+        if require_receipt and (not isinstance(res, dict) or res.get('ok') is not True
+                                or not isinstance(out_lines, list) or len(out_lines) != 1):
+            raise RuntimeError('Missing command acknowledgement')
         if out_lines:
             try:
                 parsed = json.loads(out_lines[-1])
@@ -216,6 +219,8 @@ class DaemonCoreMixin:
                     return parsed
             except (ValueError, TypeError):
                 pass
+        if require_receipt:
+            raise RuntimeError('Invalid command receipt')
         return {'ok': bool((res or {}).get('ok', True))}
 
     def _safe_point(self, pos, clearance=0.85):

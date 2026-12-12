@@ -123,7 +123,9 @@ class FakeDedicatedHost:
                 if c:
                     c['guest']['xp'] = int(c['guest'].get('xp') or 0) + max(0, xp_d)
                     c['guest']['credits'] = int(c['guest'].get('credits') or 0) + cr_d
-                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=who, xp=xp_d, credits=(c['guest']['credits'] if c else cr_d), items=added))])
+                recipient = (c.get('name') or (c.get('guest') or {}).get('name')) if c else who
+                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=recipient, xp=xp_d,
+                            credits=(c['guest']['credits'] if c else cr_d), items=added, skipped=[]))])
             if op == 'move':
                 who = parts[2]
                 pos = [float(parts[3]), float(parts[4]), float(parts[5])]

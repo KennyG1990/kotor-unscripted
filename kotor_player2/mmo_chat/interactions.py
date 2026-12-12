@@ -68,6 +68,7 @@ class InteractionsMixin:
             events = (res or {}).get('events') or ()
         else:
             events = polled_events or ()
+        attempted_drops = set()
         for ev in events:
             if not isinstance(ev, dict):
                 continue
@@ -378,8 +379,12 @@ class InteractionsMixin:
                     drop_lbl = str(meta.get('drop_label') or q.get('required_item_label') or drop_tpl)
                     tref_o = str(int((q_guest or {}).get('id'))) if (isinstance(q_guest, dict) and q_guest.get('id') is not None) else q_owner
                     if drop_tpl and not is_unique_item(drop_tpl):
-                        if not self._give_item_to_guest(tref_o, drop_tpl):
-                            self._say(f"{q_owner}: inventory full — could not pick up {drop_lbl}.")
+                        pickup = (q_owner, qid)
+                        if pickup in attempted_drops:
+                            continue
+                        attempted_drops.add(pickup)
+                        if not self._give_item_to_guest(tref_o, drop_tpl, expected_name=q_owner):
+                            self._say(f"{q_owner}: could not confirm {drop_lbl}. Check your inventory before retrying.")
                             continue
                     meta['drop_claimed'] = True
                     try:
@@ -552,7 +557,7 @@ class InteractionsMixin:
         tpl, label = self.rng.choice(loot_table)
         if is_unique_item(tpl):
             return False
-        if self._give_item_to_guest(tref, tpl):
+        if self._give_item_to_guest(tref, tpl, expected_name=gname):
             rec['has_loot'] = False
             rec['next_refill_at'] = now + float(self.config.chest_respawn_sec)
             self._say(f"[CHEST] {gname} looted {label} ({tpl}) from {rec['tag']}.")

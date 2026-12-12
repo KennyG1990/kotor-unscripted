@@ -87,7 +87,7 @@ class CombatLoopMixin:
             drop_count = min(3, drop_count)
             for _ in range(drop_count):
                 tpl, label = self.rng.choice(MOB_LOOT_TABLE)
-                if not is_unique_item(tpl) and self._give_item_to_guest(tref, tpl):
+                if not is_unique_item(tpl) and self._give_item_to_guest(tref, tpl, expected_name=gname):
                     prec['drops_received'] = int(prec.get('drops_received') or 0) + 1
                     self.mob_drops_granted += 1
                     self._say(f"[LOOT] {gname} recovered {label} from {camp['name']}!")
