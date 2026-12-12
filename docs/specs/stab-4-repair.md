@@ -6,8 +6,8 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: kotor_player2/install_repair.py
-commits: 65b0b01
-validation: Partial, see #381
+commits: 65b0b01, 40b650a
+validation: Partial, see #381 and #385
 ---
 
 # [STAB-4-REPAIR] Preserve saved games through launcher repair and interrupted installation
@@ -27,6 +27,8 @@ Build a checked replacement in private storage. Verify the previous save tree ag
 ## Acceptance Criteria
 
 An ordinary failure leaves the current game in place. A successful repair preserves the character and retains a separate recovery copy. If rollback fails or the process exits mid-switch, block new launcher sessions and copies that could hide the affected saves. Tell the operator where the pending files are.
+
+When the primary K1 folder is unavailable, the companion can run from the alternate K1 installation selected by preflight. Both seats use the same directory. A replacement folder at the same path requires restarting the host. Keep legacy demo handoff on the primary installation. See #385.
 
 ## Negative & Edge-Case Checks
 
