@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701
 validation: Partial, see #284
 ---
 
@@ -54,7 +54,7 @@ Under #342 a single-item pickup needs a matching connection, the requested templ
 
 Under #347 an encounter clear still counts if a gear grant fails. Only confirmed items enter the earned list. A public clear does not promise equipment. Personal notices use a fresh recipient check and never fall back to a broadcast. The raid tests compare actual inventory changes, including parties where one player misses an item. These tests do not establish durable inventory or automatic recovery after a disconnect.
 
-Under #353 online XP and credits use the current character and absolute balances. Limit each amount before sending, reject incomplete or contradictory replies, and report only confirmed deltas. Earlier profiles may omit a counter. A corrupt counter stops the grant before dispatch. Four quests plus weekly bounties and invasion caches (#354) report capped or unconfirmed outcomes without retrying. Delayed claims recheck the connection and character, and cache clicks require a current target before expiry. A competing change after the check can still cause an unconfirmed result. Storage recovery is separate.
+Under #353 online XP and credits use the current character and absolute balances. Limit each amount before sending, reject incomplete or contradictory replies, and report only confirmed deltas. Earlier profiles may omit a counter. A corrupt counter stops the grant before dispatch. Four quests plus weekly bounties and invasion caches (#354) report capped or unconfirmed outcomes without retrying. Delayed claims recheck the connection and character, and cache clicks require a current target before expiry. A competing change after the check can still cause an unconfirmed result. Weekly payouts (#356) reserve each character, UTC week and slot in SQLite before sending rewards. Interrupted claims show REVIEW. A conflicting profile needs a successful refresh before autosave can write it. Other players can still save. Process exit and reopen tests cover replay prevention. An interrupted grant may require operator reconciliation. Power loss and unrelated writers remain outside this proof.
 
 Under #307 the host directory identifies the area. New areas use the configured slot in their separate directories. Existing secondary areas use their single identifiable manual save. Conflicting or incomplete worlds stop startup. An unexpected fresh world on resume is closed without requesting a shutdown save. Seven baseline cases failed, including reopening slot 1004 instead of 1001. The focused set passed 68 checks. A three-host run with separate markers restored all three from disk after forced exits and reversed secondary startup order. The idle area also reopened correctly.
 
