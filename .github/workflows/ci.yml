@@ -66,6 +66,8 @@ jobs:
           tests/test_weekly_bounties_and_titles.py
           tests/test_galaxy_invasions.py
           tests/test_cluster_store.py
+          tests/test_cluster_storage_identity.py
+          tests/test_vault_names.py
           tests/test_raid_loot_split.py
           tests/test_spec_sheets.py
           tests/test_sync_github_projects.py
