@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: tools/mmo_scale32_soak.py, tools/mmo_fullscale_load_benchmark.py
-commits: 023216c
+commits: 023216c, e5246ca
 validation: Partial, bounded diagnostic only. See #329.
 ---
 
