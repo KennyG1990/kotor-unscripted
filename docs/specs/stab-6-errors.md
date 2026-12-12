@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27
 validation: Partial, see #284
 ---
 
@@ -38,6 +38,10 @@ Inject faults into representative operations and assert player state, operator o
 
 ## Candidate evidence
 
-Manual save and rolling restart now share a checkpoint. An unknown roster blocks authoritative writes. A stale area cannot flush a cached profile over a known active owner. Final readback checks the character vault. Eight baseline rejection cases reported success incorrectly. The expanded set passed 89 checks, including rejection and retry, on disposable storage. The native response confirms a queued request only. Durable completion is tracked in #303. Other dispatch and encounter paths remain open.
+Manual save and rolling restart now share a checkpoint. An unknown roster blocks authoritative writes. A stale area cannot flush a cached profile over a known active owner. Final readback checks the character vault. Eight baseline rejection cases reported success incorrectly. The expanded set passed 89 checks, including rejection and retry, on disposable storage. The original native response only confirmed queueing. In #303 the host now reports the manual request ID and terminal status. The coordinator requires a matching durable result in the expected slot. Build f534486d29 restored the earlier marker after an unsaved edit and forced exit on the test host. A first fixture discarded its saves between runs. The rerun retained the private runtime until after reopen. Other dispatch and encounter paths remain open.
+
+Under #308 the launcher refuses a live restart if it cannot request a checkpoint. Queued requests and all areas share a deadline. Late replies do not authorize restart. The 88 local checks include queued expiry, missing controls and a slow update. The deadline bounds acceptance. A blocked socket can still return later. The operator must check server state if a notice or an update takes longer than the client timeout.
+
+Under #307 the host directory identifies the area. New areas use the configured slot in their separate directories. Existing secondary areas use their single identifiable manual save. Conflicting or incomplete worlds stop startup. An unexpected fresh world on resume is closed without requesting a shutdown save. Seven baseline cases failed, including reopening slot 1004 instead of 1001. The focused set passed 68 checks. A three-host run with separate markers restored all three from disk after forced exits and reversed secondary startup order. The idle area also reopened correctly.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.

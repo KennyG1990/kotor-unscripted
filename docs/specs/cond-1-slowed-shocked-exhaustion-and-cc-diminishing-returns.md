@@ -3,11 +3,11 @@ id: COND-1
 title: SW5e Conditions on KotOR Effects (Slowed Levels, Shocked, Exhaustion) and General Crowd-Control Diminishing Returns
 repo: kotor-unscripted
 milestone: v0.9.0-physics-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, d20, pvp, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{effect/{movementspeeddecrease.h,frightened.h,stunned.h,paralyze.h,knockdown.h,entangle.h,blind.h,sleep.h,poison.h},d20/tacticalabilities.h,object/creature.h},src/libs/game/{d20/tacticalabilities.cpp,onhit.cpp,attack.cpp,object/creature.cpp}}; SW5e (sw5e.com), Player's Handbook: Conditions (Shocked, Slowed, Exhaustion) and the standard condition list, as inspiration
-commits: -
-validation: Pending
+commits: 885d70f, 480badc
+validation: Partial, see #286 and #190
 ---
 
 # [COND-1] SW5e Conditions on KotOR Effects and General Crowd-Control Diminishing Returns
@@ -90,7 +90,11 @@ A long rest (COMBAT-2) removes 1 level, as in SW5e. **Flag for Ken:** level 6 co
       - `aoe_resolve ... shocked 5` refused the player's reaction for 5 s.
       - `slowed:2:4` gave the player 2 levels for 4 s.
     - Friend-seat 9/9, smoke free 32/32, story 24/24.
-- **Next:** crowd-control diminishing returns, then exhaustion, then repeat saves.
+- **Slice 2 candidate, 480badc.** See [STAB-7](stab-7-combat.md) and #286 for the checked build, failures and movement measurements.
+  - The host checks the effect creator and applies the per-target curve to each accepted category.
+  - Linked effects retain their other children when control expires or is refused.
+  - Both clients reported diminished and immune effects. The capture shows the combat log. Floating text still needs visual verification.
+- **Next** are exhaustion and repeat saves. Independent acceptance remains pending.
 
 ## Acceptance Criteria
 
