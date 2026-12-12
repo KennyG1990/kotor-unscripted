@@ -8,22 +8,16 @@ from contextlib import nullcontext
 import sqlite3
 from uuid import uuid4
 
-from . import vendor_credits, vendor_recovery
+from . import vendor_credits, vendor_delivery, vendor_recovery
 
 # Native grant clamps to kMaxGuestCredits in coopfree.cpp.
 MAX_GUEST_CREDITS = 10_000_000
 
 
-def _inventory(daemon, buyer, target):
-    view = daemon._sandbox_op('inventory', target)
-    if (view.get('ok') is not True or view.get('guest') != buyer
-            or type(view.get('credits')) is not int or not isinstance(view.get('items'), list)):
-        raise ValueError('Unconfirmed wallet')
-    return view
-
-
 def _observe(daemon, buyer, target, listing):
-    view = _inventory(daemon, buyer, target)
+    view = vendor_credits.inventory(daemon, target, buyer)
+    if view.get('vendorItem') is not True or not isinstance(view.get('items'), list):
+        raise ValueError('No vendor delivery support')
     meta = listing.get('metadata') or {}
     kind = meta.get('craft_kind')
     if kind in ('subcomponent', 'essence', 'schematic'):
@@ -43,7 +37,7 @@ def _observe(daemon, buyer, target, listing):
         count = sum(int(item.get('stack', 1)) for item in view['items']
                     if item['resref'].lower() == listing['resref'].lower()
                     and (item.get('craftId') or '') == craft)
-    return view['credits'], count
+    return view['credits'], count, view['vendorCredits']
 
 
 def _export(daemon, buyer):
@@ -213,15 +207,16 @@ def _deliver_once(manager, daemon, row, buyer, target, before, count, deliver):
     # Crafting uses the same store. A failed receipt must roll its locker change back too.
     locker = (row.get('metadata') or {}).get('craft_kind') in ('subcomponent', 'essence', 'schematic')
     with _transaction(manager) if locker else nullcontext():
-        try:
-            deliver(daemon, buyer, target, row['resref'], row.get('metadata'))
-        except (RuntimeError, OSError):
-            pass  # A dropped reply does not establish whether the item was granted.
-        _, observed = _observe(daemon, buyer, target, row)
-        if observed == count:
+        if locker:
+            applied, _ = deliver(daemon, buyer, target, row['resref'], row.get('metadata'))
+        else:
+            applied = vendor_delivery.deliver(daemon, target, row)
+        _, observed, debit = _observe(daemon, buyer, target, row)
+        vendor_delivery.confirmed_debit(debit, row['purchase'])
+        if observed != count + int(applied):
+            raise ValueError('Delivery and inventory disagree')
+        if not applied:
             return False
-        if observed != count + 1:
-            raise ValueError('Unexpected inventory change')
         after = _export(daemon, buyer)
         if before and (after[0] != before[0] or after[1] == before[1]):
             raise ValueError('Buyer vault did not confirm a change')
@@ -241,10 +236,7 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         if getattr(getattr(daemon, 'craft_mgr', None), 'cluster_store', None) is not manager.cluster_store:
             return False, f'{buyer}: crafting storage unavailable. No payment attempted.'
     try:
-        wallet, previous = vendor_credits.wallet(daemon, target, buyer)
-        observed, count = _observe(daemon, buyer, target, row)
-        if observed != wallet:
-            raise ValueError('Wallet changed before reservation')
+        wallet, count, previous = _observe(daemon, buyer, target, row)
         if wallet < price:
             return False, f"{buyer}: need {price} cr for {row['name']} (you have {wallet} cr)."
         before = _export(daemon, buyer)
@@ -252,7 +244,7 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         return False, f'{buyer}: cannot confirm your wallet or character. No payment attempted.'
 
     receipt = dict(id=uuid4().hex, refund_id=uuid4().hex, buyer=buyer, at=ts, price=price, fee=fee,
-                   slots=slots, wallet=wallet, quantity=count)
+                   slots=slots, wallet=wallet, quantity=count, previous=previous.get('id', '-'))
     row['purchase'] = receipt
     try:
         _record(manager, daemon, row, 'purchase_pending', before)
@@ -271,16 +263,18 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         try:
             delivered = _deliver_once(manager, daemon, row, buyer, target, before, count, deliver)
         except Exception:
-            # Re-read both stores after rollback. Compensate only a confirmed missing item.
+            # Only the SQLite locker shares our rollback. An unconfirmed native
+            # item might have been consumed already, even with an unchanged count.
+            if kind not in ('subcomponent', 'essence', 'schematic'):
+                raise
             manager._load_unlocked(recover=False)
             if manager.data['listings'][lid]['status'] != 'purchase_pending':
                 raise
             delivered = False
         if not delivered:
-            if _observe(daemon, buyer, target, row)[1] != count:
-                return False, pending
-            current, debit = vendor_credits.wallet(daemon, target, buyer)
-            if debit.get('id') != receipt['id'] or debit.get('applied') is not True:
+            current, observed, debit = _observe(daemon, buyer, target, row)
+            vendor_delivery.confirmed_debit(debit, receipt)
+            if observed != count:
                 return False, pending
             if not vendor_credits.apply(daemon, target, buyer, debit, receipt['refund_id'], current, price):
                 return False, pending

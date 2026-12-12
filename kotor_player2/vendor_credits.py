@@ -2,7 +2,7 @@
 import re
 
 
-def wallet(daemon, target, name):
+def inventory(daemon, target, name):
     if not re.fullmatch('[1-9][0-9]*', str(target)):
         raise ValueError('Missing customer connection')
     view = daemon._sandbox_op('inventory', target, 'vendor')
@@ -12,7 +12,12 @@ def wallet(daemon, target, name):
     last = view['vendorCredits']
     if last and not re.fullmatch('[a-f0-9]{32}', str(last.get('id', ''))):
         raise ValueError('Invalid previous vendor operation')
-    return view['credits'], last
+    return view
+
+
+def wallet(daemon, target, name):
+    view = inventory(daemon, target, name)
+    return view['credits'], view['vendorCredits']
 
 
 def apply(daemon, target, name, previous, key, initial, amount):
@@ -28,7 +33,11 @@ def apply(daemon, target, name, previous, key, initial, amount):
         result = response['vendorCredits']
     else:
         _, result = wallet(daemon, target, name)
-    if (result.get('id') != key or result.get('previous') != previous.get('id', '-')
+    return confirm(result, previous.get('id', '-'), key, initial, amount)
+
+
+def confirm(result, previous_id, key, initial, amount):
+    if (result.get('id') != key or result.get('previous') != previous_id
             or type(result.get('applied')) is not bool
             or type(result.get('expected')) is not int or result['expected'] != initial
             or type(result.get('delta')) is not int or result['delta'] != amount):

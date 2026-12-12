@@ -36,9 +36,9 @@ def interrupt_purchase(phase, daemon, seller, buyer, listing, check, cut):
     original = daemon._sandbox_op
 
     def operation(op, *args):
-        if op not in ('grant', 'vendor_credits'):
+        if op not in ('vendor_item', 'vendor_credits'):
             return original(op, *args)
-        credits = args[-1] if op == 'vendor_credits' else args[2]
+        credits = args[-1] if op == 'vendor_credits' else 0
         if phase == 'reserve' and credits == -400:
             cut()
             raise Interrupted

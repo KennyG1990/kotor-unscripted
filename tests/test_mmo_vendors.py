@@ -145,36 +145,22 @@ class _VendorFakeHost:
                     'equipped': False,
                     'slot': 255,
                 })
-                return {'ok': True, 'output': [json.dumps({'ok': True})]}
+                return dict(ok=True, output=[json.dumps(dict(ok=True, resref=spec['resref'], craftId=spec['craft_id']))])
             if op == 'vault_export':
                 pn = parts[2]
                 data = json.dumps([self.wallets[pn], self.bags[pn]]).encode()
                 record = dict(name=pn, token='123', b64=base64.b64encode(data).decode())
                 return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
+            if op in ('vendor_credits', 'vendor_item') or (op == 'inventory' and parts[3:] == ['vendor']):
+                from vendor_host import vendor_command
+                return vendor_command(self, parts)
             if op == 'inventory':
                 c = self._find_client(parts[2])
                 if not c:
                     raise RuntimeError('no such player')
                 pn = c['name']
                 result = dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]))
-                if parts[3:] == ['vendor']:
-                    result['clientId'] = c['id']
-                    result['vendorCredits'] = self.vendor_receipts.get(pn, {})
-                return {'ok': True, 'output': [json.dumps(result)]}
-            if op == 'vendor_credits':
-                _, _, target, name, prior, key, expected, delta = parts
-                last = self.vendor_receipts.get(name, {})
-                if self._find_client(target)['name'] != name or prior != last.get('id', '-'):
-                    raise RuntimeError('stale vendor operation')
-                expected, delta = int(expected), int(delta)
-                applied = (not self.fail_next_grant_credits and self.wallets[name] == expected
-                           and 0 <= expected + delta <= 10_000_000)
-                self.fail_next_grant_credits = False
-                if applied:
-                    self.wallets[name] += delta
-                receipt = dict(id=key, previous=prior, expected=expected, delta=delta, applied=applied)
-                self.vendor_receipts[name] = receipt
-                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=name, clientId=int(target), vendorCredits=receipt))])
+                return dict(ok=True, output=[json.dumps(result)])
             if op == 'grant':
                 c = self._find_client(parts[2])
                 if not c:

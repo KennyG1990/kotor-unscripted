@@ -3143,6 +3143,49 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    if (op == "vendor_item") {
+        if (args.size() != 6 || (args[4] != "grant" && args[4] != "forge_item") ||
+            args[5].empty() || args[5].find(',') != std::string::npos) {
+            return "Usage: coopsandbox vendor_item <client> <name> <debit> <grant|forge_item> <item>";
+        }
+        // Resolve by exact name first, then require the original live ID.
+        // The inner command uses that same name on this same host tick.
+        auto *client = findClient(args[2]);
+        if (!client || client->name != args[2] || std::to_string(client->clientId) != args[1] ||
+            !client->welcomed || !client->guestReceived || client->replaced) {
+            return "vendor_item: guest unavailable";
+        }
+        auto &debit = client->vendorCredits;
+        if (debit.empty() || debit.at("id").as_string() != args[3] ||
+            !debit.at("applied").as_bool() || debit.at("delta").as_int64() >= 0 || debit.contains("item")) {
+            return "vendor_item: no unused debit";
+        }
+        // Reserve before calling into the existing delivery code. An exception
+        // leaves a consumed request with no verdict, never a second delivery.
+        debit["item"] = nullptr;
+        boost::json::object result;
+        const bool forge = args[4] == "forge_item";
+        const auto error = forge ? hostSandboxOp({"forge_item", client->name, args[5]}, result)
+                                 : hostSandboxOp({"grant", client->name, "0", "0", args[5]}, result);
+        const bool applied = error.empty() && result.at("ok").as_bool() &&
+                             (forge || result.at("items").as_array().size() == 1);
+        boost::json::object item;
+        item["kind"] = args[4];
+        item["applied"] = applied;
+        if (applied) {
+            item["resref"] = forge ? result.at("resref") : result.at("items").as_array().front();
+            if (forge) {
+                item["craftId"] = result.at("craftId");
+            }
+        }
+        debit["item"] = std::move(item);
+        out["ok"] = true;
+        out["guest"] = client->name;
+        out["clientId"] = client->clientId;
+        out["vendorCredits"] = debit;
+        return "";
+    }
+
     if (op == "vendor_credits") {
         return hostVendorCredits(args, out);
     }
@@ -6441,6 +6484,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (vendor) {
             out["clientId"] = client->clientId;
             out["vendorCredits"] = client->vendorCredits;
+            out["vendorItem"] = true;
         }
         return "";
     }

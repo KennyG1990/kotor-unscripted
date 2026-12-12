@@ -7037,6 +7037,34 @@ TEST_F(CoopFreeSessionTest, vendor_credit_receipt_is_exact_and_scoped_to_the_liv
     EXPECT_EQ(c, out.at("vendorCredits").as_object().at("id").as_string());
 }
 
+TEST_F(CoopFreeSessionTest, vendor_delivery_consumes_only_its_own_debit_once) {
+    auto guest = sampleGuest();
+    guest.credits = 500;
+    join(guest);
+    tick();
+    ASSERT_FALSE(_session->players().empty());
+    const std::string who = std::to_string(_session->players()[0].clientId);
+    const std::string id(32, 'd');
+    boost::json::object out;
+    auto command = [&](const std::vector<std::string> &args) {
+        out.clear();
+        return _session->hostSandboxOp(args, out);
+    };
+    const std::vector<std::string> item {"vendor_item", who, "Alice", id, "grant", "missing_uti_99"};
+    EXPECT_FALSE(command(item).empty());
+    ASSERT_EQ("", command({"vendor_credits", who, "Alice", "-", id, "500", "-100"}));
+    EXPECT_FALSE(command({"vendor_item", who, "Alice", "old", "grant", "bad"}).empty());
+    EXPECT_FALSE(command({"vendor_item", "9999", "Alice", id, "grant", "bad"}).empty());
+    EXPECT_FALSE(command({"vendor_item", who, "Alice", id, "grant", "one,two"}).empty());
+    ASSERT_EQ("", command(item));
+    EXPECT_FALSE(out.at("vendorCredits").as_object().at("item").as_object().at("applied").as_bool());
+    EXPECT_FALSE(command(item).empty());
+    ASSERT_EQ("", command({"inventory", who, "vendor"}));
+    EXPECT_TRUE(out.at("vendorItem").as_bool());
+    EXPECT_FALSE(out.at("vendorCredits").as_object().at("item").as_object().at("applied").as_bool());
+    EXPECT_EQ(400, out.at("credits").to_number<int>());
+}
+
 TEST_F(CoopFreeSessionTest, host_sandbox_grant_skips_invalid_and_missing_item_resrefs) {
     join(sampleGuest());
     tick();

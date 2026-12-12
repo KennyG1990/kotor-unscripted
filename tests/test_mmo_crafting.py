@@ -35,6 +35,7 @@ class _CraftFakeHost:
         self.legends: list[dict] = []
         self.removed_ids: list[int] = []
         self.registered_interacts: dict[int, str] = {}
+        self.vendor_receipts = {}
         self.fail_next_forge = False
         self.fail_next_durability = False
         self.next_id = 500
@@ -118,12 +119,16 @@ class _CraftFakeHost:
                 data = json.dumps([self.wallets[pn], self.bags[pn]]).encode()
                 record = dict(name=pn, token='123', b64=base64.b64encode(data).decode())
                 return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
+            if op in ('vendor_credits', 'vendor_item') or (op == 'inventory' and parts[3:] == ['vendor']):
+                from vendor_host import vendor_command
+                return vendor_command(self, parts)
             if op == 'inventory':
                 c = self._find_client(parts[2])
                 if not c:
                     raise RuntimeError('no such player')
                 pn = c['name']
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])})]}
+                result = dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]))
+                return dict(ok=True, output=[json.dumps(result)])
             if op == 'grant':
                 c = self._find_client(parts[2])
                 if not c:

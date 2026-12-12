@@ -94,7 +94,7 @@ def test_lost_reply_must_not_repeat_a_completed_action(shop, phase):
 
     def drop_reply(op, *args):
         result = original(op, *args)
-        if ((op == 'grant' and phase == 'delivery' and args[2] == 0)
+        if ((op == 'vendor_item' and phase == 'delivery')
                 or (op == 'vendor_credits' and args[-1] == {'debit': -400, 'refund': 400}.get(phase))):
             raise RuntimeError('reply lost')
         return result
@@ -158,6 +158,48 @@ def test_buyer_wallet_changes_require_distinct_operation_receipts(shop, event):
         import json
         snapshot = reopened.cluster_store.load_player_vault('Bastila')[1]
         assert json.loads(base64.b64decode(snapshot)) == [host.wallets['Bastila'], host.bags['Bastila']]
+
+
+@pytest.mark.parametrize('fault', ['consumed', 'other grant', 'lost', 'wrong debit', 'wrong item', 'old host'])
+def test_uncertain_delivery_never_refunds_or_sells_again(shop, fault):
+    host, daemon, manager = shop
+    original = daemon._sandbox_op
+    refunds = []
+    if fault in ('other grant', 'lost', 'wrong debit'):
+        host.skip_grant_resrefs.add(ITEM)
+
+    def command(op, *args):
+        if op == 'vendor_credits' and args[-1] > 0:
+            refunds.append(args[-1])
+        response = original(op, *args)
+        if op == 'inventory' and fault == 'old host':
+            response.pop('vendorItem', None)
+        if op == 'vendor_item':
+            last = host.vendor_receipts['Bastila']
+            if fault == 'consumed':
+                host.bags['Bastila'].pop()
+            elif fault == 'other grant':
+                host.bags['Bastila'].append(dict(resref=ITEM, stack=1))
+            elif fault == 'lost':
+                last.pop('item')
+                raise RuntimeError('reply missing')
+            elif fault == 'wrong debit':
+                last['delta'] = -200
+            elif fault == 'wrong item':
+                last['item']['resref'] = 'something_else'
+        return response
+
+    with patch.object(daemon, '_sandbox_op', command):
+        ok, message = buy(shop)
+    assert not ok and not refunds and 'refunded' not in message
+    state = VendorManager(manager.server_dir).data
+    if fault == 'old host':
+        assert state['listings']['L0001']['status'] == 'listed'
+        assert balance(host) == (5000, 0)
+    else:
+        assert state['listings']['L0001']['status'] == 'purchase_pending'
+        assert not buy(shop, 2)[0]
+    assert not state['shelves']['hub_tar_m02aa']['revan']['accrued_credits']
 
 
 def test_two_buyers_only_one_payment(shop):
