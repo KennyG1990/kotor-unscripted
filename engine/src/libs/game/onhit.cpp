@@ -16,6 +16,7 @@
  */
 
 #include "reone/game/onhit.h"
+#include "reone/game/coopsession.h"
 
 #include <boost/algorithm/string/case_conv.hpp>
 
@@ -129,26 +130,34 @@ void applyOnHitProperties(Game &game, ServicesView &services, Creature &attacker
             continue;
         }
         float duration = static_cast<float>(roll.durationRounds) * kRoundSeconds;
+        auto *coop = game.coop();
+        auto source = coop && coop->isSandboxHost() ? game.getObjectById(attacker.id()) : nullptr;
+        auto control = [&](const std::shared_ptr<Effect> &effect) {
+            if (source) {
+                effect->setSaveFacingCreator(source);
+            }
+            target.applyEffect(effect, DurationType::Temporary, duration);
+        };
         switch (static_cast<OnHitKind>(property.subtype)) {
         case OnHitKind::Sleep:
-            target.applyEffect(game.newEffect<SleepEffect>(), DurationType::Temporary, duration);
+            control(game.newEffect<SleepEffect>());
             break;
         case OnHitKind::Stun:
-            target.applyEffect(game.newEffect<StunnedEffect>(), DurationType::Temporary, duration);
+            control(game.newEffect<StunnedEffect>());
             break;
         case OnHitKind::Paralyze:
-            target.applyEffect(game.newEffect<ParalyzeEffect>(), DurationType::Temporary, duration);
+            control(game.newEffect<ParalyzeEffect>());
             break;
         case OnHitKind::Confusion:
-            target.applyEffect(game.newEffect<ConfusedEffect>(), DurationType::Temporary, duration);
+            control(game.newEffect<ConfusedEffect>());
             break;
         case OnHitKind::Fear:
-            target.applyEffect(game.newEffect<FrightenedEffect>(), DurationType::Temporary, duration);
+            control(game.newEffect<FrightenedEffect>());
             break;
         case OnHitKind::Slow:
             // COND-1: one slowed level, which is -50% at base speed and adds
             // to other sources' levels.
-            target.applySlowedLevels(1, duration);
+            target.applySlowedLevels(1, duration, source);
             break;
         case OnHitKind::AbilityDrain:
             target.applyEffect(

@@ -28,6 +28,8 @@ namespace game {
 
 class Creature;
 class CreatureAttributes;
+class Effect;
+struct EffectInstance;
 class Game;
 class Object;
 class Spell;
@@ -93,6 +95,30 @@ std::pair<int, int> computeTutaminisAbsorption(
 
 /** Diminishing taunt durations against boss enemies (`4s -> 2s -> 0s` immune). */
 float computeBossTauntDuration(bool isBoss, int recentBossTauntCount);
+
+/**
+ * COND-1: crowd-control diminishing returns. Each category counts on its own
+ * per target: full duration, then half, then immune until `kCcWindowSec` pass
+ * with nothing landing. Taunt keeps computeBossTauntDuration. Cutscene holds
+ * (CutSceneStunned and the like) are not crowd control.
+ */
+enum class CcCategory {
+    None = -1,
+    Stun = 0,  // Stunned, Paralyze, Sleep, DroidStun
+    Knockdown, // Knockdown
+    Fear,      // Frightened, Horrified, Confused, DroidConfused
+    Root,      // Entangle, and reaching slowed level 4
+};
+constexpr int kCcCategoryCount = 4;
+constexpr float kCcWindowSec = 18.0f;
+
+/** Apply a new temporary effect to a target already selected for diminishing returns. */
+bool applyDiminishingEffect(Creature &target, EffectInstance instance);
+/** Only individual effects have a category. A link may contain several. */
+CcCategory ccCategoryOf(const Effect &effect);
+/** Seconds a crowd-control effect of `baseSec` lasts after `recentCount` landed in the window. */
+float ccDuration(float baseSec, int recentCount);
+const char *ccCategoryName(CcCategory category);
 
 /** Wave 2 abilities due to `attributes` based on class, level, and alignment. */
 std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil);

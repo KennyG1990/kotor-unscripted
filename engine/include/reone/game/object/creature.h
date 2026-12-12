@@ -818,7 +818,7 @@ public:
     // bonuses; level 4 roots. Each source keeps its own duration. Returns
     // false, applying nothing, for a plot-flagged or dead creature.
     int slowedLevel() const;
-    bool applySlowedLevels(int levels, float seconds);
+    bool applySlowedLevels(int levels, float seconds, const std::shared_ptr<Object> &source = nullptr);
     static float slowedSpeedCut(int level);
 
     // COND-1 Shocked (SW5e Player's Handbook): no reactions, and an instant
@@ -831,6 +831,16 @@ public:
     void onInstantAbilityUsed();
     bool attackRoundForfeitPending() const { return _attackRoundForfeit; }
     bool consumeAttackRoundForfeit() const;
+
+    // COND-1 crowd-control diminishing returns. On the Persistent Galaxy (sandbox) host,
+    // a boss-like creature, or a guest player hit by another guest player,
+    // takes each category in full, then for half, then not at all until 18 s
+    // pass with none landing. Story and friend co-op keep vanilla durations.
+    bool crowdControlDiminishes(uint32_t sourceId) const;
+    /** Count one landed `category` (tactical_abilities::CcCategory) and return what it lasts. */
+    float diminishCrowdControl(int category, float baseSec);
+    int ccRecentCount(int category) const;
+    float ccWindowLeft(int category) const;
 
     // COMBAT-2: the rest signal and the pools it refills. The short-rest
     // count only runs for a creature that has a pool.
@@ -1449,6 +1459,8 @@ private:
     float _tauntTimer {0.0f};
     int _bossTauntCount {0};
     float _bossTauntWindowTimer {0.0f};
+    std::array<int, 4> _ccRecentCount {};   // COND-1, per tactical_abilities::CcCategory
+    std::array<float, 4> _ccWindowTimer {};
     float _tutaminisTimer {0.0f};
     int _tutaminisFpBudget {0};
     float _darkRegenTimer {0.0f};

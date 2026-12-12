@@ -859,13 +859,19 @@ int Creature::slowedLevel() const {
     return std::min(slowed, 4);
 }
 
-bool Creature::applySlowedLevels(int levels, float seconds) {
+bool Creature::applySlowedLevels(int levels, float seconds, const std::shared_ptr<Object> &source) {
     if (levels <= 0 || !(seconds > 0.0f) || isDead() || plotFlag()) {
         return false;
     }
     const int before = slowedLevel();
-    applyEffect(_game.newEffect<MovementSpeedDecreaseEffect>(0, std::clamp(levels, 1, 4)), DurationType::Temporary,
-                seconds);
+    auto slow = _game.newEffect<MovementSpeedDecreaseEffect>(0, std::clamp(levels, 1, 4));
+    if (source) {
+        slow->setSaveFacingCreator(source);
+    }
+    applyEffect(slow, DurationType::Temporary, seconds);
+    if (!findEffectInstance(*slow)) {
+        return false;
+    }
     const int after = slowedLevel();
     if (after != before) {
         const std::string line = name() + " is slowed (" + std::to_string(after) + ")";
@@ -890,6 +896,53 @@ bool Creature::applyShocked(float seconds) {
         }
     }
     return true;
+}
+
+bool Creature::crowdControlDiminishes(uint32_t sourceId) const {
+    auto *coop = _game.coop();
+    if (!coop || !coop->isSandboxHost() || isDead()) {
+        return false;
+    }
+    if (tactical_abilities::isBossLike(*this)) {
+        return true;
+    }
+    const auto &reputes = _game.services().game.reputes;
+    return sourceId != 0 && sourceId != id() && reputes.isPvpGuest(id()) && reputes.isPvpGuest(sourceId);
+}
+
+float Creature::diminishCrowdControl(int category, float baseSec) {
+    if (category < 0 || category >= tactical_abilities::kCcCategoryCount || !(baseSec > 0.0f)) {
+        return baseSec;
+    }
+    const int recent = _ccRecentCount[category];
+    const float seconds = tactical_abilities::ccDuration(baseSec, recent);
+    const std::string what = tactical_abilities::ccCategoryName(static_cast<tactical_abilities::CcCategory>(category));
+    auto *coop = _game.coop();
+    const bool log = coop && coop->isHost() && coop->freeMode();
+    if (!(seconds > 0.0f)) {
+        _game.floatingText().addMessage(*this, "Immune");
+        if (log) {
+            coop->hostSendCombatLog(nullptr, this, name() + " is immune to " + what + " for now");
+        }
+        return 0.0f;
+    }
+    if (recent > 0) {
+        _game.floatingText().addMessage(*this, "Diminished");
+        if (log) {
+            coop->hostSendCombatLog(nullptr, this, name() + "'s " + what + " is diminished");
+        }
+    }
+    ++_ccRecentCount[category];
+    _ccWindowTimer[category] = tactical_abilities::kCcWindowSec;
+    return seconds;
+}
+
+int Creature::ccRecentCount(int category) const {
+    return category >= 0 && category < tactical_abilities::kCcCategoryCount ? _ccRecentCount[category] : 0;
+}
+
+float Creature::ccWindowLeft(int category) const {
+    return category >= 0 && category < tactical_abilities::kCcCategoryCount ? _ccWindowTimer[category] : 0.0f;
 }
 
 void Creature::onInstantAbilityUsed() {
@@ -8203,6 +8256,15 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         if (_bossTauntWindowTimer <= 0.0f) {
             _bossTauntWindowTimer = 0.0f;
             _bossTauntCount = 0;
+        }
+    }
+    for (size_t i = 0; i < _ccWindowTimer.size(); ++i) {
+        if (_ccWindowTimer[i] > 0.0f) {
+            _ccWindowTimer[i] -= step;
+            if (_ccWindowTimer[i] <= 0.0f) {
+                _ccWindowTimer[i] = 0.0f;
+                _ccRecentCount[i] = 0;
+            }
         }
     }
     if (_tutaminisTimer > 0.0f) {

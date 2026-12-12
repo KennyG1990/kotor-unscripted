@@ -515,6 +515,7 @@ set(GAME_SOURCES
     ${GAME_SOURCE_DIR}/d20/spells.cpp
     ${GAME_SOURCE_DIR}/d20/gearcheck.cpp
     ${GAME_SOURCE_DIR}/d20/sw5erules.cpp
+    ${GAME_SOURCE_DIR}/d20/crowdcontrol.cpp
     ${GAME_SOURCE_DIR}/d20/tacticalabilities.cpp
     ${GAME_SOURCE_DIR}/debug.cpp
     ${GAME_SOURCE_DIR}/difficultyoptions.cpp

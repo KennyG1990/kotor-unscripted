@@ -18,6 +18,8 @@
 #include "reone/game/object.h"
 
 #include "reone/game/effect/linkeffects.h"
+#include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/object/creature.h"
 
 #include <boost/algorithm/string.hpp>
 #include <exception>
@@ -420,6 +422,17 @@ std::vector<EffectInstance> Object::saveEffectSnapshot() const {
         }
     }
     return result;
+}
+
+void Object::expireLinkedChild(EffectId linkId, const Effect &child) {
+    // Preserve mutable counters (e.g. remaining damage resistance) on siblings.
+    auto it = _linkChildInstances.find(linkId);
+    if (it != _linkChildInstances.end()) {
+        auto &children = it->second;
+        children.erase(std::remove_if(children.begin(), children.end(), [&](const EffectInstance &entry) {
+            return entry.effect.get() == &child;
+        }), children.end());
+    }
 }
 
 EffectInstance *Object::findLinkedChildInstance(EffectId linkId, const Effect &child) {
@@ -1144,7 +1157,21 @@ void Object::moveDropableItemsTo(Object &other) {
 }
 
 void Object::applyEffect(const std::shared_ptr<Effect> &effect, DurationType durationType, float duration) {
-    if (!isRuntimeLive()) return;
+    if (!isRuntimeLive() || !effect) return;
+    // Only newly cast temporary effects enter the window. A save restore
+    // already contains the duration that was actually granted.
+    auto apply = [this](EffectInstance instance) {
+        if (instance.effect && instance.durationType() == DurationType::Temporary && instance.duration > 0.0f) {
+            if (auto *target = dyn_cast<Creature>(this)) {
+                auto creator = instance.boundCreator();
+                if (target->crowdControlDiminishes(creator ? creator->id() : 0)) {
+                    tactical_abilities::applyDiminishingEffect(*target, std::move(instance));
+                    return;
+                }
+            }
+        }
+        restoreEffect(std::move(instance));
+    };
     if (auto saved = std::dynamic_pointer_cast<SavedEffectValue>(effect)) {
         EffectInstance instance(saved->instance());
         if (instance.hasStableId()) {
@@ -1170,7 +1197,7 @@ void Object::applyEffect(const std::shared_ptr<Effect> &effect, DurationType dur
         // The save-facing instance remains authoritative. Supported retail
         // payloads execute through the canonical EffectInstance, while
         // unsupported values remain typed and queryable with a null payload.
-        restoreEffect(std::move(instance));
+        apply(std::move(instance));
         return;
     }
 
@@ -1186,7 +1213,7 @@ void Object::applyEffect(const std::shared_ptr<Effect> &effect, DurationType dur
         instance.expiryOrigin = EffectExpiryOrigin::RuntimeCountdown;
     }
     instance.exposed = 1;
-    restoreEffect(std::move(instance));
+    apply(std::move(instance));
 }
 
 bool Object::restoreEffect(EffectInstance effect) {
@@ -1402,7 +1429,14 @@ void collectLinkChildren(
         // Children the target refused at apply do not count as applied.
         for (const auto &child : {nested->childEffect(), nested->parentEffect()}) {
             if (child && nested->accepts(link.id, *child)) {
-                collectLinkChildren(link, child, out);
+                if (auto left = nested->childSeconds(link.id, *child)) {
+                    EffectInstance limited(link);
+                    limited.duration = link.duration * 0.5f;
+                    limited.remainingDuration = *left;
+                    collectLinkChildren(limited, child, out);
+                } else {
+                    collectLinkChildren(link, child, out);
+                }
             }
         }
         return;

@@ -34,6 +34,9 @@
 #include "reone/game/effect/cutsceneparalyze.h"
 #include "reone/game/effect/cutscenestunned.h"
 #include "reone/game/effect/damage.h"
+#include "reone/game/effect/confused.h"
+#include "reone/game/effect/frightened.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damageforcepoints.h"
 #include "reone/game/effect/damageincrease.h"
 #include "reone/game/effect/damageresistance.h"
@@ -1028,4 +1031,191 @@ TEST_F(C08Test, link_not_immune_without_a_matching_immunity) {
     EXPECT_EQ(0, call("GetIsLinkImmune", {Variable::ofObject(target->id()), Variable::ofEffect(link)}).intValue);
     target->applyEffect(std::make_shared<ImmunityEffect>(ImmunityType::Sleep), DurationType::Permanent);
     EXPECT_EQ(1, call("GetIsLinkImmune", {Variable::ofObject(target->id()), Variable::ofEffect(link)}).intValue);
+}
+
+// COND-1 slice 2: crowd-control diminishing returns.
+
+TEST_F(C08Test, crowd_control_lasts_full_then_half_then_not_at_all_per_category_until_the_window_ends) {
+    using tactical_abilities::CcCategory;
+    const int stun = static_cast<int>(CcCategory::Stun);
+    const int knock = static_cast<int>(CcCategory::Knockdown);
+    auto target = creature();
+    EXPECT_FLOAT_EQ(6.0f, target->diminishCrowdControl(stun, 6.0f));
+    EXPECT_FLOAT_EQ(3.0f, target->diminishCrowdControl(stun, 6.0f));
+    EXPECT_FLOAT_EQ(0.0f, target->diminishCrowdControl(stun, 6.0f)); // immune
+    EXPECT_EQ(2, target->ccRecentCount(stun));                        // an immune attempt does not count
+    EXPECT_FLOAT_EQ(4.0f, target->diminishCrowdControl(knock, 4.0f)); // categories count apart
+
+    // The window is 18 s from the last effect that landed; immune attempts do not extend it.
+    run(*target, 10.0f);
+    EXPECT_FLOAT_EQ(0.0f, target->diminishCrowdControl(stun, 6.0f));
+    run(*target, 8.5f);
+    EXPECT_EQ(0, target->ccRecentCount(stun));
+    EXPECT_FLOAT_EQ(6.0f, target->diminishCrowdControl(stun, 6.0f));
+    EXPECT_NEAR(tactical_abilities::kCcWindowSec, target->ccWindowLeft(stun), 1e-4f);
+}
+
+TEST_F(C08Test, crowd_control_categories_cover_vanilla_effects_and_links_but_not_cutscene_holds) {
+    using tactical_abilities::CcCategory;
+    using tactical_abilities::ccCategoryOf;
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(StunnedEffect()));
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(ParalyzeEffect()));
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(SleepEffect()));
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(DroidStunEffect()));
+    EXPECT_EQ(CcCategory::Knockdown, ccCategoryOf(KnockdownEffect()));
+    EXPECT_EQ(CcCategory::Fear, ccCategoryOf(FrightenedEffect()));
+    EXPECT_EQ(CcCategory::Fear, ccCategoryOf(HorrifiedEffect()));
+    EXPECT_EQ(CcCategory::Fear, ccCategoryOf(ConfusedEffect()));
+    EXPECT_EQ(CcCategory::Root, ccCategoryOf(EntangleEffect()));
+    EXPECT_EQ(CcCategory::None, ccCategoryOf(CutsceneStunnedEffect()));
+    EXPECT_EQ(CcCategory::None, ccCategoryOf(MovementSpeedDecreaseEffect(50)));
+    LinkEffectsEffect link(std::make_shared<MovementSpeedDecreaseEffect>(50), std::make_shared<StunnedEffect>());
+    EXPECT_EQ(CcCategory::None, ccCategoryOf(link)); // classify the children independently
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::ccDuration(0.0f, 0));
+}
+
+TEST_F(C08Test, outside_the_persistent_galaxy_host_crowd_control_keeps_its_full_duration) {
+    // No sandbox host here (story mode and friend co-op): a boss-like creature takes every stun in full.
+    auto boss = creature();
+    boss->setMaxHitPoints(5000);
+    boss->setCurrentHitPoints(5000);
+    ASSERT_TRUE(tactical_abilities::isBossLike(*boss));
+    EXPECT_FALSE(boss->crowdControlDiminishes(0));
+    for (int i = 0; i < 3; ++i) {
+        auto stun = std::make_shared<StunnedEffect>();
+        boss->applyEffect(stun, DurationType::Temporary, 6.0f);
+        auto it = std::find_if(boss->effects().begin(), boss->effects().end(),
+                               [&](const EffectInstance &e) { return e.effect == stun; });
+        ASSERT_NE(boss->effects().end(), it);
+        EXPECT_FLOAT_EQ(6.0f, it->remainingDuration.value_or(0.0f));
+    }
+    EXPECT_EQ(0, boss->ccRecentCount(static_cast<int>(tactical_abilities::CcCategory::Stun)));
+}
+
+namespace {
+bool applyControl(Creature &target, const std::shared_ptr<Effect> &effect, float duration) {
+    auto incoming = effect->saveFacingInstance();
+    incoming.effect = effect;
+    incoming.id = target.game().allocateEffectId();
+    incoming.subType = static_cast<uint16_t>(DurationType::Temporary);
+    incoming.duration = duration;
+    incoming.remainingDuration = duration;
+    incoming.expiryOrigin = EffectExpiryOrigin::RuntimeCountdown;
+    return tactical_abilities::applyDiminishingEffect(target, std::move(incoming));
+}
+} // namespace
+
+TEST_F(C08Test, a_native_immunity_spends_no_control_tier) {
+    auto target = creature();
+    auto immunity = std::make_shared<ImmunityEffect>(ImmunityType::Knockdown);
+    target->applyEffect(immunity, DurationType::Permanent);
+    EXPECT_FALSE(applyControl(*target, std::make_shared<KnockdownEffect>(), 6.0f));
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Knockdown);
+    EXPECT_EQ(0, target->ccRecentCount(category));
+    EXPECT_FLOAT_EQ(0.0f, target->ccWindowLeft(category));
+    target->removeEffect(immunity);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<KnockdownEffect>(), 6.0f));
+    EXPECT_FLOAT_EQ(6.0f, target->effects().back().remainingDuration.value_or(0.0f));
+}
+
+TEST_F(C08Test, linked_control_ends_early_without_erasing_siblings_or_other_targets) {
+    auto target = creature();
+    auto other = creature();
+    const int stun = static_cast<int>(tactical_abilities::CcCategory::Stun);
+    const int root = static_cast<int>(tactical_abilities::CcCategory::Root);
+    target->diminishCrowdControl(stun, 6.0f);
+    auto speed = std::make_shared<MovementSpeedIncreaseEffect>(50);
+    auto nested = std::make_shared<LinkEffectsEffect>(std::make_shared<StunnedEffect>(), speed);
+    auto link = std::make_shared<LinkEffectsEffect>(std::make_shared<EntangleEffect>(), nested);
+    ASSERT_TRUE(applyControl(*target, link, 6.0f));
+    ASSERT_TRUE(applyControl(*other, link, 6.0f));
+    EXPECT_EQ(2, target->ccRecentCount(stun));
+    EXPECT_EQ(1, target->ccRecentCount(root));
+    ASSERT_EQ(3u, target->flatEffects().size());
+    run(*target, 3.2f);
+    run(*other, 3.2f);
+    EXPECT_FALSE(target->hasEffect(EffectType::Stunned));
+    EXPECT_TRUE(other->hasEffect(EffectType::Stunned));
+    EXPECT_TRUE(target->hasEffect(EffectType::Entangle));
+    EXPECT_TRUE(target->hasEffect(EffectType::MovementSpeedIncrease));
+    EXPECT_EQ(2u, target->flatEffects().size());
+    run(*target, 3.0f);
+    EXPECT_TRUE(target->flatEffects().empty());
+    ASSERT_TRUE(applyControl(*target, nested, 6.0f));
+    EXPECT_FALSE(target->hasEffect(EffectType::Stunned));
+    EXPECT_TRUE(target->hasEffect(EffectType::MovementSpeedIncrease));
+    target->removeEffect(nested);
+    EXPECT_TRUE(target->flatEffects().empty());
+}
+
+TEST_F(C08Test, immune_roots_preserve_movement_and_the_existing_sources) {
+    for (bool boosted : {false, true}) {
+        auto target = creature();
+        if (boosted) {
+            target->applyEffect(std::make_shared<MovementSpeedIncreaseEffect>(50), DurationType::Permanent);
+        }
+        auto root = std::make_shared<MovementSpeedDecreaseEffect>(0, 4);
+        const float normal = target->getMovementSpeedFactor();
+        ASSERT_TRUE(applyControl(*target, root, 1.0f));
+        ASSERT_TRUE(applyControl(*target, root, 6.0f));
+        EXPECT_FLOAT_EQ(3.0f, target->effects().back().remainingDuration.value_or(0.0f));
+        EXPECT_FALSE(applyControl(*target, root, 12.0f));
+        run(*target, 2.0f);
+        EXPECT_FLOAT_EQ(0.0f, target->getMovementSpeedFactor());
+        run(*target, 1.3f);
+        EXPECT_FLOAT_EQ(normal, target->getMovementSpeedFactor());
+        ASSERT_TRUE(applyControl(*target, std::make_shared<MovementSpeedDecreaseEffect>(0, 1), 3.0f));
+        EXPECT_FALSE(applyControl(*target, std::make_shared<MovementSpeedDecreaseEffect>(0, 3), 5.0f));
+        EXPECT_EQ(1, target->slowedLevel());
+        EXPECT_FLOAT_EQ(normal - 0.5f, target->getMovementSpeedFactor());
+    }
+}
+
+TEST_F(C08Test, two_stun_children_share_one_tier_and_native_refusals_do_not_count) {
+    auto target = creature();
+    auto stun = std::make_shared<StunnedEffect>();
+    auto sleep = std::make_shared<SleepEffect>();
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Stun);
+    auto pair = std::make_shared<LinkEffectsEffect>(stun, sleep);
+    ASSERT_TRUE(applyControl(*target, pair, 2.0f));
+    EXPECT_EQ(1, target->ccRecentCount(category));
+    run(*target, 2.2f);
+    target->applyEffect(std::make_shared<ImmunityEffect>(ImmunityType::Sleep), DurationType::Permanent);
+    auto speed = std::make_shared<MovementSpeedIncreaseEffect>(50);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<LinkEffectsEffect>(sleep, speed), 4.0f));
+    EXPECT_FALSE(target->hasEffect(EffectType::Sleep));
+    EXPECT_EQ(1, target->ccRecentCount(category));
+    EXPECT_FLOAT_EQ(1.5f, target->getMovementSpeedFactor());
+}
+
+TEST_F(C08Test, linked_slows_reach_root_as_one_application) {
+    auto target = creature();
+    auto slow = [] { return std::make_shared<MovementSpeedDecreaseEffect>(0, 2); };
+    auto pair = std::make_shared<LinkEffectsEffect>(slow(), slow());
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Root);
+    ASSERT_TRUE(applyControl(*target, pair, 1.0f));
+    EXPECT_EQ(4, target->slowedLevel());
+    EXPECT_EQ(1, target->ccRecentCount(category));
+    run(*target, 1.2f);
+    ASSERT_TRUE(applyControl(*target, pair, 4.0f));
+    EXPECT_EQ(4, target->slowedLevel());
+    run(*target, 2.2f);
+    EXPECT_EQ(0, target->slowedLevel());
+    auto boost = std::make_shared<MovementSpeedIncreaseEffect>(50);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<LinkEffectsEffect>(pair, boost), 6.0f));
+    EXPECT_EQ(0, target->slowedLevel());
+    EXPECT_FLOAT_EQ(1.5f, target->getMovementSpeedFactor());
+    EXPECT_EQ(2, target->ccRecentCount(category));
+}
+
+TEST_F(C08Test, repeated_child_in_a_link_uses_one_clock) {
+    auto target = creature();
+    auto stun = std::make_shared<StunnedEffect>();
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Stun);
+    target->diminishCrowdControl(category, 6.0f);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<LinkEffectsEffect>(stun, stun), 6.0f));
+    run(*target, 2.2f);
+    EXPECT_TRUE(target->hasEffect(EffectType::Stunned));
+    run(*target, 1.0f);
+    EXPECT_FALSE(target->hasEffect(EffectType::Stunned));
 }

@@ -916,6 +916,9 @@ void AttackBuffer::applyEffects(
     }
     if (attack.stunTarget) {
         auto effect = game.newEffect<StunnedEffect>();
+        if (auto *coop = game.coop(); coop && coop->isSandboxHost()) {
+            effect->setSaveFacingCreator(game.getObjectById(attacker.id()));
+        }
         target.applyEffect(
             std::move(effect),
             DurationType::Temporary,

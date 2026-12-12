@@ -16,6 +16,7 @@
  */
 
 #include "reone/game/effect/linkeffects.h"
+#include "reone/game/object.h"
 
 namespace reone {
 
@@ -31,6 +32,21 @@ void LinkEffectsEffect::applyTo(Object &object) {
     }
 }
 
+void LinkEffectsEffect::limitChild(EffectId id, const Effect &child, float seconds) {
+    _limits[id][&child] = seconds;
+}
+
+std::optional<float> LinkEffectsEffect::childSeconds(EffectId id, const Effect &child) const {
+    auto limits = _limits.find(id);
+    if (limits != _limits.end()) {
+        auto it = limits->second.find(&child);
+        if (it != limits->second.end()) {
+            return it->second;
+        }
+    }
+    return std::nullopt;
+}
+
 // A child the target refuses (immune to it, or an invalid value) stays off on
 // its own; the others still apply. A link whose every child is refused is
 // refused as a whole.
@@ -42,13 +58,14 @@ bool LinkEffectsEffect::onApply(Object &object, const EffectInstance &instance) 
         if (!effect) {
             continue;
         }
-        if (effect->onApply(object, instance)) {
+        if (childSeconds(instance.id, *effect).value_or(1.0f) > 0.0f && effect->onApply(object, instance)) {
             any = true;
         } else {
             refused.insert(effect.get());
         }
     }
     if (!any) {
+        _limits.erase(instance.id);
         _refused.erase(instance.id);
     }
     return any;
@@ -60,13 +77,32 @@ void LinkEffectsEffect::onRemove(Object &object, const EffectInstance &instance)
             effect->onRemove(object, instance);
         }
     }
+    _limits.erase(instance.id);
     _refused.erase(instance.id);
 }
 
 bool LinkEffectsEffect::onUpdate(Object &object, const EffectInstance &instance, float dt) {
     bool keep = true;
     for (const auto &effect : {_childEffect, _parentEffect}) {
-        if (effect && accepts(instance.id, *effect) && !effect->onUpdate(object, instance, dt)) {
+        if (!effect || !accepts(instance.id, *effect)) {
+            continue;
+        }
+        if (auto left = childSeconds(instance.id, *effect)) {
+            // A script may reuse the same child object on both sides of
+            // the link. Derive its half lifetime from the parent's one clock.
+            *left = instance.remainingDuration.value_or(instance.duration) - instance.duration * 0.5f - dt;
+            if (*left <= 0.0f) {
+                _refused[instance.id].insert(effect.get());
+                object.expireLinkedChild(instance.id, *effect);
+                effect->onRemove(object, instance);
+                continue;
+            }
+            limitChild(instance.id, *effect, *left);
+            if (auto *cached = object.findLinkedChildInstance(instance.id, *effect)) {
+                cached->remainingDuration = *left;
+            }
+        }
+        if (!effect->onUpdate(object, instance, dt)) {
             keep = false;
         }
     }

@@ -32,9 +32,11 @@
 #include "reone/game/d20/spells.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damage.h"
+#include "reone/game/effect/entangle.h"
 #include "reone/game/effect/frightened.h"
 #include "reone/game/effect/knockdown.h"
 #include "reone/game/effect/poison.h"
+#include "reone/game/effect/stunned.h"
 #include "reone/system/randomutil.h"
 #include "reone/game/equipmentrules.h"
 #include "reone/game/experience.h"
@@ -3875,7 +3877,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     // unless a host feature does.
     if (op == "condition") {
         if (args.size() < 5) {
-            return "Usage: coopsandbox condition <who_or_id> <slowed|shocked> <levels|-> <seconds>";
+            return "Usage: coopsandbox condition <who_or_id> <slowed|shocked|stunned|knockdown|frightened|entangle> "
+                   "<levels|-> <seconds> [from_id]";
         }
         auto *client = findClient(args[1]);
         std::shared_ptr<Creature> creature;
@@ -3895,21 +3898,68 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!parseFloat(args[4], seconds) || !(seconds > 0.0f) || seconds > 600.0f) {
             return "coopsandbox condition: invalid seconds (0..600)";
         }
+        std::shared_ptr<Creature> source;
+        if (args.size() >= 6) {
+            int fromId = 0;
+            if (!parseInt(args[5], fromId) || fromId <= 0) {
+                return "coopsandbox condition: invalid from_id";
+            }
+            source = _game.getObjectById<Creature>(static_cast<uint32_t>(fromId));
+            if (!source || !source->isRuntimeLive()) {
+                return "coopsandbox condition: unknown source";
+            }
+        }
         bool applied = false;
-        if (kind == "slowed") {
+        float appliedSeconds = 0.0f;
+        std::shared_ptr<Effect> ccEffect;
+        if (kind == "stunned") {
+            ccEffect = _game.newEffect<StunnedEffect>();
+        } else if (kind == "knockdown") {
+            ccEffect = _game.newEffect<KnockdownEffect>();
+        } else if (kind == "frightened") {
+            ccEffect = _game.newEffect<FrightenedEffect>();
+        } else if (kind == "entangle") {
+            ccEffect = _game.newEffect<EntangleEffect>();
+        }
+        if (ccEffect) {
+            ccEffect->setSaveFacingCreator(source);
+            const size_t count = creature->effects().size();
+            creature->applyEffect(ccEffect, DurationType::Temporary, seconds);
+            applied = creature->effects().size() > count;
+            if (applied) {
+                for (auto it = creature->effects().rbegin(); it != creature->effects().rend(); ++it) {
+                    if (it->effect == ccEffect) {
+                        appliedSeconds = it->remainingDuration.value_or(0.0f);
+                        break;
+                    }
+                }
+            }
+        } else if (kind == "slowed") {
             int levels = 0;
             if (!parseInt(args[3], levels) || levels < 1 || levels > 4) {
                 return "coopsandbox condition: invalid slowed levels (1..4)";
             }
-            applied = creature->applySlowedLevels(levels, seconds);
+            applied = creature->applySlowedLevels(levels, seconds, source);
         } else if (kind == "shocked") {
             applied = creature->applyShocked(seconds);
         } else {
-            return "coopsandbox condition: unknown condition (slowed, shocked)";
+            return "coopsandbox condition: unknown condition (slowed, shocked, stunned, knockdown, frightened, "
+                   "entangle)";
         }
         out["ok"] = true;
         out["id"] = creature->id();
         out["applied"] = applied;
+        if (ccEffect) {
+            out["appliedSeconds"] = appliedSeconds;
+        }
+        {
+            boost::json::object cc;
+            cc["stun"] = creature->ccRecentCount(0);
+            cc["knockdown"] = creature->ccRecentCount(1);
+            cc["fear"] = creature->ccRecentCount(2);
+            cc["root"] = creature->ccRecentCount(3);
+            out["ccRecent"] = std::move(cc);
+        }
         out["slowedLevel"] = creature->slowedLevel();
         out["shocked"] = creature->isShocked();
         out["shockedSeconds"] = creature->shockedSecondsLeft();
@@ -3944,10 +3994,32 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["defenseBonusTuned"] = creature->mmoDefenseBonus();
         out["legendaryResist"] = creature->legendaryResistanceLeft();
         out["legendaryResistUsed"] = creature->legendaryResistanceUsed();
+        // Observe actual landed stuns, including the creator and remaining
+        // time of each overlapping hit, without changing combat state.
+        boost::json::array stuns;
+        for (const auto &instance : creature->effects()) {
+            if (instance.effect && instance.effect->type() == EffectType::Stunned && instance.remainingDuration) {
+                auto source = instance.boundCreator();
+                boost::json::object stun;
+                stun["creator"] = source ? source->id() : 0;
+                stun["seconds"] = instance.duration;
+                stun["left"] = *instance.remainingDuration;
+                stuns.push_back(std::move(stun));
+            }
+        }
+        out["stuns"] = std::move(stuns);
         out["debilitated"] = creature->isDebilitated();   // stunned, or held by combat (RAID-3 evidence)
         out["slowedLevel"] = creature->slowedLevel();      // COND-1
         out["shocked"] = creature->isShocked();
         out["speedFactor"] = creature->getMovementSpeedFactor();
+        {
+            boost::json::object cc;   // COND-1 diminishing returns: landed in the window, per category
+            cc["stun"] = creature->ccRecentCount(0);
+            cc["knockdown"] = creature->ccRecentCount(1);
+            cc["fear"] = creature->ccRecentCount(2);
+            cc["root"] = creature->ccRecentCount(3);
+            out["ccRecent"] = std::move(cc);
+        }
         out["faction"] = static_cast<int>(creature->faction());
         // RAID-3: with a second id, whether that creature counts as this one's enemy, which Legendary Resistance needs.
         int versusId = 0;
