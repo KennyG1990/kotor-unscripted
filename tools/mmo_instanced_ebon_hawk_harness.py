@@ -70,6 +70,11 @@ def main():
     cluster_dir.mkdir(parents=True, exist_ok=True)
 
     checks = []
+    model_attempts = []
+
+    def no_models(*args, **kwargs):
+        model_attempts.append(True)
+        raise AssertionError('The Ebon Hawk integration check must run offline.')
 
     def check(name, passed, detail=None):
         ok = bool(passed)
@@ -108,6 +113,7 @@ def main():
 
         cluster = sbx_clu.SandboxClusterCoordinator(
             ROOT, cluster_dir, cfg,
+            ai_router=sbx_srv.SandboxAiRouter(ROOT, cfg, client_factory=no_models),
             seed=2026, loopback_only=True, isolated_runtime=True,
             game_dir=iso_game_dir,
         )
@@ -498,6 +504,7 @@ def main():
                   vis_kira2=sorted(vis_kira2),
               ))
 
+        check('no_model_requests', not model_attempts)
         passed_all = all(c['passed'] for c in checks)
         SCRATCH_REPORT.parent.mkdir(parents=True, exist_ok=True)
         SCRATCH_REPORT.write_text(json.dumps(dict(passed=passed_all, checks=checks, shots=shots), indent=2), encoding='utf-8')
