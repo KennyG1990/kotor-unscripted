@@ -39,6 +39,15 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS weekly_claims (
+        player_key TEXT NOT NULL,
+        week TEXT NOT NULL,
+        slot TEXT NOT NULL,
+        confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+        PRIMARY KEY (player_key, week, slot)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS player_vaults (
         name TEXT PRIMARY KEY,
         owner_token TEXT NOT NULL DEFAULT '',
@@ -210,6 +219,11 @@ def _read_json_file(path: Path):
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def profile_version(payload: str) -> bytes:
+    """Track a daemon's last observed hot row without keeping another copy of it."""
+    return hashlib.sha256(payload.encode('utf-8')).digest()
 
 
 class ClusterStore:
@@ -539,7 +553,7 @@ class ClusterStore:
     # Players & Vault Blob Separation
     # ------------------------------------------------------------------
 
-    def load_all_players_unlocked(self, *, include_vaults: bool = True) -> dict[str, dict]:
+    def load_all_players_unlocked(self, *, include_vaults: bool = True, versions=None) -> dict[str, dict]:
         self._ensure_schema_unlocked()
         out: dict[str, dict] = {}
         with self._use_conn_unlocked() as conn:
@@ -553,6 +567,8 @@ class ClusterStore:
                 rec.setdefault('name', name)
                 rec.setdefault('vault_b64', '')
                 out[name] = rec
+                if versions is not None:
+                    versions[name] = profile_version(pjson)
             if include_vaults:
                 for name, tok, b64 in conn.execute('SELECT name, owner_token, vault_b64 FROM player_vaults'):
                     digest = _vault_digest(tok, b64)
@@ -565,11 +581,11 @@ class ClusterStore:
                             rec['vault_b64'] = b64
         return out
 
-    def load_all_players(self, *, include_vaults: bool = True) -> dict[str, dict]:
+    def load_all_players(self, *, include_vaults: bool = True, versions=None) -> dict[str, dict]:
         with self.lock:
-            return self.load_all_players_unlocked(include_vaults=include_vaults)
+            return self.load_all_players_unlocked(include_vaults=include_vaults, versions=versions)
 
-    def load_player_unlocked(self, name: str, *, include_vault: bool = False) -> dict | None:
+    def load_player_unlocked(self, name: str, *, include_vault: bool = False, versions=None) -> dict | None:
         self._ensure_schema_unlocked()
         pname = str(name or '').strip()
         if not pname:
@@ -586,6 +602,8 @@ class ClusterStore:
                 return None
             rec.setdefault('name', pname)
             rec.setdefault('vault_b64', '')
+            if versions is not None:
+                versions[pname] = profile_version(row[0])
             if include_vault:
                 vrow = conn.execute(
                     'SELECT owner_token, vault_b64 FROM player_vaults WHERE name = ?',
@@ -600,9 +618,9 @@ class ClusterStore:
                     self._vault_hashes[pname] = _vault_digest(tok, b64)
             return rec
 
-    def load_player(self, name: str, *, include_vault: bool = False) -> dict | None:
+    def load_player(self, name: str, *, include_vault: bool = False, versions=None) -> dict | None:
         with self.lock:
-            return self.load_player_unlocked(name, include_vault=include_vault)
+            return self.load_player_unlocked(name, include_vault=include_vault, versions=versions)
 
     def load_player_vault_unlocked(self, name: str) -> tuple[str, str]:
         self._ensure_schema_unlocked()
@@ -624,16 +642,17 @@ class ClusterStore:
         with self.lock:
             return self.load_player_vault_unlocked(name)
 
-    def save_players_unlocked(self, records: dict[str, dict], *, write_vaults: bool = False) -> int:
+    def save_players_unlocked(self, records: dict[str, dict], *, write_vaults: bool = False, versions=None) -> int:
         if not records:
             return 0
         now_ts = time.time()
         written = 0
+        observed = {}
         with self.transaction_unlocked() as conn:
             for pname, prec in records.items():
                 if not pname or not isinstance(prec, dict):
                     continue
-                profile = {k: v for k, v in prec.items() if k != 'vault_b64'}
+                payload = _json_dumps_compact({k: v for k, v in prec.items() if k != 'vault_b64'})
                 conn.execute(
                     """
                     INSERT INTO players (name, profile_json, updated_at)
@@ -642,8 +661,10 @@ class ClusterStore:
                         profile_json = excluded.profile_json,
                         updated_at = excluded.updated_at
                     """,
-                    (pname, _json_dumps_compact(profile), now_ts),
+                    (pname, payload, now_ts),
                 )
+                if versions is not None:
+                    observed[pname] = profile_version(payload)
                 self.hot_player_writes += 1
                 written += 1
 
@@ -666,11 +687,13 @@ class ClusterStore:
                         self._vault_hashes[pname] = digest
                         self.vault_blob_writes += 1
             self._set_meta_flag_unlocked(conn, 'legacy_players_migrated', '1')
+        if versions is not None:
+            versions.update(observed)
         return written
 
-    def save_players(self, records: dict[str, dict], *, write_vaults: bool = False) -> int:
+    def save_players(self, records: dict[str, dict], *, write_vaults: bool = False, versions=None) -> int:
         with self.lock:
-            return self.save_players_unlocked(records, write_vaults=write_vaults)
+            return self.save_players_unlocked(records, write_vaults=write_vaults, versions=versions)
 
     def save_player_vault_unlocked(self, name: str, owner_token: str, vault_b64: str) -> None:
         pname = str(name or '').strip()

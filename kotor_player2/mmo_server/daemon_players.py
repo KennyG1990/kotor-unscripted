@@ -61,6 +61,7 @@ class PlayerRecordsMixin:
         self._dirty_players.discard(gname)
         self._recently_evicted[gname] = time.monotonic() + 5.0
         self.players.pop(gname, None)
+        self._profile_versions.pop(gname, None)
         self._downed_players.pop(gname, None)
 
     def sync_vault_snapshots(self, filter_name: str = '', *, clients=None) -> int:
@@ -170,12 +171,15 @@ class PlayerRecordsMixin:
         return locked_fn(*args, **kwargs)
 
     def _load_players(self):
+        self._profile_versions = {}
+        self._weekly_refresh_required = set()
         store = getattr(self, 'cluster_store', None)
         if store is not None:
             return self._call_store(
                 store.load_all_players_unlocked,
                 store.load_all_players,
                 include_vaults=True,
+                versions=self._profile_versions,
             )
         p = self._players_path()
         bak = self._players_backup_path()
@@ -203,14 +207,19 @@ class PlayerRecordsMixin:
         store = getattr(self, 'cluster_store', None)
         if store is not None:
             target_names = set(names) if names is not None else (set(self._dirty_players) | set(self._active_guest_names))
-            subset = {pname: self.players[pname] for pname in target_names if pname in self.players}
+            # A conflict whose reload failed must not turn into a stale autosave.
+            blocked = target_names & self._weekly_refresh_required
+            subset = {pname: self.players[pname] for pname in target_names - blocked if pname in self.players}
             if subset:
                 self._call_store(
                     store.save_players_unlocked,
                     store.save_players,
                     subset,
                     write_vaults=write_vaults,
+                    versions=self._profile_versions,
                 )
+            if blocked:
+                raise RuntimeError('Weekly reward conflict requires profile refresh before saving')
             if names is None:
                 self._dirty_players.clear()
             return
@@ -284,12 +293,14 @@ class PlayerRecordsMixin:
                     store.load_player,
                     name,
                     include_vault=False,
+                    versions=self._profile_versions,
                 )
             else:
                 disk = self._load_players()
                 if name in disk and isinstance(disk[name], dict):
                     disk_row = disk[name]
             if isinstance(disk_row, dict):
+                self._weekly_refresh_required.discard(name)
                 if isinstance(cur, dict):
                     prev_vault = str(cur.get('vault_b64') or '')
                     prev_tok = str(cur.get('owner_token') or '')

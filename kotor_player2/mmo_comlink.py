@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from .mmo_server import item_receipt, rewards, transit
+from .mmo_server import item_receipt, rewards, transit, weekly_claims
 
 from . import (
     conquest as conquest_mod,
@@ -1181,8 +1181,10 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
     if bmgr is None:
         return False
     prec = daemon._ensure_player(pname, refresh_from_disk=True)
-    wb = bmgr.ensure_state(prec)
-    contracts = bmgr.contracts_for_daemon(daemon)
+    now = time.time()
+    wb = bmgr.ensure_state(prec, ts=now)
+    contracts = bmgr.contracts_for_daemon(daemon, ts=now)
+    history = weekly_claims.statuses(daemon, pname, wb['week_key'])
     prog = wb.get('progress') or {}
     claimed = set(wb.get('claimed') or ())
     streak = int(wb.get('bounty_streak') or 0)
@@ -1192,7 +1194,7 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
     ]
     for c in contracts:
         cur = int(prog.get(c['slot'], 0))
-        tag = 'CLAIMED' if c['slot'] in claimed else ('READY' if cur >= c['target'] else f"{cur}/{c['target']}")
+        tag = weekly_claims.label(history, claimed, c, cur)
         lines.append(f"[{tag}] {c['title']} ({c['credits']}cr)")
     ev_active = bool(getattr(getattr(daemon, 'event_mgr', None), 'active_event', None))
     spec = settings_page._validate_spec({

@@ -1,0 +1,314 @@
+"""Weekly claims must survive process exit independently of profile snapshots."""
+import base64
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from kotor_player2 import mmo_comlink, sandbox_server
+from test_weekly_bounties_and_titles import _BountyFakeHost
+
+NAME = 'Vader'
+
+
+@contextmanager
+def server(root, host):
+    config = sandbox_server.SandboxServerConfig(zone_id='tar_m03aa')
+    daemon = sandbox_server.SandboxServerDaemon(root, host, root / 'srv', config, seed=21)
+    daemon.report_reward_error = [].append
+    daemon._say = lambda msg: None
+    try:
+        yield daemon
+    finally:
+        daemon.ai_router.shutdown(wait=True)
+        daemon.cluster_store.close()
+
+
+def ready(daemon, name=NAME, ts=None):
+    for slot in ('cull', 'elite', 'contract'):
+        daemon.bounty_mgr.record_progress(daemon, name, slot, 20, ts=ts)
+    daemon._save_players(names=[name])
+
+
+def claim(daemon, slot='cull', *, offline=False, name=NAME, ts=None):
+    guest = None if offline else daemon.host.clients[0]
+    return daemon.bounty_mgr.claim_completed(daemon, guest, name, slot, ts=ts)
+
+
+def grants(host):
+    return sum(cmd.startswith('coopsandbox grant ') for cmd in host.commands)
+
+
+def menu(daemon):
+    mmo_comlink.open_bounties_and_titles_menu(daemon, 1, NAME, daemon.host.clients[0])
+    cmd = next(c for c in reversed(daemon.host.commands) if c.startswith('coopsandbox send_menu '))
+    return json.loads(base64.b64decode(cmd.split()[-1]))['text']
+
+
+def test_failed_profile_save_cannot_repay_on_reopen(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        with d.cluster_store.transaction() as db:
+            db.execute("""CREATE TRIGGER refuse_profile BEFORE UPDATE ON players
+                          BEGIN SELECT RAISE(ABORT, 'private failure'); END""")
+        ok, message = claim(d)
+        assert not ok and 'review' in message.lower()
+        errors = d.report_reward_error.__self__
+        assert len(errors) == 1 and 'private' not in str(errors) and NAME not in str(errors)
+        assert grants(host) == 1
+        balance = d.craft_mgr.salvage_balance(NAME)
+        with d.cluster_store.transaction() as db:
+            db.execute('DROP TRIGGER refuse_profile')
+    with server(tmp_path, host) as d:
+        assert 'REVIEW' in menu(d)
+        for name in (NAME, NAME.swapcase()):
+            d.bounty_mgr.record_progress(d, name, 'cull', 20)
+            assert not claim(d, offline=True, name=name)[0]
+        assert not claim(d)[0] and grants(host) == 1
+        assert d.craft_mgr.salvage_balance(NAME) == balance
+        assert claim(d, '')[0] and grants(host) == 2
+        assert 'REVIEW' in menu(d)
+        assert not claim(d, '')[0] and grants(host) == 2
+
+
+def test_process_exit_between_grant_and_profile_save(tmp_path):
+    script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+from test_weekly_claims import server, ready, claim, _BountyFakeHost
+root = Path(sys.argv[1])
+host = _BountyFakeHost()
+send = host.cmd
+def stop_after_delivery(cmd):
+    result = send(cmd)
+    if cmd.startswith('coopsandbox grant '):
+        os._exit(27)
+    return result
+host.cmd = stop_after_delivery
+with server(root, host) as daemon:
+    ready(daemon)
+    claim(daemon)
+"""
+    child = subprocess.run([sys.executable, '-B', '-c', script, str(tmp_path)],
+                           cwd=Path(__file__).resolve().parents[1], timeout=45)
+    assert child.returncode == 27
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        assert not claim(d)[0] and grants(host) == 0
+        assert 'REVIEW' in menu(d)
+
+
+def test_outer_rollback_never_dispatches(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        with pytest.raises(RuntimeError, match='rollback'):
+            with d.cluster_store.transaction():
+                assert not claim(d)[0]
+                raise RuntimeError('rollback')
+        assert grants(host) == 0 and claim(d)[0] and grants(host) == 1
+
+
+def test_two_shards_must_refresh_before_paying_a_different_slot(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as a:
+        ready(a)
+        with server(tmp_path, host) as b:
+            b._ensure_player(NAME)
+            assert claim(a)[0]
+            assert not claim(b, 'elite')[0]
+            assert not claim(b)[0] and grants(host) == 1
+            menu(b)
+            assert claim(b, '')[0] and grants(host) == 2
+            profile = a.cluster_store.load_player(NAME)
+            assert set(profile['weekly_bounties']['claimed']) == {'cull', 'elite', 'contract'}
+            assert profile['weekly_bounties']['bounty_streak'] == 1
+            assert profile['credits_granted'] == host.clients[0]['guest']['credits'] - 1000
+
+
+@pytest.mark.parametrize('before, craft_error', [(True, False), (False, False), (False, True)])
+def test_unrelated_save_while_granting_survives(tmp_path, monkeypatch, before, craft_error):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as a, server(tmp_path, host) as b:
+        ready(a)
+        send = host.cmd
+
+        def competing_write(cmd):
+            if cmd.startswith('coopsandbox grant '):
+                row = b.cluster_store.load_player(NAME)
+                row['district'] = 'other-area'
+                b.cluster_store.save_players({NAME: row})
+            return send(cmd)
+
+        a._active_guest_names.add(NAME)
+        if before:
+            row = b.cluster_store.load_player(NAME)
+            row['district'] = 'other-area'
+            b.cluster_store.save_players({NAME: row})
+        else:
+            monkeypatch.setattr(host, 'cmd', competing_write)
+        if craft_error:
+            monkeypatch.setattr(a.craft_mgr, 'grant_salvage_core', lambda *args: (False, 'error'))
+        assert not claim(a)[0]
+        a._save_players()
+        assert a.cluster_store.load_player(NAME)['district'] == 'other-area'
+        if before:
+            assert grants(host) == 0 and claim(a)[0]
+        assert not claim(b)[0] and grants(host) == 1
+
+
+def test_reservation_write_failure_can_retry(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        with d.cluster_store.transaction() as db:
+            db.execute("""CREATE TRIGGER refuse_claim BEFORE INSERT ON weekly_claims
+                          BEGIN SELECT RAISE(ABORT, 'private failure'); END""")
+        assert not claim(d)[0] and grants(host) == 0
+        assert not d._ensure_player(NAME)['weekly_bounties']['claimed']
+        with d.cluster_store.transaction() as db:
+            db.execute('DROP TRIGGER refuse_claim')
+        assert claim(d)[0] and grants(host) == 1
+
+
+def test_replaced_snapshot_does_not_repay_and_weeks_are_independent(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        first = 1700000000
+        ready(d, ts=first)
+        snapshot = d.cluster_store.load_player(NAME)
+        assert claim(d, ts=first)[0]
+        d.cluster_store.save_players({NAME: snapshot})
+        d._ensure_player(NAME, refresh_from_disk=True)
+        assert not claim(d, ts=first)[0]
+        ready(d, 'Other', first)
+        assert claim(d, offline=True, name='Other', ts=first)[0]
+        later = first + 7 * 86400
+        ready(d, ts=later)
+        assert claim(d, ts=later)[0] and grants(host) == 2
+
+
+def test_legacy_claim_never_repays_under_variant_spelling(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        d.players[NAME]['weekly_bounties']['claimed'] = ['cull']
+        d._save_players(names=[NAME])
+        alias = NAME.swapcase()
+        ready(d, alias)
+        assert not claim(d, offline=True, name=alias)[0]
+        assert d.players[alias]['credits_granted'] == 0
+        assert claim(d, 'elite')[0]
+
+
+def test_silent_profile_refusal_needs_review(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        with d.cluster_store.transaction() as db:
+            db.execute("""CREATE TRIGGER ignore_save BEFORE UPDATE ON players
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        assert not claim(d)[0]
+        assert 'REVIEW' in menu(d) and not claim(d)[0]
+        assert grants(host) == 1
+
+
+def test_failed_history_read_never_shows_ready_or_dispatches(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        with d.cluster_store.transaction() as db:
+            db.execute('ALTER TABLE weekly_claims RENAME TO unavailable')
+        text = menu(d)
+        assert 'REVIEW' in text and '[READY]' not in text
+        assert not claim(d)[0] and grants(host) == 0
+
+
+def test_bad_native_receipt_stays_under_review_after_reopen(tmp_path, monkeypatch):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        send = host.cmd
+
+        def missing_receipt(cmd):
+            result = send(cmd)
+            return dict(ok=True, output=[]) if cmd.startswith('coopsandbox grant ') else result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(host, 'cmd', missing_receipt)
+            assert 'unconfirmed' in claim(d)[1]
+    with server(tmp_path, host) as d:
+        assert 'REVIEW' in menu(d)
+        assert not claim(d)[0] and grants(host) == 1
+        assert claim(d, 'elite')[0]
+        assert 'REVIEW' in menu(d) and grants(host) == 2
+
+
+def test_implicit_empty_claim_list_in_older_profile(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        ready(d)
+        del d.players[NAME]['weekly_bounties']['claimed']
+        d._save_players(names=[NAME])
+    with server(tmp_path, host) as d:
+        assert claim(d)[0] and grants(host) == 1
+
+
+def test_failed_conflict_reload_blocks_stale_autosave_until_refresh(tmp_path, monkeypatch):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as a, server(tmp_path, host) as b:
+        ready(a)
+        a._active_guest_names.add(NAME)
+        send = host.cmd
+
+        def competing_write(cmd):
+            if cmd.startswith('coopsandbox grant '):
+                row = b.cluster_store.load_player(NAME)
+                row['district'] = 'other-area'
+                b.cluster_store.save_players({NAME: row})
+            return send(cmd)
+
+        def read_error(*args, **kwargs):
+            raise OSError('private cause')
+
+        a._ensure_player('Other', mark_dirty=True)['district'] = 'other'
+        with monkeypatch.context() as patch:
+            patch.setattr(host, 'cmd', competing_write)
+            patch.setattr(a.cluster_store, 'load_player_unlocked', read_error)
+            ok, message = claim(a)
+            assert not ok and 'review' in message.lower()
+            assert 'private' not in message
+            with pytest.raises(RuntimeError, match='refresh'):
+                a._save_players()
+            assert b.cluster_store.load_player(NAME)['district'] == 'other-area'
+            assert b.cluster_store.load_player('Other')['district'] == 'other'
+        assert 'REVIEW' in menu(a)
+        a._save_players()
+        assert b.cluster_store.load_player(NAME)['district'] == 'other-area'
+        assert not claim(a)[0] and grants(host) == 1
+
+
+def test_unreadable_first_profile_is_not_an_absent_row(tmp_path, monkeypatch):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        d.bounty_mgr.record_progress(d, NAME, 'cull', 20)
+        send = host.cmd
+
+        def interrupted_other_writer(cmd):
+            if cmd.startswith('coopsandbox grant '):
+                with d.cluster_store.transaction() as db:
+                    db.execute('INSERT INTO players (name, profile_json, updated_at) VALUES (?, ?, 1)',
+                               (NAME, '{'))
+            return send(cmd)
+
+        monkeypatch.setattr(host, 'cmd', interrupted_other_writer)
+        assert not claim(d)[0]
+        with pytest.raises(RuntimeError, match='refresh'):
+            d._save_players()
+        with d.cluster_store.transaction() as db:
+            assert db.execute('SELECT profile_json FROM players WHERE name = ?', (NAME,)).fetchone() == ('{',)
