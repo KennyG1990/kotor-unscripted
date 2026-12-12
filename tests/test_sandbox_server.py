@@ -1312,13 +1312,16 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
     def test_custom_party_sanctuary_alignment_rally_and_bounties(self):
         import time as _time
-        with tempfile.TemporaryDirectory() as tmp:
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as workers:
             root = Path(tmp)
             cfg = sbx_srv.SandboxServerConfig(
                 zone_id='danm14aa', bot_count=0, xp_multiplier=1.0,
             ).clean()
             host = self._make_multi_host()
             router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='')
+            # All three daemons share this router and its temporary usage file.
+            workers.callback(router.shutdown, wait=True)
             daemon = sbx_srv.SandboxServerDaemon(root, host, root / 'srv', cfg, ai_router=router, seed=21)
             daemon.initialize_world()
             daemon.step()
