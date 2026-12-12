@@ -28,7 +28,7 @@ def test_leave_with_live_clients(crew):
     host._handle_party_command.assert_called_once_with('Aria', guest, 'leave', [guest])
 
 
-@pytest.mark.parametrize('change', ['disconnect', 'rejoin', 'replace', 'membership', 'leader', 'numeric'])
+@pytest.mark.parametrize('change', ['disconnect', 'rejoin', 'connection', 'replace', 'membership', 'leader', 'numeric'])
 def test_stale_actions_are_refused(crew, change):
     host, party, guest = crew
     back, action = host.send_remote_menu.call_args.args[2]
@@ -37,6 +37,8 @@ def test_stale_actions_are_refused(crew, change):
     elif change == 'rejoin':
         guest['guest']['id'] += 1
         host._latest_clients.return_value = [guest]
+    elif change == 'connection':
+        host._latest_clients.return_value[0]['name'] = 'Replacement'
     elif change == 'replace':
         host._party_of.return_value = deepcopy(party)
     elif change == 'membership':

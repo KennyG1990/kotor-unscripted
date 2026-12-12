@@ -1373,7 +1373,7 @@ class SandboxClusterCoordinator:
         authoritative = self.config.authoritative_vault
         try:
             if authoritative:
-                prepare_character(source_daemon, dest['daemon'], gname, cid)
+                prepare_character(source_daemon, dest['daemon'], guest_entry)
             else:
                 # Optional seeding for hosts that allow client-owned characters.
                 try:
@@ -1382,8 +1382,9 @@ class SandboxClusterCoordinator:
                 except Exception as exc:
                     self._record_error(dest_key, 'optional_vault', type(exc).__name__)
             if sandbox_mod.is_ship_zone(zid):
+                require_connected(source_daemon, guest_entry)
                 sinfo = source_daemon._ship_instance_for(gname, refresh_owner=True)
-                if not dest['daemon'].expect_player_phase(gname, int(sinfo['phase_id'])):
+                if not dest['daemon'].expect_player_phase(guest_entry.get('name') or gname, int(sinfo['phase_id'])):
                     raise HandoffRefused('Ship phase not confirmed')
         except Exception as exc:
             if mux_reserved is not None:
@@ -1391,7 +1392,7 @@ class SandboxClusterCoordinator:
             reason = str(exc) if isinstance(exc, HandoffRefused) else type(exc).__name__
             self._record_error(dest_key, 'character_handoff', reason)
             try:
-                require_connected(source_daemon, gname, cid)
+                require_connected(source_daemon, guest_entry)
                 source_daemon._sandbox_op('say_to', cid, '[TRAVEL] Transfer cancelled. Your character could not be confirmed. Please retry.')
             except Exception as notice:
                 self._record_error(dest_key, 'handoff_notice', type(notice).__name__)
@@ -1412,7 +1413,9 @@ class SandboxClusterCoordinator:
                 if (self.shards.get(dest_key) is not dest or not self._live_source(source_daemon)
                         or not transit.connected(source_daemon, guest_entry)):
                     raise HandoffRefused('Transfer session changed')
-                ok = source_daemon.redirect_guest(tref, redirect_target, prepared_name=gname if authoritative else None)
+                ok = source_daemon.redirect_guest(
+                    tref, redirect_target, prepared_name=gname if authoritative else None, session=guest_entry,
+                )
                 if ok:
                     with self._boot_lock:
                         self._expected_shard_for_player[gname.lower()] = dest_key

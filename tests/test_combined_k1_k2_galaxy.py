@@ -92,7 +92,7 @@ class _FakeDaemon:
     def expect_player_phase(self, name: str, phase: int):
         return None
 
-    def redirect_guest(self, tref: str, target: str, *, prepared_name=None) -> bool:
+    def redirect_guest(self, tref: str, target: str, *, prepared_name=None, session=None) -> bool:
         self.redirects.append((tref, target))
         return True
 

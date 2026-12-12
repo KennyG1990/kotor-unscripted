@@ -6,6 +6,7 @@ import json
 import time
 from .. import sandbox, settings_page
 
+from . import transit
 from .menu_actions import _BoundMenuActions
 
 
@@ -183,7 +184,7 @@ class RemoteMenusMixin:
             self.last_give_error = f'send_menu {client_ref}: {err}'
             return False
 
-    def redirect_guest(self, client_or_name, target_addr, *, prepared_name=None):
+    def redirect_guest(self, client_or_name, target_addr, *, prepared_name=None, session=None):
         gname = None
         try:
             net = self.host.state('netstatus')
@@ -193,6 +194,9 @@ class RemoteMenusMixin:
                     break
         except Exception:
             pass
+        if session is not None and (not gname or gname != session['guest']['name']
+                                    or str(session['id']) != str(client_or_name)):
+            return False
         if prepared_name is not None and gname != prepared_name:
             return False
         if gname is None and str(client_or_name) in self.players:
@@ -215,6 +219,8 @@ class RemoteMenusMixin:
         try:
             if gname:
                 self._save_players(names=[gname])
+            if session is not None and not transit.connected(self, session):
+                return False
             res = self._sandbox_op('redirect', client_or_name, target_addr)
             ok = res.get('ok') is True
         except RuntimeError as err:

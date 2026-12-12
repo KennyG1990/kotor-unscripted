@@ -1,25 +1,27 @@
 """Transfer a single live character without consulting the destination cache."""
 
 
+from . import transit
+
+
 class HandoffRefused(RuntimeError):
     """Only fixed, operator-safe reasons belong here."""
 
 
-def require_connected(source, name, client_id):
-    clients = source.host.state('netstatus').get('clients') or ()
-    if client_id is None or not any(
-        str(c.get('id')) == str(client_id) and (c.get('guest') or {}).get('name') == name
-        for c in clients
-    ):
+def require_connected(source, entry):
+    if not transit.connected(source, entry):
         raise HandoffRefused('Traveller no longer connected on the source shard')
 
 
-def prepare_character(source, destination, name, client_id):
-    """Persist and import exactly the named export, never a previous successful snapshot."""
-    require_connected(source, name, client_id)
-    response = source._sandbox_op('vault_export', name)
+def prepare_character(source, destination, entry):
+    """Use the native connection key for vault commands and the character for profiles."""
+    require_connected(source, entry)
+    name = entry['guest']['name']
+    key = entry.get('name') or name
+    response = source._sandbox_op('vault_export', key)
+    require_connected(source, entry)
     records = response.get('players') or ()
-    if response.get('ok') is not True or len(records) != 1 or records[0].get('name') != name:
+    if response.get('ok') is not True or len(records) != 1 or records[0].get('name') != key:
         raise HandoffRefused('Missing or ambiguous character export')
     token = str(records[0].get('token') or '')
     payload = records[0].get('b64')
@@ -29,8 +31,9 @@ def prepare_character(source, destination, name, client_id):
     player = source._ensure_player(name, mark_dirty=True)
     player.update(owner_token=token, vault_b64=payload)
     source._save_players(names=[name], write_vaults=True)
-    reply = destination._sandbox_op('vault_import', name, token, payload)
-    if (reply.get('ok') is not True or reply.get('name') != name
+    require_connected(source, entry)
+    reply = destination._sandbox_op('vault_import', key, token, payload)
+    if (reply.get('ok') is not True or reply.get('name') != key
             or str(reply.get('token')) != token):
         raise HandoffRefused('Destination did not confirm the exported character')
 

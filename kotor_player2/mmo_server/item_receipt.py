@@ -17,9 +17,8 @@ def recipient(host, target, expected, *, session=None):
     if len(matches) != 1:
         return None
     same_id, connection, character, client = matches[0]
-    if session is not None:
-        if not transit.same_session(session, client) or session.get('name') != client.get('name'):
-            return None
+    if session is not None and not transit.same_session(session, client):
+        return None
     if target.isdecimal() and not same_id:
         return None
     if expected is not None and character != expected:

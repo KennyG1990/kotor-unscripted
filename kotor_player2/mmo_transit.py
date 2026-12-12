@@ -12,6 +12,7 @@ from . import (
     mmo_ship_fleet as fleet_mod,
     sandbox as sandbox_mod,
 )
+from .mmo_server import transit
 from .mmo_director import PRIMER_SPELL_LABELS
 from .mmo_progression import d20_level_from_xp
 
@@ -359,6 +360,12 @@ class TransitAndHudMixin:
             pass
 
     def _board_ship(self, speaker: str, guest_entry: dict | None, target_arg: str = '', clients=None) -> bool:
+        if self.transfer_callback is not None and guest_entry is not None:
+            try:
+                if (guest_entry.get('guest') or {}).get('name') != speaker or not transit.connected(self, guest_entry):
+                    return False
+            except (RuntimeError, OSError, AttributeError):
+                return False
         arg = str(target_arg or '').strip()
         cur_z = str(getattr(getattr(self, 'zone', None), 'zone_id', '') or '').strip().lower()
         if not arg:
@@ -470,19 +477,21 @@ class TransitAndHudMixin:
                 return moved
         return self._travel_to_zone(speaker, target_zone, guest_entry=guest_entry)
 
-    def _disembark_ebon_hawk_crew(self, speaker, guest_entry, dest_id: str, clients):
+    def _disembark_ebon_hawk_crew(self, speaker, guest_entry, dest_id: str | None, clients):
         """Disembark from any phased starship: Party Leader moves all aboard party members together; others move solo."""
+        try:
+            live_clients = self.host.state('netstatus').get('clients') or ()
+        except (RuntimeError, OSError, AttributeError):
+            return False
+        if (not guest_entry or (guest_entry.get('guest') or {}).get('name') != speaker
+                or not transit.matches_roster(guest_entry, live_clients)):
+            return False
         sinfo = self._ship_instance_for(speaker, refresh_owner=True)
+        if dest_id is None:
+            dest_id = sinfo['ship_planet']
         dest_spec = sandbox_mod.ZONE_BY_ID.get(dest_id)
         dest_lbl = dest_spec.label if dest_spec else dest_id
         ship_lbl = sinfo.get('hull_name') or 'Ebon Hawk'
-        live_clients = clients
-        try:
-            net = self.host.state('netstatus')
-            if isinstance(net, dict) and net.get('clients') is not None:
-                live_clients = net.get('clients') or ()
-        except RuntimeError:
-            pass
         if sinfo['mode'] == 'party' and sinfo['is_captain'] and self.transfer_callback is not None and live_clients:
             party = self._party_of(speaker)
             members = list(party.get('members') or ()) if party else [speaker]
@@ -956,7 +965,7 @@ class TransitAndHudMixin:
                 lambda c=int(cid), p=pname, g=guest, cl=clients: self._open_galaxy_map_menu(c, p, g, cl, page=1),
                 lambda c=int(cid), p=pname, g=guest: comlink_mod.open_conquest_map_menu(self, c, p, g, page=0),
             ]
-            self.send_remote_menu(int(cid), spec, callbacks)
+            self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
             return
         ship_hdr = "Your Ebon Hawk (Party)" if sinfo['mode'] == 'party' else "Your Ebon Hawk (Solo)"
         has_k2 = str(self.config.galaxy_mode or 'k1').lower() in ('combined', 'k2')
@@ -1072,7 +1081,7 @@ class TransitAndHudMixin:
                 lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'liv_m99aa', cl),
                 lambda c=int(cid), p=pname, g=guest, cl=clients: self._open_galaxy_map_menu(c, p, g, cl, page=2),
             ]
-        self.send_remote_menu(int(cid), spec, callbacks)
+        self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
 
     def _travel_to_zone(self, speaker, target_zone, *, guest_entry=None, bypass_cross_planet_check=False):
         spec_z = sandbox_mod.resolve_zone(target_zone)

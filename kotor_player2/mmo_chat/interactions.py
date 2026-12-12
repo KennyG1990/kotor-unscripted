@@ -8,6 +8,7 @@ from .. import mmo_crafting as craft_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
+from ..mmo_server import transit
 from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import is_unique_item
@@ -92,9 +93,15 @@ class InteractionsMixin:
                 manager.handle_chest_interact(self, entry, character.get('name'), role[len('event_chest_'):], now)
                 continue
             target_id = int(ev.get('targetId') or 0)
-            guest = self._find_guest_by_name(clients, pname)
-            if guest is None:
-                continue
+            if role in ('ebon_board', 'ebon_ramp', 'galaxy_map', 'shuttle_term'):
+                guest = transit.traveller_for_click(clients, ev)
+                if not guest:
+                    continue
+                pname = guest['guest']['name']
+            else:
+                guest = self._find_guest_by_name(clients, pname)
+                if guest is None:
+                    continue
             self.interactions_handled += 1
 
             if self.flashpoint is not None and role.startswith('fp_'):
@@ -125,7 +132,7 @@ class InteractionsMixin:
                         callbacks = [
                             lambda g=guest, p=pname, cl=clients: self._board_ship(p, g, '', clients=cl),
                         ]
-                        self.send_remote_menu(int(cid), spec, callbacks)
+                        self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
                         continue
                     role = 'ebon_board' if self.zone.zone_id in sandbox_mod.PLANET_SPACEPORT.values() else 'local_transit'
 
@@ -173,7 +180,7 @@ class InteractionsMixin:
                         'rows': rows,
                         'back': 'Close',
                     }
-                    self.send_remote_menu(int(cid), spec, callbacks)
+                    self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
                 else:
                     if not local_zones:
                         sp_hint = sandbox_mod.PLANET_SPACEPORT.get(self.zone.planet, 'manm26aa')
@@ -253,9 +260,9 @@ class InteractionsMixin:
                 self.send_remote_menu(
                     int(cid),
                     spec,
-                    [
+                    transit.ship_actions(self, guest, [
                         lambda g=guest, p=pname, cl=clients: self._disembark_ebon_hawk_crew(
-                            p, g, self._ship_instance_for(p, refresh_owner=True)['ship_planet'], cl
+                            p, g, None, cl
                         ),
                         lambda c=int(cid), p=pname, g=guest, cl=clients: self._open_galaxy_map_menu(c, p, g, cl, page=1),
                         lambda c=int(cid), p=pname, g=guest: comlink_mod.open_conquest_map_menu(self, c, p, g, page=0),
@@ -263,7 +270,7 @@ class InteractionsMixin:
                         lambda p=pname, g=guest, sa=row5_arg, cl=clients: self._say_to_player(
                             p, g, fleet_mod.shuttle_to_ship(self, g, p, sa, clients=cl)[1]
                         ),
-                    ],
+                    ]),
                 )
             elif role == 'kolto_tank':
                 gpos = (guest.get('guest') or {}).get('position') or self.districts.get('hub_plaza') or [0.0, 0.0, 0.0]

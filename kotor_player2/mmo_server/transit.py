@@ -15,17 +15,57 @@ def same_session(original, current):
     guest = original.get('guest') or {}
     live = current.get('guest') or {}
     return (original.get('id') is not None and original['id'] == current.get('id')
+            and original.get('name') == current.get('name')
             and guest.get('name') and guest['name'] == live.get('name')
             and guest.get('id') == live.get('id')
             and original.get('address') == current.get('address'))
 
 
+def traveller_for_click(clients, event):
+    """Match the native connection and actor, then freeze the character for the menu."""
+    current = next((client for client in clients if client.get('id') == event.get('clientId')), None)
+    actor = (current or {}).get('guest') or {}
+    if (not actor.get('id') or event.get('actorId') != actor['id']
+            or (current.get('name') or actor.get('name')) != event.get('player')
+            or not matches_roster(current, clients)):
+        return None
+    return snapshot(current)
+
+
+def ship_actions(source, entry, actions):
+    """A row belongs to the traveller who opened this menu, including submenus."""
+    original = snapshot(entry)
+
+    def bind(action):
+        def choose():
+            try:
+                if not connected(source, original):
+                    return False
+            except (RuntimeError, OSError, AttributeError):
+                return False
+            return action()
+        return choose
+
+    return [bind(action) for action in actions]
+
+
 def connected(source, entry):
-    clients = source.host.state('netstatus').get('clients') or ()
+    return matches_roster(entry, source.host.state('netstatus').get('clients') or ())
+
+
+def matches_roster(entry, clients):
+    character = (entry.get('guest') or {}).get('name')
+    key = entry.get('name') or character
+    if not key or not character:
+        return False
     # Legacy native redirect resolves a name before a numeric connection ID.
     for client in clients:
         name = client.get('name') or (client.get('guest') or {}).get('name')
-        if str(name) == str(entry.get('id')) and not same_session(entry, client):
+        if same_session(entry, client):
+            continue
+        if (str(name) == str(entry.get('id')) or client.get('id') == entry.get('id')
+                or (name or '').casefold() == key.casefold()
+                or ((client.get('guest') or {}).get('name') or '').casefold() == character.casefold()):
             return False
     return sum(bool(same_session(entry, client)) for client in clients) == 1
 

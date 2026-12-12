@@ -101,8 +101,8 @@ def main():
     real_prepare = sbx_clu.prepare_character
     transfers = []
 
-    def traced_prepare(source, destination, name, cid):
-        real_prepare(source, destination, name, cid)
+    def traced_prepare(source, destination, entry):
+        real_prepare(source, destination, entry)
         transfers.append(destination.zone.zone_id)
 
     sbx_clu.prepare_character = traced_prepare

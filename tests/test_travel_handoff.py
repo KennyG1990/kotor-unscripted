@@ -381,3 +381,151 @@ def test_synchronous_seed_offsets_stay_stable(route, monkeypatch):
     cluster.ensure_shard('danm13')
     cluster.ensure_shard('ebo_m12aa')
     assert [call.kwargs['seed'] for call in create.call_args_list] == [cluster.seed, cluster.seed + 1]
+
+
+@pytest.mark.parametrize('change', ['different', 'missing'])
+def test_no_transfer_of_changed_connection_with_same_actor_and_slot(route, change):
+    cluster, source, ship, guest = route
+    replacement = dict(guest, name='Replacement')
+    if change == 'missing':
+        del replacement['name']
+    source.host.clients = [replacement]
+    cluster._pending_transfers.append(dict(kind='ready', source_daemon=source, guest_entry=guest,
+                                           gname='Aria', dest_key='ebo_m12aa'))
+    cluster._poll_pending_transfers()
+    assert not source.host.redirects and not ship.host.vault_store
+    assert not cluster._expected_shard_for_player and not source.host.direct_messages
+    source.host.clients = [guest]
+    assert cluster.request_player_transfer(source, guest, 'ebo_m12aa')
+
+
+def test_native_vault_key_and_ship_phase_follow_connection(route):
+    cluster, source, ship, guest = route
+    guest['name'] = 'Connection'
+    source.host.vault_store.update({
+        'Aria': dict(name='Aria', token='200', b64='U1RBTEU='),
+        'Connection': dict(name='Connection', token='700', b64='TElWRQ=='),
+    })
+    assert source._board_ship('Aria', guest, clients=[guest])
+    assert list(ship.host.vault_store) == ['Connection']
+    assert ship.host.vault_store['Connection']['token'] == '700'
+    assert list(ship.host.expected_phases) == ['Connection']
+    assert cluster.cluster_store.load_player_vault('Aria') == ('700', 'TElWRQ==')
+    assert 'aria' in cluster._expected_shard_for_player
+
+
+@pytest.mark.parametrize('stage', ['export', 'save', 'refusal'])
+def test_current_traveller_required_at_each_handoff_boundary(route, monkeypatch, stage):
+    cluster, source, ship, guest = route
+    command = source._sandbox_op
+    save = source._save_players
+
+    def operation(op, *args):
+        reply = command(op, *args)
+        if op == 'vault_export' and stage in ('export', 'refusal'):
+            guest['name'] = 'Replacement'
+            if stage == 'refusal':
+                return dict(ok=False)
+        return reply
+
+    def storing(*args, **kw):
+        save(*args, **kw)
+        if kw.get('write_vaults') and stage == 'save':
+            guest['name'] = 'Replacement'
+
+    monkeypatch.setattr(source, '_sandbox_op', operation)
+    monkeypatch.setattr(source, '_save_players', storing)
+    assert not cluster.request_player_transfer(source, guest, 'ebo_m12aa')
+    assert not ship.host.vault_store and not source.host.redirects
+    assert not source.host.direct_messages
+
+
+@pytest.mark.parametrize('strict', [True, False])
+def test_last_departure_save_cannot_redirect_replacement(route, monkeypatch, strict):
+    cluster, source, _, guest = route
+    cluster.config.authoritative_vault = strict
+    quest = dict(is_hidden=True)
+    source._ensure_player('Aria')['active_faction_quest'] = quest
+    save = source._save_players
+
+    def storing(*args, **kw):
+        save(*args, **kw)
+        if source.players['Aria']['active_faction_quest'] is None:
+            guest['name'] = 'Replacement'
+
+    monkeypatch.setattr(source, '_save_players', storing)
+    assert not cluster.request_player_transfer(source, guest, 'ebo_m12aa')
+    assert not source.host.redirects and not cluster._expected_shard_for_player
+    assert cluster.cluster_store.load_player('Aria')['active_faction_quest'] == quest
+
+
+def test_stale_captain_action_cannot_move_current_crew(route, monkeypatch):
+    _, _, ship, guest = route
+    ship.host.clients = [dict(guest, name='Replacement'), dict(id=8, name='Crew', guest=dict(id=201, name='Crew'))]
+    monkeypatch.setattr(ship, '_ship_instance_for', lambda *a, **k: dict(mode='party', is_captain=True))
+    monkeypatch.setattr(ship, '_party_of', lambda name: dict(members=['Aria', 'Crew']))
+    monkeypatch.setattr(ship, '_say_to_ship', Mock())
+    monkeypatch.setattr(ship, '_travel_to_zone', Mock(return_value=True))
+    assert not ship._disembark_ebon_hawk_crew('Aria', guest, 'korr_m33aa', ship.host.clients)
+    ship._travel_to_zone.assert_not_called()
+    ship._say_to_ship.assert_not_called()
+
+
+@pytest.mark.parametrize('role', ['ebon_board', 'ebon_ramp'])
+def test_ship_click_resolves_character_by_live_actor_not_connection_text(route, role):
+    cluster, source, ship, guest = route
+    guest['name'] = 'Connection'
+    bystander = dict(id=8, name='Separate', guest=dict(id=300, name='Connection', level=4))
+    daemon = source if role == 'ebon_board' else ship
+    daemon.host.clients = [bystander, guest]
+    daemon.host.vault_store['Connection'] = dict(name='Connection', token='700', b64='TElWRQ==')
+    daemon._ensure_player('Aria', mark_dirty=True)['ship_planet'] = 'danm13'
+    daemon._save_players()
+    event = dict(clientId=7, player='Connection', actorId=200, targetId=800, role=role)
+    daemon._poll_interactions(daemon.host.clients, {}, 1, polled_events=[dict(event, actorId=300)])
+    assert not daemon._pending_menus
+    daemon._poll_interactions(daemon.host.clients, {}, 2, polled_events=[event])
+    assert 7 in daemon._pending_menus
+    menu = daemon._pending_menus[7]
+    assert menu.player_name == 'Aria'
+    daemon._process_chat_and_clicks(dict(clients=daemon.host.clients),
+                                   chat_events=[dict(sender=7, text='!_menu 0', time=3)])
+    assert len(daemon.host.redirects) == 1 and daemon.host.redirects[0][0] == '7'
+    assert bystander in daemon.host.clients
+    assert 'aria' in cluster._expected_shard_for_player
+
+
+@pytest.mark.parametrize('role', ['ebon_board', 'ebon_ramp'])
+def test_old_ship_action_never_touches_profile_of_replacement(route, monkeypatch, role):
+    _, source, ship, guest = route
+    daemon = source if role == 'ebon_board' else ship
+    daemon.host.clients = [guest]
+    event = dict(clientId=7, player='Aria', actorId=200, targetId=800, role=role)
+    daemon._poll_interactions([guest], {}, 1, polled_events=[event])
+    action = daemon._pending_menus[7][0]
+    guest['name'] = 'Replacement'
+    monkeypatch.setattr(daemon, '_ship_instance_for', Mock(side_effect=AssertionError('stale ship lookup')))
+    monkeypatch.setattr(daemon, '_ensure_player', Mock(side_effect=AssertionError('stale profile access')))
+    assert not action()
+    assert not daemon.host.redirects
+
+
+@pytest.mark.parametrize('source', ['galaxy_map', 'ebon_ramp', 'ebon_board'])
+def test_other_ship_actions_recheck_the_original_session(route, source):
+    _, origin, ship, guest = route
+    daemon = origin if source == 'ebon_board' else ship
+    daemon.host.clients = [guest]
+    daemon._ensure_player('Aria', mark_dirty=True)['ship_planet'] = 'korr_m33aa'
+    daemon._save_players()
+    click = dict(clientId=7, player='Aria', actorId=200, targetId=800, role=source)
+    daemon._poll_interactions([guest], {}, 1, polled_events=[click])
+    menu = daemon._pending_menus[7]
+    action = menu[2 if source == 'galaxy_map' else 1]
+    guest['name'] = 'NewConnection'
+    assert not action()
+    assert daemon._pending_menus[7] is menu
+    assert daemon.cluster_store.load_player('Aria')['ship_planet'] == 'korr_m33aa'
+    if source == 'galaxy_map':
+        guest['name'] = 'Aria'
+        assert action()
+        assert daemon.cluster_store.load_player('Aria')['ship_planet'] == 'danm13'
