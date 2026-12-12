@@ -49,7 +49,7 @@ def interrupt(shop, *, payout=False, live=False, strict=True):
     return VendorManager(manager.server_dir)
 
 
-def boot(shop, *, fault='', failed_commit=False):
+def boot(shop, *, fault='', failed_commit=False, after_import=None):
     host, daemon, old = shop
     manager = VendorManager(old.server_dir)
     daemon.cluster_store = store = manager.cluster_store
@@ -66,6 +66,8 @@ def boot(shop, *, fault='', failed_commit=False):
             token, blob = args
             restored[name] = dict(name=name, token=str(int(token)), b64=blob)
             answer = dict(ok=True, name=name, token=str(int(token)))
+            if after_import and name == 'Bastila':
+                after_import(manager)
             if fault == 'ack':
                 answer.pop('ok')
             if fault == 'wrong name':
@@ -172,6 +174,24 @@ def test_recovery_does_not_delete_an_unrelated_damaged_listing(shop):
     assert boot(shop)['listings']['L0001']['status'] == 'listed'
     with manager.cluster_store.transaction() as conn:
         assert conn.execute("SELECT state_json FROM vendor_listings WHERE listing_id='L0099'").fetchone() == ('unreadable',)
+
+
+def test_new_operation_cannot_use_the_old_import(shop):
+    interrupt(shop)
+
+    def replace(manager):
+        row = manager.data['listings']['L0001']
+        row['purchase']['id'] = 'replacement'
+        store = manager.cluster_store
+        snapshot = store.load_player_vault('Bastila')
+        digest = vendor_recovery._digest('Bastila', 'purchase', 'L0001', row, snapshot)
+        with store.transaction() as conn:
+            manager._save_unlocked()
+            conn.execute("UPDATE vendor_rollback SET operation='replacement', digest=?", (digest,))
+
+    row = boot(shop, after_import=replace)['listings']['L0001']
+    assert row['purchase']['id'] == 'replacement'
+    assert row['status'] == 'purchase_pending'
 
 
 def test_rollback_storage_failure_preserves_hold_and_proof(shop):

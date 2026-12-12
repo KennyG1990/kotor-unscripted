@@ -81,7 +81,7 @@ def import_gateway_vaults(daemon):
     names = list(daemon.players)
     try:
         with manager.cluster_store.transaction() as conn:
-            candidates = conn.execute('SELECT name FROM vendor_rollback WHERE exited=1').fetchall()
+            candidates = conn.execute('SELECT name, operation FROM vendor_rollback WHERE exited=1').fetchall()
     except sqlite3.Error:
         candidates = []
     if not candidates or not _eligible(daemon, manager) or not _empty(daemon, len(names)):
@@ -90,32 +90,32 @@ def import_gateway_vaults(daemon):
         return
 
     accepted = {name for name in names if daemon.import_player_vault(name, require_ack=True)}
-    for (name,) in candidates:
+    for name, operation in candidates:
         if name not in accepted:
             continue
         try:
             # Recheck after all imports. A later name or token collision could
             # have displaced this character even after a successful import.
             with manager.lock:
-                _recover_one(daemon, manager, name)
+                _recover_one(daemon, manager, name, operation)
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError):
-            daemon.events.append('[VENDOR] Could not confirm rollback. Trade remains held.')
+            daemon.events.append('[VENDOR] Could not verify the recovery result. Review the saved ledger.')
 
 
-def _recover_one(daemon, manager, name):
+def _recover_one(daemon, manager, name, operation):
     store = manager.cluster_store
     with store.transaction_unlocked() as conn:
         proof = conn.execute(
-            'SELECT operation, kind, reference, digest FROM vendor_rollback WHERE name=? AND exited=1',
-            (name,)).fetchone()
+            'SELECT kind, reference, digest FROM vendor_rollback WHERE name=? AND operation=? AND exited=1',
+            (name, operation)).fetchone()
         if not proof or not _restored(daemon, conn, name):
             return
         # Work on a private copy until the release and proof deletion both commit.
         state = store.load_vendors_unlocked()
         snapshot = store.load_player_vault_unlocked(name)
-        if not _release(state, name, snapshot, *proof):
+        if not _release(state, name, snapshot, operation, *proof):
             return
-        operation, kind, reference, _ = proof
+        kind, reference, _ = proof
         store.save_vendor_recovery_unlocked(state, kind, reference)
         conn.execute('DELETE FROM vendor_rollback WHERE operation=?', (operation,))
     manager._load_unlocked(recover=False)
