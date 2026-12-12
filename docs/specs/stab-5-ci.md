@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e
 validation: Partial, see #282
 ---
 
@@ -47,5 +47,7 @@ The matrix at 58f875f adds vendor recovery, companion savepoints, operator check
 [Run 49014466364](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49014466364) passed all three jobs on ec9db41. Both Python jobs recorded 353 passes, 27 subtests and one skip. The Linux engine passed 4,285 tests. [Run 49019067219](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49019067219) at 8854780 passed both Python legs with 407 passes, 27 subtests and one unstaged library skip each, plus 4,285 Linux engine tests. This covers the 25-file selection including loot and individual boss rewards.
 
 Under #358 the 29-file selection adds SQLite storage, weekly recovery, titles and invasion caches. The local run passed 468 checks. The unstaged library check passed separately with the isolated runtime.
+
+Under #368 the 31-file selection adds database identity, rollback and native character ownership. Its offline run passed 532 checks. The staged library check passed separately on Windows. [The owning task](https://github.com/KennyG1990/kotor-unscripted/issues/368) tracks the two Python jobs and Linux engine for this selection.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.
