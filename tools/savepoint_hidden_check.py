@@ -1,6 +1,6 @@
 """Exercise two same-second saves in one private, hidden host without starting a model."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -44,7 +44,12 @@ def exercise(controller):
     host.cmd('tickgate 1')
     first = bridge.where_in_journey()
     require(first and type(first.get('loadSerial')) is int, 'Host reports session identity')
-    second = first['playedSeconds']
+    # Align to the start of a second so four one-tick writes fit reliably.
+    for _ in range(45):
+        host.cmd('step 1')
+        if bridge.where_in_journey()['playedSeconds'] != first['playedSeconds']:
+            break
+    second = bridge.where_in_journey()['playedSeconds']
 
     def sync():
         place = bridge.where_in_journey()
@@ -80,7 +85,12 @@ def exercise(controller):
         observed = (profile.snapshot()['bond']['trust'], controller._memory().entries_with_word('later'))
         require(observed == (trust, later), 'Restored trust and journal', observed)
 
-    profile.set_sheet(sheet())
+    before = sync()
+    save(4, 'before')
+    future = Future()
+    future.set_result(sheet())
+    controller._finish_creation(future, controller.epoch, dict(gender='female', class_name='soldier'), '')
+    name = profile.snapshot()['name']
     profile.move_bond('trust', 6, 'Helped.')
     a = sync()
     save(2, 'alpha')
@@ -99,7 +109,11 @@ def exercise(controller):
     save(2, 'alpha')
     reopen(3, b, 41, 1)
     reopen(2, replacement, 33, 0)
-    return dict(played=second, loads=5, slots=2)
+    reopen(4, before, 25, 0)
+    restored = profile.snapshot()
+    require(restored['sheet'] and restored['name'] == name, 'First meeting restores the same person')
+    reopen(3, b, 41, 1)
+    return dict(played=second, loads=7, slots=3)
 
 
 def main():

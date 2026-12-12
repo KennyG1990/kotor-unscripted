@@ -570,8 +570,12 @@ def _finish_creation(self,future,epoch,seed,note):
     if made_in_game and hasattr(self.bridge,'talk_close'):
         self.bridge.talk_close()           # the screen is let go whether or not they could be written
     sheet=future.result()
-    if not note:
-        self._retire_memory()  # a new person, so a new record; the old one is kept on disk
+    # A first meeting belongs to the existing journey. Rotating an empty
+    # record would orphan every save the player made before meeting them.
+    if not note and self.profile.snapshot().get('sheet'):
+        self._retire_memory()
+        self._archive_timeline()
+        self.body_seen = None
     profile=self.profile.set_sheet(sheet,sensitive=self.life_roll,rng=self.jedi_rng)
     if not note:
         self._sync_host_journey_mark(only_if_marked=True)

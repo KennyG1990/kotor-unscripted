@@ -138,3 +138,38 @@ class TestPinnedSaves(unittest.TestCase):
         self.assertEqual([a], self.marks)
         self.sync(a, 2)
         self.assertFalse(self.controller.savepoint_blocked)
+
+    def finish_creation(self):
+        future = Mock()
+        future.result.return_value = timeline_tests.sheet()
+        self.controller._finish_creation(future, self.controller.epoch,
+                                         dict(gender='female', class_name='soldier'), '')
+
+    def test_actual_first_creation_preserves_the_save_from_before_they_met(self):
+        record = self.controller._memory()
+        record.new_journey()
+        self.profile.place(record.branch, 125)
+        self.profile.restore(None)
+        before = self.sync('')
+        self.finish_creation()
+        start = self.profile.snapshot()
+        self.profile.move_bond('trust', 6, 'Helped.')
+        self.controller._memory().append('noted', 'later memory', how='saw', played=125)
+        after = self.sync(self.marks[-1])
+        self.sync(before, 2)
+        self.assertIsNotNone(self.profile.snapshot()['sheet'])
+        self.assertEqual(start['name'], self.profile.snapshot()['name'])
+        self.assertEqual(start['bond']['trust'], self.profile.snapshot()['bond']['trust'])
+        self.assertEqual(0, self.controller._memory().entries_with_word('later'))
+        self.sync(after, 3)
+        self.assertEqual(start['bond']['trust'] + 6, self.profile.snapshot()['bond']['trust'])
+        self.assertEqual(1, self.controller._memory().entries_with_word('later'))
+
+    def test_creating_a_replacement_archives_the_old_timeline_and_record(self):
+        self.profile.move_bond('trust', 8, 'Old character.')
+        old = self.sync('')
+        self.finish_creation()
+        self.assertNotEqual(old[:8], self.controller._memory().store_id())
+        self.assertTrue(list(self.profile.path.parent.glob('*timeline-archived-*.sqlite')))
+        self.assertTrue(list(self.profile.path.parent.glob('*record-retired-*.sqlite')))
+        self.assertNotIn(old, self.marks[-1])
