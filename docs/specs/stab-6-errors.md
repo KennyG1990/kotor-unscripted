@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe
 validation: Partial, see #284
 ---
 
@@ -49,6 +49,8 @@ A hidden guest on build 45b692904f dropped during the warning and rejoined with 
 Under #337 a compatible dedicated server includes a fresh instance identifier in its welcome flags. It takes precedence over token and tick guesses. On build 5efb3bd01c the replacement advanced past tick 536 to 547 while the guest was suspended. The guest returned with the same token and detected one restart. Another ordinary drop kept the count at one. A guest without a prior marker still relies on the legacy checks. Second-PC and mixed-build behavior remain unverified.
 
 Under #341 the coordinator stops secondary areas first and requires an explicit shutdown acknowledgement and clean process exit. An unresolved host stays tracked and unavailable for travel. A retry reconciles the original warning before announcing a new one. An expired restart after gateway exit reports the outage and requires manual startup. A clean exit alone cannot prove the final save. Both hidden journeys passed on 5efb3bd01c, including a same-token guest returning after the new host passed its old tick. See #343 for the separate Windows fixture failure and rerun.
+
+Under #342 a single-item pickup needs a matching connection, the requested template and no skipped items. Duplicate pickup events in one batch issue at most one grant. Combat drop counters and quest progress stay unchanged after refusal. A hidden host rejected an absent template and delivered one medpac without changing credits. This does not rule out a disconnect between the roster check and delivery or a later manual retry after a lost reply. Bulk rewards and persistence need separate evidence.
 
 Under #307 the host directory identifies the area. New areas use the configured slot in their separate directories. Existing secondary areas use their single identifiable manual save. Conflicting or incomplete worlds stop startup. An unexpected fresh world on resume is closed without requesting a shutdown save. Seven baseline cases failed, including reopening slot 1004 instead of 1001. The focused set passed 68 checks. A three-host run with separate markers restored all three from disk after forced exits and reversed secondary startup order. The idle area also reopened correctly.
 
