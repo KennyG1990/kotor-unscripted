@@ -6,8 +6,8 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_vendors.py, cluster_store.py
-commits: 33e8d34, 4aecbcb
-validation: Partial, see #281 and #297
+commits: 33e8d34, 4aecbcb, 314d115, debb7c0, b6a0b68, a90f85b
+validation: Partial, see #281, #297, #316, #318 and #319
 ---
 
 # [STAB-2] Keep buyer, listing and seller consistent on settlement failure
@@ -18,7 +18,7 @@ A simulated failed save after a 400 credit purchase left the item listed, buyer 
 
 ## Scope & Target Functions
 
-P0 · #279 · Codex · mmo_vendors.py, vendor_purchase.py, cluster_store.py.
+P0 · #279 · Codex · Vendor modules, cluster storage, gateway restore and the opt-in native vendor commands.
 
 ## Design & Contracts
 
@@ -44,6 +44,14 @@ Hidden run 20261212T145022Z passed 17 of 17 on f2185661. A database backup made 
 
 At 4aecbcb the same check also accepts `--interrupt` with `reserve`, `debit`, `grant` or `collect`. Four interrupted operations and the confirmed-delivery case passed 75 checks on two hidden clients. Each new server used a database backup made before disconnect. Read-only comparisons found matching purchase and pending payout records in the original and recovered databases. This simulates a stopped operation. It does not prove recovery after a hard crash or intervening saves.
 
-For #297, record a durable operation ID with the actual character change before permitting automatic retry. The same ID must return the original outcome without another debit, item or payout. Until that evidence exists, leave ambiguous transactions on hold. Balance alone cannot distinguish an unpaid seller from one who already spent the proceeds.
+## Recovery contract
+
+- #297 releases a reservation only after the coordinator observes its dedicated child exit during that operation and a fresh authoritative gateway confirms the same saved character. Any intervening vault write invalidates the proof. Coordinator loss, legacy receipts and separate crafting lockers stay on hold.
+- #316 and #318 check the live connection, previous operation, expected balance and exact change in the engine. A dropped reply permits a receipt read only. Refuse collection if an ordinary payment would exceed 10 million credits. Larger accumulated balances can be collected in recorded portions.
+- #319 allows one native item delivery per confirmed debit. Check save capacity, item identity and receipt agreement. A contradictory item count or missing result leaves the transaction held. Crafting lockers share the SQLite receipt transaction.
+
+Run both halves from the same revision. Older hosts cannot confirm these commands, so new purchases and collections are refused. Existing holds need reconciliation before any rollback. The general grant command and friend launcher stay unchanged.
+
+For the real process exit cases use `--engine-exit` with each interruption. Add `--wallet-limit` to collection. The earlier 58f875f matrix passed 176 checks across nine cold starts. Later changes require fresh paired runs. At a90f85b, 87 coupled Python tests passed and the Windows engine passed 4,270 tests with 13 skips. See the owning tasks for current runtime and independent review status.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.
