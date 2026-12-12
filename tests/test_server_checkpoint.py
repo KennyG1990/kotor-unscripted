@@ -376,3 +376,256 @@ def test_retry_after_cancel_uses_new_attempt(cluster, monkeypatch):
     host = cluster.shards['tar_m02aa']['host']
     attempts = [s.split()[2] for s in host.commands if 'stage_restart' in s]
     assert len(set(attempts)) == 2 and host.prepared == attempts[1]
+
+
+@pytest.mark.parametrize('bad_reply', [
+    None, {}, {'ok': True, 'output': []}, {'ok': True, 'output': ['invalid']},
+    {'ok': True, 'output': ['{"ok":true,"shuttingDown":"false"}']},
+    {'ok': True, 'output': ['{"ok":false,"shuttingDown":true}']},
+    {'ok': False, 'output': ['{"ok":true,"shuttingDown":true}']},
+])
+def test_bad_shutdown_receipt_leaves_gateway_in_place(cluster, monkeypatch, bad_reply):
+    from kotor_player2 import sandbox_cluster
+    host = cluster.shards[cluster.gateway_zone]['host']
+    send = host.cmd
+
+    def refuse(command):
+        if command == 'dedicated shutdown':
+            if bad_reply is None:
+                raise RuntimeError('private error')
+            return bad_reply
+        return send(command)
+
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                        lambda *args, **kw: dict(accepted=['tar_m02aa'], failed={}))
+    with monkeypatch.context() as scope:
+        scope.setattr(host, 'cmd', refuse)
+        result = cluster.execute_rcon('restart')
+    assert result['ok'] is False and result['data']['stopped_areas'] == []
+    assert result['data']['blocked_area'] == cluster.gateway_zone
+    assert len(cluster.recent_errors) == 1 and 'private' not in str((result, cluster.recent_errors))
+    assert host.prepared is None and cluster.shards[cluster.gateway_zone]['host'] is host
+    assert cluster.update_restarts == 0
+    assert cluster.execute_rcon('restart')['ok']
+    assert cluster.shards[cluster.gateway_zone]['host'] is not host and cluster.update_restarts == 1
+
+
+@pytest.mark.parametrize('fault', ['refused', 'lost', 'pending', 'exit_error', 'expired'])
+def test_shutdown_keeps_gateway_until_secondary_exit(cluster, monkeypatch, fault):
+    from copy import copy
+    from kotor_player2 import sandbox_cluster
+
+    gateway = cluster.shards[cluster.gateway_zone]
+    clock = Mock()
+    clock.time.return_value = clock.monotonic.return_value = 100
+    monkeypatch.setattr(sandbox_cluster, 'time', clock)
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                        lambda *args, **kw: dict(accepted=list(cluster.shards), failed={}))
+    hosts = []
+    for zone in ('first', 'second'):
+        daemon = copy(gateway['daemon'])
+        host = daemon.host = FakeDedicatedHost()
+        host.request_id = 1  # The checkpoint is stubbed in this test.
+        hosts.append(host)
+        cluster.shards[zone] = dict(daemon=daemon, host=host, proc=None)
+    proc = Mock()
+    cluster.shards['second']['proc'] = proc
+    proc.poll.return_value = None
+
+    if fault in ('refused', 'lost'):
+        if fault == 'lost':
+            monkeypatch.setattr(hosts[1], 'state', Mock(return_value={'state': 'shutting_down'}))
+        send = hosts[1].cmd
+
+        def refuse(line):
+            if line == 'dedicated shutdown':
+                raise RuntimeError('refusal')
+            return send(line)
+
+        monkeypatch.setattr(hosts[1], 'cmd', refuse)
+    elif fault == 'pending':
+        proc.wait.side_effect = TimeoutError()
+    else:
+        def finish(timeout):
+            if fault == 'expired':
+                clock.monotonic.return_value = 130
+            proc.poll.return_value = 1 if fault == 'exit_error' else 0
+            return proc.poll.return_value
+        proc.wait.side_effect = finish
+
+    result = cluster.execute_rcon('restart', deadline=120)
+    assert result['ok'] is False and cluster.update_restarts == 0
+    assert cluster.shards[cluster.gateway_zone] is gateway
+    assert gateway['host'].prepared is None and 'dedicated shutdown' not in gateway['host'].commands
+    live = fault in ('pending', 'refused', 'lost')
+    assert result['data']['stopped_areas'] == (['first'] if live else ['first', 'second'])
+    assert len(cluster.recent_errors) == 1 and 'first' not in cluster.shards
+    if fault == 'refused':
+        assert not cluster.shards['second'].get('restart_uncertain')
+        assert hosts[1].prepared is None
+        proc.poll.return_value = 0
+    elif live:
+        assert cluster.shards['second']['proc'] is proc
+        assert cluster.shards['second']['restart_uncertain']
+        assert cluster.all_procs_alive()
+        proc.poll.return_value = 0
+        assert cluster.all_procs_alive() and 'second' not in cluster.shards
+    proc.terminate.assert_not_called()
+    proc.kill.assert_not_called()
+
+
+@pytest.mark.parametrize('fault', ['late', 'exit_error', 'missing_handle'])
+def test_gateway_needs_timely_confirmed_exit(cluster, monkeypatch, fault):
+    from kotor_player2 import sandbox_cluster
+
+    clock = Mock()
+    clock.time.return_value = clock.monotonic.return_value = 100
+    monkeypatch.setattr(sandbox_cluster, 'time', clock)
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                        lambda *args, **kw: dict(accepted=list(cluster.shards), failed={}))
+    gateway = cluster.shards[cluster.gateway_zone]
+    if fault == 'missing_handle':
+        monkeypatch.setattr(cluster, 'shard_spawner', None)
+    else:
+        def finish(timeout):
+            if fault == 'late':
+                clock.monotonic.return_value = 130
+                return 0
+            return 1
+
+        gateway['proc'] = Mock()
+        gateway['proc'].wait.side_effect = finish
+
+    result = cluster.execute_rcon('restart', deadline=120)
+    assert not result['ok'] and not cluster.update_restarts
+    assert len(cluster.recent_errors) == 1
+    if fault == 'missing_handle':
+        assert cluster.shards[cluster.gateway_zone] is gateway
+        assert 'dedicated shutdown' not in gateway['host'].commands
+    else:
+        assert result['data']['stopped_areas'] == [cluster.gateway_zone]
+        assert not cluster.all_procs_alive()
+        gateway['proc'].terminate.assert_not_called()
+        gateway['proc'].kill.assert_not_called()
+
+
+def test_unresolved_shutdown_blocks_travel_and_retry(cluster):
+    source = cluster.shards[cluster.gateway_zone]['daemon']
+    guest = source.host.clients[0]
+    ship = cluster.ensure_shard('ebo_m12aa')
+    ship['restart_uncertain'] = True
+    assert not cluster._live_source(ship['daemon'])
+    assert not cluster.request_player_transfer(source, guest, 'ebo_m12aa')
+    assert not cluster._complete_player_transfer(source, guest, 'ebo_m12aa')
+    with pytest.raises(RuntimeError, match='shutdown unresolved'):
+        cluster.ensure_shard('ebo_m12aa')
+    with pytest.raises(ValueError, match='Restart deferred'):
+        cluster.execute_rcon('restart')
+    assert 'dedicated shutdown' not in source.host.commands
+    assert 'dedicated shutdown' not in ship['host'].commands
+
+
+def test_lost_shutdown_and_status_do_not_cancel_until_confirmed_running(cluster, monkeypatch):
+    from kotor_player2 import sandbox_cluster
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                        lambda *args, **kw: dict(accepted=list(cluster.shards), failed={}))
+    gateway = cluster.shards[cluster.gateway_zone]
+    host = gateway['host']
+    gateway['proc'] = Mock()
+    gateway['proc'].poll.return_value = None
+    send = host.cmd
+
+    def lost(line):
+        if line == 'dedicated shutdown':
+            raise TimeoutError()
+        return send(line)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(host, 'cmd', lost)
+        scope.setattr(host, 'state', Mock(side_effect=TimeoutError()))
+        result = cluster.execute_rcon('restart')
+        assert not result['ok'] and result['data']['unconfirmed_cancellations'] == [cluster.gateway_zone]
+        assert host.prepared and gateway.get('unknown_attempt')
+        with pytest.raises(ValueError, match='Restart deferred'):
+            cluster.execute_rcon('restart')
+        assert host.prepared and not any('cancel_restart' in line for line in host.commands)
+    host.request_id = 1
+    gateway['proc'].wait.return_value = 0
+    assert cluster.execute_rcon('restart')['ok']
+    assert any('cancel_restart' in line for line in host.commands)
+    assert not gateway.get('restart_uncertain')
+    assert cluster.update_restarts == 1
+
+
+def test_automatic_update_expiry_after_shutdown_does_not_report_success(cluster, monkeypatch):
+    from kotor_player2 import sandbox_cluster
+    clock = Mock()
+    clock.time.return_value = clock.monotonic.return_value = 100
+    monkeypatch.setattr(sandbox_cluster, 'time', clock)
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                        lambda *args, **kw: dict(accepted=list(cluster.shards), failed={}))
+
+    def slow_update():
+        clock.monotonic.return_value = 130
+        return dict(ok=True, updated=False)
+
+    monkeypatch.setattr(cluster.config, 'auto_update_enabled', True)
+    monkeypatch.setattr(cluster.updater, 'apply_update', slow_update)
+    result = cluster.perform_rolling_update_restart(deadline=120)
+    assert not result['ok'] and 'Gateway stopped' in result['error']
+    assert result['checkpoint']['stopped_areas'] == [cluster.gateway_zone]
+    assert not cluster.all_procs_alive() and not cluster.update_restarts
+    assert len(cluster.recent_errors) == 1
+
+
+@pytest.mark.parametrize('phase', ['prepare', 'dispatch'])
+def test_retry_recovers_cancellation_lost_before_delivery(cluster, monkeypatch, phase):
+    from copy import copy
+    from kotor_player2 import sandbox_cluster
+
+    gateway = cluster.shards[cluster.gateway_zone]
+    other = copy(gateway['daemon'])
+    other.host = FakeDedicatedHost()
+    cluster.shards['other'] = dict(daemon=other, host=other.host, proc=None)
+    monkeypatch.setattr(sandbox_cluster.checkpoint, 'request_saves',
+                        lambda *args, **kw: dict(accepted=list(cluster.shards), failed={}))
+    clock = Mock()
+    clock.time.return_value = clock.monotonic.return_value = 100
+    monkeypatch.setattr(sandbox_cluster, 'time', clock)
+
+    def drop(command):
+        if 'cancel_restart' in command:
+            raise TimeoutError()
+        return send_gateway(command)
+
+    def refuse(command):
+        if command == 'dedicated shutdown' or (phase == 'prepare' and 'stage_restart' in command):
+            raise TimeoutError()
+        return send_other(command)
+
+    send_gateway, send_other = gateway['host'].cmd, other.host.cmd
+    with monkeypatch.context() as scope:
+        scope.setattr(gateway['host'], 'cmd', drop)
+        scope.setattr(other.host, 'cmd', refuse)
+        result = cluster.execute_rcon('restart', deadline=120)
+        assert not result['ok'] and result['data']['unconfirmed_cancellations'] == [cluster.gateway_zone]
+        pending = gateway['host'].prepared
+        assert pending and not cluster.update_restarts
+    assert cluster.execute_rcon('restart', deadline=120)['ok']
+    commands = [c.split() for c in gateway['host'].commands if '_restart' in c]
+    assert [c[1] for c in commands] == ['stage_restart', 'cancel_restart', 'stage_restart']
+    assert commands[1][2] == pending and commands[2][2] != pending
+    assert cluster.update_restarts == 1
+
+
+def test_one_unavailable_area_does_not_prevent_other_cancellations(cluster):
+    from kotor_player2.mmo_server import restart
+
+    gateway = cluster.shards[cluster.gateway_zone]
+    attempt = 'a' * 32
+    gateway['host'].prepared = attempt
+    gateway['pending_cancel'] = attempt
+    areas = {'unreachable': dict(restart_uncertain=True), cluster.gateway_zone: gateway}
+    assert restart.unresolved(areas)
+    assert gateway['host'].prepared is None
+    assert 'pending_cancel' not in gateway

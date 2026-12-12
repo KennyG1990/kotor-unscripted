@@ -84,6 +84,8 @@ class FakeDedicatedHost:
 
     def cmd(self, command):
         self.commands.append(command)
+        if command == 'dedicated shutdown':
+            return dict(ok=True, output=['{"ok":true,"shuttingDown":true}'])
         if command == 'dedicated save':
             self.request_id = getattr(self, 'request_id', 0) + 1
             return dict(ok=True, output=[json.dumps(dict(ok=True, saving=True, slot=getattr(self, 'save_slot', 1000), requestId=self.request_id))])

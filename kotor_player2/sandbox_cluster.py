@@ -1193,6 +1193,8 @@ class SandboxClusterCoordinator:
             if self._closing or self._transit.restart_owner not in (None, threading.get_ident()):
                 raise RuntimeError('Cluster unavailable during shutdown or restart')
             if zid in self.shards:
+                if self.shards[zid].get('restart_uncertain'):
+                    raise RuntimeError('Area shutdown unresolved')
                 return self.shards[zid]
             ticket = self._booting_shards.get(zid)
             starter = ticket is None
@@ -1221,7 +1223,9 @@ class SandboxClusterCoordinator:
 
     def _live_source(self, source):
         with self._boot_lock:
-            return not self._closing and any(sh.get('daemon') is source for sh in self.shards.values())
+            return not self._closing and any(
+                sh.get('daemon') is source and not sh.get('restart_uncertain') for sh in self.shards.values()
+            )
 
     def broadcast_world_event(self, message: str):
         clean = str(message or '').strip()
@@ -1259,6 +1263,9 @@ class SandboxClusterCoordinator:
         )
         if not matching:
             return base_zid, ''
+        available = [row for row in matching if not row[2].get('restart_uncertain')]
+        if not available:
+            return None, f'[TRANSIT] {dest_spec.label} is restarting. Try again shortly.'
 
         if getattr(dest_spec, 'kind', '') == 'raid' and hasattr(source_daemon, 'ops_mgr'):
             teammate_names = set()
@@ -1269,7 +1276,7 @@ class SandboxClusterCoordinator:
             if party:
                 teammate_names.update(m.lower() for m in party.get('members', ()))
             if teammate_names:
-                for _, skey, sh in matching:
+                for _, skey, sh in available:
                     clients = sh.get('last_clients') or ()
                     if len(clients) >= max_p:
                         continue
@@ -1280,7 +1287,7 @@ class SandboxClusterCoordinator:
                     if cnames & teammate_names:
                         return skey, ''
 
-        for _, skey, sh in matching:
+        for _, skey, sh in available:
             if len(sh.get('last_clients') or ()) < max_p:
                 return skey, ''
 
@@ -1325,7 +1332,7 @@ class SandboxClusterCoordinator:
     ) -> bool:
         now = time.monotonic() if now is None else float(now)
         dest = self.shards.get(dest_key)
-        if not dest:
+        if not dest or dest.get('restart_uncertain'):
             return False
         zid, _ = parse_shard_key(dest_key)
         dest_spec = sandbox_mod.ZONE_BY_ID[zid]
@@ -1650,9 +1657,9 @@ class SandboxClusterCoordinator:
         """Stage a cancellable warning and send a restart Bye on shutdown,
         optionally apply a clean fast-forward Git update, then reboot the gateway on the same UDP port."""
         with self._transit.restart() as allowed:
-            if not allowed or self._closing:
+            if not allowed or self._closing or restart.unresolved(self.shards):
                 return dict(ok=False, gateway=None, update_result=None, update_restarts=self.update_restarts,
-                            error='Restart deferred while travel or server startup is in progress.')
+                            error='Restart deferred while travel, startup or shutdown is in progress.')
             return self._restart_when_idle(reason, apply_update, deadline)
 
     def _restart_when_idle(self, reason, apply_update, deadline):
@@ -1688,27 +1695,16 @@ class SandboxClusterCoordinator:
 
         if time.monotonic() >= deadline:
             return expired()
-        refusal = restart.prepare(self.shards, clean_reason, deadline, time)
+        refusal = restart.dispatch(self, clean_reason, deadline, time)
         if refusal:
             saved['failed']['cluster'] = refusal['error']
             saved['unconfirmed_cancellations'] = refusal['unconfirmed']
-            self._record_error('cluster', 'restart.prepare', refusal['error'])
+            if 'blocked_area' in refusal:
+                saved['stopped_areas'] = refusal['stopped']
+                saved['blocked_area'] = refusal['blocked_area']
+            self._record_error('cluster', 'restart.dispatch', refusal['error'])
             return dict(ok=False, gateway=None, update_result=update_result, update_restarts=self.update_restarts,
                         checkpoint=saved, error=refusal['error'])
-
-        active_shards = []
-        for zid in list(self.shards.keys()):
-            shard = self.shards.pop(zid, None)
-            if shard:
-                active_shards.append(shard)
-                host = shard.get('host')
-                if host is not None:
-                    try:
-                        host.cmd('dedicated shutdown')
-                    except Exception:
-                        pass
-        for shard in active_shards:
-            self._close_shard(shard, shutdown_sent=True)
 
         if should_apply and apply_update is None and self.updater:
             update_result = self.updater.apply_update()
@@ -1719,6 +1715,13 @@ class SandboxClusterCoordinator:
             elif not update_result.get('ok'):
                 self._log_event(f"[AUTO-UPDATE] Pull skipped ({update_result.get('error')}); rebooting gateway safely.")
 
+        if time.monotonic() >= deadline or self._closing:
+            message = 'Restart interrupted after shutdown. Gateway stopped. Check status before starting manually.'
+            saved['failed']['cluster'] = message
+            saved['stopped_areas'] = list(saved['accepted'])
+            self._record_error('cluster', 'restart.dispatch', message)
+            return dict(ok=False, gateway=None, update_result=update_result, update_restarts=self.update_restarts,
+                        checkpoint=saved, error=message)
         gw = self.boot_gateway()
         self.update_restarts += 1
         self._log_event(f"[CLUSTER] Gateway rebooted cleanly on UDP {self.config.port}; clients rejoining.")
@@ -1810,7 +1813,7 @@ class SandboxClusterCoordinator:
         # Reap idle non-gateway shards after grace window + idle_shard_ttl_sec
         for zid in list(self.shards.keys()):
             shard = self.shards.get(zid)
-            if not shard or shard.get('is_gateway'):
+            if not shard or shard.get('is_gateway') or shard.get('restart_uncertain'):
                 continue
             if shard.get('last_clients'):
                 continue
@@ -2676,9 +2679,14 @@ class SandboxClusterCoordinator:
         return info
 
     def all_procs_alive(self) -> bool:
-        for shard in self.shards.values():
+        if self.gateway_zone not in self.shards:
+            return False
+        for zone, shard in list(self.shards.items()):
             proc = shard.get('proc')
             if proc is not None and proc.poll() is not None:
+                if shard.get('restart_uncertain') and zone != self.gateway_zone:
+                    restart.retire(self, zone, shard)
+                    continue
                 return False
         return True
 
