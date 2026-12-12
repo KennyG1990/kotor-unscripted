@@ -6,8 +6,8 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: kotor_player2/registration.py
-commits: e26ee13, fad8f5b, bdb6f4a, b3d82a3
-validation: Partial, see #321, #324, #348, #374 and #379
+commits: e26ee13, fad8f5b, bdb6f4a, b3d82a3, 3785ebf
+validation: Partial, see #321, #324, #348, #374, #379 and #382
 ---
 
 # [P2-ID] Attribute KotOR heartbeats and prompts to the registered Player2 game
@@ -29,6 +29,8 @@ Read the package registration first and the legacy lab profile second. A build c
 The companion and server send the same game header on health and prompt requests. Active Player2 server guests share one nonblocking heartbeat per minute. Keep other providers isolated and the regular offline dialogue free of model calls.
 
 Preflight uses the selected installation for health, balance, voices and the optional model prompt. All five voice operations reject missing, nil and placeholder game registrations before sending. See #379.
+
+Installation, repair, provider selection and Re-Verify check connectivity without a model prompt. Only an explicit live test may request an AI reply through launcher verification. Label potential credit use. Require JSON boolean true for the deep check. Report a reply only when the model returned one. See #382.
 
 The companion startup check counts as the first minute. Companions in the same session share one Player2 request per registration and report a failure only once to their shared outage tracker. A cancelled worker permits a retry. A queued worker whose provider or registration changed must never send to the new destination using the old slot. Discard late results and keep provider recovery separate. See #374.
 
