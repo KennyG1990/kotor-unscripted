@@ -6,8 +6,8 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: kotor_player2/registration.py
-commits: e26ee13, fad8f5b
-validation: Partial, see #321 and #324
+commits: e26ee13, fad8f5b, bdb6f4a
+validation: Partial, see #321, #324, #348 and #374
 ---
 
 # [P2-ID] Attribute KotOR heartbeats and prompts to the registered Player2 game
@@ -28,6 +28,8 @@ Read the package registration first and the legacy lab profile second. A build c
 
 The companion and server send the same game header on health and prompt requests. Active Player2 server guests share one nonblocking heartbeat per minute. Keep other providers isolated and the regular offline dialogue free of model calls.
 
+The companion startup check counts as the first minute. Companions in the same session share one Player2 request per registration and report a failure only once to their shared outage tracker. A cancelled worker permits a retry. A queued worker whose provider or registration changed must never send to the new destination using the old slot. Discard late results and keep provider recovery separate. See #374.
+
 The original solo Chat row stays offline. Only the labelled Player2 option can start a model call. Apply the shared daily budget, refuse when no slot is available, cap output at 100 tokens and allow one attempt. Never reopen an abandoned conversation when an answer arrives.
 
 ## Negative & Edge-Case Checks
@@ -36,4 +38,4 @@ Exercise old profiles, invalid registration, absent guest, pending heartbeat, ch
 
 ## Validation
 
-Run tests/test_player2_attribution.py plus companion, package, sandbox and launcher checks. Compare one real local health response with intercepted requests using the registered ID. Do not bill a model. A response from health alone cannot verify playtime or prompt credit. Revert scoped changes on regression. Independent verification remains pending.
+Run tests/test_player2_attribution.py plus companion, company, outage, package, sandbox and launcher checks. Include startup failure, a second companion resuming after recovery, and a provider switch during a queued check. Compare one real local health response with intercepted requests using the registered ID. Do not bill a model. A response from health alone cannot verify playtime or prompt credit. Revert scoped changes on regression. Independent verification remains pending.
