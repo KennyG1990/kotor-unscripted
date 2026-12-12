@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17
 validation: Partial, see #282
 ---
 
@@ -43,5 +43,7 @@ The first matrix run exposed a rendering dependency during inventory test collec
 The matrix at 58f875f adds vendor recovery, companion savepoints, operator checkpoints and world slot selection. All twenty files run on both platforms. Local runs with the original expanded selection passed 233 tests and skipped one staged-library test, which passed separately with the isolated fixture. At 9f0525e the matrix expands to 23 files, including standalone transit, party menu and Player2 attribution. See #282 for current results and separate fixture checks.
 
 [Run 49009041910](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49009041910) passed all three jobs at 4ef0e41. The 24-file matrix at 75de66a adds offline capacity report checks under #339. The local run passed 353 checks and skipped the unstaged library check. The latter passed separately against the isolated runtime libraries. Only the native test executable linked the test-only mock library.
+
+[Run 49014466364](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49014466364) passed all three jobs on ec9db41. Both Python jobs recorded 353 passes, 27 subtests and one skip. The Linux engine passed 4,285 tests. The 25-file matrix at 3a37e17 adds item receipts and individual world boss rewards under #351. Its local run recorded 407 passes and one unstaged library skip. The separate runtime fixture passed.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.
