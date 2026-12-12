@@ -202,6 +202,29 @@ def test_uncertain_delivery_never_refunds_or_sells_again(shop, fault):
     assert not state['shelves']['hub_tar_m02aa']['revan']['accrued_credits']
 
 
+@pytest.mark.parametrize('read', [1, 2, 3])
+def test_contradictory_item_receipts_never_authorize_compensation(shop, read):
+    host, daemon, manager = shop
+    original = daemon._sandbox_op
+    host.skip_grant_resrefs.add(ITEM)
+    reads = 0
+
+    def command(op, *args):
+        nonlocal reads
+        result = original(op, *args)
+        if op == 'inventory' and result.get('vendorCredits', {}).get('item'):
+            reads += 1
+            if reads == read:
+                result['vendorCredits']['item'] = dict(kind='grant', applied=True, resref=ITEM)
+        return result
+
+    with patch.object(daemon, '_sandbox_op', command):
+        assert not buy(shop)[0]
+    assert reads >= read
+    assert balance(host) == (4600, 0)
+    assert VendorManager(manager.server_dir).data['listings']['L0001']['status'] == 'purchase_pending'
+
+
 def test_two_buyers_only_one_payment(shop):
     host, _, manager = shop
     with ThreadPoolExecutor(max_workers=2) as pool:

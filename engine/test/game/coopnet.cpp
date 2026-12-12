@@ -49,6 +49,7 @@
 #include "reone/game/coopchat.h"
 #include "reone/game/companionbrain.h"
 #include "reone/game/coopsession.h"
+#include "reone/game/vendorcapacity.h"
 #include "reone/system/threadutil.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/prestige.h"
@@ -7035,6 +7036,29 @@ TEST_F(CoopFreeSessionTest, vendor_credit_receipt_is_exact_and_scoped_to_the_liv
     ASSERT_EQ("", _session->hostSandboxOp({"inventory", who, "vendor"}, out));
     EXPECT_EQ(9999620, out.at("credits").to_number<int>());
     EXPECT_EQ(c, out.at("vendorCredits").as_object().at("id").as_string());
+}
+
+TEST(CoopFree, vendor_capacity_preserves_the_last_saved_item_and_checks_encoded_size) {
+    auto guest = sampleGuest();
+    guest.items.resize(net::kMaxGuestItems - 1, net::GuestItem {"unknown_epoch"});
+    const net::GuestItem item {"g_i_medeqpmnt01"};
+    ASSERT_TRUE(vendorItemFits(guest, item));
+    guest.items.push_back(item);
+    net::GuestCharacter reopened;
+    ASSERT_TRUE(net::decode(net::encode(guest), reopened));
+    ASSERT_EQ(net::kMaxGuestItems, reopened.items.size());
+    EXPECT_EQ(item.resref, reopened.items.back().resref);
+    EXPECT_EQ("g_a_clothes01", reopened.items.front().resref);
+    EXPECT_FALSE(vendorItemFits(reopened, item));
+
+    guest.items.pop_back();
+    for (auto &entry : guest.items) {
+        entry.craft.craftId = "crafted";
+        entry.craft.customName = std::string(80, 'n');
+        entry.craft.makerMark = std::string(80, 'm');
+    }
+    ASSERT_GT(net::encode(guest).size(), net::kMaxGuestCharacterBytes);
+    EXPECT_FALSE(vendorItemFits(guest, item));
 }
 
 TEST_F(CoopFreeSessionTest, vendor_delivery_consumes_only_its_own_debit_once) {

@@ -22,11 +22,15 @@ def deliver(daemon, target, row):
         blob = json.dumps(meta['forge_spec'], separators=(',', ':'), allow_nan=False)
         payload = base64.b64encode(blob.encode('utf-8')).decode('ascii')
     try:
-        daemon._sandbox_op('vendor_item', target, name, receipt['id'], kind, payload)
+        reply = daemon._sandbox_op('vendor_item', target, name, receipt['id'], kind, payload)
     except (RuntimeError, OSError):
-        pass  # Only the original debit can confirm delivery after a dropped response.
+        reply = None
     _, result = vendor_credits.wallet(daemon, target, name)
     confirmed_debit(result, receipt)
+    if reply is not None and (reply.get('ok') is not True or reply.get('guest') != name
+                              or str(reply.get('clientId')) != str(target)
+                              or reply.get('vendorCredits') != result):
+        raise ValueError('Conflicting vendor delivery receipts')
     item = result.get('item')
     if not isinstance(item, dict) or item.get('kind') != kind or type(item.get('applied')) is not bool:
         raise ValueError('No delivery receipt')
@@ -34,4 +38,4 @@ def deliver(daemon, target, row):
         if (item.get('resref') != row['resref'].lower()
                 or (kind == 'forge_item' and item.get('craftId') != meta['craft_id'])):
             raise ValueError('Unexpected delivered item')
-    return item['applied']
+    return item

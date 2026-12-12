@@ -8,6 +8,7 @@
 // the host gets and trade with their own credits.
 
 #include "reone/game/coopsession.h"
+#include "reone/game/vendorcapacity.h"
 
 #include <algorithm>
 #include <cctype>
@@ -3165,8 +3166,19 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         debit["item"] = nullptr;
         boost::json::object result;
         const bool forge = args[4] == "forge_item";
-        const auto error = forge ? hostSandboxOp({"forge_item", client->name, args[5]}, result)
-                                 : hostSandboxOp({"grant", client->name, "0", "0", args[5]}, result);
+        hostSyncGuest(*client, false);
+        auto record = _guests.find(client->name);
+        if (record == _guests.end()) {
+            return "vendor_item: guest unavailable";
+        }
+        std::string error;
+        if (forge) {
+            error = hostSandboxOp({"forge_item", client->name, args[5], "vendor"}, result);
+        } else if (args[5].size() > 16 || !vendorItemFits(record->second, GuestItem {args[5]})) {
+            error = "vendor_item: no saved inventory space";
+        } else {
+            error = hostSandboxOp({"grant", client->name, "0", "0", args[5]}, result);
+        }
         const bool applied = error.empty() && result.at("ok").as_bool() &&
                              (forge || result.at("items").as_array().size() == 1);
         boost::json::object item;
@@ -6746,6 +6758,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             });
         }
 
+        if (args.size() == 4 && args[3] == "vendor" &&
+            !vendorItemFits(record->second, GuestItem {resref, 1, kGuestInventory, 0, static_cast<int16_t>(modelVar), meta})) {
+            return "coopsandbox forge_item: no saved inventory space";
+        }
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
         uint32_t itemId = 0;
         bool equippedNow = false;

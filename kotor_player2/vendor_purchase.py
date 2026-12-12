@@ -210,9 +210,12 @@ def _deliver_once(manager, daemon, row, buyer, target, before, count, deliver):
         if locker:
             applied, _ = deliver(daemon, buyer, target, row['resref'], row.get('metadata'))
         else:
-            applied = vendor_delivery.deliver(daemon, target, row)
+            item = vendor_delivery.deliver(daemon, target, row)
+            applied = item['applied']
         _, observed, debit = _observe(daemon, buyer, target, row)
         vendor_delivery.confirmed_debit(debit, row['purchase'])
+        if not locker and debit.get('item') != item:
+            raise ValueError('Item receipt changed during settlement')
         if observed != count + int(applied):
             raise ValueError('Delivery and inventory disagree')
         if not applied:
@@ -276,6 +279,10 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
             vendor_delivery.confirmed_debit(debit, receipt)
             if observed != count:
                 return False, pending
+            if kind not in ('subcomponent', 'essence', 'schematic'):
+                expected_kind = 'forge_item' if kind == 'forged' else 'grant'
+                if debit.get('item') != dict(kind=expected_kind, applied=False):
+                    return False, pending
             if not vendor_credits.apply(daemon, target, buyer, debit, receipt['refund_id'], current, price):
                 return False, pending
             _relist(manager, daemon, row, before, 'refunded')
