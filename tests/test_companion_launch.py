@@ -87,6 +87,8 @@ def test_failed_launch_releases_the_game_slot(launcher):
 
 
 def test_existing_guest_without_class_label_uses_profile(tmp_path, monkeypatch):
+    from test_launcher_server import _make_fake_kotor
+    _make_fake_kotor(tmp_path / 'test-install')
     profile = Mock()
     profile.snapshot.return_value = dict(name='Guest', build=dict(class_name='soldier'))
     bridge = engine.GameBridge(tmp_path, profile, visible=False, host_port=0)

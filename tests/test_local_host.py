@@ -46,6 +46,12 @@ class WhereTheHostListens(unittest.TestCase):
         self.assertIsNone(self.env_of(visible=False))
 
     def started_with(self, bridge, **how):
+        from tempfile import TemporaryDirectory
+        from test_launcher_server import _make_fake_kotor
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        bridge.root = Path(folder.name)
+        _make_fake_kotor(bridge.root / 'test-install')
         seen = {}
 
         def start(*args, **given):
