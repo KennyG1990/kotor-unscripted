@@ -109,7 +109,7 @@ class PlayerRecordsMixin:
             self._save_players(names=updated_names, write_vaults=True)
         return len(updated_names)
 
-    def import_player_vault(self, name: str) -> bool:
+    def import_player_vault(self, name: str, *, require_ack=False) -> bool:
         """Seed a player's persisted authoritative vault snapshot into C++ before they connect."""
         prec = self._ensure_player(name, refresh_from_disk=True)
         store = getattr(self, 'cluster_store', None)
@@ -125,6 +125,8 @@ class PlayerRecordsMixin:
             return False
         try:
             res = self._sandbox_op('vault_import', name, tok, b64)
+            if require_ack:
+                return res.get('ok') is True and res.get('name') == name and res.get('token') == tok
             return bool((res or {}).get('ok', True))
         except Exception as exc:
             self._log_vault_refusal(name, exc)

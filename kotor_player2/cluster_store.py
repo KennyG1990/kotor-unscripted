@@ -47,6 +47,30 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS vendor_rollback (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        operation TEXT UNIQUE NOT NULL,
+        kind TEXT NOT NULL,
+        reference TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        exited INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    # Any later vault write voids the proof, even if identical bytes are restored.
+    # REPLACE fires INSERT but may skip DELETE with default connection settings.
+    """
+    CREATE TRIGGER IF NOT EXISTS vendor_vault_insert AFTER INSERT ON player_vaults
+    BEGIN DELETE FROM vendor_rollback WHERE name = NEW.name; END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS vendor_vault_update AFTER UPDATE ON player_vaults
+    BEGIN DELETE FROM vendor_rollback WHERE name = OLD.name OR name = NEW.name; END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS vendor_vault_delete AFTER DELETE ON player_vaults
+    BEGIN DELETE FROM vendor_rollback WHERE name = OLD.name; END
+    """,
+    """
     CREATE TABLE IF NOT EXISTS conquest_territories (
         zone_id TEXT PRIMARY KEY,
         state_json TEXT NOT NULL,
@@ -931,6 +955,21 @@ class ClusterStore:
     def load_vendors(self) -> dict | None:
         with self.lock:
             return self.load_vendors_unlocked()
+
+    def save_vendor_recovery_unlocked(self, state: dict, kind: str, reference: str) -> None:
+        """Only change the proven reservation. Never prune other rows during recovery."""
+        with self.transaction_unlocked() as conn:
+            if kind == 'purchase':
+                payload = _json_dumps_compact(state['listings'][reference])
+                result = conn.execute(
+                    'UPDATE vendor_listings SET state_json=?, updated_at=? WHERE listing_id=?',
+                    (payload, time.time(), reference))
+            else:
+                key = {'stall': 'player_vendors', 'shelf': 'shelves'}[kind]
+                result = conn.execute('UPDATE vendor_meta SET value_json=? WHERE key=?',
+                                      (_json_dumps_compact(state[key]), key))
+            if result.rowcount != 1:
+                raise ValueError('Missing vendor recovery record')
 
     def save_vendors_unlocked(self, state: dict) -> None:
         now_ts = time.time()

@@ -8,6 +8,8 @@ from contextlib import nullcontext
 import sqlite3
 from uuid import uuid4
 
+from . import vendor_recovery
+
 
 def _inventory(daemon, buyer, target):
     view = daemon._sandbox_op('inventory', target)
@@ -72,7 +74,7 @@ def save_listing(manager, daemon, seller):
 
 def _record(manager, daemon, row, status, snapshot):
     buyer = row['purchase']['buyer']
-    with _transaction(manager):
+    with _transaction(manager) as conn:
         # Compare under BEGIN IMMEDIATE. Independent managers may have read the same stock.
         current = manager._load_unlocked(recover=False)['listings'].get(row['listing_id'])
         if not current:
@@ -86,6 +88,8 @@ def _record(manager, daemon, row, status, snapshot):
         manager.data['listings'][row['listing_id']] = row
         if snapshot:
             manager.cluster_store.save_player_vault_unlocked(buyer, *snapshot)
+            if status == 'purchase_pending':
+                vendor_recovery.arm(conn, daemon, manager, buyer, 'purchase', row['listing_id'], row, snapshot)
         manager._save_unlocked()
     if snapshot and buyer in daemon.players:
         daemon.players[buyer].update(owner_token=snapshot[0], vault_b64=snapshot[1])
@@ -141,6 +145,7 @@ def _move_credits(daemon, target, delta):
 def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, ts):
     try:
         wallet = _inventory(daemon, speaker, target)['credits']
+        before = _export(daemon, speaker)
     except Exception:
         return False, f'{speaker}: cannot verify wallet. Credits remain on {display}.'
     def current_holder():
@@ -151,17 +156,25 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
 
     receipt = dict(id=uuid4().hex, amount=accrued, wallet=wallet, at=ts)
     try:
-        with _transaction(manager):
+        with _transaction(manager) as conn:
             current = current_holder()
             if current != holder or current.get('pending_payout'):
                 return False, f'{speaker}: balance changed. Refresh the ledger.'
             current.update(accrued_credits=0, pending_payout=receipt)
+            if before:
+                manager.cluster_store.save_player_vault_unlocked(speaker, *before)
+                kind = 'stall' if vid in manager.data['player_vendors'] else 'shelf'
+                vendor_recovery.arm(conn, daemon, manager, speaker, kind, vid, receipt, before)
             manager._save_unlocked()
+        if before and speaker in daemon.players:
+            daemon.players[speaker].update(owner_token=before[0], vault_b64=before[1])
         _move_credits(daemon, target, accrued)
         observed = _inventory(daemon, speaker, target)['credits']
         if observed not in (wallet, wallet + accrued):
             return False, f'{speaker}: payout needs review on {display}.'
         snapshot = _export(daemon, speaker) if observed != wallet else None
+        if snapshot and (snapshot[0] != before[0] or snapshot[1] == before[1]):
+            raise ValueError('Seller vault did not confirm a change')
         with _transaction(manager):
             current = current_holder()
             if current.get('pending_payout') != receipt:
@@ -183,6 +196,8 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
     except Exception:
         manager._load_unlocked(recover=False)
         return False, f'{speaker}: payout needs review on {display}.'
+    finally:
+        vendor_recovery.observe_exit(daemon, manager, receipt['id'])
     return True, ''
 
 
@@ -270,6 +285,8 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         if log:
             log(f'[VENDOR] {lid} {receipt["id"]} requires reconciliation ({type(err).__name__})')
         return False, pending
+    finally:
+        vendor_recovery.observe_exit(daemon, manager, receipt['id'])
     if manager.data['listings'][lid]['status'] != 'sold_player':
         return False, pending
     return True, (f"[VENDOR] {buyer} bought {row['name']} from {row['owner']} for {price} cr "

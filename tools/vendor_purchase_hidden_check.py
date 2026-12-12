@@ -27,7 +27,7 @@ def snapshot(shop, recovery):
         src.backup(dst)
 
 
-def interrupt_purchase(phase, daemon, seller, buyer, listing, check):
+def interrupt_purchase(phase, daemon, seller, buyer, listing, check, cut):
     """Stop at a known boundary without letting the purchase code attempt compensation."""
     class Interrupted(BaseException):
         pass
@@ -40,22 +40,29 @@ def interrupt_purchase(phase, daemon, seller, buyer, listing, check):
             return original(op, *args)
         credits = args[2]
         if phase == 'reserve' and credits == -400:
+            cut()
             raise Interrupted
         result = original(op, *args)
         if credits == {'debit': -400, 'grant': 0, 'collect': 380}.get(phase):
+            cut()
             raise Interrupted
         return result
 
     with patch.object(daemon, '_sandbox_op', operation):
         try:
-            check('sale confirmed before collection', shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
-            shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')
+            ok = shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0]
+            if phase != 'collect':
+                check('no false sale confirmation', not ok)
+                return
+            check('sale confirmed before collection', ok)
+            check('no false payout confirmation', not shop.collect_earnings(
+                daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
+            return
         except Interrupted:
             return
-        raise RuntimeError('Did not reach the requested interruption')
 
 
-def trade(daemon, check, recovery, phase):
+def trade(daemon, check, recovery, phase, stop_engine):
     clients = {c['guest']['name']: c for c in daemon.host.state('netstatus')['clients']}
     seller, buyer = clients['Vex'], clients['Lyra']
     shop = daemon.vendor_mgr
@@ -78,16 +85,31 @@ def trade(daemon, check, recovery, phase):
 
     initial, qty = wallet(buyer)
     if phase:
-        interrupt_purchase(phase, daemon, seller, buyer, listing, check)
-        snapshot(shop, recovery)
         paid = phase != 'reserve'
         delivered = phase in ('grant', 'collect')
         collected = phase == 'collect'
         seller_state = (seller_start[0], seller_start[1] - 1)
-        check('buyer at interruption', wallet(buyer) == (initial - 400 * paid, qty + int(delivered)), wallet(buyer))
-        check('seller at interruption', wallet(seller) == (seller_state[0] + 380 * collected, seller_state[1]), wallet(seller))
+
+        reached = False
+
+        def cut():
+            nonlocal reached
+            check('buyer at interruption', wallet(buyer) == (initial - 400 * paid, qty + int(delivered)), wallet(buyer))
+            check('seller at interruption', wallet(seller) == (seller_state[0] + 380 * collected, seller_state[1]), wallet(seller))
+            reached = True
+            if stop_engine:
+                stop_engine()
+                raise RuntimeError('dedicated engine exited')
+            snapshot(shop, recovery)
+
+        interrupt_purchase(phase, daemon, seller, buyer, listing, check, cut)
+        check('interruption reached', reached)
         # Only collection follows a durable delivery receipt. Other cuts precede it.
-        return ((initial - 400, qty + 1) if collected else (initial, qty)), seller_state, listing
+        state = shop.cluster_store.load_vendors()
+        row = state['listings'][listing]
+        check('operation held before restart', row['status'] == ('sold_player' if collected else 'purchase_pending'))
+        receipt = state['shelves']['hub_manm26aa']['vex']['pending_payout'] if collected else row['purchase']
+        return ((initial - 400, qty + 1) if collected else (initial, qty)), seller_state, listing, receipt['id']
 
     with patch.object(shop, '_save_unlocked', blocked_ledger):
         ok, message = shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)
@@ -106,7 +128,7 @@ def trade(daemon, check, recovery, phase):
     return (initial - 400, qty + 1), (seller_start[0], seller_start[1] - 1), listing
 
 
-def verify_restart(daemon, check, phase, buyer_state, seller_state, listing):
+def verify_restart(daemon, check, phase, buyer_state, seller_state, listing, operation=None, *, engine_exit=False):
     clients = {c['guest']['name']: c for c in daemon.host.state('netstatus')['clients']}
     seller, buyer = clients['Vex'], clients['Lyra']
     shop = daemon.vendor_mgr
@@ -117,17 +139,32 @@ def verify_restart(daemon, check, phase, buyer_state, seller_state, listing):
 
     check('buyer restored after restart', wallet(buyer) == buyer_state, wallet(buyer))
     check('seller restored without consigned item', wallet(seller) == seller_state, wallet(seller))
-    if phase:
+    if engine_exit:
+        row = shop.data['listings'][listing]
+        if phase == 'collect':
+            check('sale stays settled', row['status'] == 'sold_player')
+            shelf = shop.data['shelves']['hub_manm26aa']['vex']
+            check('same payout released', shelf['rolled_back_payout']['id'] == operation and not shelf.get('pending_payout'))
+        else:
+            check('reservation rolled back', row['status'] == 'listed', row['status'])
+            previous = row['purchase']['id']
+            check('same purchase released', previous == operation and row['purchase']['outcome'] == 'rolled_back')
+            check('explicit new purchase', shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
+            check('new purchase ID', shop.data['listings'][listing]['purchase']['id'] != previous)
+            buyer_state = (buyer_state[0] - 400, buyer_state[1] + 1)
+        check('no resale', not shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
+        check('one debit and one delivery', wallet(buyer) == buyer_state, wallet(buyer))
+    elif phase:
         collecting = phase == 'collect'
         row = shop.data['listings'][listing]
         check('durable receipt state', row['status'] == ('sold_player' if collecting else 'purchase_pending'))
-        check('reservation retained', bool(row['purchase']['id']))
+        check('reservation retained', bool(row['purchase']['id']) and (collecting or row['purchase']['id'] == operation))
         check('unavailable for resale', not shop.browse_vendor_stock('hub_manm26aa'))
         check('repeat purchase refused after restart', not shop.buy_from_vendor(daemon, buyer, 'Lyra', listing)[0])
         check('no unconfirmed payout', not shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
         if collecting:
             hold = shop.data['shelves']['hub_manm26aa']['vex']['pending_payout']
-            check('payout retained for review', hold['amount'] == 380 and bool(hold['id']))
+            check('payout retained for review', hold['amount'] == 380 and hold['id'] == operation)
         check('no second debit or grant', wallet(buyer) == buyer_state)
         check('no repeated collection', wallet(seller) == seller_state)
         return
@@ -135,9 +172,13 @@ def verify_restart(daemon, check, phase, buyer_state, seller_state, listing):
     check('collect', shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
     check('seller net', wallet(seller) == (seller_state[0] + 380, seller_state[1]), wallet(seller))
     check('nothing remains to collect', shop.get_owner_ledger('Vex')['accrued_credits'] == 0)
+    check('second collection refused', not shop.collect_earnings(daemon, seller, 'Vex', vendor_id='hub_manm26aa')[0])
+    state = shop.cluster_store.load_vendors()
+    check('one durable payout', len(state['payout_history']) == 1 and state['payout_history'][0]['amount'] == 380
+          and wallet(seller) == (seller_state[0] + 380, seller_state[1]))
 
 
-def main(lab, phase=None):
+def main(lab, phase=None, engine_exit=False):
     os.environ.update(REONE_COOP_LOOPBACK='1', NO_PROXY='127.0.0.1,localhost')
     runs = ROOT / 'local' / 'player2-engine-runs'
     run = runs / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-vendor-purchase')
@@ -179,8 +220,16 @@ def main(lab, phase=None):
             harness._pump_cluster(cluster, 1.5)
             return daemon
 
-        recovery = run / 'recovery'
-        expected = trade(start(run / 'cluster'), check, recovery, phase)
+        def stop_engine():
+            proc = cluster.shards[cluster.gateway_zone]['proc']
+            if (not isinstance(proc, subprocess.Popen) or proc.poll() is not None
+                    or not Path(proc.args[0]).resolve().is_relative_to(run.resolve())):
+                raise AssertionError('Expected a live dedicated process in this scratch run')
+            proc.terminate()
+            check('isolated dedicated engine exited', proc.wait(timeout=15) is not None)
+
+        recovery = run / ('cluster' if engine_exit else 'recovery')
+        expected = trade(start(run / 'cluster'), check, recovery, phase, stop_engine if engine_exit else None)
         for channel in channels:
             try:
                 channel.cmd('quit')
@@ -193,11 +242,11 @@ def main(lab, phase=None):
         cluster = None
         check('client profiles survived shutdown',
               all((run / name / 'coop_rejoin.json').is_file() for name in ('Vex', 'Lyra')))
-        verify_restart(start(recovery), check, phase, *expected)
+        verify_restart(start(recovery), check, phase, *expected, engine_exit=engine_exit)
     finally:
         for name in ('Vex', 'Lyra'):
             engine.discard_engine_copy_at_exit(run / name)
-        report = dict(engine=engines['sha256'], interruption=phase, results=results)
+        report = dict(engine=engines['sha256'], interruption=phase, engine_exit=engine_exit, results=results)
         (run / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf8')
         print(run.name, len(results), 'checks')
         for channel in channels:
@@ -223,5 +272,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--lab', type=Path, required=True)
     parser.add_argument('--interrupt', choices=('reserve', 'debit', 'grant', 'collect'))
+    parser.add_argument('--engine-exit', action='store_true', help='Stop only the disposable dedicated child and reopen its database')
     args = parser.parse_args()
-    main(args.lab, args.interrupt)
+    if args.engine_exit and not args.interrupt:
+        parser.error('--engine-exit requires --interrupt')
+    main(args.lab, args.interrupt, args.engine_exit)

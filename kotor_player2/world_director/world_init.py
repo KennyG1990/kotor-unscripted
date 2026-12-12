@@ -10,6 +10,7 @@ from .. import flashpoint as flashpoint_mod
 from .. import mmo_crafting as craft_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
+from .. import vendor_recovery
 
 from .catalog import (
     BOSS_BY_ZONE,
@@ -35,8 +36,11 @@ class WorldInitMixin:
             self.host.cmd('coopchattime 14 0.08')
         except RuntimeError:
             pass
+        self.market_strict = False
         try:
-            self._sandbox_op('vault_mode', 1 if self.config.authoritative_vault else 0)
+            mode = self._sandbox_op('vault_mode', 1 if self.config.authoritative_vault else 0)
+            self.market_strict = bool(self.config.authoritative_vault and isinstance(mode, dict)
+                                      and mode.get('ok') is True and mode.get('strict') is True)
         except RuntimeError:
             pass
         try:
@@ -54,8 +58,11 @@ class WorldInitMixin:
                     self._sandbox_op('pvp', 'rival', a_ord, b_ord, 1)
         except RuntimeError:
             pass
-        for pname in list(self.players.keys()):
-            self.import_player_vault(pname)
+        if self.market_strict and getattr(self, 'market_gateway', False):
+            vendor_recovery.import_gateway_vaults(self)
+        else:
+            for pname in list(self.players.keys()):
+                self.import_player_vault(pname)
 
         dump = self.host.state('dumpstate 1000')
         self.leader_id = int(dump['leader'])

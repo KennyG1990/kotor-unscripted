@@ -1134,6 +1134,12 @@ class SandboxClusterCoordinator:
                 council_mgr=self.council_mgr,
             )
             daemon.shard_key = zid
+            # Only the direct child handle can establish an exit during a trade.
+            child = spawned.get('proc')
+            if (self.shard_spawner is None and isinstance(child, subprocess.Popen)
+                    and Path(child.args[0]).resolve().parent == spawned['runtime_dir'].resolve()):
+                daemon.market_process = child
+                daemon.market_gateway = zid == self.gateway_zone and not self.shards
             boot = daemon.initialize_world()
         except Exception:
             self._close_shard(spawned, shutdown_sent=False)
