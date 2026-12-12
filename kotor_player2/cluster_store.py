@@ -48,6 +48,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE INDEX IF NOT EXISTS weekly_pending ON weekly_claims (confirmed) WHERE confirmed = 0
+    """,
+    """
     CREATE TABLE IF NOT EXISTS player_vaults (
         name TEXT PRIMARY KEY,
         owner_token TEXT NOT NULL DEFAULT '',

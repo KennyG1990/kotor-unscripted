@@ -1,7 +1,8 @@
 """Reserve weekly payouts before external effects. Never replay an uncertain grant."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
+import sqlite3
 
 from ..cluster_store import profile_version
 
@@ -72,6 +73,24 @@ def statuses(daemon, name, week):
     except Exception:
         report(daemon, 'Weekly claim history unavailable. Reopen the menu.')
         return None
+
+
+def health_check(store):
+    """Count pending slots, including in-flight deliveries, without exposing profiles."""
+    unavailable = 'Weekly reward history unavailable'
+    try:
+        # A separate read-only handle cannot create an absent database or
+        # mistake an uncommitted confirmation for a successful payout.
+        if store._tx_conn is not None:
+            return False, unavailable
+        uri = store.db_path.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+            count, = db.execute('SELECT COUNT(*) FROM weekly_claims WHERE confirmed=0').fetchone()
+    except (sqlite3.Error, OSError):
+        return False, unavailable
+    if count:
+        return True, f"{count} weekly reward slot{'s' if count != 1 else ''} pending. Review before retrying."
+    return True, None
 
 
 def label(history, claimed, contract, count):

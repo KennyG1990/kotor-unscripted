@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import checkpoint, restart, transit, world_slots
+from .mmo_server import checkpoint, restart, transit, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1961,6 +1961,8 @@ class SandboxClusterCoordinator:
                                     pass
 
     def write_cluster_status(self, *, now=None):
+        # Diagnostic reads must not initialize a new world if storage disappears.
+        storage_ready, weekly_issue = weekly_claims.health_check(self.cluster_store)
         active_shards = []
         online_players = []
         recent_events = list(self.cluster_events)
@@ -1990,7 +1992,12 @@ class SandboxClusterCoordinator:
             for c in clients:
                 g = c.get('guest') or {}
                 gname = g.get('name') or c.get('name')
-                prec = d._ensure_player(gname)
+                if storage_ready:
+                    prec = d._ensure_player(gname)
+                    level = d._effective_level(c)
+                else:
+                    prec = d.players.get(gname, {})
+                    level = g.get('level') or prec.get('last_level') or 1
                 rej = int(c.get('commandsRejected') or 0)
                 viol = int(c.get('violations') or 0)
                 if viol > 0:
@@ -2006,7 +2013,7 @@ class SandboxClusterCoordinator:
                     rejected=rej,
                     violations=viol,
                     phase=int(c.get('phase') or 0),
-                    level=d._effective_level(c),
+                    level=level,
                     hp=g.get('hp', 0),
                 ))
                 online_players.append(dict(
@@ -2016,7 +2023,7 @@ class SandboxClusterCoordinator:
                     port=shard['port'],
                     address=str(c.get('address') or ''),
                     ping_ms=int(c.get('pingMs') if c.get('pingMs') is not None else -1),
-                    level=d._effective_level(c),
+                    level=level,
                     xp=g.get('xp', 0),
                     credits=g.get('credits', 0),
                     affiliations=list(prec.get('affiliations') or ()),
@@ -2052,6 +2059,8 @@ class SandboxClusterCoordinator:
                 if ev not in recent_events:
                     recent_events.append(ev)
 
+        if weekly_issue:
+            issues.append(weekly_issue)
         health_status = 'healthy'
         if any((not s['alive']) for s in active_shards) or any(s['tick_stalled'] for s in active_shards):
             health_status = 'fault'
@@ -2101,8 +2110,8 @@ class SandboxClusterCoordinator:
             ),
             rcon_history=list(self.rcon_history[-25:]),
             events=recent_events[-12:],
-            conquest=self.conquest_mgr.held_counts(),
-            councils=self.council_mgr.summary_snapshot() if hasattr(self, 'council_mgr') and self.council_mgr is not None else {},
+            conquest=self.conquest_mgr.held_counts() if storage_ready else {},
+            councils=self.council_mgr.summary_snapshot() if storage_ready and getattr(self, 'council_mgr', None) else {},
             ailive=self.ai_router.ai_telemetry_snapshot() if hasattr(self.ai_router, 'ai_telemetry_snapshot') else {},
             updated_at=time.time() if now is None else now,
         )

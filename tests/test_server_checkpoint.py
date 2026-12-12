@@ -629,3 +629,93 @@ def test_one_unavailable_area_does_not_prevent_other_cancellations(cluster):
     assert restart.unresolved(areas)
     assert gateway['host'].prepared is None
     assert 'pending_cancel' not in gateway
+
+
+def test_health_reads_unsettled_weekly_slots_after_reopen(tmp_path):
+    import json
+    from kotor_player2.cluster_store import ClusterStore
+
+    root = _make_fake_mod_root(tmp_path / 'mod')
+    state = tmp_path / 'state'
+    with ClusterStore(state) as store, store.transaction() as db:
+        db.executemany('INSERT INTO weekly_claims VALUES (?, ?, ?, ?)', [
+            ('PrivateCharacter', '2026-W48', 'cull', 0),
+            ('PrivateCharacter', '2026-W49', 'elite', 0),
+            ('PrivateCharacter', '2026-W49', 'contract', 1),
+        ])
+    config = SandboxServerConfig(bot_count=0, single_port_mux=False).clean()
+    server = SandboxClusterCoordinator(root, state, config, loopback_only=True)
+    try:
+        for _ in range(2):
+            health = server.execute_rcon('health')
+            assert health['data']['status'] == 'warn'
+            assert '2 weekly reward slots pending' in health['output_text']
+            assert 'PrivateCharacter' not in str(health)
+            assert not server.recent_errors
+            written = json.loads((state / 'server-status.json').read_text(encoding='utf-8'))
+            assert written['health']['issues'] == health['data']['issues']
+        with server.cluster_store.transaction() as db:
+            assert db.execute('SELECT SUM(confirmed) FROM weekly_claims').fetchone() == (1,)
+            db.execute('UPDATE weekly_claims SET confirmed=1')
+        assert server.execute_rcon('health')['data']['status'] == 'healthy'
+    finally:
+        server.shutdown()
+
+
+def test_weekly_health_never_treats_missing_or_uncommitted_history_as_clear(cluster):
+    store = cluster.cluster_store
+    with store.transaction() as db:
+        db.execute('INSERT INTO weekly_claims VALUES (?, ?, ?, 0)', ('Private', '2026-W49', 'contract'))
+    with pytest.raises(RuntimeError, match='rollback'):
+        with store.transaction() as db:
+            db.execute('UPDATE weekly_claims SET confirmed=1')
+            assert 'Weekly reward history unavailable' in cluster.execute_rcon('health')['output_text']
+            raise RuntimeError('rollback')
+
+    shard = cluster.shards[cluster.gateway_zone]
+    shard['tick_stalled'] = True
+    snap = cluster.write_cluster_status()
+    assert snap['health']['status'] == 'fault'
+    assert '1 weekly reward slot pending' in str(snap['health']['issues'])
+    shard['tick_stalled'] = False
+    with store.transaction() as db:
+        db.execute('ALTER TABLE weekly_claims RENAME TO hidden_history')
+    result = cluster.execute_rcon('health')
+    assert result['data']['status'] == 'warn'
+    assert 'Weekly reward history unavailable' in result['output_text']
+    assert 'no such table' not in str(result)
+    with store.transaction() as db:
+        db.execute('ALTER TABLE hidden_history RENAME TO weekly_claims')
+    assert '1 weekly reward slot pending' in cluster.execute_rcon('health')['output_text']
+
+
+def test_weekly_pending_index_omits_settled_history(cluster):
+    with cluster.cluster_store.transaction() as db:
+        db.executemany("INSERT INTO weekly_claims VALUES (?, '2026-W49', 'elite', 1)",
+                       [(str(i),) for i in range(1000)])
+        db.execute('ANALYZE weekly_claims')
+        plan = db.execute('EXPLAIN QUERY PLAN SELECT COUNT(*) FROM weekly_claims WHERE confirmed=0')
+        assert 'weekly_pending' in str(plan.fetchall())
+
+
+def test_health_poll_cannot_recreate_displaced_database(cluster, tmp_path):
+    store = cluster.cluster_store
+    store.set_keep_open(False)
+    with store.transaction() as db:
+        db.execute('INSERT INTO weekly_claims VALUES (?, ?, ?, 0)', ('Private', '2026-W49', 'contract'))
+    shard = cluster.shards[cluster.gateway_zone]
+    shard['last_clients'] = [dict(id=1, guest=dict(name='Uncached', level=2))]
+    moved = tmp_path / 'original.db'
+    store.db_path.rename(moved)
+    try:
+        for _ in range(2):
+            result = cluster.execute_rcon('health')
+            assert not store.db_path.exists()
+            assert result['data']['status'] == 'warn'
+            assert 'Weekly reward history unavailable' in result['output_text']
+            assert 'Uncached' not in shard['daemon'].players
+    finally:
+        if store.db_path.exists():
+            store.db_path.rename(tmp_path / 'unexpected.db')
+        moved.rename(store.db_path)
+    assert '1 weekly reward slot pending' in cluster.execute_rcon('health')['output_text']
