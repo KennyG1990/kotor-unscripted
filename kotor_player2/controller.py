@@ -30,7 +30,8 @@ from . import trade
 from . import voice as voices
 from .life import CHAPTER_KEYS, journal
 from .persona import INTRODUCTION, bond_seen
-from .player2 import Player2Client, Player2Error, shipped_game_id
+from .player2 import Player2Client, shipped_game_id
+from .companion_health import HealthClock
 from .profile import glad, lingering
 from . import talk as talking
 from .recall import VectorIndex
@@ -56,6 +57,7 @@ from .companion_rules import (
 
 class Controller:
     # Explicit method bindings keep a single owner for state and scheduling.
+    from .companion_health import _heartbeat, _request_health
     from .companion_memory import (
         _where, _memory, close_memory, _timeline, _journey, _journey_turn, _journey_reset, _body_file,
         _keep_body, _body_back, _retire_memory, _archive_timeline, _sync_host_journey_mark, _memory_line,
@@ -190,6 +192,10 @@ class Controller:
         self.previous_chat=None
         self.last_observe=self.last_chat=self.last_think=0
         self.health_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='player2-health')
+        self._health_clock=HealthClock()
+        self._health_request=None
+        self._last_health_key=None
+        self._next_health_context=float('-inf')
         self.health_pending=None
         self.last_health=float('-inf')
         # Memory: the record of the journey, opened on first use beside the profile.
@@ -971,27 +977,6 @@ class Controller:
             return False
         return (host.get('screen')=='in_game' and not host.get('paused') and not host.get('conversation')
                 and not host.get('movie'))
-
-    def _heartbeat(self,now):
-        """Ping Player2 every 60 s while Player2 mode is on, off the game-control loop."""
-        if self.health_pending and self.health_pending.done():
-            future,self.health_pending=self.health_pending,None
-            try:
-                said=future.result()
-                self._set(player2=said if said.startswith('OpenRouter') else 'Player2 app '+said+' reachable.')
-                self.outage.reachable()
-            except Exception as error:
-                self._set(player2=str(error))
-                if isinstance(error,Player2Error):
-                    self.outage.failed(error)
-        if self.state['mode']!='player2' or self.health_pending or now-self.last_health<60:
-            return
-        game_id=self.profile.snapshot()['game_client_id']
-        if not game_id:
-            self._set(player2='No Game Client ID saved.')
-            return
-        self.last_health=now
-        self.health_pending=self.health_executor.submit(lambda:self.client_factory(game_id).health())
 
     def run(self):
         while not self.stop_event.wait(0.15):

@@ -8,7 +8,7 @@ from kotor_player2.controller import Controller
 def test_controller_exposes_each_extracted_method_exactly_once():
     owners = {}
     for topic in ('memory', 'conversation', 'personality', 'goals', 'initiative', 'tasks',
-                  'progression', 'combat', 'voice', 'activities', 'milestones', 'replies'):
+                  'progression', 'combat', 'voice', 'activities', 'milestones', 'replies', 'health'):
         module = import_module('kotor_player2.companion_' + topic)
         methods = []
         for name, value in vars(module).items():

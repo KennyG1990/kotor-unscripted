@@ -280,3 +280,212 @@ def test_selected_solo_reply_reaches_open_dialog_once(tmp_path, monkeypatch):
     director._poll_talk({})
     assert host.open_talks[-1]['line'] == 'Visit the enclave.'
     assert answer.call_count == 1 and answer.call_args.kwargs == {'requested': True}
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_play_preflight_is_first_heartbeat_and_recovers_at_sixty(tmp_path, monkeypatch, capsys, failed):
+    import sys
+    from kotor_player2.player2 import Player2Error
+
+    registration(tmp_path)
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    monkeypatch.setattr(companion, 'ROOT', tmp_path)
+    monkeypatch.setattr(companion, 'make_server', lambda *a: Mock(server_port=1234))
+    monkeypatch.setattr(sys, 'argv', ['companion', '--play'])
+    now = [100.]
+    monkeypatch.setattr(companion, 'time', Mock(monotonic=lambda: now[0]))
+    calls = []
+
+    def ping(client):
+        calls.append(client.game_client_id)
+        if failed and len(calls) == 1:
+            err = Player2Error('Not running')
+            err.service, err.status = 'Player2', 'unreachable'
+            raise err
+        return 'fixture'
+
+    monkeypatch.setattr(Player2Client, 'health', ping)
+    seen = []
+
+    def controller(root, profile):
+        bridge = Mock(host=None, guest=None, host_proc=None)
+        ctrl = Controller(root, profile, bridge=bridge,
+                          client_factory=lambda gid: Player2Client(gid, opener=Capture()))
+        seen.append(ctrl)
+        ctrl._handle = lambda verb, value: ctrl._set(mode=value) if verb == 'mode' else None
+
+        def start():
+            ctrl._heartbeat(101)
+            if ctrl.health_pending and not failed:
+                ctrl.health_pending.result(timeout=2)
+            ctrl._heartbeat(159)
+
+        ctrl.start = start
+        ctrl.stop = Mock()
+        return ctrl
+
+    monkeypatch.setattr(companion, 'Controller', controller)
+    try:
+        companion.main()
+        ctrl = seen[0]
+        assert calls == [GAME]
+        assert ('Set up OpenRouter' in capsys.readouterr().out) == failed
+        assert ('Not running' in ctrl.snapshot()['player2']) == failed
+        assert bool(ctrl.outage.trouble) == failed
+        ctrl._heartbeat(160)
+        ctrl.health_pending.result(timeout=2)
+        ctrl._heartbeat(161)
+        assert calls == [GAME, GAME] and 'fixture' in ctrl.snapshot()['player2']
+        assert not ctrl.outage.trouble
+    finally:
+        for ctrl in seen:
+            ctrl.health_executor.shutdown(wait=True)
+            ctrl.executor.shutdown(wait=True)
+
+
+@pytest.fixture
+def companions(tmp_path, monkeypatch):
+    from kotor_player2.company import Company
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    registration(tmp_path)
+    company = Company()
+    members = []
+    for i in range(2):
+        ctrl = Controller(tmp_path, ProfileStore(tmp_path / f'guest{i}.json'), company=company,
+                          client_factory=lambda gid: Player2Client(gid, opener=Capture()))
+        ctrl._set(mode='player2')
+        members.append(ctrl)
+    try:
+        yield members
+    finally:
+        for c in members:
+            c.health_executor.shutdown(wait=True, cancel_futures=True)
+            c.executor.shutdown(wait=True)
+
+
+def test_simultaneous_companions_share_one_attempt_and_one_rate_limit(companions):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from kotor_player2.player2 import Player2Error
+
+    gate = Barrier(2)
+    calls = []
+
+    def health():
+        calls.append(1)
+        err = Player2Error('Too busy')
+        err.service, err.status = 'Player2', 429
+        raise err
+
+    def tick(c):
+        c.client_factory = lambda gid: Mock(health=health)
+        gate.wait(timeout=4)
+        c._heartbeat(0)
+        with pytest.raises(Player2Error):
+            c.health_pending.result(timeout=2)
+        c._heartbeat(1)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(tick, companions))
+    assert calls == [1]
+    assert all('Too busy' in c.snapshot()['player2'] for c in companions)
+    assert companions[0].outage.streak == 1
+    assert not companions[0].outage.line()
+
+
+def test_companion_with_cancelled_owner_can_retry_immediately(companions):
+    first, second = companions
+    pending = Future()
+    first.health_executor.submit = Mock(return_value=pending)
+    first._heartbeat(0)
+    second._heartbeat(1)
+    assert first.health_pending is second.health_pending
+    assert pending.cancel()
+    second._heartbeat(2)
+    second.health_pending.result(timeout=2)
+    second._heartbeat(3)
+    assert 'test' in second.snapshot()['player2']
+
+
+@pytest.mark.parametrize('change', ['provider', 'game', 'off'])
+def test_late_health_is_discarded_when_context_changes(companions, monkeypatch, change):
+    c, _ = companions
+    late, replacement = Future(), Future()
+    c.health_executor.submit = Mock(side_effect=[late, replacement])
+    c._heartbeat(0)
+    if change == 'provider':
+        monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'openrouter')
+    elif change == 'game':
+        monkeypatch.setattr(c.profile, 'snapshot', lambda: dict(game_client_id=OLD))
+    else:
+        c._set(mode='off')
+    late.set_result('stale')
+    c._heartbeat(1)
+    assert 'stale' not in c.snapshot()['player2']
+    assert c.health_pending is (None if change == 'off' else replacement)
+
+
+@pytest.mark.parametrize('drift', ['provider', 'game'])
+def test_waiting_probe_cannot_send_as_another_registration_or_service(companions, monkeypatch, drift):
+    first, second = companions
+    wire = Capture()
+    queued = Future()
+    first.health_executor.submit = Mock(return_value=queued)
+    if drift == 'provider':
+        monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'openrouter')
+    first._heartbeat(0)
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'player2')
+    first.client_factory = lambda gid: Player2Client(OLD if drift == 'game' else gid, opener=wire)
+    second.client_factory = lambda gid: Player2Client(gid, opener=wire)
+    if drift == 'provider':
+        second._heartbeat(1)
+        second.health_pending.result(timeout=2)
+    queued.set_result(first.health_executor.submit.call_args.args[0]())
+    if drift == 'game':
+        second._heartbeat(1)
+        second.health_pending.result(timeout=2)
+    first._heartbeat(2)
+    assert [key(req) for req in wire.requests] == [GAME]
+    assert first.health_pending is second.health_pending
+
+
+def test_switch_after_completed_ping_uses_new_clock_without_clearing_app_outage(companions, monkeypatch):
+    from kotor_player2.player2 import Player2Error
+
+    first, _ = companions
+    first._heartbeat(0)
+    first.health_pending.result(timeout=2)
+    first._heartbeat(1)
+    failure = Player2Error('No app')
+    failure.service, failure.status = 'Player2', 'unreachable'
+    first.outage.failed(failure)
+    assert first.outage.trouble
+    monkeypatch.setenv('KOTOR_PLAYER2_BACKEND', 'openrouter')
+    other = Mock()
+    other.route.provider = 'openrouter'
+    other.health.return_value = 'OpenRouter ok'
+    first.client_factory = lambda gid: other
+    first._heartbeat(5)
+    assert first.health_pending is not None
+    first.health_pending.result(timeout=2)
+    first._heartbeat(6)
+    assert first.snapshot()['player2'] == 'OpenRouter ok'
+    assert first.outage.trouble
+
+
+def test_resuming_companion_skips_superseded_health_error(companions):
+    first, second = companions
+    failed, recovered = Future(), Future()
+    first.health_executor.submit = Mock(side_effect=[failed, recovered])
+    first._heartbeat(0)
+    second._heartbeat(0)
+    failed.set_exception(RuntimeError('superseded'))
+    first._heartbeat(1)
+    first._heartbeat(60)
+    recovered.set_result('v2')
+    first._heartbeat(61)
+    second._heartbeat(62)
+    assert 'superseded' not in second.snapshot()['player2']
+    assert second.health_pending is recovered
+    second._heartbeat(63)
+    assert 'v2' in second.snapshot()['player2']
