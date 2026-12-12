@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import checkpoint, world_slots
+from .mmo_server import checkpoint, transit, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -833,10 +833,11 @@ class SandboxClusterCoordinator:
             max_workers=8,
             thread_name_prefix='shard_step',
         )
-        self._booting_shards = {}  # shard_key -> dict(...)
-        self._pending_transfers = []  # queued waiter/nat_wait transfer dispatches
-        self._expected_shard_for_player = {}
-        self._expected_shard_expiry = {}
+        self._transit = transit.Transit(self._boot_lock)
+        self._booting_shards = self._transit.booting
+        self._pending_transfers = self._transit.pending
+        self._expected_shard_for_player = self._transit.arrivals
+        self._expected_shard_expiry = self._transit.expires
         self._closing = False
         self.last_step_ms = 0.0
         self.max_step_ms = 0.0
@@ -1092,6 +1093,7 @@ class SandboxClusterCoordinator:
                 shard_key=zid,
                 zone_id=base_zid,
                 instance_num=inst_idx,
+                seed_offset=len(self.shards) + len(self._booting_shards),
                 is_gateway=is_gateway,
                 shard_cfg=shard_cfg,
                 shard_dir=shard_dir,
@@ -1115,15 +1117,13 @@ class SandboxClusterCoordinator:
         try:
             zspec = sandbox_mod.ZONE_BY_ID.get(base_zid)
             shard_game_dir = self.k2_game_dir if (zspec is not None and zspec.game_id == 'k2') else self.game_dir
-            with self._boot_lock:
-                seed_offset = len(self.shards) + len(self._booting_shards)
             daemon = sbx_srv.SandboxServerDaemon(
                 self.root,
                 host,
                 self.state_dir,
                 shard_cfg,
                 ai_router=self.ai_router,
-                seed=self.seed + seed_offset,
+                seed=self.seed + plan['seed_offset'],
                 transfer_callback=self.request_player_transfer,
                 broadcast_callback=self.broadcast_world_event,
                 shared_players_lock=self.players_lock,
@@ -1172,7 +1172,8 @@ class SandboxClusterCoordinator:
         with self._boot_lock:
             existing = self.shards.get(zid)
             if existing is not None:
-                self._close_shard(rec, shutdown_sent=False)
+                if rec is not existing:
+                    self._close_shard(rec, shutdown_sent=False)
                 return existing
             if rec.get('is_gateway') and single_mux and self._udp_mux is None:
                 bind_host = '127.0.0.1' if self.loopback_only else '0.0.0.0'
@@ -1188,21 +1189,39 @@ class SandboxClusterCoordinator:
     def ensure_shard(self, zone_id: str):
         base_zid, inst_idx = parse_shard_key(zone_id or self.gateway_zone)
         zid = format_shard_key(base_zid, inst_idx)
-        in_flight_fut = None
         with self._boot_lock:
+            if self._closing or self._transit.restart_owner not in (None, threading.get_ident()):
+                raise RuntimeError('Cluster unavailable during shutdown or restart')
             if zid in self.shards:
                 return self.shards[zid]
-            b_rec = self._booting_shards.get(zid)
-            if b_rec is not None:
-                in_flight_fut = b_rec['future']
-        if in_flight_fut is not None:
-            rec = in_flight_fut.result()
-            with self._boot_lock:
-                self._booting_shards.pop(zid, None)
-            return self._register_ready_shard(rec)
-        plan = self._build_shard_plan(zid)
-        rec = self._spawn_and_init_shard(plan)
-        return self._register_ready_shard(rec)
+            ticket = self._booting_shards.get(zid)
+            starter = ticket is None
+            if starter:
+                plan = self._build_shard_plan(zid)
+                ticket = self._transit.begin(plan)
+        if starter:
+            try:
+                ticket['future'].set_result(self._spawn_and_init_shard(plan))
+            except BaseException as exc:
+                ticket['future'].set_exception(exc)
+        return self._finish_boot(zid, ticket)
+
+    def _finish_boot(self, key, ticket):
+        return self._transit.complete(key, ticket, self.shards, self._register_ready_shard,
+                                      self._close_shard, self._report_failed_boot)
+
+    def _report_failed_boot(self, key, ticket, exc):
+        self._record_error(key, 'async_boot', type(exc).__name__)
+        for source, entry, name in ticket['waiters']:
+            try:
+                if self._live_source(source) and transit.connected(source, entry):
+                    source._say_to_player(name, entry, f'[TRANSIT] Hyperspace jump to {key} aborted cleanly.')
+            except Exception as notice:
+                self._record_error(key, 'handoff_notice', type(notice).__name__)
+
+    def _live_source(self, source):
+        with self._boot_lock:
+            return not self._closing and any(sh.get('daemon') is source for sh in self.shards.values())
 
     def broadcast_world_event(self, message: str):
         clean = str(message or '').strip()
@@ -1270,7 +1289,32 @@ class SandboxClusterCoordinator:
         next_idx = max((inst for inst, _, _ in matching), default=1) + 1
         return format_shard_key(base_zid, next_idx), ''
 
-    def _complete_player_transfer(
+    def _can_depart(self, source, name):
+        # Checked under the boot lock before both scheduling and dispatch.
+        expected = self._expected_shard_for_player.get(name)
+        return (not self._transit.paused and self._live_source(source)
+                and name not in self._transit.active
+                and (not expected or self.shards.get(expected, {}).get('daemon') is source))
+
+    def _complete_player_transfer(self, source_daemon, guest_entry, dest_key, *, allow_nat_defer=True, now=None):
+        name = ((guest_entry.get('guest') or {}).get('name') or guest_entry.get('name') or '').lower()
+        with self._boot_lock:
+            if not self._can_depart(source_daemon, name):
+                return False
+            self._transit.active.add(name)
+        try:
+            entry = transit.snapshot(guest_entry)
+            if not transit.connected(source_daemon, entry):
+                return False
+            return self._redirect_player(source_daemon, entry, dest_key, allow_nat_defer=allow_nat_defer, now=now)
+        except Exception as exc:
+            self._record_error(dest_key, 'transfer_callback', type(exc).__name__)
+            return False
+        finally:
+            with self._boot_lock:
+                self._transit.active.discard(name)
+
+    def _redirect_player(
         self,
         source_daemon: sbx_srv.SandboxServerDaemon,
         guest_entry: dict,
@@ -1297,15 +1341,14 @@ class SandboxClusterCoordinator:
             client_ip = old_caddr[0] if old_caddr else self._udp_mux.resolve_client_ip(raw_addr)
             if allow_nat_defer and self._udp_mux.is_ip_transfer_inflight(client_ip):
                 with self._boot_lock:
-                    already = any(
-                        str(it.get('gname') or '').lower() == gname.lower() and it.get('dest_key') == dest_key
-                        for it in self._pending_transfers
-                    )
-                    if not already:
+                    if self._closing:
+                        return False
+                    if not any(it['source_daemon'] is source_daemon and transit.same_session(it['guest_entry'], guest_entry)
+                               for it in self._pending_transfers):
                         self._pending_transfers.append(dict(
                             kind='nat_wait',
                             source_daemon=source_daemon,
-                            guest_entry=dict(guest_entry),
+                            guest_entry=transit.snapshot(guest_entry),
                             gname=gname,
                             dest_key=dest_key,
                             client_ip=client_ip,
@@ -1353,11 +1396,18 @@ class SandboxClusterCoordinator:
         if mode == 'combined' and dest_spec.game_id != source_daemon.zone.game_id:
             redirect_target = f'{redirect_target}|game={dest_spec.game_id}'
         tref = str(int(cid)) if cid is not None else gname
-        with self._boot_lock:
-            self._expected_shard_for_player[gname.lower()] = dest_key
-            self._expected_shard_expiry[gname.lower()] = now + 120.0
         try:
-            ok = source_daemon.redirect_guest(tref, redirect_target, prepared_name=gname if authoritative else None)
+            # Serialize only the final dispatch with shutdown, not host I/O
+            # under the global boot lock. Revalidate after all vault work.
+            with self._transit.redirect_gate:
+                if (self.shards.get(dest_key) is not dest or not self._live_source(source_daemon)
+                        or not transit.connected(source_daemon, guest_entry)):
+                    raise HandoffRefused('Transfer session changed')
+                ok = source_daemon.redirect_guest(tref, redirect_target, prepared_name=gname if authoritative else None)
+                if ok:
+                    with self._boot_lock:
+                        self._expected_shard_for_player[gname.lower()] = dest_key
+                        self._expected_shard_expiry[gname.lower()] = now + 120.0
         except Exception as exc:
             self._record_error(dest_key, 'redirect', type(exc).__name__)
             ok = False
@@ -1369,96 +1419,34 @@ class SandboxClusterCoordinator:
                     old_client_addr=mux_reserved[2],
                     transfer_nonce=mux_reserved[3],
                 )
-            with self._boot_lock:
-                self._expected_shard_for_player.pop(gname.lower(), None)
-                self._expected_shard_expiry.pop(gname.lower(), None)
         if ok:
-            self._log_event(f"[SHUTTLE] {gname}: {source_daemon.zone.zone_id} -> {dest_key} (UDP {dest['port']}).")
-            self.write_cluster_status(now=now)
+            try:
+                self._log_event(f"[SHUTTLE] {gname}: {source_daemon.zone.zone_id} -> {dest_key} (UDP {dest['port']}).")
+                self.write_cluster_status(now=now)
+            except Exception as exc:
+                # The host already accepted this redirect. Never invite a retry.
+                self._record_error(dest_key, 'transfer_status', type(exc).__name__)
         return ok
 
     def _poll_pending_transfers(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else float(now)
-        if self._expected_shard_expiry:
-            expired_players = [k for k, exp in list(self._expected_shard_expiry.items()) if float(exp or 0.0) <= now]
-            for pk in expired_players:
-                self._expected_shard_expiry.pop(pk, None)
-                self._expected_shard_for_player.pop(pk, None)
-        ready_items = []
-        failed_items = []
         with self._boot_lock:
-            for dest_key in list(self._booting_shards.keys()):
-                b_rec = self._booting_shards[dest_key]
-                fut = b_rec['future']
-                if not fut.done():
-                    continue
-                self._booting_shards.pop(dest_key, None)
-                try:
-                    shard_rec = fut.result()
-                except Exception as err:
-                    failed_items.append((dest_key, err, list(b_rec.get('waiters') or ())))
-                else:
-                    ready_items.append((dest_key, shard_rec, list(b_rec.get('waiters') or ())))
-
-        for dest_key, shard_rec, waiters in ready_items:
-            if self._closing:
-                self._close_shard(shard_rec, shutdown_sent=False)
+            if self._closing or self._transit.paused:
+                return
+            self._transit.expire(now)
+            finished = [(key, ticket) for key, ticket in self._booting_shards.items() if ticket['future'].done()]
+        for key, ticket in finished:
+            try:
+                self._finish_boot(key, ticket)
+            except Exception:
+                # Failure is reported once by the consumer that retired this boot.
                 continue
-            self._register_ready_shard(shard_rec)
-            with self._boot_lock:
-                for src_d, g_ent, gname in waiters:
-                    self._pending_transfers.append(dict(
-                        kind='ready',
-                        source_daemon=src_d,
-                        guest_entry=g_ent,
-                        gname=gname,
-                        dest_key=dest_key,
-                    ))
-
-        for dest_key, err, waiters in failed_items:
-            self._record_error(dest_key, 'async_boot', err)
-            for src_d, g_ent, gname in waiters:
-                try:
-                    src_d._say_to_player(
-                        gname,
-                        g_ent,
-                        f"[TRANSIT] Hyperspace jump to {dest_key} aborted cleanly — shard failed to respond.",
-                    )
-                except Exception:
-                    pass
-
-        with self._boot_lock:
-            queued = list(self._pending_transfers)
-            self._pending_transfers.clear()
-        still_waiting = []
-        for item in queued:
-            kind = item.get('kind')
-            if kind == 'nat_wait':
-                if (
-                    self._udp_mux is not None
-                    and self._udp_mux.is_ip_transfer_inflight(item['client_ip'])
-                    and now < float(item.get('nat_deadline') or 0.0)
-                ):
-                    still_waiting.append(item)
-                    continue
-                allow_defer = False
-            else:
-                allow_defer = True
-            src_d = item['source_daemon']
-            g_ent = item['guest_entry']
-            # A delayed request belongs to its original connection, even after a same-name rejoin.
-            self._complete_player_transfer(
-                src_d,
-                g_ent,
-                item['dest_key'],
-                allow_nat_defer=allow_defer,
-                now=now,
-            )
-        if still_waiting:
-            with self._boot_lock:
-                self._pending_transfers.extend(still_waiting)
+        self._transit.drain(now, self._udp_mux, self._live_source, self._complete_player_transfer, self._record_error)
 
     def request_player_transfer(self, source_daemon: sbx_srv.SandboxServerDaemon, guest_entry: dict, target_zone: str) -> bool:
+        if self._closing or self._transit.paused or not self._live_source(source_daemon):
+            return False
+        guest_entry = transit.snapshot(guest_entry)
         zid, _ = parse_shard_key(target_zone)
         src_base, _ = parse_shard_key(getattr(source_daemon.zone, 'zone_id', ''))
         if zid not in sandbox_mod.ZONE_BY_ID or zid == src_base:
@@ -1478,45 +1466,35 @@ class SandboxClusterCoordinator:
         if not dest_key:
             source_daemon._say_to_player(gname, guest_entry, err_msg)
             return False
-        if dest_key in self.shards:
-            return self._complete_player_transfer(source_daemon, guest_entry, dest_key)
-        if not self.async_shard_boot:
-            self.ensure_shard(dest_key)
-            return self._complete_player_transfer(source_daemon, guest_entry, dest_key)
-
-        notify_player = False
-        with self._boot_lock:
-            if dest_key in self.shards:
-                pass
-            elif dest_key in self._booting_shards:
-                waiters = self._booting_shards[dest_key]['waiters']
-                if not any(str(w[2]).lower() == gname.lower() for w in waiters):
-                    waiters.append((source_daemon, dict(guest_entry), gname))
-                    notify_player = True
-            else:
-                plan = self._build_shard_plan(dest_key)
-                fut = self._boot_executor.submit(self._spawn_and_init_shard, plan)
-                self._booting_shards[dest_key] = dict(
-                    shard_key=dest_key,
-                    zone_id=plan['zone_id'],
-                    port=plan['port'],
-                    save_slot=plan['save_slot'],
-                    future=fut,
-                    waiters=[(source_daemon, dict(guest_entry), gname)],
-                    started_at=time.monotonic(),
-                )
-                notify_player = True
-        if dest_key in self.shards:
-            return self._complete_player_transfer(source_daemon, guest_entry, dest_key)
-        if notify_player:
+        if dest_key not in self.shards:
             try:
-                source_daemon._say_to_player(
-                    gname,
-                    guest_entry,
-                    f"[TRANSIT] Charting hyperspace coordinates for {dest_spec.label}...",
-                )
-            except Exception:
-                pass
+                if not transit.connected(source_daemon, guest_entry):
+                    return False
+            except Exception as exc:
+                self._record_error(dest_key, 'transfer_source', type(exc).__name__)
+                return False
+        with self._boot_lock:
+            if not self._can_depart(source_daemon, gname.lower()):
+                return False
+            queued = self._transit.queued_destination(source_daemon, guest_entry)
+            if queued is not None:
+                return queued == dest_key
+            ready = dest_key in self.shards
+            notify_player = self.async_shard_boot and not ready
+            if notify_player:
+                ticket = self._booting_shards.get(dest_key)
+                if ticket is None:
+                    plan = self._build_shard_plan(dest_key)
+                    ticket = self._transit.begin(plan, self._boot_executor.submit(self._spawn_and_init_shard, plan))
+                ticket['waiters'].append((source_daemon, transit.snapshot(guest_entry), gname))
+        if not notify_player:
+            if not ready:
+                self.ensure_shard(dest_key)
+            return self._complete_player_transfer(source_daemon, guest_entry, dest_key)
+        try:
+            source_daemon._say_to_player(gname, guest_entry, f"[TRANSIT] Charting hyperspace coordinates for {dest_spec.label}...")
+        except Exception:
+            pass
         return True
 
     def _close_shard(self, shard: dict, *, shutdown_sent: bool = False):
@@ -1671,6 +1649,13 @@ class SandboxClusterCoordinator:
     def perform_rolling_update_restart(self, reason='Applying update from GitHub and restarting...', *, apply_update: bool | None = None, deadline=None):
         """Warn all players via NoticeKind::ServerRestarting + Bye so clients hold connection,
         optionally apply a clean fast-forward Git update, then reboot the gateway on the same UDP port."""
+        with self._transit.restart() as allowed:
+            if not allowed or self._closing:
+                return dict(ok=False, gateway=None, update_result=None, update_restarts=self.update_restarts,
+                            error='Restart deferred while travel or server startup is in progress.')
+            return self._restart_when_idle(reason, apply_update, deadline)
+
+    def _restart_when_idle(self, reason, apply_update, deadline):
         clean_reason = ' '.join(str(reason or 'Server updating...').split())[:140]
         should_apply = bool(self.updater and (self.config.auto_update_enabled or self.config.github_remote_url)) if apply_update is None else bool(apply_update)
         update_result = None
@@ -1790,6 +1775,8 @@ class SandboxClusterCoordinator:
 
         with self._boot_lock:
             active_shards = [(zid, sh) for zid, sh in list(self.shards.items()) if sh]
+            # Parallel steps can redirect after another shard sampled its clients.
+            observed = self._transit.expires.copy()
         if len(active_shards) > 1:
             futs = [self._step_executor.submit(_step_one_shard, zid, sh) for zid, sh in active_shards]
             step_results = [(zid, sh, fut.result()) for (zid, sh), fut in zip(active_shards, futs)]
@@ -1799,6 +1786,8 @@ class SandboxClusterCoordinator:
         for zid, shard, (net, dstate, proc) in step_results:
             clients = list((net or {}).get('clients') or ())
             shard['last_clients'] = clients
+            with self._boot_lock:
+                self._transit.observe_arrivals(zid, clients, observed)
             shard['last_netstatus'] = net or {}
             shard['last_dstate'] = dstate or {}
             tick = int((dstate or {}).get('tick') or 0)
@@ -1835,8 +1824,11 @@ class SandboxClusterCoordinator:
             since_boot = now - float(shard.get('booted_at') or now)
             since_occ = now - float(shard.get('last_occupied_at') or now)
             if since_boot >= 30.0 and since_occ >= float(self.config.idle_shard_ttl_sec):
+                with self._boot_lock:
+                    if self._transit.busy(zid) or self.shards.get(zid) is not shard:
+                        continue
+                    del self.shards[zid]
                 self._close_shard(shard)
-                del self.shards[zid]
                 self._shard_tick_state.pop(zid, None)
                 self._shard_cached_npcs.pop(zid, None)
                 self._log_event(f"[CLUSTER] Hibernated empty shard {zid}.")
@@ -2698,22 +2690,11 @@ class SandboxClusterCoordinator:
         return True
 
     def shutdown(self):
-        self._closing = True
-        with self._boot_lock:
-            booting_items = list(self._booting_shards.values())
-            self._booting_shards.clear()
-            self._pending_transfers.clear()
-        for b_rec in booting_items:
-            fut = b_rec.get('future')
-            if fut is None:
-                continue
-            fut.cancel()
-            try:
-                rec = fut.result(timeout=5.0)
-            except Exception:
-                rec = None
-            if isinstance(rec, dict):
-                self._close_shard(rec, shutdown_sent=False)
+        with self._transit.redirect_gate, self._boot_lock:
+            self._closing = True
+            booting_items = self._transit.close()
+        for ticket in booting_items:
+            self._transit.retire(ticket, self._close_shard)
         try:
             self._boot_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:

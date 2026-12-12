@@ -916,6 +916,11 @@ class MultiShardClusterAndMedbayTests(unittest.TestCase):
             self.assertEqual(ebo_port, cluster.shards['ebo_m12aa']['port'])
             self.assertIn(('8', f':{ebo_port}'), hosts['danm13'].redirects)
 
+            # Both clients have to arrive before this is an idle shard.
+            hosts['ebo_m12aa'].clients[0]['welcomed'] = True
+            hosts['ebo_m12aa'].clients.append(dict(id=2, welcomed=True, name='Vex', guest=dict(id=211, name='Vex')))
+            cluster.step_all(now=t0 + 4.0)
+            self.assertFalse(cluster._expected_shard_for_player)
             # Empty non-gateway shard hibernates cleanly once grace + idle_shard_ttl_sec elapse
             hosts['ebo_m12aa'].clients.clear()
             t_ebo = cluster.shards['ebo_m12aa']['booted_at']

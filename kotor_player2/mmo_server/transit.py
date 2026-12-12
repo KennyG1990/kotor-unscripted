@@ -1,0 +1,212 @@
+"""Session-bound transfer scheduling. Never block a shard worker on another boot."""
+from concurrent.futures import Future, TimeoutError
+from contextlib import contextmanager
+import threading
+import time
+
+
+def snapshot(entry):
+    # Neither mutable player state nor the live guest dict belongs to a delayed request.
+    return dict(id=entry.get('id'), name=entry.get('name'), address=entry.get('address'),
+                guest=dict(entry.get('guest') or {}))
+
+
+def same_session(original, current):
+    guest = original.get('guest') or {}
+    live = current.get('guest') or {}
+    return (original.get('id') is not None and original['id'] == current.get('id')
+            and guest.get('name') and guest['name'] == live.get('name')
+            and guest.get('id') == live.get('id')
+            and original.get('address') == current.get('address'))
+
+
+def connected(source, entry):
+    clients = source.host.state('netstatus').get('clients') or ()
+    # Legacy native redirect resolves a name before a numeric connection ID.
+    for client in clients:
+        name = client.get('name') or (client.get('guest') or {}).get('name')
+        if str(name) == str(entry.get('id')) and not same_session(entry, client):
+            return False
+    return sum(bool(same_session(entry, client)) for client in clients) == 1
+
+
+class Transit:
+    """Own boot futures and deferred connections under the coordinator's lock."""
+
+    def __init__(self, lock):
+        self.lock = lock
+        self.booting = {}
+        self.pending = []
+        self.active = set()
+        self.arrivals = {}
+        self.expires = {}
+        self.redirect_gate = threading.RLock()
+        self.draining = []
+        self.restart_owner = None
+        self.closed = False
+
+    @property
+    def paused(self):
+        return self.closed or self.restart_owner is not None
+
+    def expire(self, now):
+        for name, deadline in list(self.expires.items()):
+            if deadline <= now:
+                self.arrived(name)
+
+    def arrived(self, name):
+        self.arrivals.pop(name, None)
+        self.expires.pop(name, None)
+
+    def observe_arrivals(self, key, clients, observed):
+        for client in clients:
+            guest = client.get('guest') or {}
+            name = str(guest.get('name') or '').lower()
+            if (client.get('welcomed') and guest.get('id') and name in observed
+                    and observed[name] == self.expires.get(name) and self.arrivals.get(name) == key):
+                self.arrived(name)
+
+    def busy(self, key):
+        return (self.paused or self.active or key in self.arrivals.values()
+                or any(item['dest_key'] == key for queue in (self.pending, self.draining) for item in queue))
+
+    @contextmanager
+    def restart(self):
+        with self.lock:
+            self.expire(time.monotonic())
+            allowed = not (self.paused or self.booting or self.pending or self.draining or self.active or self.arrivals)
+            if allowed:
+                self.restart_owner = threading.get_ident()
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                with self.lock:
+                    self.restart_owner = None
+
+    def begin(self, plan, future=None):
+        """Reserve a single slot before releasing the lock, even for synchronous boot."""
+        if self.closed or self.restart_owner not in (None, threading.get_ident()):
+            raise RuntimeError('Cluster unavailable during shutdown or restart')
+        key = plan['shard_key']
+        if key in self.booting:
+            raise RuntimeError('Destination already starting')
+        if future is None:
+            future = Future()
+            future.set_running_or_notify_cancel()
+        ticket = dict(shard_key=key, zone_id=plan['zone_id'], port=plan['port'],
+                      save_slot=plan['save_slot'], future=future, waiters=[], started_at=time.monotonic())
+        self.booting[key] = ticket
+        return ticket
+
+    def finish(self, key, ticket, result, register):
+        """One observer consumes the result. Other observers never close the live host."""
+        if self.booting.get(key) is not ticket:
+            return False
+        register(result)
+        self.booting.pop(key)
+        for source, entry, name in ticket['waiters']:
+            self.pending.append(dict(kind='ready', source_daemon=source, guest_entry=entry,
+                                     gname=name, dest_key=key))
+        return True
+
+    def complete(self, key, ticket, registered, register, release, report):
+        # Startup can itself take the lock. Wait outside it, then let just
+        # one observer register or retire the result and report any failure.
+        try:
+            result = ticket['future'].result()
+        except BaseException as exc:
+            with self.lock:
+                owner = self.booting.get(key) is ticket
+                if owner:
+                    self.booting.pop(key)
+            if owner:
+                report(key, ticket, exc)
+            raise
+
+        failure = None
+        with self.lock:
+            try:
+                self.finish(key, ticket, result, register)
+            except Exception as exc:
+                failure = exc
+                self.booting.pop(key, None)
+            live = registered.get(key) is result
+            if self.closed or (not live and failure is None):
+                raise RuntimeError('Destination was retired during startup')
+        if failure is not None:
+            if not live:
+                release(result)
+            report(key, ticket, failure)
+            raise failure
+        return result
+
+    @staticmethod
+    def retire(ticket, release, timeout=5.0):
+        future = ticket['future']
+        if future.cancel():
+            return
+
+        def release_finished(done):
+            if not done.cancelled() and done.exception() is None:
+                release(done.result())
+
+        try:
+            future.result(timeout=timeout)
+        except TimeoutError:
+            future.add_done_callback(release_finished)
+        except Exception:
+            return  # The worker handles any partially initialized host.
+        else:
+            release_finished(future)
+
+    def queued_destination(self, source, entry):
+        for key, ticket in self.booting.items():
+            for owner, original, _ in ticket['waiters']:
+                if source is owner and same_session(original, entry):
+                    return key
+        for queue in (self.pending, self.draining):
+            for item in queue:
+                if source is item['source_daemon'] and same_session(item['guest_entry'], entry):
+                    return item['dest_key']
+        return None
+
+    def drain(self, now, mux, live, dispatch, error):
+        """Take one batch. A failed callback must not discard anyone else's trip."""
+        with self.lock:
+            if self.paused or self.draining:
+                return
+            self.draining = list(self.pending)
+            self.pending.clear()
+            batch = self.draining
+        try:
+            for item in batch:
+                if self.paused:
+                    break
+                key, source, entry = item['dest_key'], item['source_daemon'], item['guest_entry']
+                try:
+                    deferred = item['kind'] == 'nat_wait'
+                    if (deferred and mux is not None and now < item['nat_deadline']
+                            and mux.is_ip_transfer_inflight(item['client_ip'])):
+                        with self.lock:
+                            if not self.paused:
+                                self.pending.append(item)
+                        continue
+                    if not live(source) or not connected(source, entry):
+                        error(key, 'character_handoff', 'Original traveller disconnected')
+                        error(key, 'handoff_notice', 'Skipped notice to a different connection')
+                        continue
+                    dispatch(source, entry, key, allow_nat_defer=not deferred, now=now)
+                except Exception as exc:
+                    error(key, 'transfer_callback', type(exc).__name__)
+        finally:
+            with self.lock:
+                self.draining = []
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            outstanding = list(self.booting.values())
+            self.booting.clear()
+            self.pending.clear()
+            return outstanding

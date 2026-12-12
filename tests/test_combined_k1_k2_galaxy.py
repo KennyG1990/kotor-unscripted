@@ -64,7 +64,7 @@ class _FakeDaemon:
         self.patrols = ()
         self.events = []
         self.host = mock.Mock()
-        self.host.state.return_value = {'clients': [{'id': 2, 'guest': {'name': 'Hero'}}]}
+        self.host.state.return_value = {'clients': [{'id': 2, 'guest': {'name': 'Hero'}, 'address': '127.0.0.1:50000'}]}
         self.hub_legends = {}
         self.roaming_bots = {}
         self.quest_broker = None
