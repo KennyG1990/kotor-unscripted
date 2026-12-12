@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import time
+from . import vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -65,70 +66,50 @@ class PlayerRecordsMixin:
         self._downed_players.pop(gname, None)
 
     def sync_vault_snapshots(self, filter_name: str = '', *, clients=None) -> int:
-        """Export authoritative `GuestCharacter` binary + `owner_token` from C++ into `players.json`."""
-        now_sync = time.monotonic()
-        if filter_name:
-            allowed_low = {str(filter_name).strip().lower()}
-        else:
-            cur_clients = clients
-            if cur_clients is None:
-                try:
-                    cur_clients = (self.host.state('netstatus') or {}).get('clients') or ()
-                except RuntimeError:
-                    cur_clients = ()
-            allowed_low = {
-                str((c.get('guest') or {}).get('name') or c.get('name') or '').strip().lower()
-                for c in (cur_clients or ())
-                if ((c.get('guest') or {}).get('name') or c.get('name'))
-            }
-            if not allowed_low:
-                return 0
+        """Save only active native snapshots whose clients stayed connected through export."""
         try:
-            args = [filter_name] if filter_name else []
-            res = self._sandbox_op('vault_export', *args)
-        except Exception:
+            before = vaults.roster(clients) if clients is not None else vaults.active(self.host)
+            now = time.monotonic()
+            selected = {name: session for name, session in before.items()
+                        if (not filter_name or name.casefold() == filter_name.strip().casefold())
+                        and self._recently_evicted.get(name, 0) <= now}
+            if not selected:
+                return 0
+            snapshots = vaults.capture(self, selected, filtered=bool(filter_name))
+            if vaults.active(self.host) != before:
+                return 0
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
             return 0
-        entries = (res or {}).get('players') or ()
-        updated_names = []
-        for item in entries:
-            if not isinstance(item, dict):
-                continue
-            pname = str(item.get('name') or '').strip()
-            tok = str(item.get('token') or '').strip()
-            b64 = str(item.get('b64') or '').strip()
-            if not pname or not b64 or pname.lower() not in allowed_low:
-                continue
-            if not filter_name and now_sync < float(self._recently_evicted.get(pname, 0.0)):
-                continue
-            prec = self._ensure_player(pname, mark_dirty=True)
-            if tok and tok != '0':
-                prec['owner_token'] = tok
-            prec['vault_b64'] = b64
-            updated_names.append(pname)
-        if updated_names:
-            self._last_vault_sync = time.monotonic()
-            self._save_players(names=updated_names, write_vaults=True)
-        return len(updated_names)
+        try:
+            vaults.persist(self, snapshots)
+        except vaults.OwnerConflict:
+            self.events.append('[VAULT] Ambiguous character ownership. Previous snapshot retained.')
+            return 0
+        self._last_vault_sync = time.monotonic()
+        return len(snapshots)
 
-    def import_player_vault(self, name: str, *, require_ack=False) -> bool:
-        """Seed a player's persisted authoritative vault snapshot into C++ before they connect."""
-        prec = self._ensure_player(name, refresh_from_disk=True)
+    def import_player_vault(self, name: str, *, require_ack=False, expected=None) -> bool:
+        """Seed exactly one stored native record. Never fill in missing fields from a cache."""
         store = getattr(self, 'cluster_store', None)
         if store is not None:
-            vtok, vb64 = self._call_store(store.load_player_vault_unlocked, store.load_player_vault, name)
-            if vtok and vtok != '0':
-                prec['owner_token'] = vtok
-            if vb64:
-                prec['vault_b64'] = vb64
-        tok = str(prec.get('owner_token') or '').strip()
-        b64 = str(prec.get('vault_b64') or '').strip()
-        if not tok or tok == '0' or not b64:
+            key, tok, b64 = self._call_store(store.load_vault_record_unlocked, store.load_vault_record, name)
+        else:
+            prec = self._ensure_player(name, refresh_from_disk=True)
+            key = prec.get('vault_connection') or name
+            tok, b64 = str(prec.get('owner_token') or ''), prec.get('vault_b64')
+        if not vaults.valid(key, tok, b64) or (expected is not None and expected != (key, tok)):
             return False
+        if store is not None:
+            prec = self._ensure_player(name, refresh_from_disk=True)
         try:
-            res = self._sandbox_op('vault_import', name, tok, b64)
+            res = self._sandbox_op('vault_import', key, tok, b64)
             if require_ack:
-                return res.get('ok') is True and res.get('name') == name and res.get('token') == tok
-            return bool((res or {}).get('ok', True))
+                accepted = res.get('ok') is True and res.get('name') == key and res.get('token') == tok
+            else:
+                accepted = bool((res or {}).get('ok', True))
+            if accepted:
+                prec.update(owner_token=tok, vault_b64=b64, vault_connection=key)
+            return accepted
         except Exception as exc:
             self._log_vault_refusal(name, exc)
             return False
@@ -304,12 +285,11 @@ class PlayerRecordsMixin:
                 if isinstance(cur, dict):
                     prev_vault = str(cur.get('vault_b64') or '')
                     prev_tok = str(cur.get('owner_token') or '')
+                    prev_key = cur.get('vault_connection') or name
                     cur.clear()
                     cur.update(disk_row)
                     if prev_vault and not cur.get('vault_b64'):
-                        cur['vault_b64'] = prev_vault
-                    if prev_tok and not cur.get('owner_token'):
-                        cur['owner_token'] = prev_tok
+                        cur.update(owner_token=prev_tok, vault_b64=prev_vault, vault_connection=prev_key)
                     rec = cur
                 else:
                     rec = disk_row

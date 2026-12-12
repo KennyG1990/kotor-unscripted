@@ -25,6 +25,8 @@ import sqlite3
 import threading
 import time
 
+from .mmo_server import vaults
+
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -57,6 +59,7 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         name TEXT PRIMARY KEY,
         owner_token TEXT NOT NULL DEFAULT '',
         vault_b64 TEXT NOT NULL DEFAULT '',
+        connection_name TEXT NOT NULL DEFAULT '',
         updated_at REAL NOT NULL
     )
     """,
@@ -206,6 +209,11 @@ def _parse_ops_int(val) -> int | None:
 
 def _json_dumps_compact(obj) -> str:
     return json.dumps(obj, separators=_COMPACT_SEPARATORS, ensure_ascii=True, allow_nan=False)
+
+
+def _bound_vault(conn, name):
+    row = conn.execute('SELECT connection_name FROM player_vaults WHERE name = ?', (name,)).fetchone()
+    return row[0] if row else ''
 
 
 def _vault_digest(owner_token: str, vault_b64: str) -> str:
@@ -380,6 +388,9 @@ class ClusterStore:
             try:
                 for stmt in _SCHEMA_STATEMENTS:
                     conn.execute(stmt)
+                columns = {row[1] for row in conn.execute('PRAGMA table_info(player_vaults)')}
+                if 'connection_name' not in columns:
+                    conn.execute("ALTER TABLE player_vaults ADD COLUMN connection_name TEXT NOT NULL DEFAULT ''")
                 conn.execute(
                     "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '1')"
                 )
@@ -468,15 +479,17 @@ class ClusterStore:
                     for pname, prec in valid_items:
                         tok = str(prec.get('owner_token') or '').strip()
                         b64 = str(prec.get('vault_b64') or '').strip()
-                        profile = {k: v for k, v in prec.items() if k != 'vault_b64'}
+                        key = prec.get('vault_connection') or ''
+                        profile = {k: v for k, v in prec.items() if k not in ('vault_b64', 'vault_connection')}
                         conn.execute(
                             'INSERT OR REPLACE INTO players (name, profile_json, updated_at) VALUES (?, ?, ?)',
                             (pname, _json_dumps_compact(profile), now_ts),
                         )
                         if b64 or (tok and tok != '0'):
                             conn.execute(
-                                'INSERT OR REPLACE INTO player_vaults (name, owner_token, vault_b64, updated_at) VALUES (?, ?, ?, ?)',
-                                (pname, tok, b64, now_ts),
+                                'INSERT OR REPLACE INTO player_vaults '
+                                '(name, owner_token, vault_b64, updated_at, connection_name) VALUES (?, ?, ?, ?, ?)',
+                                (pname, tok, b64, now_ts, key),
                             )
                             self._vault_hashes[pname] = _vault_digest(tok, b64)
                     self._set_meta_flag_unlocked(conn, 'legacy_players_migrated', '1')
@@ -607,15 +620,15 @@ class ClusterStore:
                 if versions is not None:
                     versions[name] = profile_version(pjson)
             if include_vaults:
-                for name, tok, b64 in conn.execute('SELECT name, owner_token, vault_b64 FROM player_vaults'):
+                for name, tok, b64, key in conn.execute(
+                        'SELECT name, owner_token, vault_b64, connection_name FROM player_vaults'):
                     digest = _vault_digest(tok, b64)
                     self._vault_hashes[name] = digest
                     rec = out.get(name)
                     if isinstance(rec, dict):
-                        if tok and tok != '0':
-                            rec['owner_token'] = tok
-                        if b64:
-                            rec['vault_b64'] = b64
+                        rec.update(owner_token=tok, vault_b64=b64)
+                        if key:
+                            rec['vault_connection'] = key
         return out
 
     def load_all_players(self, *, include_vaults: bool = True, versions=None) -> dict[str, dict]:
@@ -642,38 +655,42 @@ class ClusterStore:
             if versions is not None:
                 versions[pname] = profile_version(row[0])
             if include_vault:
-                vrow = conn.execute(
-                    'SELECT owner_token, vault_b64 FROM player_vaults WHERE name = ?',
-                    (pname,),
-                ).fetchone()
-                if vrow:
-                    tok, b64 = str(vrow[0] or ''), str(vrow[1] or '')
-                    if tok and tok != '0':
-                        rec['owner_token'] = tok
-                    if b64:
-                        rec['vault_b64'] = b64
-                    self._vault_hashes[pname] = _vault_digest(tok, b64)
+                row = self._read_vault(conn, pname)
+                if row:
+                    key, tok, b64 = row
+                    rec.update(owner_token=tok, vault_b64=b64)
+                    if key:
+                        rec['vault_connection'] = key
             return rec
 
     def load_player(self, name: str, *, include_vault: bool = False, versions=None) -> dict | None:
         with self.lock:
             return self.load_player_unlocked(name, include_vault=include_vault, versions=versions)
 
-    def load_player_vault_unlocked(self, name: str) -> tuple[str, str]:
+    def load_vault_record_unlocked(self, name: str) -> tuple[str, str, str]:
         self._ensure_schema_unlocked()
         pname = str(name or '').strip()
         if not pname:
-            return '', ''
+            return '', '', ''
         with self._use_conn_unlocked() as conn:
-            row = conn.execute(
-                'SELECT owner_token, vault_b64 FROM player_vaults WHERE name = ?',
-                (pname,),
-            ).fetchone()
-            if not row:
-                return '', ''
-            tok, b64 = str(row[0] or ''), str(row[1] or '')
-            self._vault_hashes[pname] = _vault_digest(tok, b64)
-            return tok, b64
+            row = self._read_vault(conn, pname)
+            return (row[0] or pname, row[1], row[2]) if row else ('', '', '')
+
+    def _read_vault(self, conn, pname):
+        row = conn.execute(
+            'SELECT connection_name, owner_token, vault_b64 FROM player_vaults WHERE name = ?',
+            (pname,),
+        ).fetchone()
+        if row:
+            self._vault_hashes[pname] = _vault_digest(row[1], row[2])
+        return row
+
+    def load_vault_record(self, name: str) -> tuple[str, str, str]:
+        with self.lock:
+            return self.load_vault_record_unlocked(name)
+
+    def load_player_vault_unlocked(self, name: str) -> tuple[str, str]:
+        return self.load_vault_record_unlocked(name)[1:]
 
     def load_player_vault(self, name: str) -> tuple[str, str]:
         with self.lock:
@@ -686,10 +703,13 @@ class ClusterStore:
         written = 0
         observed = {}
         with self.transaction_unlocked() as conn:
+            if write_vaults:
+                vaults.validate_writes(conn, records)
             for pname, prec in records.items():
                 if not pname or not isinstance(prec, dict):
                     continue
-                payload = _json_dumps_compact({k: v for k, v in prec.items() if k != 'vault_b64'})
+                payload = _json_dumps_compact({k: v for k, v in prec.items()
+                                               if k not in ('vault_b64', 'vault_connection')})
                 conn.execute(
                     """
                     INSERT INTO players (name, profile_json, updated_at)
@@ -710,16 +730,21 @@ class ClusterStore:
                 if b64 or (write_vaults and tok and tok != '0'):
                     digest = _vault_digest(tok, b64)
                     if write_vaults or self._vault_hashes.get(pname) != digest:
+                        key = prec.get('vault_connection') or ''
+                        # An ordinary profile flush has no live proof of vault ownership.
+                        if not write_vaults and (key or _bound_vault(conn, pname)):
+                            continue
                         conn.execute(
                             """
-                            INSERT INTO player_vaults (name, owner_token, vault_b64, updated_at)
-                            VALUES (?, ?, ?, ?)
+                            INSERT INTO player_vaults (name, owner_token, vault_b64, updated_at, connection_name)
+                            VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(name) DO UPDATE SET
                                 owner_token = excluded.owner_token,
+                                connection_name = excluded.connection_name,
                                 vault_b64 = excluded.vault_b64,
                                 updated_at = excluded.updated_at
                             """,
-                            (pname, tok, b64, now_ts),
+                            (pname, tok, b64, now_ts, key),
                         )
                         self._vault_hashes[pname] = digest
                         self.vault_blob_writes += 1
@@ -741,6 +766,8 @@ class ClusterStore:
         digest = _vault_digest(tok, b64)
         now_ts = time.time()
         with self.transaction_unlocked() as conn:
+            if _bound_vault(conn, pname) not in ('', pname):
+                raise ValueError('Character requires a connection-bound vault export')
             conn.execute(
                 """
                 INSERT INTO player_vaults (name, owner_token, vault_b64, updated_at)

@@ -150,7 +150,8 @@ def test_missing_or_invalidated_proof_keeps_hold(shop, fault):
                 conn.execute('DELETE FROM player_vaults WHERE name=?', (name,))
             if fault == 'change back':
                 conn.execute("UPDATE player_vaults SET vault_b64='other' WHERE name=?", (name,))
-            conn.execute('INSERT OR REPLACE INTO player_vaults VALUES(?,?,?,1)', (name, token, blob))
+            conn.execute('INSERT OR REPLACE INTO player_vaults (name, owner_token, vault_b64, updated_at) '
+                         'VALUES(?,?,?,1)', (name, token, blob))
     if fault == 'owner alias':
         store.save_player_vault('BASTILA', '4567', blob)
     if fault == 'token alias':

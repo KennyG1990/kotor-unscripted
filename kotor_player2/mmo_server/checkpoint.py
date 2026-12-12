@@ -2,49 +2,35 @@
 import json
 import time
 
-
-def _active(host):
-    clients = host.state('netstatus')['clients']
-    if not isinstance(clients, list):
-        raise ValueError('Invalid roster')
-    roster = {}
-    for client in clients:
-        guest = client.get('guest') or {}
-        name = guest.get('name')
-        if not name or name in roster or client.get('id') is None:
-            raise ValueError('Unstable roster')
-        roster[name] = client['id']
-    return roster
+from . import vaults
 
 
 def _capture(daemon, roster):
     snapshots = {}
-    for name in roster:
+    for name, session in roster.items():
         if daemon._recently_evicted.get(name, 0) > time.monotonic():
             raise ValueError('Transfer in progress')
-        result = daemon._sandbox_op('vault_export', name)
-        rows = result.get('players') or ()
-        if result.get('ok') is not True or len(rows) != 1 or rows[0].get('name') != name:
-            raise ValueError('Missing or ambiguous export')
-        token, payload = str(rows[0]['token']), rows[0]['b64']
-        if not token.isdecimal() or not 0 < int(token) < 2**64 or not isinstance(payload, str) or not payload.strip():
-            raise ValueError('Incomplete export')
-        snapshots[name] = token, payload
+        record = vaults.capture(daemon, {name: session}, filtered=True)
+        snapshots.update(record)
+    if len({vaults.token_id(token) for _, token, _ in snapshots.values()}) != len(snapshots):
+        raise ValueError('Ambiguous owner')
     return snapshots
 
 
 def _scan_shards(shards):
     rosters, conflicts, owners = {}, set(), {}
+    connections = {}
     for key, shard in shards:
         try:
-            roster = _active(shard['host'])
+            roster = vaults.active(shard['host'])
         except Exception:
             continue  # The caller reports this shard as unconfirmed.
         rosters[key] = roster
-        for name in roster:
-            previous = owners.setdefault(name.casefold(), key)
-            if previous != key:
-                conflicts.update((previous, key))
+        for name, session in roster.items():
+            for index, value in ((owners, name), (connections, session.key)):
+                previous = index.setdefault(value.casefold(), key)
+                if previous != key:
+                    conflicts.update((previous, key))
     if len(rosters) != len(shards):
         # Missing ownership information makes even an idle shard unsafe to flush.
         conflicts.update(rosters)
@@ -102,14 +88,11 @@ def request_saves(cluster, source, *, deadline=None):
                     raise ValueError('Profile is active elsewhere')
                 stage = 'character export'
                 snapshots = _capture(daemon, roster)
-                if _active(host) != roster:
+                if vaults.active(host) != roster:
                     raise ValueError('Roster changed')
                 stage = 'character storage'
-                for name, (token, payload) in snapshots.items():
-                    player = daemon._ensure_player(name, mark_dirty=True)
-                    player.update(owner_token=token, vault_b64=payload)
                 if snapshots:
-                    daemon._save_players(names=list(snapshots), write_vaults=True)
+                    vaults.persist(daemon, snapshots)
                     written[key] = snapshots
             stage = 'profile storage'
             daemon._save_players()
@@ -132,7 +115,12 @@ def request_saves(cluster, source, *, deadline=None):
         if key in failed:
             continue
         try:
-            if any(cluster.cluster_store.load_player_vault(name) != snapshot for name, snapshot in snapshots.items()):
+            with cluster.cluster_store.transaction() as conn:
+                eligible = vaults.unique_owners(vaults.stored_owners(conn))
+                confirmed = all(eligible.get(name) == snapshot[:2]
+                                and cluster.cluster_store.load_vault_record_unlocked(name) == snapshot
+                                for name, snapshot in snapshots.items())
+            if not confirmed:
                 raise ValueError('Character save not confirmed')
         except Exception as exc:
             accepted.remove(key)

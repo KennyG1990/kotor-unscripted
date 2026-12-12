@@ -11,6 +11,7 @@ from .. import mmo_crafting as craft_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
 from .. import vendor_recovery
+from ..mmo_server import vaults
 
 from .catalog import (
     BOSS_BY_ZONE,
@@ -61,8 +62,7 @@ class WorldInitMixin:
         if self.market_strict and getattr(self, 'market_gateway', False):
             vendor_recovery.import_gateway_vaults(self)
         else:
-            for pname in list(self.players.keys()):
-                self.import_player_vault(pname)
+            vaults.seed(self, vaults.import_plan(self))
 
         dump = self.host.state('dumpstate 1000')
         self.leader_id = int(dump['leader'])

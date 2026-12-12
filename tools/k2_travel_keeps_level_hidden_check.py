@@ -28,8 +28,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 from kotor_player2 import engine as eng_mod, sandbox_cluster as sbx_clu, sandbox_server as sbx_srv  # noqa: E402
 from kotor_player2.mmo_server import daemon_players as dp_mod  # noqa: E402
-from kotor_player2.profile import ProfileStore
-from kotor_player2.mmo_economy import inspect_inventory
+from kotor_player2.profile import ProfileStore  # noqa: E402
+from kotor_player2.mmo_economy import inspect_inventory  # noqa: E402
 from kotor_player2.mmo_server.constants import K2_STARTER_KITS  # noqa: E402
 
 NAME, LEVEL = 'Farer', 50
@@ -109,8 +109,8 @@ def main():
     real_import = dp_mod.PlayerRecordsMixin.import_player_vault
     real_refusal = dp_mod.PlayerRecordsMixin._log_vault_refusal
 
-    def traced_import(self, name):
-        ok = real_import(self, name)
+    def traced_import(self, name, **kwargs):
+        ok = real_import(self, name, **kwargs)
         imports.append(dict(zone=self.zone.zone_id, ok=bool(ok)))
         return ok
 

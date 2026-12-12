@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 from .cluster_store import _vault_digest
+from .mmo_server import vaults
 
 
 def _digest(name, kind, reference, pending, snapshot):
@@ -78,18 +79,17 @@ def _unique_owner(daemon, conn, name, token):
 def import_gateway_vaults(daemon):
     """Run at cold gateway startup, before returning players are admitted."""
     manager = daemon.vendor_mgr
-    names = list(daemon.players)
+    plan = vaults.import_plan(daemon)
     try:
         with manager.cluster_store.transaction() as conn:
             candidates = conn.execute('SELECT name, operation FROM vendor_rollback WHERE exited=1').fetchall()
     except sqlite3.Error:
         candidates = []
-    if not candidates or not _eligible(daemon, manager) or not _empty(daemon, len(names)):
-        for name in names:
-            daemon.import_player_vault(name)
+    if not candidates or not _eligible(daemon, manager) or not _empty(daemon, len(daemon.players)):
+        vaults.seed(daemon, plan)
         return
 
-    accepted = {name for name in names if daemon.import_player_vault(name, require_ack=True)}
+    accepted = vaults.seed(daemon, plan, require_ack=True)
     for name, operation in candidates:
         if name not in accepted:
             continue
@@ -124,7 +124,9 @@ def _recover_one(daemon, manager, name, operation):
 def _restored(daemon, conn, name):
     if daemon.market_process.poll() is not None:
         return False
-    token, payload = daemon.cluster_store.load_player_vault_unlocked(name)
+    key, token, payload = daemon.cluster_store.load_vault_record_unlocked(name)
+    if key != name:
+        return False
     if not token.isdecimal() or not 0 < int(token) < 2**64 or not payload:
         return False
     if str(int(token)) != token or not _unique_owner(daemon, conn, name, token):
