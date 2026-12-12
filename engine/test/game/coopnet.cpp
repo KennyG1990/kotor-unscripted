@@ -7001,6 +7001,42 @@ TEST_F(CoopFreeSessionTest, character_sheet_active_form_roundtrips_and_clamps_in
     EXPECT_EQ(forms::kNoForm, remoteActor->activeForm());
 }
 
+TEST_F(CoopFreeSessionTest, vendor_credit_receipt_is_exact_and_scoped_to_the_live_guest) {
+    auto guest = sampleGuest();
+    guest.credits = 9999620;
+    join(guest);
+    tick();
+    ASSERT_NE(0u, guestId());
+    ASSERT_FALSE(_session->players().empty());
+    const std::string who = std::to_string(_session->players()[0].clientId);
+    const std::string a(32, 'a'), b(32, 'b'), c(32, 'c');
+    boost::json::object out;
+    auto apply = [&](std::string prev, std::string id, std::string before, std::string delta) {
+        out.clear();
+        return _session->hostSandboxOp({"vendor_credits", who, "Alice", prev, id, before, delta}, out);
+    };
+    ASSERT_FALSE(_session->hostSandboxOp({"vendor_credits", who, "Other", "-", a, "9999620", "380"}, out).empty());
+    ASSERT_EQ("", apply("-", a, "9999620", "381"));
+    EXPECT_FALSE(out.at("vendorCredits").as_object().at("applied").as_bool());
+    ASSERT_EQ("", apply(a, b, "9999620", "380"));
+    EXPECT_TRUE(out.at("vendorCredits").as_object().at("applied").as_bool());
+    ASSERT_EQ("", _session->hostSandboxOp({"grant", who, "0", "-380", "-"}, out));
+    ASSERT_EQ("", apply(a, b, "9999620", "380"));
+    EXPECT_TRUE(out.at("vendorCredits").as_object().at("applied").as_bool());
+    EXPECT_FALSE(apply(a, b, "9999620", "379").empty());
+    EXPECT_FALSE(apply("-", b, "9999620", "380").empty());
+    EXPECT_FALSE(_session->hostSandboxOp({"inventory", "Alice", "vendor"}, out).empty());
+    ASSERT_EQ("", _session->hostSandboxOp({"inventory", who, "vendor"}, out));
+    EXPECT_EQ(9999620, out.at("credits").to_number<int>());
+    EXPECT_EQ(b, out.at("vendorCredits").as_object().at("id").as_string());
+    ASSERT_EQ("", apply(b, c, "9999600", "380"));
+    EXPECT_FALSE(out.at("vendorCredits").as_object().at("applied").as_bool());
+    EXPECT_FALSE(apply("-", a, "9999620", "380").empty());
+    ASSERT_EQ("", _session->hostSandboxOp({"inventory", who, "vendor"}, out));
+    EXPECT_EQ(9999620, out.at("credits").to_number<int>());
+    EXPECT_EQ(c, out.at("vendorCredits").as_object().at("id").as_string());
+}
+
 TEST_F(CoopFreeSessionTest, host_sandbox_grant_skips_invalid_and_missing_item_resrefs) {
     join(sampleGuest());
     tick();

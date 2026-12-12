@@ -166,7 +166,7 @@ def test_payout_reply_lost_cannot_be_collected_twice(shop):
 
     def lose_reply(op, *args):
         result = original(op, *args)
-        if op == 'grant':
+        if op == 'vendor_credits':
             raise RuntimeError('reply lost')
         return result
 
@@ -186,6 +186,8 @@ def test_wallet_limit_rejects_before_any_partial_payment(shop, room):
     grants = []
 
     def clamping_host(op, *args):
+        if op == 'vendor_credits':
+            grants.append(args[-1])
         if op == 'grant':
             grants.append(args[2])
             args = (*args[:2], min(args[2], 10_000_000 - host.wallets['Revan']), *args[3:])
@@ -229,6 +231,51 @@ def test_oversized_earnings_preserve_uncollected_portion(shop):
     assert reopened.collect_earnings(daemon, seller, 'Revan')[0]
     assert host.wallets['Revan'] == 1200
     assert sum(r['amount'] for r in reopened.data['payout_history']) == total
+
+
+@pytest.mark.parametrize('interleave', ['deposit', 'spend', 'lost', 'forged', 'old host'])
+def test_collection_requires_the_native_operation_receipt(shop, interleave):
+    host, daemon, manager = shop
+    assert buy(shop)[0]
+    host.wallets['Revan'] = 9_999_620
+    original = daemon._sandbox_op
+    mutations = []
+
+    def command(op, *args):
+        if op == 'vendor_credits':
+            mutations.append(args[3])
+            if interleave == 'deposit':
+                host.wallets['Revan'] += 100
+        result = original(op, *args)
+        if op == 'inventory' and interleave == 'old host':
+            result.pop('vendorCredits', None)
+        if op == 'vendor_credits':
+            if interleave == 'spend':
+                host.wallets['Revan'] -= 380
+                raise RuntimeError('reply lost after spend')
+            if interleave == 'lost':
+                host.vendor_receipts.clear()
+                raise RuntimeError('no receipt')
+            if interleave == 'forged':
+                result['vendorCredits']['id'] = 'stale'
+        return result
+
+    with patch.object(daemon, '_sandbox_op', command):
+        ok, _ = manager.collect_earnings(daemon, host.clients[0], 'Revan')
+    state = VendorManager(manager.server_dir).data
+    shelf = state['shelves']['hub_tar_m02aa']['revan']
+    assert len(mutations) == int(interleave != 'old host')
+    if interleave in ('deposit', 'old host'):
+        assert not ok and not shelf.get('pending_payout') and shelf['accrued_credits'] == 380
+        assert host.wallets['Revan'] == 9_999_620 + 100 * (interleave == 'deposit')
+    elif interleave == 'spend':
+        assert ok and not shelf.get('pending_payout') and shelf['accrued_credits'] == 0
+        assert state['payout_history'][0]['payout_id'] == mutations[0]
+        assert host.wallets['Revan'] == 9_999_620
+    else:
+        assert not ok and shelf['pending_payout']['id'] == mutations[0]
+        assert not state['payout_history']
+        assert not manager.collect_earnings(daemon, host.clients[0], 'Revan')[0]
 
 
 def test_wrong_live_identity_cannot_be_charged(shop):

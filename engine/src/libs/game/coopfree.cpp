@@ -2904,7 +2904,68 @@ int applyKraytVenom(Creature &creature, int stacks, int saveDC) {
     return countKraytVenom(creature);
 }
 
+bool parseSandboxInt(const std::string &s, int &val) {
+    try {
+        size_t idx = 0;
+        val = std::stoi(s, &idx);
+        return idx == s.size();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 } // namespace
+
+std::string CoopSession::hostVendorCredits(const std::vector<std::string> &args, boost::json::object &out) {
+    // Single host tick. Never infer the result from a later balance, which
+    // may include spending or income unrelated to this trade.
+    int expected = 0, delta = 0;
+    if (args.size() != 7 || args[4].size() != 32 ||
+        args[4].find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !parseSandboxInt(args[5], expected) || !parseSandboxInt(args[6], delta) || delta == 0) {
+        return "Usage: coopsandbox vendor_credits <client> <name> <previous|-> <id> <expected> <delta>";
+    }
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || !client.guestReceived || client.replaced ||
+            std::to_string(client.clientId) != args[1] || client.name != args[2]) {
+            continue;
+        }
+        auto record = _guests.find(client.name);
+        if (record == _guests.end()) {
+            break;
+        }
+        auto &last = client.vendorCredits;
+        if (!last.empty() && last.at("id").as_string() == args[4]) {
+            if (last.at("previous").as_string() != args[3] ||
+                last.at("expected").as_int64() != expected || last.at("delta").as_int64() != delta) {
+                return "vendor_credits: conflicting operation";
+            }
+        } else {
+            if (last.empty() ? args[3] != "-" : last.at("id").as_string() != args[3]) {
+                return "vendor_credits: stale operation";
+            }
+            auto &wallet = record->second.credits;
+            const int64_t after = static_cast<int64_t>(wallet) + delta;
+            const bool apply = wallet == expected && after >= 0 && after <= kMaxGuestCredits;
+            last = {{"id", args[4]}, {"previous", args[3]}, {"expected", expected}, {"delta", delta}, {"applied", apply}};
+            if (apply) {
+                wallet = static_cast<int32_t>(after);
+                client.sheetSent.clear();
+                client.inventorySent.clear();
+                client.guestSent.clear();
+                hostSyncGuest(client, true);
+                hostSendGuestInventory(client);
+                hostSendSheets();
+            }
+        }
+        out["ok"] = true;
+        out["guest"] = client.name;
+        out["clientId"] = client.clientId;
+        out["vendorCredits"] = last;
+        return "";
+    }
+    return "vendor_credits: guest unavailable";
+}
 
 std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boost::json::object &out) {
     if (args.empty()) {
@@ -2970,15 +3031,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         return arr;
     };
-    auto parseInt = [](const std::string &s, int &val) -> bool {
-        try {
-            size_t idx = 0;
-            val = std::stoi(s, &idx);
-            return idx == s.size();
-        } catch (const std::exception &) {
-            return false;
-        }
-    };
+    auto parseInt = parseSandboxInt;
     auto appendPollEventsFields = [&](boost::json::object &target) {
         boost::json::array chatArr;
         boost::json::array chatEventsArr;
@@ -3088,6 +3141,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["y"] = snappedPos.y;
         out["z"] = snappedPos.z;
         return "";
+    }
+
+    if (op == "vendor_credits") {
+        return hostVendorCredits(args, out);
     }
 
     if (op == "grant") {
@@ -6298,7 +6355,20 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (args.size() < 2) {
             return "Usage: coopsandbox inventory <who>";
         }
-        auto *client = findClient(args[1]);
+        const bool vendor = args.size() == 3 && args[2] == "vendor";
+        HostClient *client = nullptr;
+        if (vendor) {
+            // Generic name-first lookup can select a guest whose name is a number.
+            for (auto &[connection, candidate] : _clients) {
+                if (candidate.welcomed && candidate.guestReceived && !candidate.replaced &&
+                    std::to_string(candidate.clientId) == args[1]) {
+                    client = &candidate;
+                    break;
+                }
+            }
+        } else {
+            client = findClient(args[1]);
+        }
         if (!client) {
             return "no such player";
         }
@@ -6368,6 +6438,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["guest"] = client->name;
         out["credits"] = record->second.credits;
         out["items"] = std::move(itemsOut);
+        if (vendor) {
+            out["clientId"] = client->clientId;
+            out["vendorCredits"] = client->vendorCredits;
+        }
         return "";
     }
 

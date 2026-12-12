@@ -841,6 +841,8 @@ private:
         std::vector<uint8_t> benchSent;
         uint64_t miniGameIgnored {0}; // minigame inputs from this player that nobody was listening for
         std::vector<uint8_t> guestSent;
+        // Last opt-in vendor operation, scoped to this live connection.
+        boost::json::object vendorCredits;
         uint64_t guestSyncTick {0};
         bool levelFloorChecked {false};
         net::Offer offer;          // the prompt this guest has open, or answered with yes (Pazaak)
@@ -1285,6 +1287,7 @@ private:
     bool _isolateNewGuests {false};
     std::map<std::string, uint32_t> _expectedPhases; // lowercase player name -> instance phaseId
     void syncNoStoryState();
+    std::string hostVendorCredits(const std::vector<std::string> &args, boost::json::object &out);
     void appendNoStoryTelemetry(boost::json::object &root) const;
 
     // Host

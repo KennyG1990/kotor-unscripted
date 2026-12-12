@@ -34,6 +34,7 @@ class _VendorFakeHost:
         self.moved_calls: list[tuple[int, float, float, float]] = []
         self.nearby_extra: list[dict] = list(nearby_creatures or [])
         self.chat_inbox: list[str] = []
+        self.vendor_receipts = {}
         self.fail_next_grant_credits = False
         self.fail_next_grant_items = False
         self.skip_grant_resrefs: set[str] = set()
@@ -155,7 +156,25 @@ class _VendorFakeHost:
                 if not c:
                     raise RuntimeError('no such player')
                 pn = c['name']
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])})]}
+                result = dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]))
+                if parts[3:] == ['vendor']:
+                    result['clientId'] = c['id']
+                    result['vendorCredits'] = self.vendor_receipts.get(pn, {})
+                return {'ok': True, 'output': [json.dumps(result)]}
+            if op == 'vendor_credits':
+                _, _, target, name, prior, key, expected, delta = parts
+                last = self.vendor_receipts.get(name, {})
+                if self._find_client(target)['name'] != name or prior != last.get('id', '-'):
+                    raise RuntimeError('stale vendor operation')
+                expected, delta = int(expected), int(delta)
+                applied = (not self.fail_next_grant_credits and self.wallets[name] == expected
+                           and 0 <= expected + delta <= 10_000_000)
+                self.fail_next_grant_credits = False
+                if applied:
+                    self.wallets[name] += delta
+                receipt = dict(id=key, previous=prior, expected=expected, delta=delta, applied=applied)
+                self.vendor_receipts[name] = receipt
+                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=name, clientId=int(target), vendorCredits=receipt))])
             if op == 'grant':
                 c = self._find_client(parts[2])
                 if not c:

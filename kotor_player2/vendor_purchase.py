@@ -8,7 +8,7 @@ from contextlib import nullcontext
 import sqlite3
 from uuid import uuid4
 
-from . import vendor_recovery
+from . import vendor_credits, vendor_recovery
 
 # Native grant clamps to kMaxGuestCredits in coopfree.cpp.
 MAX_GUEST_CREDITS = 10_000_000
@@ -147,7 +147,7 @@ def _move_credits(daemon, target, delta):
 
 def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, ts):
     try:
-        wallet = _inventory(daemon, speaker, target)['credits']
+        wallet, previous = vendor_credits.wallet(daemon, target, speaker)
         before = _export(daemon, speaker)
     except Exception:
         return False, f'{speaker}: cannot verify wallet. Credits remain on {display}.'
@@ -178,26 +178,22 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
             manager._save_unlocked()
         if before and speaker in daemon.players:
             daemon.players[speaker].update(owner_token=before[0], vault_b64=before[1])
-        _move_credits(daemon, target, amount)
-        observed = _inventory(daemon, speaker, target)['credits']
-        if observed not in (wallet, wallet + amount):
-            return False, f'{speaker}: payout needs review on {display}.'
-        snapshot = _export(daemon, speaker) if observed != wallet else None
-        if snapshot and (snapshot[0] != before[0] or snapshot[1] == before[1]):
-            raise ValueError('Seller vault did not confirm a change')
+        applied = vendor_credits.pay(daemon, target, speaker, previous, receipt)
+        snapshot = _export(daemon, speaker)
+        if snapshot and snapshot[0] != before[0]:
+            raise ValueError('Seller identity changed')
         with _transaction(manager):
             current = current_holder()
             if current.get('pending_payout') != receipt:
                 return False, f'{speaker}: payout needs review on {display}.'
             current.pop('pending_payout')
-            if observed == wallet:
+            if not applied:
                 current['accrued_credits'] += amount
-                manager._save_unlocked()
-                return False, f'{speaker}: payout failed. Credits preserved on {display}.'
-            history = manager.data['payout_history']
-            history.append(dict(vendor_id=vid, vendor_name=display, owner=speaker, amount=amount,
-                                collected_at=ts, payout_id=receipt['id']))
-            manager.data['payout_history'] = history[-200:]
+            else:
+                history = manager.data['payout_history']
+                history.append(dict(vendor_id=vid, vendor_name=display, owner=speaker, amount=amount,
+                                    collected_at=ts, payout_id=receipt['id']))
+                manager.data['payout_history'] = history[-200:]
             if snapshot:
                 manager.cluster_store.save_player_vault_unlocked(speaker, *snapshot)
             manager._save_unlocked()
@@ -208,6 +204,8 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
         return False, f'{speaker}: payout needs review on {display}.'
     finally:
         vendor_recovery.observe_exit(daemon, manager, receipt['id'])
+    if not applied:
+        return False, f'{speaker}: payout failed. Credits preserved on {display}.'
     return amount, ''
 
 
