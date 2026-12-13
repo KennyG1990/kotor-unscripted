@@ -25,6 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
+from . import admission
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -93,6 +94,9 @@ class DaemonCoreMixin:
         self.seen_chat_window = []
         self.seen_chat_events_window = []
         self.players = self._load_players()
+        self._guest_sessions = {}
+        self._held_profiles = set()
+        self._held_senders = set()
         self._active_guest_names = set()
         self._active_client_cids = {}
         self._latest_clients_cache = []
@@ -335,9 +339,15 @@ class DaemonCoreMixin:
 
     def step(self):
         """Advance server tick: real-time zero-pause enforcement, chests, spawns, boss, chat, GTA bots."""
-        now = time.monotonic()
-        if hasattr(self.ai_router, 'drain_completed'):
-            self.ai_router.drain_completed(now=now)
+        try:
+            poll = self._poll_tick()
+        except Exception:
+            admission.select(self, [], incomplete=True)
+            raise
+        return self._advance_tick(poll)
+
+    def _poll_tick(self):
+        """Read one host sample before any area starts provisioning."""
         dump = None
         net = None
         polled_chat = None
@@ -402,6 +412,27 @@ class DaemonCoreMixin:
                         self._last_relay_messages = list(pe.get('messages') or ())
                     elif getattr(self, '_supports_poll_events', None) is None:
                         self._supports_poll_events = False
+        admission.checked_roster(net)
+        return admission.Poll(net, dump, polled_chat, polled_chat_events, polled_events, bundled_guest_actions)
+
+    def _advance_tick(self, poll, collisions=None, *, incomplete=False):
+        now = time.monotonic()
+        raw = poll.net
+        clients = admission.select(self, raw.get('clients') or [], collisions, incomplete=incomplete)
+        net = dict(raw, clients=clients)
+        dump, bundled_guest_actions = poll.dump, poll.actions
+        polled_chat, polled_chat_events, polled_events = poll.chat, poll.chat_events, poll.events
+        if self._held_profiles:
+            # Consume even rejected clicks so they cannot execute on release.
+            # Keep rolling chat history intact. Dispatch matches only admitted rows.
+            if polled_events is None:
+                try:
+                    polled_events = (self._sandbox_op('interact_poll') or {}).get('events')
+                except RuntimeError:
+                    polled_events = ()
+            polled_events = list(admission.gameplay_events(polled_events, clients))
+        if hasattr(self.ai_router, 'drain_completed'):
+            self.ai_router.drain_completed(now=now)
         self._clear_story_blockers(dump)
         if self.zone.zone_id == 'liv_m99aa':
             self._cleanup_liv_m99aa_npcs(dump.get('nearby'))
@@ -489,9 +520,9 @@ class DaemonCoreMixin:
         if now - self.last_status_write >= 2.0:
             self.last_status_write = now
             if self.transfer_callback is None:
-                self.write_status(net=net)
-        self._last_step_snapshot = (net, dump)
-        return (net, dump)
+                self.write_status(net=raw)
+        self._last_step_snapshot = (raw, dump)
+        return (raw, dump)
 
     def shutdown(self):
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:

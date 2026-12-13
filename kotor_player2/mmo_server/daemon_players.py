@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from . import vaults
+from . import admission, vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -67,6 +67,10 @@ class PlayerRecordsMixin:
 
     def sync_vault_snapshots(self, filter_name: str = '', *, clients=None) -> int:
         """Save only active native snapshots whose clients stayed connected through export."""
+        if self._held_profiles:
+            if clients is None or filter_name:
+                return 0
+            return admission.save_uncontested(self, clients)
         try:
             before = vaults.roster(clients) if clients is not None else vaults.active(self.host)
             now = time.monotonic()
@@ -188,6 +192,10 @@ class PlayerRecordsMixin:
         store = getattr(self, 'cluster_store', None)
         if store is not None:
             target_names = set(names) if names is not None else (set(self._dirty_players) | set(self._active_guest_names))
+            held = {name for name in target_names if admission.held(self, name)}
+            if held and names is not None:
+                raise vaults.OwnerConflict('Character ownership unresolved')
+            target_names -= held
             # A conflict whose reload failed must not turn into a stale autosave.
             blocked = target_names & self._weekly_refresh_required
             subset = {pname: self.players[pname] for pname in target_names - blocked if pname in self.players}
@@ -202,7 +210,7 @@ class PlayerRecordsMixin:
             if blocked:
                 raise RuntimeError('Weekly reward conflict requires profile refresh before saving')
             if names is None:
-                self._dirty_players.clear()
+                self._dirty_players.difference_update(target_names)
             return
         p = self._players_path()
         bak = self._players_backup_path()
@@ -263,6 +271,8 @@ class PlayerRecordsMixin:
                 lock.release()
 
     def _ensure_player(self, name, *, refresh_from_disk=False, mark_dirty=False):
+        if admission.held(self, name):
+            raise vaults.OwnerConflict('Character ownership unresolved')
         cur = self.players.get(name)
         rec = None if refresh_from_disk else cur
         if rec is None:

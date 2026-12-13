@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import capacity, checkpoint, restart, roster, transit, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, restart, roster, transit, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -841,6 +841,7 @@ class SandboxClusterCoordinator:
         self._expected_shard_for_player = self._transit.arrivals
         self._expected_shard_expiry = self._transit.expires
         self._closing = False
+        self._incomplete_roster = False
         self.last_step_ms = 0.0
         self.max_step_ms = 0.0
         self.cluster_events = []
@@ -1278,7 +1279,8 @@ class SandboxClusterCoordinator:
         # Checked under the boot lock before both scheduling and dispatch.
         expected = self._expected_shard_for_player.get(name)
         connection = entry.get('name') or (entry.get('guest') or {}).get('name')
-        return (not self._transit.paused and self._live_source(source)
+        return (not self._incomplete_roster and not admission.held(source, name)
+                and not self._transit.paused and self._live_source(source)
                 and name not in self._transit.active
                 and (not expected or (self.shards.get(expected, {}).get('daemon') is source
                                       and self._transit.arrival_keys.get(name, connection) == connection)))
@@ -1438,6 +1440,8 @@ class SandboxClusterCoordinator:
         return ok
 
     def _poll_pending_transfers(self, now: float | None = None) -> None:
+        if self._incomplete_roster:
+            return
         now = time.monotonic() if now is None else float(now)
         with self._boot_lock:
             if self._closing or self._transit.paused:
@@ -1751,21 +1755,32 @@ class SandboxClusterCoordinator:
                 summary = chk.get('summary') or 'GitHub update detected'
                 self.perform_rolling_update_restart(reason=f"Updating server ({summary})...")
                 return self.write_cluster_status(now=now)
+        def _poll(zid, shard):
+            try:
+                return shard['daemon']._poll_tick()
+            except Exception as err:
+                self._record_error(zid, 'daemon.poll', err)
+                return None
+
         def _step_one_shard(zid: str, shard: dict):
             proc = shard.get('proc')
             if proc is not None and proc.poll() is not None:
                 self._record_error(zid, 'process_exit', f'Shard process exited with code {proc.returncode}')
             step_out = None
             try:
-                step_out = shard['daemon'].step()
+                if polls[zid] is None:
+                    admission.select(shard['daemon'], [], incomplete=True)
+                else:
+                    step_out = shard['daemon']._advance_tick(polls[zid], collisions, incomplete=incomplete)
             except Exception as err:
                 self._record_error(zid, 'daemon.step', err)
-            if isinstance(step_out, tuple) and len(step_out) == 2:
+            advanced = isinstance(step_out, tuple) and len(step_out) == 2
+            if advanced:
                 net = step_out[0] if isinstance(step_out[0], dict) else {}
                 dstate = step_out[1] if isinstance(step_out[1], dict) else {}
             else:
                 try:
-                    net = shard['host'].state('netstatus')
+                    net = admission.checked_roster(shard['host'].state('netstatus'))
                 except Exception as err:
                     self._record_error(zid, 'host.netstatus', err)
                     net = {}
@@ -1773,23 +1788,38 @@ class SandboxClusterCoordinator:
                     dstate = shard['host'].state('dumpstate')
                 except Exception:
                     dstate = {}
-            return net, dstate, proc
+            return net, dstate, proc, advanced
 
         with self._boot_lock:
             active_shards = [(zid, sh) for zid, sh in list(self.shards.items()) if sh]
             # Parallel steps can redirect after another shard sampled its clients.
             observed = self._transit.expires.copy()
+        # Poll all areas first. Choosing an owner in the first worker to
+        # finish would make persistent progress depend on thread scheduling.
+        if len(active_shards) > 1:
+            pending = {zid: self._step_executor.submit(_poll, zid, sh) for zid, sh in active_shards}
+            polls = {zid: job.result() for zid, job in pending.items()}
+        else:
+            polls = {zid: _poll(zid, sh) for zid, sh in active_shards}
+        incomplete = self._incomplete_roster = any(sample is None for sample in polls.values())
+        collisions = admission.conflicts(sample.net.get('clients') or ()
+                                         for sample in polls.values() if sample is not None)
         if len(active_shards) > 1:
             futs = [self._step_executor.submit(_step_one_shard, zid, sh) for zid, sh in active_shards]
             step_results = [(zid, sh, fut.result()) for (zid, sh), fut in zip(active_shards, futs)]
         else:
             step_results = [(zid, sh, _step_one_shard(zid, sh)) for zid, sh in active_shards]
 
-        for zid, shard, (net, dstate, proc) in step_results:
+        for zid, shard, (net, dstate, proc, advanced) in step_results:
             clients = list((net or {}).get('clients') or ())
             with self._boot_lock:
                 shard['last_clients'] = clients
-                self._transit.observe_arrivals(zid, clients, observed)
+                if advanced and not incomplete:
+                    # A fallback read proves connectivity only. Release the
+                    # reservation after the original guest passed admission.
+                    arrivals = (c for c in polls[zid].net['clients']
+                                if not admission.held(shard['daemon'], admission.character(c)))
+                    self._transit.observe_arrivals(zid, arrivals, observed)
             shard['last_netstatus'] = net or {}
             shard['last_dstate'] = dstate or {}
             tick = int((dstate or {}).get('tick') or 0)
@@ -1821,7 +1851,7 @@ class SandboxClusterCoordinator:
             shard = self.shards.get(zid)
             if not shard or shard.get('is_gateway') or shard.get('restart_uncertain'):
                 continue
-            if shard.get('last_clients'):
+            if incomplete or shard.get('last_clients') or shard['daemon']._held_profiles:
                 continue
             since_boot = now - float(shard.get('booted_at') or now)
             since_occ = now - float(shard.get('last_occupied_at') or now)
@@ -1881,6 +1911,9 @@ class SandboxClusterCoordinator:
                         self._chat_seen_seqs.popitem(last=False)
                 ch = str(m.get('channel') or 'local').strip().lower()
                 sender_name = str(m.get('name') or 'Player')
+                if (self._incomplete_roster or admission.held(sdaemon, sender_name)
+                        or m.get('sender') in getattr(sdaemon, '_held_senders', ())):
+                    continue
                 colour = int(m.get('colour') or 0)
                 text = str(m.get('text') or '')
                 phase = int(m.get('phase') or 0)
@@ -1933,6 +1966,8 @@ class SandboxClusterCoordinator:
                     elif ch == 'party':
                         for c in (dst_shard.get('last_clients') or ()):
                             cname = str((c.get('guest') or {}).get('name') or c.get('name') or '').strip()
+                            if admission.held(dst_shard['daemon'], cname):
+                                continue
                             if not cname or any(ch_bad in cname for ch_bad in ('\r', '\n', '\x00')):
                                 continue
                             try:
@@ -1951,6 +1986,8 @@ class SandboxClusterCoordinator:
                     elif ch == 'ops':
                         for c in (dst_shard.get('last_clients') or ()):
                             cname = str((c.get('guest') or {}).get('name') or c.get('name') or '').strip()
+                            if admission.held(dst_shard['daemon'], cname):
+                                continue
                             if not cname or any(ch_bad in cname for ch_bad in ('\r', '\n', '\x00')):
                                 continue
                             try:

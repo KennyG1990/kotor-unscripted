@@ -6,6 +6,7 @@ import time
 from ..mmo_director import ZONE_HUB_SPAWN_OVERRIDES
 from ..mmo_progression import effective_level
 
+from . import admission
 from .constants import (
     CLASS_ID_TO_KEY,
     DISTRICT_ORDER,
@@ -115,11 +116,11 @@ class ArrivalsMixin:
         }
         for ename in [
             k for k, exp in self._recently_evicted.items()
-            if now_prov >= float(exp) or k not in raw_names
+            if now_prov >= float(exp) or (k not in raw_names and not admission.held(self, k))
         ]:
             self._recently_evicted.pop(ename, None)
         arriving_names = []
-        connected_now = set()
+        connected_now = {name for name in prev_active if admission.held(self, name)}
         for idx, c in enumerate(clients or ()):
             g = c.get('guest') or {}
             gid = g.get('id')

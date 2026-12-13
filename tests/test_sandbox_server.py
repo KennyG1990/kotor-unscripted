@@ -1888,6 +1888,8 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
             def spawner(shard_cfg, shard_dir):
                 h = FakeDedicatedHost(module=sbx_clu._module_for_zone(shard_cfg.zone_id))
+                if shard_cfg.zone_id not in ('manm26aa', 'ebo_m12aa'):
+                    h.clients = []  # The prewarmed destination has no guest before travel.
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 
@@ -2268,6 +2270,8 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                         dict(id=8803, tag='droid2', type='creature', hostile=True, faction=1, dead=False, pos=[88.2, 125.7, 0.0]),
                         dict(id=8804, tag='Ithorian', type='creature', hostile=False, faction=5, dead=False, pos=[102.8, 88.1, 0.0]),
                     ])
+                if shard_cfg.zone_id != 'tar_m02aa':
+                    h.clients = []
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 

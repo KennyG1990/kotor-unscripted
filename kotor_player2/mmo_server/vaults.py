@@ -78,6 +78,8 @@ def capture(daemon, sessions, *, filtered=False):
 def persist(daemon, snapshots):
     if not snapshots:
         return
+    if any(name.strip().casefold() in getattr(daemon, '_held_profiles', set()) for name in snapshots):
+        raise OwnerConflict('Character ownership unresolved')
     previous = {}
     try:
         for name, (key, token, payload) in snapshots.items():
@@ -140,7 +142,9 @@ def validate_writes(conn, records):
         if not valid(key, token, records[name].get('vault_b64')):
             raise OwnerConflict('Incomplete character record')
         old = owners.get(name)
-        if old and (key != name or old[0] != name) and token_id(old[1]) != token_id(token):
+        if old and token_id(old[1]) != token_id(token) and (
+                key != name or old[0] != name or conn.execute(
+                    'SELECT connection_name FROM player_vaults WHERE name=?', (name,)).fetchone()[0]):
             raise OwnerConflict('Character belongs to a different native owner')
     if not changes.keys() <= unique_owners({**owners, **changes}).keys():
         raise OwnerConflict('Ambiguous vault owner')

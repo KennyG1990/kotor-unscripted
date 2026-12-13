@@ -76,6 +76,8 @@ def request_saves(cluster, source, *, deadline=None):
                 raise TimeoutError('Checkpoint expired')
             stage = 'roster'
             host, daemon = shard['host'], shard['daemon']
+            if getattr(cluster, '_incomplete_roster', False) is True or getattr(daemon, '_held_profiles', None):
+                raise ValueError('Character ownership unresolved')
             if cluster.config.authoritative_vault:
                 if key not in rosters or key in conflicts:
                     raise ValueError('Unconfirmed or conflicting roster')

@@ -245,7 +245,8 @@ class PerfAndHardeningTests(unittest.TestCase):
             def _make_spawner(store_dict, support_poll):
                 def _spawner(shard_cfg, shard_dir):
                     h = _CountingFakeHost(shard_cfg.zone_id, support_poll_events=support_poll)
-                    h.clients = [{'id': 1, 'name': 'Hero', 'guest': {'id': 201, 'name': 'Hero', 'level': 5}}]
+                    cid, name = (1, 'Hero') if shard_cfg.zone_id == 'tar_m02aa' else (2, 'Rin')
+                    h.clients = [dict(id=cid, name=name, guest=dict(id=201, name=name, level=5))]
                     store_dict[shard_cfg.zone_id] = h
                     return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
                 return _spawner
@@ -329,6 +330,11 @@ class PerfAndHardeningTests(unittest.TestCase):
                     {'id': 1, 'name': 'Hero', 'guest': {'id': 201, 'name': 'Hero', 'level': 5, 'hp': 80}},
                     {'id': 2, 'name': 'Lyra', 'guest': {'id': 202, 'name': 'Lyra', 'level': 5, 'hp': 85}},
                 ]
+                if shard_cfg.zone_id == 'tar_m02aa':
+                    # Distinct profiles and mock owners. Actor IDs are local to a zone.
+                    for client, name in zip(h.clients, ('Rin', 'Sol')):
+                        client['id'] += 2
+                        client['name'] = client['guest']['name'] = name
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 
