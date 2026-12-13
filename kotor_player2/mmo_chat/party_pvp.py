@@ -270,6 +270,9 @@ class PartyAndPvpMixin:
         self._synced_party[gname] = 0
         if not members:
             self.parties.pop(pid, None)
+            for target, invited in list(self.party_invites.items()):
+                if invited == pid:
+                    self.party_invites.pop(target)
         elif (not evicting) and party['leader'] == gname:
             party['leader'] = members[0]
         if not evicting:

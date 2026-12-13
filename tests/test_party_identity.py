@@ -125,3 +125,26 @@ def test_refusal_leaves_no_group_invite_or_native_membership(world, failure):
     assert row['party_id'] == before['party_id']
     assert d.cluster_store.load_player('Aria') == before
     assert d.host.say_log and 'party' in d.host.say_log[-1].lower()
+
+
+@pytest.mark.parametrize('evict', [False, True])
+def test_old_party_disappears_before_first_allocation(world, evict):
+    old = world('tar_m02aa', 'Aria')
+    row = old._ensure_player('Aria')
+    row.update(party_id=1, party_leader='Aria', starter_kit_granted=True)
+    old._save_players(names=['Aria'])
+    old.cluster_store.close()
+
+    a = world('tar_m02aa', 'Aria', 'Dax')
+    b = world('manm26aa', 'Kira')
+    # The economy fixture implements only single-character vault exports.
+    a.sync_vault_snapshots = lambda **kwargs: None
+    a._provision_new_guests(a.host.clients[:1])
+    assert command(a, 'invite Dax')['id'] == 1
+    assert a.party_invites == {'Dax': 1}
+    a._leave_party_by_name('Aria', clients=a.host.clients, evicting=evict)
+    new = command(b)
+    assert new['id'] == 2
+    assert not a.party_invites
+    assert command(a, 'accept', 1) is None
+    assert a.cluster_store.load_player('Aria')['party_id'] == int(evict)

@@ -25,7 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
-from . import admission, held_recovery
+from . import admission, held_recovery, party_identity
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -95,6 +95,7 @@ class DaemonCoreMixin:
         self.seen_chat_window = []
         self.seen_chat_events_window = []
         self.players = self._load_players()
+        party_identity.remember_existing(self.cluster_store, self.players)
         self._guest_sessions = {}
         self._level_retry = {}
         self._held_profiles = set()

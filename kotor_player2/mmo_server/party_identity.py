@@ -19,6 +19,35 @@ def _last(db):
     return db.execute("SELECT value FROM schema_meta WHERE key='last_party_id'").fetchone()
 
 
+def _advance(db, pid):
+    result = db.execute(
+        "INSERT INTO schema_meta(key,value) VALUES('last_party_id',?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(pid),),
+    )
+    if result.rowcount != 1 or _last(db) != (str(pid),):
+        raise RuntimeError('Party number reservation failed')
+
+
+def remember_existing(store, players):
+    # Before a pre-upgrade party can disband, reserve its number even when
+    # another area will be the first to form a new group.
+    highest = 0
+    for player in players.values():
+        try:
+            highest = max(highest, _number(player.get('party_id', 0)))
+        except ValueError:
+            continue  # _issue refuses unreadable membership, even after startup.
+    if highest:
+        with store.transaction() as db:
+            row = _last(db)
+            try:
+                current = _number(row[0]) if row else 0
+            except ValueError:
+                return  # Do not repair a malformed sequence by guessing.
+            if current < highest:
+                _advance(db, highest)
+
+
 def _issue(db, daemon):
     # A dissolved party may still have pending invitations. Never fill gaps.
     row = _last(db)
@@ -33,14 +62,8 @@ def _issue(db, daemon):
     last = max(last, max(daemon.parties, default=0), max(daemon.party_invites.values(), default=0))
     if last >= OPS_CPP_PARTY_OFFSET:
         raise RuntimeError('No party numbers left')
-    pid = last + 1
-    result = db.execute(
-        "INSERT INTO schema_meta(key,value) VALUES('last_party_id',?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(pid),),
-    )
-    if result.rowcount != 1:
-        raise RuntimeError('Party number reservation failed')
-    return pid
+    _advance(db, last + 1)
+    return last + 1
 
 
 def create(daemon, name):
