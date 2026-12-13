@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee, bd99f45, 6196b10, 6232b1c, f5dccb1, 1b7d8e9, f0ec7a3, cb2808f, c62eb36, ef579c9
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee, bd99f45, 6196b10, 6232b1c, f5dccb1, 1b7d8e9, f0ec7a3, cb2808f, c62eb36, ef579c9, 9aa7ec6
 validation: Partial, see #282
 ---
 
@@ -40,7 +40,7 @@ Compare the original five failures with fresh GitHub Actions results on the cand
 
 The first expanded matrix exposed a rendering dependency during inventory test collection. The offline comparison now imports without the rendering stack. Both Python jobs in [run 48988612064](https://github.com/KennyG1990/kotor-unscripted/actions/runs/48988612064) passed at 8b51395, including the five original failures.
 
-The 70-file selection (#540) adds load reporting, NPC snapshots and synthetic build plans on both hosts. At ef579c9 the local Windows matrix passed 1,826 checks. The staged-library check skipped in the checkout. Keep the new engine fixture and hosted checks open.
+The 73-file selection (#540, #546) covers loading, NPC snapshots, build plans, companion shutdown, hints and service outages. At 9aa7ec6 the local Windows run passed 1,925 checks. The staged-library check skipped in the checkout. Keep the new engine fixture and hosted checks open.
 
 The 67-file selection (#529) adds tests/test_alignment_delivery.py and tests/test_alignment_native.py. Windows and Linux use the same Python selection. The first run caught two failures in chat polling (#524) and one at simultaneous world startup (#530). At c62eb36 Windows passed 1,786 checks. The skipped library check passed separately on the prior distribution fixture. The updated engine and hosted jobs still need verification.
 
