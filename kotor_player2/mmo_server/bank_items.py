@@ -6,7 +6,7 @@ import json
 import re
 from uuid import uuid4
 
-from . import admission, bank_credits, vaults
+from . import admission, bank_credits, bank_reservation
 
 
 @dataclass
@@ -99,14 +99,6 @@ class _Bag:
         return False
 
 
-def _persist(daemon, name, snapshot):
-    daemon._dirty_players.add(name)
-    if snapshot:
-        vaults.persist(daemon, snapshot, check_revision=True)
-    else:
-        daemon._save_players(names=[name])
-
-
 def _prepare(daemon, row, name, item):
     template = item['resref'].lower()
     if not re.fullmatch(r'[a-z0-9_]{1,16}', template):
@@ -124,12 +116,12 @@ def _prepare(daemon, row, name, item):
     return _Bag(daemon, row, name, bank_credits._connection(daemon, row, name), template, craft, spec)
 
 
-def transfer(daemon, row, name, player, item, *, index=None):
+def transfer(daemon, row, name, player, item, selected, *, index=None):
     """An unresolved withdrawal stays out of circulation. Keep its full description on disk."""
     if 'bank_pending' in player:
         return bank_credits._review(daemon)
     withdraw = index is not None
-    original = player['bank_items']
+    original = selected.items
     qty = item['count']
     delta = qty if withdraw else -qty
     capture = daemon.config.authoritative_vault
@@ -155,12 +147,9 @@ def transfer(daemon, row, name, player, item, *, index=None):
         else:
             reserved.pop(index)
     ticket = dict(id=uuid4().hex, item=deepcopy(item), delta=delta, bag=before, index=index)
-    player.update(bank_pending=ticket, bank_items=reserved)
     try:
-        _persist(daemon, name, snapshot)
+        held = bank_reservation.commit(daemon, name, player, selected, ticket, snapshot, bank_items=reserved)
     except Exception:
-        player.pop('bank_pending', None)
-        player['bank_items'] = original
         return bank_credits._review(daemon)
 
     try:
@@ -173,12 +162,10 @@ def transfer(daemon, row, name, player, item, *, index=None):
             snapshot = bank_credits._capture(daemon, bag.row, name, bag.connection, owner)
             if applied and snapshot[name][2] == payload:
                 raise ValueError('Inventory snapshot did not advance')
-        if (player.get('bank_pending') != ticket
-                or bank_credits._connection(daemon, bag.row, name) != bag.connection):
+        if bank_credits._connection(daemon, bag.row, name) != bag.connection:
             raise ValueError('Reservation changed')
-        if not applied:
-            player['bank_items'] = original
-        elif not withdraw:
+        settled = reserved if applied else original
+        if applied and not withdraw:
             settled = deepcopy(reserved)
             existing = next((entry for entry in settled if not entry.get('metadata')
                              and entry['resref'].lower() == bag.template), None)
@@ -186,15 +173,8 @@ def transfer(daemon, row, name, player, item, *, index=None):
                 existing['count'] = int(existing.get('count') or 1) + qty
             else:
                 settled.append(item)
-            player['bank_items'] = settled
-        del player['bank_pending']
-        if capture:
-            player['bank_snapshot'] = bank_credits._digest(snapshot[name][2])
-        _persist(daemon, name, snapshot)
+        bank_reservation.commit(daemon, name, player, held, None, snapshot, bank_items=settled)
     except Exception:
-        player.update(bank_pending=ticket, bank_items=reserved)
-        if capture:
-            player['bank_snapshot'] = bank_credits._digest(payload)
         daemon._held_profiles.add(admission.folded(name))
         daemon._dirty_players.add(name)
         return bank_credits._review(daemon)

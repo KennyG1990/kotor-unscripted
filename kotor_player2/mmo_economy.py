@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from _thread import LockType
 import base64
-from copy import deepcopy
 from dataclasses import dataclass
 from functools import wraps
 import json
@@ -17,7 +16,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
-from .mmo_server import bank_credits, bank_items, bank_locker, travel_profiles, vaults
+from .mmo_server import bank_credits, bank_items, bank_locker, bank_reservation, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -720,12 +719,13 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
         prec = bank_credits.read(daemon, speaker)
         if "bank_pending" in prec:
             return bank_credits._review(daemon)
+        selected = bank_reservation.select(daemon, speaker, prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
             # Numeric input without '#' deposits credits!
             if amt <= 0:
                 return False, f"{speaker}: credit deposit must be positive."
-            return bank_credits.transfer(daemon, guest_entry, speaker, prec, -amt)
+            return bank_credits.transfer(daemon, guest_entry, speaker, prec, -amt, selected)
 
         # Item deposit (use #idx if numeric with # prefix or string name/resref/craftId)
         qty = _parse_positive_qty(count, MAX_TRADE_QTY)
@@ -745,7 +745,7 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
             return False, f"{speaker}: '{label}' is Bind-on-Pickup and cannot be vaulted."
 
         craft_id = str(match.get('craftId') or '').strip()
-        bitems = _bank_items_list(prec)
+        bitems = selected.items
         if craft_id:
             if qty != 1:
                 return False, f"{speaker}: forged item '{label}' ({craft_id}) must be deposited one at a time."
@@ -767,7 +767,7 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 fspec_bank['equip'] = False
                 meta['forge_spec'] = fspec_bank
             item = dict(resref=resref, name=label, count=1, metadata=meta)
-            return bank_items.transfer(daemon, guest_entry, speaker, prec, item)
+            return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected)
 
         available = sum(
             int(it.get('stack') or 1)
@@ -788,7 +788,7 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
             return False, f"{speaker}: Galactic Bank is full ({max_slots} stacks max)."
 
         item = dict(resref=resref, name=label, count=qty)
-        return bank_items.transfer(daemon, guest_entry, speaker, prec, item)
+        return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected)
 
 
 @_bank_action
@@ -797,18 +797,18 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         prec = bank_credits.read(daemon, speaker)
         if "bank_pending" in prec:
             return bank_credits._review(daemon)
+        selected = bank_reservation.select(daemon, speaker, prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
             if amt <= 0:
                 return False, f"{speaker}: withdrawal amount must be positive."
-            return bank_credits.transfer(daemon, guest_entry, speaker, prec, amt)
+            return bank_credits.transfer(daemon, guest_entry, speaker, prec, amt, selected)
 
         qty = _parse_positive_qty(count, MAX_TRADE_QTY)
         if qty is None:
             return False, f"{speaker}: withdrawal quantity must be 1..{MAX_TRADE_QTY}."
         q = target[1:] if target.startswith('#') else target
-        revision = daemon._profile_versions.get(speaker)
-        bitems = deepcopy(_bank_items_list(prec))
+        bitems = selected.items
         entry = None
         entry_idx = -1
         idx = _parse_int(q)
@@ -837,9 +837,9 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
             return False, f"{speaker}: special/forged vaulted items must be withdrawn one at a time."
 
         if meta and meta.get('craft_kind') in ('subcomponent', 'essence', 'schematic'):
-            return bank_locker.withdraw(daemon, guest_entry, speaker, prec, entry_idx, bitems, revision)
+            return bank_locker.withdraw(daemon, guest_entry, speaker, prec, entry_idx, bitems, selected.revision)
         item = dict(entry, count=qty)
-        return bank_items.transfer(daemon, guest_entry, speaker, prec, item, index=entry_idx)
+        return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected, index=entry_idx)
 
 
 class TradeManager:

@@ -210,3 +210,22 @@ def test_changed_slot_during_dispatch_is_not_a_new_request(world, monkeypatch, r
     assert not withdraw(d)[0]
     assert d.cluster_store.load_player('Aria')['bank_items'] == replacement
     assert not locker(d, 'schematic_scrolls') and not locker(d, 'essences')
+
+
+def test_cancel_after_both_writes_keeps_the_original_bank_on_autosave(world, monkeypatch):
+    d = world(CASES[1][0])
+    save = d.cluster_store.write_locker_unlocked
+
+    def cancel(*args):
+        save(*args)
+        raise KeyboardInterrupt()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(d.cluster_store, 'write_locker_unlocked', cancel)
+        with pytest.raises(KeyboardInterrupt):
+            withdraw(d)
+    assert not locker(d, 'essences')
+    d._save_players(names=['Aria'])
+    other = world()
+    assert other.cluster_store.load_player('Aria')['bank_items']
+    assert not locker(other, 'essences')

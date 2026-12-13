@@ -80,7 +80,7 @@ def withdraw(daemon, row, name, player, index, original, revision):
                     player['bank_items'] = original
                     daemon._save_players(names=[name], transaction_versions=versions)
                     store.write_locker_unlocked(key, record)
-            except Exception:
+            except BaseException:
                 player['bank_items'] = previous
                 raise
             # Never undo a committed debit because a later cache update failed.

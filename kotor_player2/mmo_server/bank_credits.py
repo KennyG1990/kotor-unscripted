@@ -7,7 +7,7 @@ from uuid import uuid4
 from .. import vendor_credits
 from ..vendor_purchase import MAX_GUEST_CREDITS
 from ..cluster_store import profile_payload, profile_version
-from . import admission, item_receipt, travel_profiles, vaults
+from . import admission, bank_reservation, item_receipt, travel_profiles, vaults
 
 
 def _digest(payload):
@@ -50,11 +50,13 @@ def _refresh_settlement(daemon, name, cached, store):
             travel_profiles._pause(daemon, name)
         if live[name][2] != disk['vault_b64']:
             travel_profiles._pause(daemon, name)
-    if daemon._profile_versions.get(name) != known or profile_version(profile_payload(cached)) != known:
-        travel_profiles._pause(daemon, name)
-    cached.clear()
-    cached.update(disk)
-    daemon._profile_versions.update(observed)
+    with store.lock:
+        if (daemon.players.get(name) is not cached or daemon._profile_versions.get(name) != known
+                or profile_version(profile_payload(cached)) != known):
+            travel_profiles._pause(daemon, name)
+        cached.clear()
+        cached.update(disk)
+        daemon._profile_versions.update(observed)
 
 
 def _review(daemon):
@@ -125,11 +127,11 @@ def _send(daemon, row, name, connection, ticket, previous):
     return True
 
 
-def transfer(daemon, row, name, player, delta):
+def transfer(daemon, row, name, player, delta, selected):
     """Positive delta withdraws to the wallet. Negative delta deposits into the bank."""
     if 'bank_pending' in player:
         return _review(daemon)
-    balance = player.get('bank_credits', 0)
+    balance = selected.balance
     if type(balance) is not int or balance < 0 or not delta:
         return False, f'{name}: invalid bank balance or amount.'
     if delta > balance:
@@ -142,6 +144,7 @@ def transfer(daemon, row, name, player, delta):
             return False, f'{name}: wallet has only {initial} cr.'
         if initial + delta > MAX_GUEST_CREDITS:
             return False, f'{name}: withdrawal exceeds wallet limit.'
+        snapshot = None
         capture = daemon.config.authoritative_vault
         if capture:
             snapshot = _capture(daemon, row, name, connection, player.get('owner_token'))
@@ -152,17 +155,10 @@ def transfer(daemon, row, name, player, delta):
     ticket = dict(id=uuid4().hex, delta=delta, wallet=initial, bank=balance, proposed=balance - delta)
     if previous is not None:
         ticket['previous'] = previous.get('id', '-')
-    player['bank_pending'] = ticket
-    player['bank_credits'] = balance - max(delta, 0)
-    daemon._dirty_players.add(name)
     try:
-        if capture:
-            vaults.persist(daemon, snapshot, check_revision=True)
-        else:
-            daemon._save_players(names=[name])
+        reserved = bank_reservation.commit(daemon, name, player, selected, ticket, snapshot,
+                                           bank_credits=balance - max(delta, 0))
     except Exception:
-        player.pop('bank_pending', None)
-        player['bank_credits'] = balance
         return _review(daemon)
 
     try:
@@ -171,21 +167,9 @@ def transfer(daemon, row, name, player, delta):
             snapshot = _capture(daemon, row, name, connection, owner)
             if applied and snapshot[name][2] == before_payload:
                 raise ValueError('Wallet snapshot did not advance')
-        if player.get('bank_pending') != ticket:
-            raise ValueError('Bank reservation changed')
-        player['bank_credits'] = balance - delta if applied else balance
-        del player['bank_pending']
-        if capture:
-            player['bank_snapshot'] = _digest(snapshot[name][2])
-            vaults.persist(daemon, snapshot, check_revision=True)
-        else:
-            daemon._save_players(names=[name])
+        bank_reservation.commit(daemon, name, player, reserved, None, snapshot,
+                                bank_credits=balance - delta if applied else balance)
     except Exception:
-        # Retain the committed reservation even if a later autosave runs.
-        player['bank_pending'] = ticket
-        if capture:
-            player['bank_snapshot'] = _digest(before_payload)
-        player['bank_credits'] = balance - max(delta, 0)
         daemon._held_profiles.add(admission.folded(name))
         daemon._dirty_players.add(name)
         return _review(daemon)
