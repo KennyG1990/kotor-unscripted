@@ -110,7 +110,6 @@ class DaemonCoreMixin:
         self._rally_cd = {}
         self.parties = {}          # party_id -> dict(id=int, leader=str, members=[str, ...])
         self.party_invites = {}    # invitee_name -> party_id
-        self._next_party_id = 1
         self._medbay_grace_until = {}
         self._synced_party = {}
         self._synced_align = {}

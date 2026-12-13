@@ -165,7 +165,6 @@ class ArrivalsMixin:
                     leader_saved = str(prec.get('party_leader') or '').strip() or gname
                     p_obj = dict(id=pid_saved, leader=leader_saved, members=[])
                     self.parties[pid_saved] = p_obj
-                    self._next_party_id = max(self._next_party_id, pid_saved + 1)
                 if gname not in p_obj['members'] and len(p_obj['members']) < 4:
                     p_obj['members'].append(gname)
             wanted_cls = prec.get('class_key') or self._guest_class_key(c, prec)

@@ -6,6 +6,7 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import sandbox as sandbox_mod
+from ..mmo_server import party_identity
 
 
 class PartyAndPvpMixin:
@@ -329,6 +330,18 @@ class PartyAndPvpMixin:
             zone=self.zone.label,
         )
 
+    def _form_party(self, speaker, tref):
+        party = party_identity.create(self, speaker)
+        if party is None:
+            self._say(f"{speaker}: Party creation paused. Check your saved party status.")
+            return None
+        try:
+            self._sandbox_op('party', 'set', party['id'], tref)
+            self._synced_party[speaker] = party['id']
+        except RuntimeError:
+            pass  # The normal party sync retries on the next tick.
+        return party
+
     def _handle_party_command(self, speaker, guest_entry, arg, clients):
         parts = str(arg or '').strip().split()
         sub = parts[0].lower() if parts else 'status'
@@ -349,20 +362,10 @@ class PartyAndPvpMixin:
             if cur:
                 self._say(f"{speaker}: already in Party #{cur['id']} ({', '.join(cur['members'])}).")
                 return cur
-            pid = self._next_party_id
-            self._next_party_id += 1
-            party = dict(id=pid, leader=speaker, members=[speaker])
-            self.parties[pid] = party
-            self.party_invites.pop(speaker, None)
-            prec = self._ensure_player(speaker, mark_dirty=True)
-            prec['party_id'] = pid
-            prec['party_leader'] = speaker
-            self._save_players()
-            try:
-                self._sandbox_op('party', 'set', pid, tref)
-                self._synced_party[speaker] = pid
-            except RuntimeError:
-                pass
+            party = self._form_party(speaker, tref)
+            if not party:
+                return None
+            pid = party['id']
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 self._sync_guest_party_and_pvp(clients, time.monotonic(), force_names=(speaker,))
             self._say(f"[PARTY] {speaker} formed Party #{pid}!")
@@ -399,19 +402,9 @@ class PartyAndPvpMixin:
                 self._say(f"{speaker}: {tname} is already in a custom party.")
                 return None
             if not party:
-                pid = self._next_party_id
-                self._next_party_id += 1
-                party = dict(id=pid, leader=speaker, members=[speaker])
-                self.parties[pid] = party
-                prec = self._ensure_player(speaker, mark_dirty=True)
-                prec['party_id'] = pid
-                prec['party_leader'] = speaker
-                self._save_players()
-                try:
-                    self._sandbox_op('party', 'set', pid, tref)
-                    self._synced_party[speaker] = pid
-                except RuntimeError:
-                    pass
+                party = self._form_party(speaker, tref)
+                if not party:
+                    return None
             self.party_invites[tname] = party['id']
             self._say(f"[PARTY] {speaker} invited {tname} to Party #{party['id']}.")
             return party
