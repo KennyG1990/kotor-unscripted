@@ -177,6 +177,7 @@ class PackagePair(unittest.TestCase):
         self.setup = package.setup_exe_path(self.out, self.tag)
         self.archive = self.out / f'{package.NAME}-{self.tag}.zip'
         self.pub = tool('publish_release')
+        self.refs = dict.fromkeys(('HEAD', 'refs/heads/main'), self.head)
         self.enterContext(mock.patch.object(self.pub, 'resolve_github_token', return_value=''))
         self.git = self.enterContext(mock.patch.object(self.pub, '_run_git', side_effect=self.fake_git))
         self.build = self.enterContext(mock.patch.object(self.pub.subprocess, 'run'))
@@ -185,7 +186,7 @@ class PackagePair(unittest.TestCase):
 
     def fake_git(self, repo, op, *args, **kw):
         self.assertIn(op, ('status', 'ls-remote', 'rev-parse', 'tag', 'push'))
-        return mock.Mock(stdout=self.head if op == 'rev-parse' else '')
+        return mock.Mock(stdout=self.refs[args[-1]] if op == 'rev-parse' else '')
 
     def pair(self, **metadata):
         prefix = f'{package.NAME}-{self.tag}/'
@@ -207,6 +208,74 @@ class PackagePair(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.invoke(*options)
         self.upload.assert_not_called()
+        self.assertFalse(any(call.args[1] in ('tag', 'push') for call in self.git.call_args_list))
+
+    def test_refuses_other_checkout_before_build_or_reuse(self):
+        self.pair()
+        self.refs['refs/heads/main'] = 'a' * 40
+        self.reject()
+        self.reject('--skip-package')
+        self.build.assert_not_called()
+
+    def test_refuses_change_in_preparation_before_packaging(self):
+        def move_during_checks(repo, op, *args, **kw):
+            if op == 'ls-remote':
+                self.refs = dict.fromkeys(self.refs, 'd' * 40)
+            return self.fake_git(repo, op, *args, **kw)
+
+        self.git.side_effect = move_during_checks
+        self.build.side_effect = lambda *a, **kw: self.pair()
+        self.reject()
+        self.build.assert_not_called()
+
+    def test_refuses_move_while_local_tag_is_made(self):
+        self.pair()
+
+        def move_at_tag(repo, op, *args, **kw):
+            if op == 'tag':
+                self.refs['refs/heads/main'] = 'd' * 40
+            return self.fake_git(repo, op, *args, **kw)
+
+        self.git.side_effect = move_at_tag
+        with self.assertRaises(ValueError):
+            self.invoke('--skip-package')
+        self.upload.assert_not_called()
+        self.assertFalse(any(call.args[1] == 'push' for call in self.git.call_args_list))
+
+    def test_refuses_checkout_moving_during_build(self):
+        def change_checkout(*a, **kwargs):
+            self.pair()
+            self.refs['HEAD'] = 'c' * 40
+
+        self.build.side_effect = change_checkout
+        self.reject()
+
+    def test_refuses_main_moving_during_build(self):
+        def change_branch(*a, **kwargs):
+            self.pair()
+            self.refs['refs/heads/main'] = 'a' * 40
+
+        self.build.side_effect = change_branch
+        self.reject()
+
+    def test_refuses_both_moving_together_during_build(self):
+        def change_both(*a, **kwargs):
+            self.pair()
+            self.refs = dict.fromkeys(self.refs, 'a' * 40)
+
+        self.build.side_effect = change_both
+        self.reject()
+
+    def test_local_tag_uses_exact_checked_commit(self):
+        self.pair()
+        self.assertEqual(self.invoke('--skip-package'), 0)
+        tags = [call.args[2:] for call in self.git.call_args_list if call.args[1] == 'tag']
+        self.assertEqual(tags, [('-f', self.tag, self.head)])
+
+    def test_explicit_skip_push_no_local_main_or_tag(self):
+        self.pair()
+        del self.refs['refs/heads/main']
+        self.assertEqual(self.invoke('--skip-push', '--skip-package'), 0)
         self.assertFalse(any(call.args[1] in ('tag', 'push') for call in self.git.call_args_list))
 
     def test_complete_pair_reaches_mock_with_original_names(self):
