@@ -98,6 +98,11 @@ class InteractionsMixin:
                 if not guest:
                     continue
                 pname = guest['guest']['name']
+                if role == 'ebon_ramp':
+                    if not self._may_prepare_ramp(pname, guest, clients):
+                        continue
+                elif not self._may_prepare_travel(pname, guest):
+                    continue
             else:
                 guest = self._find_guest_by_name(clients, pname)
                 if guest is None:

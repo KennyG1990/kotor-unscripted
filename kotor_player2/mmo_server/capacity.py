@@ -20,7 +20,7 @@ def occupants(clients):
 
 def seats_used(queue, key, clients, *, departing=None):
     """Count physical seats individually and each pending traveller once."""
-    promised = {name for name, target in queue.active.items() if target == key}
+    promised = {name for name, trip in queue.active.items() if trip.destination == key}
     for _, _, name in queue.booting.get(key, {}).get('waiters', ()):
         promised.add(name.lower())
     for batch in (queue.pending, queue.draining):
@@ -39,7 +39,7 @@ def seats_used(queue, key, clients, *, departing=None):
 
 def choose(queue, shards, base, label, teammates, limit, span, parse, format_key):
     """Choose a ready instance, an already starting one, or one unused overflow key."""
-    known = set(shards) | set(queue.booting) | set(queue.active.values())
+    known = set(shards) | set(queue.booting) | {trip.destination for trip in queue.active.values()}
     matching = sorted((parse(k)[1], k) for k in known if parse(k)[0] == base)
     available = []
     for _, key in matching:

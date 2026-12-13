@@ -3,6 +3,7 @@ from concurrent.futures import Future, TimeoutError
 from contextlib import contextmanager
 import threading
 import time
+from typing import NamedTuple
 
 
 def snapshot(entry):
@@ -80,6 +81,17 @@ def matches_roster(entry, clients):
     return sum(bool(same_session(entry, client)) for client in clients) == 1
 
 
+class Departure(NamedTuple):
+    destination: str
+    character: str
+    connection: str
+
+
+def identity(entry):
+    character = (entry.get('guest') or {}).get('name') or ''
+    return character, entry.get('name') or character
+
+
 class Transit:
     """Own boot futures and deferred connections under the coordinator's lock."""
 
@@ -87,7 +99,8 @@ class Transit:
         self.lock = lock
         self.booting = {}
         self.pending = []
-        self.active = {}  # Character to destination, including synchronous startup.
+        self.active = {}  # Character to Departure, including synchronous startup.
+        self.arrival_names = {}  # Preserve exact spelling until the original guest arrives.
         self.arrival_keys = {}
         self.arrivals = {}
         self.expires = {}
@@ -100,6 +113,22 @@ class Transit:
     def paused(self):
         return self.closed or self.restart_owner is not None
 
+    def reserve(self, entry, destination):
+        character, connection = identity(entry)
+        self.active[character.lower()] = Departure(destination, character, connection)
+
+    def owns(self, entry, destination):
+        character, connection = identity(entry)
+        return self.active.get(character.lower()) == Departure(destination, character, connection)
+
+    def redirected(self, name):
+        # The caller still holds the active reservation until dispatch returns.
+        trip = self.active[name]
+        self.arrivals[name] = trip.destination
+        self.arrival_names[name] = trip.character
+        self.arrival_keys[name] = trip.connection
+        self.expires[name] = time.monotonic() + 120.0
+
     def expire(self, now):
         for name, deadline in list(self.expires.items()):
             if deadline <= now:
@@ -107,6 +136,7 @@ class Transit:
 
     def arrived(self, name):
         self.arrivals.pop(name, None)
+        self.arrival_names.pop(name, None)
         self.arrival_keys.pop(name, None)
         self.expires.pop(name, None)
 
@@ -115,6 +145,7 @@ class Transit:
         key = client.get('name') or guest.get('name')
         return (client.get('welcomed') and guest.get('id')
                 and str(guest.get('name') or '').lower() == name
+                and self.arrival_names.get(name, guest.get('name')) == guest.get('name')
                 and self.arrival_keys.get(name, key) == key)
 
     def observe_arrivals(self, key, clients, observed):
@@ -218,20 +249,50 @@ class Transit:
         else:
             release_finished(future)
 
-    def queued(self, name):
-        return (any(owner.lower() == name for ticket in self.booting.values() for _, _, owner in ticket['waiters'])
-                or any(item['gname'].lower() == name for batch in (self.pending, self.draining) for item in batch))
-
-    def queued_destination(self, source, entry):
+    def _waiting(self):
         for key, ticket in self.booting.items():
-            for owner, original, _ in ticket['waiters']:
-                if source is owner and same_session(original, entry):
-                    return key
+            for source, entry, _ in ticket['waiters']:
+                yield source, entry, key, False
         for queue in (self.pending, self.draining):
             for item in queue:
-                if source is item['source_daemon'] and same_session(item['guest_entry'], entry):
-                    return item['dest_key']
-        return None
+                yield (item['source_daemon'], item['guest_entry'], item['dest_key'],
+                       queue is self.draining and item is queue[0])
+
+    def queued_destination(self, source, entry):
+        return next((key for owner, original, key, _ in self._waiting()
+                     if source is owner and same_session(original, entry)), None)
+
+    def available(self, source, entry, shards, *, dispatch=None):
+        """Under the coordinator lock, exclude other trips even before a guest is visible."""
+        from .admission import folded
+
+        character, connection = identity(entry)
+        name, key = folded(character), folded(connection)
+        if not name or not key:
+            return False
+
+        def overlaps(other, native):
+            return folded(other) == name or folded(native) == key
+
+        if any(overlaps(trip.character, trip.connection) for trip in self.active.values()):
+            return False
+        for owner, original, target, draining in self._waiting():
+            if not overlaps(*identity(original)):
+                continue
+            # Repeated clicks may observe their own trip. Only the drain head may dispatch it.
+            if (owner is not source or not same_session(original, entry)
+                    or (dispatch is not None and (not draining or dispatch != target))):
+                return False
+        for reserved, target in self.arrivals.items():
+            original = self.arrival_names.get(reserved, reserved)
+            native = self.arrival_keys.get(reserved, original)
+            if not overlaps(original, native):
+                continue
+            # A newly arrived player can leave again before the next complete server tick.
+            if (shards.get(target, {}).get('daemon') is not source
+                    or original != character or native != connection):
+                return False
+        return True
 
     def drain(self, now, mux, live, dispatch, error):
         """Take one batch. A failed callback must not discard anyone else's trip."""

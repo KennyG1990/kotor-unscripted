@@ -1139,6 +1139,7 @@ class SandboxClusterCoordinator:
                 council_mgr=self.council_mgr,
             )
             daemon.shard_key = zid
+            daemon.travel_preflight = self._travel_preflight
             daemon.report_item_error = lambda problem: self._record_error(zid, 'loot.grant', problem)
             daemon.report_reward_error = lambda problem: self._record_error(zid, 'reward.grant', problem)
             # Only the direct child handle can establish an exit during a trade.
@@ -1271,27 +1272,31 @@ class SandboxClusterCoordinator:
         clients = destination_roster(dest['daemon'], entry)
         with self._boot_lock:
             if (self.shards.get(key) is not dest or dest.get('restart_uncertain')
-                    or self._transit.active.get(name) != key or self._transit.paused
+                    or not self._transit.owns(entry, key) or self._transit.paused
                     or capacity.seats_used(self._transit, key, clients, departing=name) >= self.config.max_players):
                 raise HandoffRefused('Destination no longer has a free seat')
         return clients
 
-    def _can_depart(self, source, name, entry):
-        # Checked under the boot lock before both scheduling and dispatch.
-        expected = self._expected_shard_for_player.get(name)
-        connection = entry.get('name') or (entry.get('guest') or {}).get('name')
+    def _can_depart(self, source, entry, *, dispatch=None):
+        name, _ = transit.identity(entry)
         return (not self._incomplete_roster and not admission.held(source, name)
                 and not self._transit.paused and self._live_source(source)
-                and name not in self._transit.active
-                and (not expected or (self.shards.get(expected, {}).get('daemon') is source
-                                      and self._transit.arrival_keys.get(name, connection) == connection)))
+                and self._transit.available(source, entry, self.shards, dispatch=dispatch))
+
+    def _travel_preflight(self, source, entry):
+        # Avoid profile refreshes for a known conflict. Recheck when reserving the seat.
+        with self._boot_lock:
+            self._transit.expire(time.monotonic())
+            return (self._can_depart(source, entry)
+                    and self._transit.queued_destination(source, entry) is None)
 
     def _complete_player_transfer(self, source_daemon, guest_entry, dest_key, *, allow_nat_defer=True, now=None):
-        name = ((guest_entry.get('guest') or {}).get('name') or guest_entry.get('name') or '').lower()
+        guest_entry = transit.snapshot(guest_entry)
+        name = transit.identity(guest_entry)[0].lower()
         with self._boot_lock:
-            if not self._can_depart(source_daemon, name, guest_entry):
+            if not self._can_depart(source_daemon, guest_entry, dispatch=dest_key):
                 return False
-            self._transit.active[name] = dest_key
+            self._transit.reserve(guest_entry, dest_key)
         return self._dispatch_reserved(source_daemon, guest_entry, name, dest_key, allow_nat_defer, now)
 
     def _dispatch_reserved(self, source_daemon, guest_entry, name, dest_key, allow_nat_defer=True, now=None,
@@ -1415,9 +1420,7 @@ class SandboxClusterCoordinator:
                 )
                 if ok:
                     with self._boot_lock:
-                        self._expected_shard_for_player[gname.lower()] = dest_key
-                        self._transit.arrival_keys[gname.lower()] = guest_entry.get('name') or gname
-                        self._expected_shard_expiry[gname.lower()] = now + 120.0
+                        self._transit.redirected(gname.lower())
         except Exception as exc:
             self._record_error(dest_key, 'redirect', type(exc).__name__)
             ok = False
@@ -1470,27 +1473,35 @@ class SandboxClusterCoordinator:
         if mode == 'k2' and dest_spec.game_id == 'k1':
             return False
         gname = ((guest_entry.get('guest') or {}).get('name') or guest_entry.get('name') or 'Traveller')
-        att_blk, att_msg = raids_mod.check_raid_attunement_gate(source_daemon, zid, gname, guest_entry, [gname])
-        if att_blk:
-            source_daemon._say_to_player(gname, guest_entry, att_msg)
-            return False
         try:
             if not transit.connected(source_daemon, guest_entry):
                 return False
         except Exception as exc:
             self._record_error(zid, 'transfer_source', type(exc).__name__)
             return False
-        teammates = capacity.raid_members(source_daemon, gname, dest_spec)
-        name = gname.lower()
-        with self._boot_lock:
-            self._transit.expire(time.monotonic())
-            if not self._can_depart(source_daemon, name, guest_entry):
+
+        def existing_request():
+            if not self._can_depart(source_daemon, guest_entry):
                 return False
             queued = self._transit.queued_destination(source_daemon, guest_entry)
             if queued is not None:
                 return parse_shard_key(queued)[0] == zid
-            if self._transit.queued(name):
-                return False
+            return None
+
+        with self._boot_lock:
+            self._transit.expire(time.monotonic())
+            result = existing_request()
+            if result is not None:
+                return result
+        att_blk, att_msg = raids_mod.check_raid_attunement_gate(source_daemon, zid, gname, guest_entry, [gname])
+        if att_blk:
+            source_daemon._say_to_player(gname, guest_entry, att_msg)
+            return False
+        teammates = capacity.raid_members(source_daemon, gname, dest_spec)
+        with self._boot_lock:
+            result = existing_request()
+            if result is not None:
+                return result
             dest_key, err_msg = self._choose_destination(zid, dest_spec, teammates)
             ready = dest_key in self.shards
             notify_player = self.async_shard_boot and not ready
@@ -1501,12 +1512,12 @@ class SandboxClusterCoordinator:
                     ticket = self._transit.begin(plan, self._boot_executor.submit(self._spawn_and_init_shard, plan))
                 ticket['waiters'].append((source_daemon, transit.snapshot(guest_entry), gname))
             elif dest_key:
-                self._transit.active[name] = dest_key
+                self._transit.reserve(guest_entry, dest_key)
         if not dest_key:
             source_daemon._say_to_player(gname, guest_entry, err_msg)
             return False
         if not notify_player:
-            return self._dispatch_reserved(source_daemon, guest_entry, name, dest_key, start=not ready)
+            return self._dispatch_reserved(source_daemon, guest_entry, gname.lower(), dest_key, start=not ready)
         try:
             source_daemon._say_to_player(gname, guest_entry, f"[TRANSIT] Charting hyperspace coordinates for {dest_spec.label}...")
         except Exception:

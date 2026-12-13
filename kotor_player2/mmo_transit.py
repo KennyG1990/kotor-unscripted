@@ -112,18 +112,22 @@ class TransitAndHudMixin:
         scaled = max(min(base, int(hull.unlock_cost)), int(round(base * max(0.25, float(v_mult or 1.0)))))
         return scaled, reason
 
+    @staticmethod
+    def _party_ship_owner(party, pname, profile):
+        saved = str(profile.get('party_leader') or '').strip()
+        if saved and int(profile.get('party_id') or 0) == int(party['id']):
+            return saved
+        return str(party.get('leader') or pname).strip() or pname
+
     def _ship_instance_for(self, pname: str, *, refresh_owner: bool = False) -> dict:
         party = self._party_of(pname)
         mode = 'solo'
         if party:
             pid = int(party['id'])
-            owner = str(party.get('leader') or pname).strip() or pname
-            if refresh_owner:
-                prec = self._ensure_player(pname, refresh_from_disk=True)
-                saved_leader = str(prec.get('party_leader') or '').strip()
-                if int(prec.get('party_id') or 0) == pid and saved_leader:
-                    owner = saved_leader
-                    party['leader'] = saved_leader
+            prec = self._ensure_player(pname, refresh_from_disk=True) if refresh_owner else {}
+            owner = self._party_ship_owner(party, pname, prec)
+            if refresh_owner and owner != party.get('leader'):
+                party['leader'] = owner
             mode = 'party'
         else:
             prec = self._ensure_player(pname, refresh_from_disk=refresh_owner)
@@ -356,7 +360,31 @@ class TransitAndHudMixin:
         except RuntimeError:
             pass
 
+    def _may_prepare_travel(self, speaker, entry):
+        check = getattr(self, 'travel_preflight', None)
+        if check is None or self.transfer_callback is None:
+            return True
+        return bool(entry and transit.identity(entry)[0] == speaker and check(self, entry))
+
+    def _may_prepare_ramp(self, speaker, entry, clients):
+        if not self._may_prepare_travel(speaker, entry):
+            return False
+        party = self._party_of(speaker)
+        if not party:
+            return True
+        for member in party.get('members', ()):
+            guest = self._find_guest_by_name(clients, member)
+            if guest and not self._may_prepare_travel(member, guest):
+                # Read the same leader as the ramp without replacing a dirty profile.
+                # A non-captain may still disembark alone.
+                profile = self.cluster_store.load_player(speaker) or self.players.get(speaker, {})
+                owner = self._party_ship_owner(party, speaker, profile)
+                return owner.lower() != speaker.strip().lower()
+        return True
+
     def _board_ship(self, speaker: str, guest_entry: dict | None, target_arg: str = '', clients=None) -> bool:
+        if not self._may_prepare_travel(speaker, guest_entry):
+            return False
         if self.transfer_callback is not None and guest_entry is not None:
             try:
                 if (guest_entry.get('guest') or {}).get('name') != speaker or not transit.connected(self, guest_entry):
@@ -480,7 +508,8 @@ class TransitAndHudMixin:
             live_clients = self.host.state('netstatus').get('clients') or ()
         except (RuntimeError, OSError, AttributeError):
             return False
-        if (not guest_entry or (guest_entry.get('guest') or {}).get('name') != speaker
+        if (not guest_entry or not self._may_prepare_ramp(speaker, guest_entry, live_clients)
+                or (guest_entry.get('guest') or {}).get('name') != speaker
                 or not transit.matches_roster(guest_entry, live_clients)):
             return False
         sinfo = self._ship_instance_for(speaker, refresh_owner=True)
@@ -498,6 +527,8 @@ class TransitAndHudMixin:
                 if ge is not None:
                     to_move.append((mname, ge))
             if to_move:
+                if any(not self._may_prepare_travel(m, entry) for m, entry in to_move):
+                    return False
                 crew_names = [m for m, _ in to_move]
                 if dest_id in ('raid_star_forge', 'raid_ravager', 'raid_trayus', 'raid_revan') and self._raid_level_block(dest_id, speaker, guest_entry, crew_names):
                     return False
@@ -1024,6 +1055,8 @@ class TransitAndHudMixin:
         self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
 
     def _travel_to_zone(self, speaker, target_zone, *, guest_entry=None, bypass_cross_planet_check=False):
+        if not self._may_prepare_travel(speaker, guest_entry):
+            return False
         spec_z = sandbox_mod.resolve_zone(target_zone)
         zid = spec_z.zone_id if spec_z is not None else str(target_zone or '').strip().lower()
         if zid not in sandbox_mod.ZONE_BY_ID:

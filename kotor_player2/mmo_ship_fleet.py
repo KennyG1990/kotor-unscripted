@@ -464,6 +464,8 @@ def shuttle_to_ship(
     if not sandbox_mod.is_ship_zone(cur_z) and cur_z not in sandbox_mod.PLANET_SPACEPORT.values():
         return False, f"[SHUTTLE] {pname}: shuttle docking requires your Ebon Hawk or a planetary Spaceport."
 
+    if not daemon._may_prepare_travel(pname, guest_entry):
+        return False, f"[SHUTTLE] {pname}: travel unavailable. Please retry."
     prec = daemon._ensure_player(pname, refresh_from_disk=True)
     ensure_fleet_fields(prec)
     q = str(hull_query or '').strip()
