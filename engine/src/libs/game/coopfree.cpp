@@ -3058,6 +3058,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         target["partyChatIds"] = isSandboxHost();
         target["partyMemberIds"] = isSandboxHost();
         target["phaseClientIds"] = isSandboxHost();
+        target["alignmentClientIds"] = isSandboxHost();
         target["messages"] = drainClusterChatJson();
     };
 
@@ -5541,6 +5542,38 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         return nullptr;
     };
+
+    if (op == "set_alignment_id") {
+        int cid, actor, visit, value;
+        if (args.size() != 7 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
+            !parseInt(args[3], visit) || !parseInt(args[6], value) || value < 0 || value > 100) {
+            return "Usage: coopsandbox set_alignment_id <client> <guest> <generation> <player64> <character64> <0..100>";
+        }
+        auto *client = loadedGuest(cid, actor, visit);
+        if (!client || client->name.empty() || encodeBase64(client->name) != args[4]) {
+            return "coopsandbox set_alignment_id: guest changed or not loaded";
+        }
+        auto record = _guests.find(client->name);
+        auto creature = _game.getObjectById<Creature>(client->guestId);
+        if (!creature || record == _guests.end() || record->second.name.empty() ||
+            creature->name() != record->second.name || encodeBase64(record->second.name) != args[5]) {
+            return "coopsandbox set_alignment_id: character unavailable or changed";
+        }
+        creature->setGoodEvil(value);
+        hostSyncGuest(*client, true);
+        const int observed = creature->goodEvil();
+        if (observed != value || record->second.goodEvil != observed) {
+            return "coopsandbox set_alignment_id: character update unconfirmed";
+        }
+        out["ok"] = true;
+        out["clientId"] = client->clientId;
+        out["guestId"] = client->guestId;
+        out["generation"] = _generation;
+        out["player"] = client->name;
+        out["character"] = record->second.name;
+        out["good_evil"] = observed;
+        return "";
+    }
 
     if (op == "phase") {
         if (args.size() < 2) {

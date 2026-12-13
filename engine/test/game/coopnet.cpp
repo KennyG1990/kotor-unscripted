@@ -1472,6 +1472,14 @@ public:
         return session.hostResolveInitialPhase(session._clients.at(conn));
     }
 
+    static void saveGuestName(CoopSession &session, net::ConnectionId conn, const std::string &name) {
+        session._guests[session._clients.at(conn).name].name = name;
+    }
+
+    static int savedAlignment(CoopSession &session, net::ConnectionId conn) {
+        return session._guests.at(session._clients.at(conn).name).goodEvil;
+    }
+
     static uint32_t bindChatGuest(CoopSession &session, net::ConnectionId conn,
                                   uint32_t guest, uint32_t generation, uint32_t loaded) {
         session._sandboxHostActive = true;
@@ -8342,6 +8350,67 @@ TEST_F(CoopFreeWhisperIsolationTest, slash_whispers_never_leak_to_other_clients_
         return m.text.find("hello public") != std::string::npos;
     });
     EXPECT_TRUE(sawPublic);
+}
+
+TEST_F(CoopFreeWhisperIsolationTest, alignment_requires_both_names_and_current_loaded_actor) {
+    using Probe = reone::game::TestCoopSession;
+    ASSERT_NE(0u, join(1, "Pilot"));
+    auto actor = addCreature("target", glm::vec3(1.0f), Faction::Friendly1);
+    auto other = addCreature("other", glm::vec3(2.0f), Faction::Friendly1);
+    actor->setName("Aria Vale");
+    actor->setGoodEvil(50);
+    other->setName("Bryn");
+    other->setGoodEvil(15);
+    auto cid = Probe::bindChatGuest(*_session, 1, actor->id(), 7, 7);
+    ASSERT_NE(0u, join(2, std::to_string(cid)));
+    Probe::bindChatGuest(*_session, 2, other->id(), 7, 7);
+    Probe::saveGuestName(*_session, 2, "Bryn");
+    boost::json::object out;
+    std::vector<std::string> args {"set_alignment_id", std::to_string(cid), std::to_string(actor->id()),
+                                   "7", encodeBase64("Pilot"), encodeBase64("Aria Vale"), "0"};
+    EXPECT_NE("", _session->hostSandboxOp(args, out)); // No saved guest yet.
+    Probe::saveGuestName(*_session, 1, "Old");
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    Probe::saveGuestName(*_session, 1, "Aria Vale");
+    actor->setName("Wrong");
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    actor->setName("Aria Vale");
+    Probe::bindChatGuest(*_session, 1, actor->id(), 7, 6);
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    Probe::bindChatGuest(*_session, 1, actor->id(), 7, 7);
+    for (size_t i = 1; i < args.size(); ++i) {
+        auto stale = args;
+        stale[i] = i == 6 ? "101" : "999999";
+        EXPECT_NE("", _session->hostSandboxOp(stale, out));
+    }
+    for (auto invalid : {"-1", "0.0", "4294967296", "1x", ""}) {
+        auto bad = args;
+        bad[6] = invalid;
+        EXPECT_NE("", _session->hostSandboxOp(bad, out));
+    }
+    EXPECT_EQ(50, actor->goodEvil());
+    for (int value : {0, 100}) {
+        args[6] = std::to_string(value);
+        ASSERT_EQ("", _session->hostSandboxOp(args, out));
+        EXPECT_EQ(cid, out.at("clientId").to_number<uint32_t>());
+        EXPECT_EQ(actor->id(), out.at("guestId").to_number<uint32_t>());
+        EXPECT_EQ(7u, out.at("generation").to_number<uint32_t>());
+        EXPECT_EQ("Pilot", out.at("player").as_string());
+        EXPECT_EQ("Aria Vale", out.at("character").as_string());
+        EXPECT_EQ(value, out.at("good_evil").to_number<int>());
+        EXPECT_EQ(value, actor->goodEvil());
+        EXPECT_EQ(value, Probe::savedAlignment(*_session, 1));
+        EXPECT_EQ(15, other->goodEvil());
+    }
+    Probe::bindChatGuest(*_session, 1, 999999, 8, 8);
+    args[6] = "0";
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    args[2] = "999999";
+    args[3] = "8";
+    EXPECT_NE("", _session->hostSandboxOp(args, out)); // No live actor.
+    EXPECT_EQ(100, Probe::savedAlignment(*_session, 1));
+    EXPECT_EQ(100, actor->goodEvil());
+    EXPECT_EQ(15, other->goodEvil());
 }
 
 TEST_F(CoopFreeWhisperIsolationTest, phase_assignment_binds_connection_guest_and_loaded_visit) {

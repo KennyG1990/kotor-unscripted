@@ -129,6 +129,7 @@ class DaemonCoreMixin:
         self._synced_phase = {}
         self._phase_bindings = {}
         self._phase_client_ids = False
+        self._alignment_client_ids = False
         self._synced_contestant = {}
         self._beacon_contestant_until = {}
         self._zone_entry_grace_sent = set()
@@ -408,6 +409,7 @@ class DaemonCoreMixin:
                     self._party_chat_ids = group_chat.capability(sb)
                     party_delivery.discover(self, sb)
                     ship_delivery.discover(self, sb)
+                    alignment.discover(self, sb)
                     self._last_relay_messages = list(sb.get('messages') or ())
                     raw_ga = sb.get('guest_actions')
                     bundled_guest_actions = raw_ga if isinstance(raw_ga, dict) else {}
@@ -436,6 +438,7 @@ class DaemonCoreMixin:
                         self._party_chat_ids = group_chat.capability(pe)
                         party_delivery.discover(self, pe)
                         ship_delivery.discover(self, pe)
+                        alignment.discover(self, pe)
                         self._last_relay_messages = list(pe.get('messages') or ())
                     elif getattr(self, '_supports_poll_events', None) is None:
                         self._supports_poll_events = False
