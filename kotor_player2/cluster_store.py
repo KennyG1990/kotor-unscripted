@@ -261,6 +261,14 @@ def profile_version(payload: str) -> bytes:
     return hashlib.sha256(payload.encode('utf-8')).digest()
 
 
+_transactions = threading.local()
+
+
+def transaction_held(lock):
+    """A sibling store can share the same non-reentrant lock on this thread."""
+    return any(lock is held for held in getattr(_transactions, 'locks', ()))
+
+
 class ClusterStore:
     """Thread-safe transactional SQLite WAL store shared across MMO cluster shards and managers."""
 
@@ -274,7 +282,6 @@ class ClusterStore:
         self.keep_open = bool(keep_open)
         self._conn: sqlite3.Connection | None = None
         self._tx_conn: sqlite3.Connection | None = None
-        self._tx_owner: int | None = None
         self._tx_depth: int = 0
         self._schema_ready: bool = False
         self._wal_configured: bool = False
@@ -391,7 +398,8 @@ class ClusterStore:
         with self._use_conn_unlocked() as conn:
             conn.execute('BEGIN IMMEDIATE')
             self._tx_conn = conn
-            self._tx_owner = threading.get_ident()
+            previous = getattr(_transactions, 'locks', ())
+            _transactions.locks = (*previous, self.lock)
             self._tx_depth = 0
             try:
                 yield conn
@@ -402,7 +410,7 @@ class ClusterStore:
                     conn.execute('ROLLBACK')
                 raise
             finally:
-                self._tx_owner = None
+                _transactions.locks = previous
                 self._tx_conn = None
                 self._tx_depth = 0
 

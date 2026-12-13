@@ -1,18 +1,21 @@
 """Playable MMO economy: verified 5-tier K1/K2 vendor shops, persistent cross-epoch bank, atomic 2P trade, and credit-funded respec."""
 from __future__ import annotations
 
+from _thread import LockType
 import base64
 from dataclasses import dataclass
 from functools import wraps
 import json
 import math
 import threading
+from weakref import WeakKeyDictionary
 
 from . import (
     conquest as conquest_mod,
     factions as factions_mod,
     origins as origins_mod,
 )
+from .cluster_store import transaction_held
 from .mmo_server import travel_profiles, vaults
 
 
@@ -566,7 +569,15 @@ def max_bank_slots_for(prec: dict | None) -> int:
     return MAX_BANK_SLOTS + fleet_mod.ship_vault_slot_bonus(prec)
 
 
+def _bank_in_transaction(daemon):
+    store = getattr(daemon, 'cluster_store', None)
+    return transaction_held(getattr(store, 'lock', None)) or transaction_held(
+        getattr(daemon, 'shared_players_lock', None))
+
+
 def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
+    if _bank_in_transaction(daemon):
+        return f"[BANK] {speaker}: balance unavailable during a save."
     try:
         prec = travel_profiles.read(daemon, speaker)
     except (travel_profiles.Paused, vaults.OwnerConflict):
@@ -582,18 +593,25 @@ def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
     )
 
 
+_bank_guards = WeakKeyDictionary()
+_bank_guard_lock = threading.Lock()
+
+
 def _bank_lock(daemon):
-    lock = getattr(daemon, 'shared_players_lock', None)
-    if lock is not None:
-        return lock
-    lock = getattr(daemon, '_bank_rlock', None)
-    if lock is None:
-        lock = threading.RLock()
-        try:
-            setattr(daemon, '_bank_rlock', lock)
-        except Exception:
-            pass
-    return lock
+    shared = getattr(daemon, 'shared_players_lock', None)
+    if shared is not None and not isinstance(shared, LockType):
+        return shared
+    # A plain Lock is already taken by each store operation. Serialize the
+    # complete bank action separately, including across daemons sharing it.
+    with _bank_guard_lock:
+        if shared is not None:
+            if shared not in _bank_guards:
+                _bank_guards[shared] = threading.RLock()
+            return _bank_guards[shared]
+        guard = getattr(daemon, '_bank_rlock', None)
+        if guard is None:
+            guard = daemon._bank_rlock = threading.RLock()
+        return guard
 
 
 def _find_deposit_or_trade_match(items: list[dict], query: str):
@@ -696,6 +714,8 @@ def _bank_save(daemon, speaker, *, undo_debit=None):
 def _bank_action(action):
     @wraps(action)
     def guarded(daemon, guest_entry, speaker, target, count=1):
+        if _bank_in_transaction(daemon):
+            return False, f"{speaker}: bank action requires a separate transaction."
         try:
             return action(daemon, guest_entry, speaker, target, count)
         except (travel_profiles.Paused, vaults.OwnerConflict):

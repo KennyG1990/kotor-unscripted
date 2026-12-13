@@ -1,8 +1,7 @@
 """Commit ordinary profile changes only over the version observed by this area."""
 from contextlib import nullcontext
-import threading
 
-from ..cluster_store import profile_version
+from ..cluster_store import profile_version, transaction_held
 from . import travel_profiles
 
 
@@ -25,7 +24,7 @@ def flush(daemon, records, *, targeted):
     conflicts = set()
     # A savepoint can be rolled back after the caller thinks this save succeeded.
     # Reject nesting before acquiring a possibly non-reentrant store lock.
-    if store._tx_owner == threading.get_ident():
+    if transaction_held(store.lock) or transaction_held(daemon.shared_players_lock):
         raise RuntimeError('Profile save requires a separate transaction')
     shared = daemon.shared_players_lock
     outer = shared if shared is not None and shared is not store.lock else nullcontext()

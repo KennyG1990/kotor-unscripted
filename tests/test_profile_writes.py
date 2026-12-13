@@ -247,3 +247,61 @@ def test_bank_summary_preserves_progress(route):
     profiles.other_save(d)
     assert 'review' in mmo_economy.bank_summary(d, row, 'Aria').lower()
     assert profiles.progress(p) == 7
+
+
+def test_plain_lock_bank_serializes_workers_and_rejects_nested_actions(tmp_path):
+    # Bound the entire worker. An accidental recursive acquire cannot hang pytest.
+    import subprocess
+    import sys
+    code = """
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sys, threading
+sys.path.insert(0, 'tests')
+from test_mmo_economy_and_comlink import _EconomyFakeHost
+from kotor_player2 import mmo_economy as bank, network_access, sandbox_server as server
+network_access.detect_lan_ipv4 = lambda: '127.0.0.1'
+lock = threading.Lock()
+root = Path(sys.argv[1])
+host = _EconomyFakeHost()
+host.register_player('Aria', 7, credits=1000, items=[dict(resref='medpac', name='Medpac', stack=1)])
+row = host.clients[0]
+cfg = server.SandboxServerConfig(zone_id='tar_m02aa', bot_count=0).clean()
+a, b = [server.SandboxServerDaemon(root, host, root/'state', cfg, shared_players_lock=lock)
+        for _ in range(2)]
+try:
+    assert bank.bank_deposit(a, row, 'Aria', '100')[0]
+    assert bank.bank_deposit(a, row, 'Aria', 'medpac')[0]
+    assert bank.bank_withdraw(b, row, 'Aria', '#1')[0]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda d: bank.bank_withdraw(d, row, 'Aria', '100'), (a, b)))
+    assert sum(int(ok) for ok, _ in outcomes) == 1
+    assert host.wallets['Aria'] == 1000
+    assert len(host.bags['Aria']) == 1
+    assert a.cluster_store.load_player('Aria')['bank_credits'] == 0
+    from kotor_player2.cluster_store import ClusterStore
+    try:
+        with a.cluster_store.transaction(), ClusterStore(root/'other') as other, other.transaction():
+            for d in (a, b):
+                assert 'unavailable' in bank.bank_summary(d, row, 'Aria')
+                assert not bank.bank_deposit(d, row, 'Aria', '100')[0]
+                assert not bank.bank_withdraw(d, row, 'Aria', '100')[0]
+                try:
+                    d._save_players(names=['Aria'])
+                except RuntimeError as exc:
+                    assert 'separate transaction' in str(exc)
+                else:
+                    raise AssertionError('nested save')
+            raise OSError('rollback')
+    except OSError as exc:
+        assert str(exc) == 'rollback'
+    assert host.wallets['Aria'] == 1000
+    with ClusterStore(root/'other') as other, other.transaction():
+        assert 'Vault 0 cr' in bank.bank_summary(b, row, 'Aria')
+    assert bank.bank_deposit(b, row, 'Aria', '100')[0]
+    assert a.cluster_store.load_player('Aria')['bank_credits'] == 100
+finally:
+    for daemon in (a, b):
+        daemon.cluster_store.close()
+"""
+    subprocess.run([sys.executable, '-c', code, str(tmp_path)], timeout=20, check=True)
