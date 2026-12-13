@@ -29,7 +29,7 @@ import time
 
 from . import vendor_expiry
 from .load_telemetry import read_load_telemetry
-from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, restart, roster, transit, travel_profiles, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, npc_status, restart, roster, transit, travel_profiles, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1517,89 +1517,15 @@ class SandboxClusterCoordinator:
         self._wake_event.clear()
 
     def _collect_shard_npcs(self, zid: str, shard: dict, net: dict | None = None, dstate: dict | None = None) -> list:
-        d = shard['daemon']
-        clients = (net or {}).get('clients') or shard.get('last_clients') or ()
-        guest_ids = {int((c.get('guest') or {}).get('id') or 0) for c in clients} - {0}
-        by_id = {}
-
-        def upsert(oid, *, name='', tag='', tpl='', role='NPC', hp=0, maxhp=0, dead=False, pos=None):
-            try:
-                iid = int(oid)
-            except (TypeError, ValueError):
-                return
-            if iid <= 0 or iid in guest_ids:
-                return
-            prev = by_id.get(iid) or {}
-            by_id[iid] = dict(
-                id=iid,
-                name=str(name or prev.get('name') or tpl or tag or f'NPC #{iid}'),
-                tag=str(tag or prev.get('tag') or ''),
-                tpl=str(tpl or prev.get('tpl') or ''),
-                role=str(role or prev.get('role') or 'NPC'),
-                hp=int(hp if hp or not prev else prev.get('hp', 0)),
-                maxhp=int(maxhp if maxhp or not prev else prev.get('maxhp', 0)),
-                dead=bool(dead or prev.get('dead', False)),
-                pos=list(pos) if pos is not None else list(prev.get('pos') or [0.0, 0.0, 0.0]),
-            )
-
-        for ent in ((dstate or {}).get('nearby') or ()):
-            etype = str(ent.get('type') or '').lower()
-            if etype and etype != 'creature':
-                continue
-            upsert(
-                ent.get('id'),
-                name=ent.get('name') or ent.get('tag') or '',
-                tag=ent.get('tag') or '',
-                tpl=ent.get('tpl') or '',
-                role='Creature',
-                hp=int(ent.get('hp') or 0),
-                maxhp=int(ent.get('maxhp') or 0),
-                dead=bool(ent.get('dead')),
-                pos=ent.get('pos'),
-            )
-        for lg in ((net or {}).get('legends') or ()):
-            upsert(
-                lg.get('id'),
-                name=lg.get('name') or lg.get('tag') or '',
-                tag=lg.get('tag') or '',
-                tpl=lg.get('tpl') or '',
-                role='Hub Legend',
-                hp=int(lg.get('hp') or 0),
-                maxhp=int(lg.get('maxhp') or 0),
-                dead=bool(lg.get('dead')),
-                pos=lg.get('pos'),
-            )
-        if d.boss and d.boss.get('id') is not None:
-            upsert(
-                d.boss.get('id'),
-                name=d.boss.get('name') or 'World Boss',
-                tpl=d.boss.get('tpl') or '',
-                role='World Boss',
-                maxhp=int(d.boss.get('maxhp') or 0),
-                pos=d.boss.get('anchor'),
-            )
-        for camp in getattr(d, 'camps', ()) or ():
-            cname = str(camp.get('name') or 'Camp')
-            for mid, minfo in (camp.get('mobs') or {}).items():
-                upsert(
-                    mid,
-                    name=(minfo.get('name') if isinstance(minfo, dict) else '') or (minfo.get('tpl') if isinstance(minfo, dict) else cname),
-                    tpl=(minfo.get('tpl') if isinstance(minfo, dict) else ''),
-                    role=f'Camp: {cname}',
-                    hp=(int(minfo.get('hp') or 0) if isinstance(minfo, dict) else 0),
-                    maxhp=(int(minfo.get('maxhp') or 0) if isinstance(minfo, dict) else 0),
-                    pos=(minfo.get('pos') if isinstance(minfo, dict) else camp.get('anchor')),
-                )
-        for pat in getattr(d, 'patrols', ()) or ():
-            if pat.get('mob_id') is not None:
-                upsert(
-                    pat.get('mob_id'),
-                    name=pat.get('name') or pat.get('tpl') or 'Patrol',
-                    tpl=pat.get('tpl') or '',
-                    role='Patrol',
-                    pos=pat.get('anchor'),
-                )
-        return sorted(by_id.values(), key=lambda x: x['id'])
+        daemon = shard['daemon']
+        return npc_status.collect(
+            clients=(net or {}).get('clients') or shard.get('last_clients') or (),
+            nearby=(dstate or {}).get('nearby') or (),
+            legends=(net or {}).get('legends') or (),
+            boss=daemon.boss,
+            camps=getattr(daemon, 'camps', ()) or (),
+            patrols=getattr(daemon, 'patrols', ()) or (),
+        )
 
     def perform_rolling_update_restart(self, reason='Applying update from GitHub and restarting...', *, apply_update: bool | None = None, deadline=None):
         """Stage a cancellable warning and send a restart Bye on shutdown,
