@@ -13,6 +13,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools import bank_review
 from kotor_player2 import server_guard, world_identity
 from kotor_player2.cluster_store import profile_version
 from kotor_player2.mmo_server import admission
@@ -170,7 +171,7 @@ def _existing_guard(lock):
         yield
 
 
-def compare(root, *, names=False, install=None):
+def compare(root, *, names=False, install=None, bank=False):
     """The operator must stop all hosts first, including standalone hosts."""
     root = Path(root).absolute()
     _stamp(root, directory=True)
@@ -194,11 +195,15 @@ def compare(root, *, names=False, install=None):
         with closing(sqlite3.connect(uri, uri=True)) as db:
             world_identity.verify(db, world)
             _check_names(db, records)
-            for path, row in sorted(records, key=lambda pair: (pair[1]['captured_ns'], pair[0].name)):
-                name = row['profile']['name']
-                alias = aliases.setdefault(name, len(aliases) + 1)
-                result.append(dict(character=name if names else f'Character {alias}', record=path.stem,
-                                   captured_ns=row['captured_ns'], **_difference(db, row)))
+            records.sort(key=lambda pair: (pair[1]['captured_ns'], pair[0].name))
+            if bank:
+                result = bank_review.summarize(db, records, _decode, names=names)
+            else:
+                for path, row in records:
+                    name = row['profile']['name']
+                    alias = aliases.setdefault(name, len(aliases) + 1)
+                    result.append(dict(character=name if names else f'Character {alias}', record=path.stem,
+                                       captured_ns=row['captured_ns'], **_difference(db, row)))
         if before != _snapshot(root, world):
             raise Unavailable()
         return result
@@ -209,14 +214,16 @@ def main(argv=None):
     parser.add_argument('world', type=Path, help='State folder of a fully stopped server')
     parser.add_argument('--install', type=Path, help='Launcher root for a redirected world')
     parser.add_argument('--names', action='store_true', help='Show private character names locally')
+    parser.add_argument('--bank', action='store_true', help='Review bank requests in current and paused saves')
     args = parser.parse_args(argv)
     try:
-        records = compare(args.world, names=args.names, install=args.install)
+        records = compare(args.world, names=args.names, install=args.install, bank=args.bank)
     except (OSError, sqlite3.Error, ValueError, RecursionError, OverflowError):
         print('Comparison unavailable. Stop all hosts and check the world, journal and recovery files.',
               file=sys.stderr)
         return 1
-    print(json.dumps(dict(records=records, note='Read only. No record has been applied.'), indent=2))
+    data = records if args.bank else dict(records=records, note='Read only. No record has been applied.')
+    print(json.dumps(data, indent=2))
     return 0
 
 

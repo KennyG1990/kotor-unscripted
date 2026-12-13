@@ -209,3 +209,118 @@ def test_implicit_launcher_guard_blocks_inspection(tmp_path):
         if sys.platform == 'win32':
             root = tmp_path / 'LOCAL' / 'SANDBOX-SERVER'
         assert report.main([str(root)]) == 1
+
+
+def _bank_profile(root, **update):
+    db = sqlite3.connect(root / 'cluster.db')
+    try:
+        raw, = db.execute("SELECT profile_json FROM players WHERE name='Aria'").fetchone()
+        db.execute("UPDATE players SET profile_json=? WHERE name='Aria'",
+                   (json.dumps(dict(json.loads(raw), **update)),))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_bank_review_in_fresh_process_without_any_paused_copy(world):
+    root, path = world
+    path.unlink()
+    ticket = dict(id='a'*32, wallet=50, bank=0, proposed=40, delta=-40, previous='PRIVATE')
+    _bank_profile(root, bank_pending=ticket)
+    before = fingerprint(root)
+    result = subprocess.run([sys.executable, str(Path(report.__file__)), str(root), '--bank'],
+                            capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0
+    for value in ('Aria', 'PRIVATE', 'a'*32, str(root), 'owner_token'):
+        assert value not in result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data['current'] == [dict(character='Character 1', kind='credits', direction='deposit', amount=40)]
+    assert data['paused'] == []
+    assert fingerprint(root) == before
+
+
+def test_bank_review_keeps_snapshots_separate_from_current(world, capsys):
+    root, path = world
+    ticket = dict(id='b'*32, item=dict(resref='PRIVATE', count=2), delta=2, bag=0, index=0)
+    copy = json.loads(path.read_bytes())
+    copy['profile']['bank_pending'] = ticket
+    path.write_text(json.dumps(copy))
+    _bank_profile(root, bank_pending=ticket)
+    before = fingerprint(root)
+    assert report.main([str(root), '--bank']) == 0
+    output = capsys.readouterr().out
+    assert all(v not in output for v in ('PRIVATE', 'Aria', 'b'*32))
+    data = json.loads(output)
+    row = dict(character='Character 1', kind='item', direction='withdrawal', amount=2)
+    assert data['current'] == [row]
+    assert data['paused'] == [dict(row, record=path.stem)]
+    assert fingerprint(root) == before
+    _bank_profile(root, bank_pending=None)
+    assert report.main([str(root), '--bank', '--names']) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data['current'] == [dict(character='Aria', kind='unreadable')]
+    assert data['paused'][0]['character'] == 'Aria'
+
+
+@pytest.mark.parametrize('problem', ['malformed', 'owner', 'case', 'duplicate', 'guard', 'journal'])
+def test_bank_review_refuses_incomplete_world_without_partial_output(world, problem, tmp_path, capsys):
+    root, path = world
+    path.unlink()
+    with sqlite3.connect(root / 'cluster.db') as db:
+        if problem == 'malformed':
+            db.execute("UPDATE players SET profile_json='PRIVATE'")
+        if problem == 'owner':
+            db.execute("""UPDATE players SET profile_json='{"name":"PRIVATE"}'""")
+        if problem == 'case':
+            db.execute("INSERT INTO players SELECT 'ARIA', '{}',updated_at FROM players WHERE name='Aria'")
+        if problem == 'duplicate':
+            db.execute("""UPDATE players SET profile_json='{"bank_pending":{}, "bank_pending":null}'""")
+    db.close()
+    if problem == 'journal':
+        (root / 'cluster.db-wal').write_bytes(b'PRIVATE')
+    before = fingerprint(root)
+    with server_guard.reserve(tmp_path):
+        args = ['--install', str(tmp_path)] if problem == 'guard' else []
+        assert report.main([str(root), '--bank', *args]) == 1
+    output = capsys.readouterr()
+    assert not output.out and 'unavailable' in output.err
+    assert 'PRIVATE' not in output.err and 'Aria' not in output.err
+    assert fingerprint(root) == before
+
+
+@pytest.mark.parametrize('kind,delta', [('item', -2), ('item', 2), ('credits', -50), ('credits', 50)])
+def test_bank_review_reads_actual_interrupted_transfers(tmp_path, monkeypatch, kind, delta):
+    from kotor_player2 import mmo_economy as bank, sandbox_server, network_access
+    from test_mmo_economy_and_comlink import _EconomyFakeHost
+
+    monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
+    host = _EconomyFakeHost()
+    host.register_player('Aria', 7, credits=1000, items=[dict(resref='medpac', name='Medpac', stack=3)])
+    cfg = sandbox_server.SandboxServerConfig(zone_id='tar_m02aa', bot_count=0, authoritative_vault=True).clean()
+    root = tmp_path / 'state'
+    daemon = sandbox_server.SandboxServerDaemon(tmp_path, host, root, cfg)
+    action = bank.bank_withdraw if delta > 0 else bank.bank_deposit
+    target = ('#1', 2) if kind == 'item' else ('50', 1)
+    args = (daemon, host.clients[0], 'Aria', *target)
+    try:
+        if delta > 0:
+            assert bank.bank_deposit(*args)[0]
+        send = daemon._sandbox_op
+
+        def interrupted(op, *a, **kw):
+            result = send(op, *a, **kw)
+            if op in ('take_item', 'grant', 'vendor_credits'):
+                raise KeyboardInterrupt()
+            return result
+
+        monkeypatch.setattr(daemon, '_sandbox_op', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            action(*args)
+    finally:
+        daemon.cluster_store.close()
+    before = fingerprint(root)
+    result = report.compare(root, bank=True)
+    direction = 'withdrawal' if delta > 0 else 'deposit'
+    assert result['current'] == [dict(character='Character 1', kind=kind, direction=direction, amount=abs(delta))]
+    assert result['paused'] == []
+    assert fingerprint(root) == before
