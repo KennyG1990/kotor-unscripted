@@ -71,6 +71,9 @@ jobs:
           tests/test_voice.py
           tests/test_player2_attribution.py
           tests/test_controller_modules.py
+          tests/test_companion_shutdown.py
+          tests/test_hint.py
+          tests/test_outage.py
           tests/test_timeline.py
           tests/test_timeline_retention.py
           tests/test_transit.py
