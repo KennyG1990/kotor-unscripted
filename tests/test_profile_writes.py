@@ -543,3 +543,20 @@ def test_held_owner_and_failed_private_notice_do_not_break_other_clicks(route, m
     ship._poll_interactions(clients, {}, 1, polled_events=[
         dict(clientId=8, player='Bryn', actorId=201, targetId=22, role='dq_corpse_q')])
     assert quest == dict(qid='q', progress=0)
+
+
+@pytest.mark.parametrize('mode', ['fresh', 'cached', 'seed'])
+def test_repeated_reads_of_an_off_area_character_keep_native_binding(route, mode):
+    _, src, ship, _ = route
+    p = src._ensure_player('Bryn')
+    p.update(vault_b64='T0xE', owner_token='120')
+    if mode != 'seed':
+        p['vault_connection'] = 'Captain'
+    src._save_players(names=['Bryn'], write_vaults=True)
+    if mode == 'seed':
+        assert src.import_player_vault('Bryn')
+        ship = src
+    row = ship._ensure_player('Bryn', refresh_from_disk=mode != 'cached')
+    assert ship._ensure_player('Bryn', refresh_from_disk=True) is row
+    assert row['vault_connection'] == ('Bryn' if mode == 'seed' else 'Captain')
+    assert row['vault_b64'] == 'T0xE' and not admission.held(ship, 'Bryn')

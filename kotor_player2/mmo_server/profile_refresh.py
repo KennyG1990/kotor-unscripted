@@ -65,7 +65,7 @@ def refresh(daemon, name, current):
     observed = {}
     try:
         with store.lock:
-            disk = _read(store, name, observed, include_vault=current is not None and known is None)
+            disk = _read(store, name, observed, include_vault=current is None or known is None)
             if current is not None and known is not None:
                 # The native inventory can change without advancing the profile.
                 # Check it in SQLite without loading a second copy of the blob.
@@ -75,7 +75,9 @@ def refresh(daemon, name, current):
                         (current.get('vault_b64') or '', name),
                     ).fetchone()
                 if binding is not None:
-                    if binding != (current.get('vault_connection') or '', current.get('owner_token'), 1):
+                    key, token, matches = binding
+                    if ((key or name) != (current.get('vault_connection') or name)
+                            or token != current.get('owner_token') or not matches):
                         raise ValueError('Changed vault')
                 elif current.get('vault_b64') or current.get('vault_connection'):
                     raise ValueError('Missing vault')

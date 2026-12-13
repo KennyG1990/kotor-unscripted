@@ -145,7 +145,11 @@ class PlayerRecordsMixin:
         if check_transfer:
             check_transfer()
         elif store is not None:
-            prec = self._ensure_player(name, refresh_from_disk=True)
+            # Startup imports native records only. The profile may be a
+            # placeholder during market recovery and must not be refreshed.
+            if admission.held(self, name) or name in self._weekly_refresh_required:
+                return False
+            prec = self.players.get(name)
         try:
             res = self._sandbox_op('vault_import', key, tok, b64)
             if require_ack:
@@ -463,7 +467,9 @@ class PlayerRecordsMixin:
                     store.load_player_unlocked,
                     store.load_player,
                     name,
-                    include_vault=include_vault,
+                    # A newly cached character must carry its native binding for
+                    # the next refresh, even on an area that has never hosted it.
+                    include_vault=include_vault or cur is None,
                     versions=self._profile_versions,
                 )
             else:
