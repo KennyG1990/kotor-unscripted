@@ -6,8 +6,8 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: kotor_player2/install_repair.py
-commits: 65b0b01, 40b650a, 92cf64b
-validation: Partial, see #381, #385 and #386
+commits: 65b0b01, 40b650a, 92cf64b, 6140608
+validation: Partial, see #381, #385, #386 and #391
 ---
 
 # [STAB-4-REPAIR] Preserve saved games through launcher repair and interrupted installation
@@ -38,4 +38,4 @@ Reject overlapping folders, redirected storage, changed saves, damaged copies an
 
 ## Validation
 
-Run `tests/test_install_repair.py` and the coupled launcher checks with temporary installations. Interrupt a child after the first rename. Check both save trees and prove recovery with disposable files. Run `tests/test_server_guard.py` for early Stop, timeout, delayed cleanup, replacement and coordinator loss. Cleanup polls up to 300 times. The operating system retains the file lock until the last holder closes, independent of this limit. See #391 for late cleanup. Operator review of a packaged build and protected verification remain pending. On rollback retain all recovery directories.
+Run `tests/test_install_repair.py` and the coupled launcher checks with temporary installations. Interrupt a child after the first rename. Check both save trees and prove recovery with disposable files. Run `tests/test_server_guard.py` for early Stop, timeout, delayed cleanup, replacement and coordinator loss. Keep checking while shutdown is pending. Automatic cleanup requires the original unexpired claim for this installation and port, even if a renewal has the same expiry. Leave uncertain ownership to lease expiry. Manual Close remains explicit. See #391 for simulated access tests. Operator review of a packaged build and protected verification remain pending. On rollback retain all recovery directories.
