@@ -282,6 +282,8 @@ class LauncherState:
             logs=[],
         )
         self.last_preflight = None
+        self._preflight_revision = 0
+        self._configuring_ai = False
         self.game_proc = None
         self.game_client_name = ''
         self.game_client_profile_dir = None
@@ -331,11 +333,60 @@ class LauncherState:
             kw['voice_client_factory'] = self._voice_client_factory
         return kw
 
-    def refresh_preflight(self, *, deep_ai=False, game_id=None):
-        report = preflight.run_preflight(self.root, **self._preflight_kwargs(deep_ai=deep_ai, game_id=game_id))
+    def _begin_preflight(self, game_id):
+        """Caller holds _lock. Polls can display progress without a second service call."""
+        self._preflight_revision += 1
+        previous = self.last_preflight
+        if previous is not None:
+            self.last_preflight = dict(
+                game_id=game_id, revision=self._preflight_revision, pending=True,
+                deep_ai=False, all_passed=False, thumbs_up=False,
+                game_installed=previous['game_installed'] and previous['game_id'] == game_id,
+                checks=[dict(id='ai_service', status='pending', label='Checking AI connection', summary='Please wait.')],
+            )
+        return self._preflight_revision
+
+    def refresh_preflight(self, *, deep_ai=False, game_id=None, expected_revision=None):
+        # Never lock across a service call or retry a prompt that may cost credits.
         with self._lock:
-            self.last_preflight = report
-        return report
+            outdated = expected_revision is not None and (
+                type(expected_revision) is not int or expected_revision != self._preflight_revision)
+            if deep_ai and (self._configuring_ai or outdated):
+                return dict(superseded=True)
+            revision = self._begin_preflight(game_id or self.selected_game)
+
+        def current():
+            with self._lock:
+                return revision == self._preflight_revision
+
+        try:
+            report = preflight.run_preflight(self.root, prompt_current=current,
+                                             **self._preflight_kwargs(deep_ai=deep_ai, game_id=game_id))
+        except Exception:
+            with self._lock:
+                if revision == self._preflight_revision:
+                    self.last_preflight = None
+            raise
+        with self._lock:
+            # A launch or installation still needs its own checks. Only the
+            # newest request can publish its result to the shared UI.
+            if revision != self._preflight_revision:
+                return dict(report, revision=revision, superseded=True)
+            self.last_preflight = dict(report, revision=revision)
+            return self.last_preflight
+
+    def _initial_preflight(self, selected):
+        # Passive first polls must never supersede an explicit live check.
+        with self._lock:
+            revision = self._preflight_revision
+        report = preflight.run_preflight(self.root, **self._preflight_kwargs(game_id=selected))
+        with self._lock:
+            if self.last_preflight is not None:
+                return self.last_preflight
+            initial = dict(report, revision=revision, passive=True)
+            if revision == self._preflight_revision:
+                self.last_preflight = initial
+            return initial
 
     def _read_companion_panel_url(self):
         srv = self.root / 'local' / 'player2' / 'server.json'
@@ -482,7 +533,7 @@ class LauncherState:
             running = proc is not None and proc.poll() is None
             selected = self.selected_game
         if pf is None:
-            pf = self.refresh_preflight(deep_ai=False, game_id=selected)
+            pf = self._initial_preflight(selected)
         use_or, or_model, or_key = openrouter_setup.chosen(self.root)
         layers, efforts, usd_cap = backend.openrouter_layers_and_efforts(self.root)
         spend = openrouter_catalog.spend_summary(self.root)
@@ -625,6 +676,20 @@ class LauncherState:
         return dict(started=True, message=f'Copying and SHA-256 verifying {spec["short_title"]} game data...')
 
     def configure_ai(self, payload):
+        with self._lock:
+            if self._configuring_ai:
+                raise ValueError('An AI configuration change is already in progress.')
+            self._configuring_ai = True
+            revision = self._begin_preflight(self.selected_game)
+        try:
+            return self._configure_ai(payload)
+        finally:
+            with self._lock:
+                self._configuring_ai = False
+                if revision == self._preflight_revision:
+                    self.last_preflight = None
+
+    def _configure_ai(self, payload):
         provider = str(payload.get('provider') or 'player2').strip().lower()
         if provider == 'player2':
             openrouter_setup.write_choice(self.root, False)
@@ -2515,8 +2580,12 @@ def make_launcher_server(state, port=0):
                 if route == '/api/verify':
                     deep = body.get('deep') is True
                     gid = str(body.get('game_id') or state.selected_game)
-                    report = state.refresh_preflight(deep_ai=deep, game_id=gid)
-                    self._send_json(dict(ok=True, preflight=report))
+                    report = state.refresh_preflight(deep_ai=deep, game_id=gid,
+                                                     expected_revision=body.get('expected_revision'))
+                    if report.get('superseded'):
+                        self._send_json(dict(ok=False, superseded=True))
+                    else:
+                        self._send_json(dict(ok=True, preflight=report))
                     return
                 if route == '/api/browse-folder':
                     chosen = state._folder_picker(initial_dir=str(body.get('initial_dir') or ''))

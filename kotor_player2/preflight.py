@@ -286,7 +286,7 @@ def check_workspace(root):
 
 
 def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_fn=None,
-                     voice_client_factory=VoiceClient):
+                     voice_client_factory=VoiceClient, prompt_current=None):
     """Gate 5: Verify Player2 or OpenRouter reachability, auth, credits/joules, and optional live LLM smoke ping."""
     root = Path(root)
     active_provider = backend.provider(root)
@@ -362,6 +362,10 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
             detail='Use "Test AI reply" for a live prompt. This may use credits.',
         )
 
+    # An explicit test may have been superseded during health or voice discovery.
+    if prompt_current is not None and not prompt_current():
+        return dict(base_info, status='warn', summary='Replaced by a newer check.', detail='No prompt sent.')
+
     # Only the optional live check asks the model to generate a reply.
     messages = [
         dict(
@@ -411,7 +415,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
 
 
 def run_preflight(root, *, game_id='k1', deep_ai=False, client_factory=Player2Client,
-                  balance_fn=None, voice_client_factory=VoiceClient):
+                  balance_fn=None, voice_client_factory=VoiceClient, prompt_current=None):
     """Execute all 5 post-install & pre-launch gates and compute overall readiness (`thumbs_up`)."""
     root = Path(root)
     ensure_shipped_id_saved(root)
@@ -422,7 +426,7 @@ def run_preflight(root, *, game_id='k1', deep_ai=False, client_factory=Player2Cl
         check_workspace(root),
         check_ai_service(
             root, deep=deep_ai, client_factory=client_factory,
-            balance_fn=balance_fn, voice_client_factory=voice_client_factory,
+            balance_fn=balance_fn, voice_client_factory=voice_client_factory, prompt_current=prompt_current,
         ),
     ]
     game_installed = checks[2]['status'] == 'pass'

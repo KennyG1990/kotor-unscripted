@@ -742,6 +742,7 @@ class Player2Client:
             fallback = call_route.get('fallback_model') or ''
             if (
                 self.route.provider == 'openrouter'
+                and name != 'launcher_preflight_smoke'
                 and fallback
                 and fallback != call_route['model']
                 and err.status not in (401, 402, 'no_key')
@@ -764,9 +765,10 @@ class Player2Client:
             messages[0]['content'] = messages[0]['content'] + '\n\n' + note
         else:
             messages.insert(0, dict(role='system', content=note))
-        # The optional solo conversation charges one bounded attempt per explicit click.
-        single = name == 'sandbox_bot_reply'
-        room = min(int(max_tokens), 100) if single else max(int(max_tokens), 1500)
+        # One bounded request per explicit click, including malformed answers.
+        cap = {'sandbox_bot_reply': 100, 'launcher_preflight_smoke': 200}.get(name)
+        single = cap is not None
+        room = min(int(max_tokens), cap) if single else max(int(max_tokens), 1500)
         retry_limit = 0 if single else UPSTREAM_TRIES
         extras = dict(temperature=temperature, response_format=dict(type='json_object'))
         active_model = self.route.model if model_override is None else model_override
@@ -780,7 +782,7 @@ class Player2Client:
                 eff = 'low'
             if eff is not None:
                 extras['reasoning'] = dict(effort=eff, exclude=True)
-            if thinks:
+            if thinks and name != 'launcher_preflight_smoke':
                 room += THINK_ROOM.get(eff or 'medium', THINK_ROOM['medium'])
             max_out = (info or {}).get('max_out') if isinstance(info, dict) else None
             if isinstance(max_out, int) and max_out > 0 and room > max_out:

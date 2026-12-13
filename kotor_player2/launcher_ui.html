@@ -1989,6 +1989,7 @@ function togglePause() {
 function setHoverPause(v) { hoverPaused = v; }
 
 function selectGame(gid) {
+  if (selectedGameId !== gid) ++verifyRequest;
   selectedGameId = gid;
   renderAll();
 }
@@ -2032,9 +2033,16 @@ function renderSidebar() {
 function renderHeaderStatus() {
   const badge = document.getElementById('liveAiBadge');
   if (!appState || !appState.preflight) return;
-  const checks = appState.preflight.checks || [];
+  const report = appState.preflight;
+  const checks = report.checks || [];
   const ai = checks.find(c => c.id === 'ai_service');
-  if (ai && (ai.status === 'pass' || ai.status === 'warn')) {
+  if (report.game_id !== selectedGameId) {
+    badge.className = 'ai-pill-live pill-setup';
+    badge.textContent = 'Check selected game';
+  } else if (ai && ai.status === 'pending') {
+    badge.className = 'ai-pill-live pill-setup';
+    badge.textContent = 'Checking AI connection…';
+  } else if (ai && (ai.status === 'pass' || ai.status === 'warn')) {
     const provider = ai.provider === 'openrouter' ? 'OpenRouter' : 'Player2';
     badge.className = 'ai-pill-live ' + (ai.status === 'warn' ? 'pill-setup' : 'pill-ready');
     badge.textContent = (ai.status === 'warn' ? '▲ ' : '● ') + provider +
@@ -2044,7 +2052,7 @@ function renderHeaderStatus() {
     badge.textContent = '▲ AI Service Needs Attention';
   }
 
-  const gameCopied = appState.preflight.game_installed;
+  const gameCopied = appState.games.some(g => g.id === selectedGameId && g.copied);
   document.querySelectorAll('.step-chip').forEach(btn => {
     const s = Number(btn.dataset.step);
     btn.classList.toggle('current', s === currentStep);
@@ -2091,7 +2099,13 @@ function renderStageContent() {
     return;
   }
 
-  const pf = appState.preflight;
+  const report = appState.preflight;
+  const differentGame = report.game_id !== selectedGameId;
+  const pf = !differentGame ? report : {
+    game_installed: gameSpec.copied, thumbs_up: false,
+    checks: [{ id: 'game_data', status: 'warn', label: gameSpec.short_title,
+               summary: 'Select Re-Verify to check this installation.' }]
+  };
   const aiCheck = (pf.checks || []).find(c => c.id === 'ai_service') || {};
   const copyJob = appState.copy_job || {};
 
@@ -2223,8 +2237,8 @@ function renderStageContent() {
 
   // STEP 4: 5-POINT VERIFICATION GATE + ANIMATED THUMBS UP + PERMANENT DAILY LAUNCHER
   const checksHtml = (pf.checks || []).map(c => {
-    const cls = c.status === 'pass' ? 'ic-pass' : (c.status === 'warn' ? 'ic-warn' : 'ic-fail');
-    const sym = c.status === 'pass' ? '✓' : (c.status === 'warn' ? '!' : '✕');
+    const cls = c.status === 'pass' ? 'ic-pass' : (c.status === 'fail' ? 'ic-fail' : 'ic-warn');
+    const sym = c.status === 'pending' ? '…' : c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✕';
     return `
       <div class="check-row" title="${escapeHtml(c.detail || '')}">
         <div class="check-left">
@@ -2278,10 +2292,10 @@ function renderStageContent() {
         ` : `
           <div style="font-size:28px;">🛠</div>
           <div style="font-size:15px;font-weight:800;color:var(--gold-bright);">
-            ${pf.game_installed ? 'Connect Your AI Service Before Launch' : 'Finish Game Data Setup First'}
+            ${pf.pending ? 'Checking AI connection…' : differentGame ? 'Check the selected game' : pf.game_installed ? 'Connect Your AI Service Before Launch' : 'Finish Game Data Setup First'}
           </div>
           <p style="font-size:12px;color:var(--text-muted);max-width:340px;">
-            ${pf.game_installed
+            ${pf.pending ? 'Please wait for the current check.' : differentGame ? 'Select Re-Verify to update game and AI status.' : pf.game_installed
               ? 'Start the Player2 desktop app or configure OpenRouter so your companion can speak and answer.'
               : 'Go to Step 2 to copy your KotOR I game archives.'}
           </p>
@@ -2301,7 +2315,7 @@ function renderStageContent() {
           ` : `
             <button class="btn btn-gold" onclick="goStep(2)">Complete Step 2 Setup ▶</button>
           `}
-          ${!thumbsReady && pf.game_installed ? `
+          ${!pf.pending && !differentGame && !thumbsReady && pf.game_installed ? `
             <button class="btn btn-gold" onclick="openAiModal()">Fix AI Setup</button>
           ` : ''}
           ${running && appState.companion_panel_url ? `
@@ -2382,8 +2396,36 @@ async function beginGameCopy(repair = false) {
   pollCopyLoop();
 }
 
-async function pollCopyLoop() {
+// A delayed state poll must not undo a completed check or provider save.
+let verifyRequest = 0;
+let checkingReply = false;
+let savingProvider = false;
+
+function acceptsPreflight(report) {
+  if (!report || report.superseded) return false;
+  const current = appState && appState.preflight;
+  if (!current) return true;
+  if (report.revision === current.revision) {
+    if (report.pending) return current.pending;
+    if (report.passive) return current.passive || current.pending;
+    return true;
+  }
+  return report.revision > current.revision;
+}
+
+async function readLauncherState() {
+  const request = verifyRequest;
   const st = await apiGet('/api/state');
+  if (request !== verifyRequest || savingProvider || !acceptsPreflight(st.preflight)) return null;
+  return st;
+}
+
+async function pollCopyLoop() {
+  const st = await readLauncherState();
+  if (!st) {
+    setTimeout(pollCopyLoop, 220);
+    return;
+  }
   appState = st;
   if (currentStep === 3) renderStageContent();
   renderSidebar();
@@ -2397,9 +2439,33 @@ async function pollCopyLoop() {
 }
 
 async function runVerify(deep = false) {
+  if (!appState || !appState.preflight) {
+    showToast('Wait for the launcher to finish loading.');
+    return;
+  }
+  if (checkingReply || savingProvider) {
+    showToast('A check is in progress. Wait for it to finish.');
+    return;
+  }
+  checkingReply = true;
   showToast(deep ? 'Requesting a live AI reply…' : 'Refreshing status…');
-  const res = await apiPost('/api/verify', { deep, game_id: selectedGameId });
-  if (res.preflight) {
+  const request = ++verifyRequest;
+  const game = selectedGameId;
+  let res;
+  try {
+    res = await apiPost('/api/verify', {
+      deep, game_id: game, expected_revision: appState.preflight.revision,
+    });
+  } finally {
+    checkingReply = false;
+  }
+  if (request !== verifyRequest || game !== selectedGameId) return;
+  if (res.superseded) {
+    showToast('A newer check replaced this result.');
+    await pollState();
+    return;
+  }
+  if (acceptsPreflight(res.preflight)) {
     appState.preflight = res.preflight;
     renderAll();
     const ai = res.preflight.checks.find(c => c.id === 'ai_service');
@@ -2677,8 +2743,10 @@ async function forgetOrKey() {
     showToast(res.error || 'Could not remove OpenRouter key.', 5000);
     return;
   }
-  if (appState && res.ai_config) appState.ai_config = res.ai_config;
-  if (appState && res.preflight) appState.preflight = res.preflight;
+  if (appState && acceptsPreflight(res.preflight)) {
+    if (res.ai_config) appState.ai_config = res.ai_config;
+    appState.preflight = res.preflight;
+  }
   document.getElementById('orKeyLabel').textContent = 'OpenRouter API Key (encrypted locally; never shown again)';
   document.getElementById('orKeyCreditStatus').textContent = 'Stored OpenRouter key removed from encrypted locker.';
   showToast(res.message || 'OpenRouter key forgotten.');
@@ -2932,6 +3000,8 @@ async function saveAiConfig() {
     const model = document.getElementById('orModelSelect').value;
     const api_key = document.getElementById('orKeyInput').value;
     const capRaw = document.getElementById('orUsdCapSelect').value;
+    ++verifyRequest;
+    savingProvider = true;
     const res = await apiPost('/api/configure-ai', {
       provider,
       model,
@@ -2945,10 +3015,16 @@ async function saveAiConfig() {
       showToast(res.error || 'Could not verify AI configuration.', 5200);
       return;
     }
+    if (acceptsPreflight(res.preflight)) {
+      appState.preflight = res.preflight;
+      renderAll();
+    }
+    savingProvider = false;
     showToast(res.message || 'AI configuration saved!');
     closeAiModal();
     await pollState();
   } finally {
+    savingProvider = false;
     btn.disabled = false;
     btn.textContent = 'Save & Check Connection';
   }
@@ -4727,7 +4803,8 @@ async function launchSandbox() {
 
 async function pollState() {
   const params = new URLSearchParams(window.location.search);
-  const st = await apiGet('/api/state');
+  const st = await readLauncherState();
+  if (!st) return;
   const firstLoad = !stepInitialized;
   appState = st;
   if (!slides.length && st.slides && st.slides.length) {
