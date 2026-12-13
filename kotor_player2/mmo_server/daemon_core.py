@@ -25,7 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
-from . import admission, held_recovery, party_identity, party_restore
+from . import admission, group_chat, held_recovery, party_identity, party_restore
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -58,7 +58,7 @@ class DaemonCoreMixin:
             else store_mod.ClusterStore(self.server_dir, lock=self.shared_players_lock, keep_open=False)
         )
         self._hud_client_ids = False
-        self._party_chat_ids = False
+        self._party_chat_ids = None
         self._supports_poll_events = None
         self._last_relay_messages = []
         self._last_step_snapshot = None
@@ -364,6 +364,7 @@ class DaemonCoreMixin:
         polled_events = None
         bundled_guest_actions = None
         self._last_relay_messages = []
+        self._party_chat_ids = None
 
         if getattr(self, '_supports_step_bundle', None) is not False:
             want_actions = 1 if (hasattr(self, '_has_combat_entities') and self._has_combat_entities()) else 0
@@ -395,7 +396,7 @@ class DaemonCoreMixin:
                     if 'chat_events' in sb:
                         polled_chat_events = sb.get('chat_events') or ()
                     polled_events = sb.get('events') or ()
-                    self._party_chat_ids = sb.get('partyChatIds') is True
+                    self._party_chat_ids = group_chat.capability(sb)
                     self._last_relay_messages = list(sb.get('messages') or ())
                     raw_ga = sb.get('guest_actions')
                     bundled_guest_actions = raw_ga if isinstance(raw_ga, dict) else {}
@@ -421,7 +422,7 @@ class DaemonCoreMixin:
                         if 'chat_events' in pe:
                             polled_chat_events = pe.get('chat_events') or ()
                         polled_events = pe.get('events') or ()
-                        self._party_chat_ids = pe.get('partyChatIds') is True
+                        self._party_chat_ids = group_chat.capability(pe)
                         self._last_relay_messages = list(pe.get('messages') or ())
                     elif getattr(self, '_supports_poll_events', None) is None:
                         self._supports_poll_events = False

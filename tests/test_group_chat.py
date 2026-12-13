@@ -223,3 +223,29 @@ def test_host_advertises_exact_delivery_in_either_poll(bundle):
     d.host.state.return_value = dict(clients=[])
     DaemonCoreMixin._poll_tick(d)
     assert d._party_chat_ids is True
+    packet['partyChatIds'] = 'unsupported'
+    DaemonCoreMixin._poll_tick(d)
+    assert d._party_chat_ids is None
+    packet.pop('partyChatIds')
+    DaemonCoreMixin._poll_tick(d)
+    assert d._party_chat_ids is False
+
+
+@pytest.mark.parametrize('source_first', [True, False])
+@pytest.mark.parametrize('capability', [True, False, 'failed', 'invalid'])
+def test_poll_only_area_capabilities_resolved_before_delivery(relay, source_first, capability):
+    src, dst, msg, send = relay
+    msg.update(name='Aria')
+    src['daemon']._supports_poll_events = False
+    dst['daemon']._supports_poll_events = False
+    src['daemon']._sandbox_op = Mock(return_value=dict(messages=[msg]))
+    dst['daemon']._sandbox_op = Mock(return_value=dict(partyChatIds=capability, messages=[]))
+    if capability == 'failed':
+        dst['daemon']._sandbox_op.side_effect = OSError('unavailable')
+    entries = [('tar_m02aa', src), ('manm26aa', dst)]
+    cluster = SimpleNamespace(shards=dict(entries if source_first else reversed(entries)),
+                              _incomplete_roster=False, _chat_seen_seqs={})
+    SandboxClusterCoordinator._relay_cross_shard_chat(cluster)
+    assert dst['host'].cmd.call_count == int(capability is False)
+    for area in src, dst:
+        area['daemon']._sandbox_op.assert_called_once_with('chat_poll')

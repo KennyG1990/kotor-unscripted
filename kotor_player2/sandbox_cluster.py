@@ -1903,19 +1903,28 @@ class SandboxClusterCoordinator:
                 if callable(consume):
                     consume()
             return
-        for src_zid, src_shard in shards:
-            sdaemon = src_shard['daemon']
-            if getattr(sdaemon, '_supports_poll_events', None) is True:
-                msgs = list(sdaemon.consume_relay_messages() or ())
+        # Discover both ends before sending. A later shard may have upgraded,
+        # or its chat poll may be unavailable this tick.
+        pending = []
+        for zid, shard in shards:
+            daemon = shard['daemon']
+            if getattr(daemon, '_supports_poll_events', None) is True:
+                msgs = list(daemon.consume_relay_messages() or ())
             else:
+                daemon._party_chat_ids = None
                 try:
-                    polled = sdaemon._sandbox_op('chat_poll')
+                    polled = daemon._sandbox_op('chat_poll')
                 except Exception:
                     continue
-                sdaemon._party_chat_ids = (polled or {}).get('partyChatIds') is True
-                msgs = list((polled or {}).get('messages') or ())
-            if not msgs:
-                continue
+                if not isinstance(polled, dict) or not isinstance(polled.get('messages'), list):
+                    continue
+                daemon._party_chat_ids = group_chat.capability(polled)
+                msgs = polled['messages']
+            if msgs:
+                pending.append((zid, shard, msgs))
+
+        for src_zid, src_shard, msgs in pending:
+            sdaemon = src_shard['daemon']
             src_base_zid, _ = parse_shard_key(src_zid)
             src_zone = sandbox_mod.ZONE_BY_ID.get(src_base_zid)
             src_planet = str(getattr(src_zone, 'planet', '') or '').strip().lower()

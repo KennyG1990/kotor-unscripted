@@ -95,15 +95,21 @@ def _current(area, row, exact):
         return False
 
 
+def capability(packet):
+    # Old hosts omit this flag. An invalid value cannot establish either path.
+    value = packet.get('partyChatIds', False)
+    return value if type(value) is bool else None
+
+
 def _exact(area):
-    return getattr(area['daemon'], '_party_chat_ids', False) is True
+    return getattr(area['daemon'], '_party_chat_ids', False)
 
 
 def source_group(area, message, channel):
     row = _sender(_roster(area), message)
     member = _member(area, row)
     exact = _exact(area)
-    if not member or not _current(area, row, exact):
+    if exact is None or not member or not _current(area, row, exact):
         return None
     pid = _group(area['daemon'], member[0], channel, exact)
     if not _positive(pid):
