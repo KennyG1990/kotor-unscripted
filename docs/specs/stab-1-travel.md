@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: sandbox_cluster.py, mmo_server/daemon_players.py, mmo_transit.py
-commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec, 56915fa, d586013, 86782fa, 7fe07ad, 11dd14c
+commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec, 56915fa, d586013, 86782fa, 7fe07ad, 11dd14c, afb3fb8, 36b56f2
 validation: Partial, see #280
 ---
 
@@ -40,7 +40,9 @@ For #434, refuse a live or held character or connection at the destination, incl
 
 For #442, reserve both the character and the connection across areas until confirmed arrival or timeout. Check overlapping requests, party travel, rejected clicks and retry. The ramp needs the native actor ID (#444). For #443, a menu or payroll read must preserve pending progress and follow newer storage when the local profile is clean. Refuse conflicting saves through export, phase assignment, departure and recovery. A passive ship display must leave later guests active.
 
-Apply the same read checks to the raid tracker (#447) and seven other Comlink screens (#448). Exercise a fresh process reopening the quest and earned unlock. Separately check the five-second vault save before the next click (#449). A newer save for the captain must survive while uncontested guests can still save.
+Apply the same read checks to the raid tracker (#447) and seven other Comlink screens (#448). Exercise a fresh process reopening the quest and earned unlock. On a weekly reward read error, retry only while the local profile remains unchanged and retain the review marker.
+
+For #449, check five-second autosave, targeted export, and the first sync after rejoining. A newer save for the captain must survive while uncontested guests can still save. Keep automatic saves separate from manual checkpoint evidence (#450).
 
 ## Candidate evidence
 

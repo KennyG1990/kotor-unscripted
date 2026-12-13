@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900
 validation: Partial, see #284
 ---
 
@@ -27,6 +27,8 @@ Classify by player impact. Return explicit failures for state writes, preserve r
 ## Acceptance Criteria
 
 A failed save or dispatch produces a visible outcome and one useful operator record. Cosmetic faults remain isolated.
+
+For #450, manual save and restart must refuse a checkpoint over newer stored progress. Check pending and active profiles in both vault modes, including two conflicting players and a concurrent save during export. Verify both copies after a later bulk flush with tests/test_checkpoint_progress.py. A manual checkpoint is distinct from periodic sync (#449).
 
 ## Negative & Edge-Case Checks
 
