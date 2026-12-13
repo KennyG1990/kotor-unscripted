@@ -39,6 +39,7 @@ class Attempt:
     peace_sent: bool = False
     clear_sent: bool = False
     warned: bool = False
+    team: int | None = None
 
 
 def _current(daemon, row):
@@ -97,6 +98,9 @@ def publish(daemon, name, row, *, force=False, joining=False):
     attempt = daemon._party_pending.get(name)
     if joining or attempt is None or attempt.session != session:
         attempt = Attempt(session, joining)
+    # Preserve a confirmed solo transition even if resolving Ops now fails.
+    if daemon._party_bindings.get(name) == (session, 0, exact):
+        attempt.clear_sent = True
     confirmed = False
     try:
         pid = daemon.ops_mgr.effective_cpp_party_id(daemon, name, base)
@@ -104,11 +108,12 @@ def publish(daemon, name, row, *, force=False, joining=False):
         matched = daemon._synced_party.get(name) == pid and daemon._party_bindings.get(name) == key
         if matched and not force and not joining:
             return
+        if attempt.team is not None and pid != attempt.team:
+            attempt.joining = False
+        attempt.team = pid
         if exact is True:
             confirmed = _exact(daemon, cid, guest, visit, pid, attempt.joining)
         elif exact is False:
-            if matched and not pid:
-                attempt.clear_sent = True
             confirmed = _legacy(daemon, row, pid, attempt)
     except (KeyError, TypeError, AttributeError, RuntimeError, ValueError, OSError, sqlite3.Error):
         pass

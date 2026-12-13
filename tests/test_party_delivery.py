@@ -275,3 +275,30 @@ def test_legacy_lost_reply_never_repeats_peace(world, monkeypatch, lost):
     tick(d)
     assert calls.count(['pvp', 'peace', '2']) == 1
     assert d._synced_party['Bryn'] == 1
+
+def test_changed_ops_after_lost_join_cannot_repeat_peace(world, monkeypatch):
+    d = world('tar_m02aa', 'Aria', 'Bryn')
+    current(d, monkeypatch)
+    calls = wire(d, monkeypatch, lambda _: {})
+    command(d, 'invite Bryn')
+    command(d, 'accept', 1)
+    monkeypatch.setattr(d.ops_mgr, 'effective_cpp_party_id', lambda *_: 10004)
+    tick(d)
+    assert calls[-1] == ['party_member', '2', '102', '7', '10004', '0']
+
+
+def test_failed_lookup_preserves_confirmed_solo_for_retry(world, monkeypatch):
+    import sqlite3
+    d = world('tar_m02aa', 'Aria')
+    calls = wire(d, monkeypatch, lambda _: dict(ok=True, player='Aria', members=['Aria'], party_id=0))
+    tick(d)
+
+    def unavailable(*_):
+        raise sqlite3.Error('busy')
+
+    with monkeypatch.context() as m:
+        m.setattr(d.ops_mgr, 'effective_cpp_party_id', unavailable)
+        tick(d)
+    tick(d)
+    assert calls == [['party', 'clear', '1'], ['party', 'set', '0', '1']]
+    assert d._synced_party == {'Aria': 0}
