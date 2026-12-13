@@ -7431,6 +7431,15 @@ TEST_F(CoopNetTest, authoritative_vault_clamps_new_guests_blocks_impostors_and_i
 
     hub2Ptr->drop(5);
     shard2->pollNetwork();
+    // A live export prefers the connected guest's token. Inspect the stored
+    // owner after departure, before a successful retry can replace it.
+    out.clear();
+    ASSERT_EQ("", shard2->hostSandboxOp({"vault_export", "Aria"}, out));
+    const auto &offline = out.at("players").as_array();
+    ASSERT_EQ(1u, offline.size());
+    EXPECT_EQ("Aria", offline[0].as_object().at("name").as_string());
+    EXPECT_EQ(tokStr, offline[0].as_object().at("token").as_string());
+    EXPECT_EQ(b64Str, offline[0].as_object().at("b64").as_string());
     ASSERT_EQ("", arrival("Aria", tokStr, "Aria", b64Str, {}));
 }
 
