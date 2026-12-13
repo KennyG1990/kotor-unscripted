@@ -6,6 +6,15 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _label(value):
+    if not isinstance(value, str) or any(ord(c) < 32 for c in value):
+        return False
+    try:
+        return len(value.encode('utf-8')) <= 64
+    except UnicodeError:
+        return False
+
+
 def valid_item(row):
     if not isinstance(row, dict) or not _text(row.get('resref')):
         return False
@@ -33,9 +42,15 @@ def valid_item(row):
             or not _text(spec.get('resref')) or spec['resref'].lower() != row['resref'].lower()):
         return False
     props = spec.get('props', [])
-    return (type(spec.get('durability')) is int and 0 <= spec['durability'] <= 100
-            and type(spec.get('flags', 0)) is int and isinstance(props, list)
-            and all(isinstance(prop, dict) for prop in props))
+    # Match the native forge_item envelope. Item::kNoDurability (255)
+    # represents equipment that never wears out.
+    wear = spec.get('durability')
+    model = spec.get('model_var', -1)
+    return (type(wear) is int and (0 <= wear <= 100 or wear == 255)
+            and _label(spec.get('name', '')) and _label(spec.get('maker_mark', ''))
+            and type(model) is int and -1 <= model <= 1000
+            and type(spec.get('flags', 0)) is int and isinstance(props, list) and len(props) <= 6
+            and all(isinstance(prop, dict) and _text(prop.get('kind')) for prop in props))
 
 
 def single_return(row):

@@ -353,3 +353,12 @@ def test_unreadable_claim_cannot_be_discarded_or_paid(area, invalid):
         assert not ok and 'review' in reason
         command.assert_not_called()
     assert area.cluster_store.load_vendors() == before
+
+
+def test_no_wear_forged_return(area):
+    vendor = area.vendor_mgr
+    recipe = dict(resref=ITEM, craft_id='f1', durability=255)
+    vendor.data['listings']['L1']['metadata'] = dict(craft_kind='forged', craft_id='f1', forge_spec=recipe)
+    vendor._save_unlocked()
+    assert reap(area)
+    assert area.cluster_store.load_player('Revan')['bank_items'][0]['metadata']['forge_spec'] == recipe

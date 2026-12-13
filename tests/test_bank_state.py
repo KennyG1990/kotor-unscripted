@@ -126,3 +126,36 @@ def test_corrupt_recipe_not_deposited(world, props):
     assert not ok and 'backpack' in reason
     assert d.host.bags == initial
     assert not d.players['Revan']['bank_items'] and 'bank_pending' not in d.players['Revan']
+
+
+@pytest.mark.parametrize('changes', [
+    dict(props=[{}]), dict(props=[dict(kind=False)]), dict(props=[dict(kind=' ')]),
+    dict(props=[dict(kind='attack_bonus', value=1)] * 7), dict(maker_mark=False),
+    dict(name=['invalid']), dict(durability=101), dict(model_var=1001), dict(name='é' * 33),
+])
+def test_bad_saved_recipe_cannot_open_a_reservation(world, changes):
+    d, row = world
+    recipe = dict(resref='medpac', craft_id='f1', durability=85)
+    recipe.update(changes)
+    meta = dict(craft_kind='forged', craft_id='f1', forge_spec=recipe)
+    player = d._ensure_player('Revan')
+    player['bank_items'] = [dict(resref='medpac', metadata=meta)]
+    d._save_players()
+    before = d.cluster_store.load_player('Revan')
+    with patch.object(d, '_sandbox_op', side_effect=AssertionError) as send:
+        ok, message = bank.bank_withdraw(d, row, 'Revan', '#1')
+        assert not ok and 'review' in message
+        send.assert_not_called()
+    assert d.cluster_store.load_player('Revan') == before
+
+
+def test_no_durability_item_round_trip(world):
+    d, row = world
+    d.host.bags['Revan'].append(dict(resref='medpac', name='Forged', craftId='f1',
+                                     stack=1, durability=255, craftFlags=0))
+    assert bank.bank_deposit(d, row, 'Revan', 'f1')[0]
+    saved = d.cluster_store.load_player('Revan')
+    assert bank_state.readable(saved)
+    assert saved['bank_items'][0]['metadata']['forge_spec']['durability'] == 255
+    assert bank.bank_withdraw(d, row, 'Revan', '#1')[0]
+    assert next(item for item in d.host.bags['Revan'] if item.get('craftId') == 'f1')['durability'] == 255
