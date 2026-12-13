@@ -269,6 +269,10 @@ def transaction_held(lock):
     return any(lock is held for held in getattr(_transactions, 'locks', ()))
 
 
+class UnreadableMarket(ValueError):
+    """A partial market snapshot must never replace the authoritative ledger."""
+
+
 class ClusterStore:
     """Thread-safe transactional SQLite WAL store shared across MMO cluster shards and managers."""
 
@@ -1085,7 +1089,7 @@ class ClusterStore:
                 )
         return row_ops
 
-    def load_vendors_unlocked(self) -> dict | None:
+    def load_vendors_unlocked(self, *, strict=False) -> dict | None:
         self._ensure_schema_unlocked()
         with self._use_conn_unlocked() as conn:
             lrows = conn.execute('SELECT listing_id, state_json FROM vendor_listings').fetchall()
@@ -1100,16 +1104,30 @@ class ClusterStore:
                     rec = None
                 if isinstance(rec, dict):
                     out['listings'][lid] = rec
+                elif strict:
+                    raise UnreadableMarket('Unreadable vendor listing')
             for k, vjson in mrows:
+                if strict and k == 'listings':
+                    raise UnreadableMarket('Conflicting vendor listing storage')
                 try:
                     out[k] = json.loads(vjson)
                 except ValueError:
-                    pass
+                    if strict:
+                        raise UnreadableMarket('Unreadable vendor metadata') from None
+            if strict:
+                for key in ('shelves', 'player_vendors', 'npc_quota'):
+                    if not isinstance(out.get(key, {}), dict):
+                        raise UnreadableMarket('Invalid vendor ledger')
+                if not isinstance(out.get('payout_history', []), list):
+                    raise UnreadableMarket('Invalid payout history')
+                for key in ('version', 'next_listing_id', 'next_vendor_id'):
+                    if type(out.get(key, 1)) is not int or out.get(key, 1) < 1:
+                        raise UnreadableMarket('Invalid vendor sequence')
             return out
 
-    def load_vendors(self) -> dict | None:
+    def load_vendors(self, *, strict=False) -> dict | None:
         with self.lock:
-            return self.load_vendors_unlocked()
+            return self.load_vendors_unlocked(strict=strict)
 
     def save_vendor_recovery_unlocked(self, state: dict, kind: str, reference: str) -> None:
         """Only change the proven reservation. Never prune other rows during recovery."""
@@ -1129,6 +1147,9 @@ class ClusterStore:
     def save_vendors_unlocked(self, state: dict) -> None:
         now_ts = time.time()
         with self.transaction_unlocked() as conn:
+            # Full replacements also run during startup delivery recovery.
+            # The targeted receipt repair deliberately has its own write path.
+            self.load_vendors_unlocked(strict=True)
             self._write_vendors_conn(conn, state, now_ts)
             self._set_meta_flag_unlocked(conn, 'legacy_vendors_migrated', '1')
 

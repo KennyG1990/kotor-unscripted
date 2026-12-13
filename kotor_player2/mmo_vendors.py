@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from functools import wraps
 import json
 import math
 import os
@@ -22,7 +23,7 @@ import time
 from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
-from . import settings_page, vendor_purchase
+from . import settings_page, vendor_expiry, vendor_purchase
 
 SHELF_RENT_COST = 100
 SHELF_LEASE_SEC = 7 * 86400
@@ -35,7 +36,7 @@ MAX_PLAYER_VENDOR_SLOTS = 12
 
 BAZAAR_STALL_RENT_COST = 500
 BAZAAR_STALL_LEASE_SEC = 7 * 86400
-STALL_GRACE_SEC = 48 * 3600
+STALL_GRACE_SEC = vendor_expiry.STALL_GRACE_SEC
 MAX_PUBLIC_STALLS_PER_OWNER = 1
 
 MAX_ASKING_PRICE = 1_000_000
@@ -605,9 +606,9 @@ class VendorManager:
     def _load_unlocked(self, *, recover=True) -> dict:
         state = self._empty_state()
         raw = (
-            self.cluster_store.load_vendors_unlocked()
+            self.cluster_store.load_vendors_unlocked(strict=recover)
             if (self.cluster_store.lock is self.lock)
-            else self.cluster_store.load_vendors()
+            else self.cluster_store.load_vendors(strict=recover)
         )
         if isinstance(raw, dict):
             for key in ('shelves', 'player_vendors', 'listings', 'npc_quota'):
@@ -630,7 +631,12 @@ class VendorManager:
 
     def _load(self) -> dict:
         with self.lock:
-            return self._load_unlocked()
+            try:
+                return self._load_unlocked()
+            except store_mod.UnreadableMarket:
+                # Keep the server bootable for targeted recovery. Ordinary
+                # operations must not start from a partial view.
+                return self._load_unlocked(recover=False)
 
     def _save_unlocked(self) -> None:
         if self.cluster_store.lock is self.lock:
@@ -929,6 +935,8 @@ class VendorManager:
             vid = str(rec.get('vendor_id') or '')
             if rec.get('store_kind') == 'player_vendor':
                 pven_chk = self.data['player_vendors'].get(vid)
+                if vendor_expiry.expired(pven_chk, ts):
+                    return False, f"{buyer}: this stall has expired."
                 if not isinstance(pven_chk, dict) or pven_chk.get('deployment_type') == 'packed':
                     return False, f"{buyer}: vendor '{vid}' is currently packed and not accepting purchases."
 
@@ -1368,6 +1376,8 @@ class VendorManager:
                 return False, f"{speaker}: vendor '{vid}' not found."
             if str(pven.get('owner_lower') or '') != speaker.lower():
                 return False, f"{speaker}: only {pven.get('owner')} can stock '{vid}'."
+            if vendor_expiry.expired(pven, ts):
+                return False, f"{speaker}: this stall has expired."
             if pven.get('deployment_type') == 'packed':
                 return False, f"{speaker}: deploy '{vid}' before stocking items."
             max_slots = int(pven.get('max_slots') or MAX_PLAYER_VENDOR_SLOTS)
@@ -1445,7 +1455,8 @@ class VendorManager:
                 vid = str(rec.get('vendor_id') or '')
                 if rec.get('store_kind') == 'player_vendor':
                     pven = self.data['player_vendors'].get(vid)
-                    if not isinstance(pven, dict) or pven.get('deployment_type') == 'packed':
+                    if (not isinstance(pven, dict) or pven.get('deployment_type') == 'packed'
+                            or vendor_expiry.expired(pven, ts)):
                         continue
 
                 owner_l = str(rec.get('owner_lower') or '')
@@ -1536,7 +1547,7 @@ class VendorManager:
                 listings.pop(lid, None)
                 removed += 1
                 continue
-            if rec.get('status') in ('listed', 'purchase_pending', 'delivered'):
+            if rec.get('status') not in vendor_expiry.TERMINAL:
                 continue
             ts_val = _clean_float(
                 rec.get('sold_at')
@@ -1559,80 +1570,8 @@ class VendorManager:
         return removed
 
     def reap_expired_stalls(self, daemon, *, now_ts: float | None = None) -> list[dict]:
-        """Reclaim unpaid City Bazaar Stall pads past grace period while preserving 100% of items & credits."""
-        ts = _now_epoch(now_ts)
-        reaped: list[dict] = []
-
-        with self.lock:
-            self._load_unlocked()
-            changed = False
-            for vid, pven in list(self.data['player_vendors'].items()):
-                if not isinstance(pven, dict) or pven.get('deployment_type') != 'bazaar_stall':
-                    continue
-                exp = _clean_float(pven.get('lease_expires_at'), 0.0)
-                if exp <= 0.0 or ts < (exp + STALL_GRACE_SEC):
-                    continue
-
-                owner = str(pven.get('owner') or '')
-                old_zone = str(pven.get('zone_id') or '')
-                old_pad = pven.get('pad_index')
-
-                returned_items = 0
-                for rec in self.data['listings'].values():
-                    if (
-                        isinstance(rec, dict)
-                        and rec.get('vendor_id') == vid
-                        and rec.get('status') == 'listed'
-                    ):
-                        meta = rec.get('metadata') if isinstance(rec.get('metadata'), dict) else {}
-                        stored_vault = self._store_item_in_player_vault_unlocked(
-                            daemon, owner, rec.get('resref') or '', rec.get('name') or '', metadata=meta,
-                        )
-                        if stored_vault:
-                            rec['status'] = 'reclaimed_to_vault'
-                            rec['reclaimed_at'] = ts
-                        else:
-                            rec['status'] = 'reclaimed'
-                            rec['reclaimed_at'] = ts
-                            pven.setdefault('claim_items', []).append({
-                                'listing_id': rec['listing_id'],
-                                'resref': rec.get('resref'),
-                                'name': rec.get('name'),
-                                'metadata': meta,
-                            })
-                        returned_items += 1
-
-                accrued = int(pven.get('accrued_credits') or 0)
-                if accrued > 0:
-                    prec = self._ensure_player_record(daemon, owner)
-                    prec['bank_credits'] = int(prec.get('bank_credits') or 0) + accrued
-                    daemon._dirty_players.add(owner)
-                    daemon._save_players(names=[owner])
-                    pven['accrued_credits'] = 0
-
-                pven['deployment_type'] = 'packed'
-                pven['zone_id'] = ''
-                pven['pad_index'] = None
-                pven['phase_id'] = 0
-                pven['hook_index'] = 0
-                pven['lease_expires_at'] = 0.0
-                changed = True
-                reaped.append({
-                    'vendor_id': vid,
-                    'vendor_name': pven.get('name'),
-                    'owner': owner,
-                    'zone_id': old_zone,
-                    'pad_index': old_pad,
-                    'items_returned': returned_items,
-                    'credits_returned': accrued,
-                })
-
-            if self.prune_terminal_listings_unlocked(ts) > 0:
-                changed = True
-
-            if changed:
-                self._save_unlocked()
-
+        """Commit owner balances, stock and stall state before touching the host."""
+        reaped = vendor_expiry.reap(self, daemon, _now_epoch(now_ts))
         if reaped:
             sync_zone_vendors(daemon)
         return reaped
@@ -1786,6 +1725,21 @@ def _spawn_vendor_npc(
     }
 
 
+def _pause_unreadable_market(action):
+    @wraps(action)
+    def attempt(daemon, *args, **kwargs):
+        try:
+            return action(daemon, *args, **kwargs)
+        except store_mod.UnreadableMarket:
+            warning = '[BAZAAR] Saved market data unreadable. Trading paused pending review.'
+            if warning not in daemon.events:
+                daemon.events.append(warning)
+                daemon.events = daemon.events[-20:]
+            return {'paused': True}
+    return attempt
+
+
+@_pause_unreadable_market
 def sync_zone_vendors(
     daemon,
     *,
@@ -1905,6 +1859,7 @@ def sync_zone_vendors(
     return {'consignment': getattr(daemon, 'zone_consignment_vendor', None), 'player_vendors': live_map}
 
 
+@_pause_unreadable_market
 def step_vendors(daemon, now_mono: float | None = None) -> dict:
     """Periodic dedicated-server vendor maintenance: reap expired stalls, tick anti-arbitrage NPC buyers, sync."""
     _ = now_mono
@@ -1915,8 +1870,9 @@ def step_vendors(daemon, now_mono: float | None = None) -> dict:
     reaped = mgr.reap_expired_stalls(daemon, now_ts=now_wall)
     for rp in reaped:
         daemon._say(
-            f"[BAZAAR] {rp['owner']}'s stall '{rp['vendor_name']}' expired cleanly — "
-            f"{rp['items_returned']} item(s) and {rp['credits_returned']} cr returned to Vault."
+            f"[BAZAAR] {rp['owner']}'s stall '{rp['vendor_name']}' expired. "
+            f"{rp['items_returned'] - rp['claims']} item(s) and {rp['credits_returned']} cr returned to Vault."
+            + (f" {rp['claims']} item(s) waiting for collection." if rp['claims'] else '')
         )
     npc_buys = mgr.tick_npc_buyers(daemon, now_ts=now_wall)
     sync_zone_vendors(daemon)

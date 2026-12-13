@@ -27,6 +27,7 @@ import subprocess
 import threading
 import time
 
+from . import vendor_expiry
 from .mmo_server import admission, capacity, checkpoint, held_recovery, restart, roster, transit, travel_profiles, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
@@ -1820,6 +1821,7 @@ class SandboxClusterCoordinator:
         incomplete = self._incomplete_roster = any(sample is None for sample in polls.values())
         collisions = admission.conflicts(sample.net.get('clients') or ()
                                          for sample in polls.values() if sample is not None)
+        vendor_expiry.route_returns(active_shards, polls, incomplete)
         if len(active_shards) > 1:
             futs = [self._step_executor.submit(_step_one_shard, zid, sh) for zid, sh in active_shards]
             step_results = [(zid, sh, fut.result()) for (zid, sh), fut in zip(active_shards, futs)]
