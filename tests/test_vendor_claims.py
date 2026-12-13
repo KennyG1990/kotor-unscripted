@@ -259,3 +259,23 @@ def test_connection_binding(shop, connection):
     else:
         assert not collect(shop)[0] and not stock(shop)
         assert 'pending_claim' not in stall(shop)
+
+
+@pytest.mark.parametrize('status', ['sold_player', 'reclaimed_to_vault'])
+@pytest.mark.parametrize('pending', [True, False])
+@pytest.mark.parametrize('limit', ['count', 'age'])
+def test_retention_cannot_remove_evidence_of_a_conflicting_claim(shop, status, pending, limit):
+    vm = shop.vendor_mgr
+    row = dict(ITEM, vendor_id='v1', owner='Revan', owner_lower='revan',
+               store_kind='player_vendor', status=status, sold_at=2)
+    vm.data['listings'].update(L1=row, L2=dict(row, listing_id='L2'))
+    if pending:
+        seed(shop, [], pending_claim=dict(item=ITEM, id='op1'))
+    else:
+        vm._save_unlocked()
+    assert vm.prune_terminal_listings_unlocked(
+        now_ts=1000, retention_sec=100 if limit == 'age' else 2000,
+        max_terminal=0 if limit == 'count' else 100) == 1
+    vm._save_unlocked()
+    assert set(shop.cluster_store.load_vendors()['listings']) == {'L1'}
+    assert not collect(shop)[0] and not stock(shop)

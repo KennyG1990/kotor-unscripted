@@ -17,6 +17,24 @@ def ready(holder, name):
     return all(isinstance(i, str) and i.strip() for i in ids) and len(set(ids)) == len(ids)
 
 
+def retained_listings(state):
+    """A queued or interrupted return still needs its original listing for comparison."""
+    linked = set()
+    for stall in state.get('player_vendors', {}).values():
+        if not isinstance(stall, dict):
+            continue
+        queue = stall.get('claim_items', [])
+        pending = stall.get('pending_claim', {})
+        if not isinstance(queue, list) or not isinstance(pending, dict):
+            return set(state['listings'])
+        for item in [*queue, pending.get('item', {})]:
+            if not isinstance(item, dict):
+                return set(state['listings'])
+            if isinstance(item.get('listing_id'), str):
+                linked.add(item['listing_id'])
+    return linked
+
+
 def check_revisions(store, state):
     """A writer that opened before collection must not put old claims back."""
     saved = store.load_vendors_unlocked(strict=True) or {}

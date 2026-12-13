@@ -1534,7 +1534,10 @@ class VendorManager:
         cap = _clean_int(max_terminal, MAX_TERMINAL_LISTINGS, low=0)
         terminal_survivors: list[tuple[float, str]] = []
         removed = 0
+        retained = vendor_claims.retained_listings(self.data)
         for lid, rec in list(listings.items()):
+            if lid in retained:
+                continue
             if not isinstance(rec, dict):
                 listings.pop(lid, None)
                 removed += 1
