@@ -107,17 +107,18 @@ def label(history, claimed, contract, count):
     return 'READY' if count >= contract['target'] else f"{count}/{contract['target']}"
 
 
-def reserve(daemon, name, week, candidates, claimed, live):
+def reserve(daemon, name, week, candidates, claimed, live, original):
     if name in daemon._weekly_refresh_required:
         raise StaleProfile
     if not name.strip():
         raise ValueError('Missing weekly recipient')
     versions = {}
-    original = _pending_state(daemon, name)
     payload = profile_payload(live)
     if daemon.players.get(name) is not live or live.get('name') != name:
         raise StaleProfile
     with _transaction(daemon.cluster_store) as db:
+        if original != _pending_state(daemon, name) or admission.held(daemon, name):
+            raise StaleProfile
         profile_refresh.verify_vault(db, name, live)
         profile = _profile(db, name)
         if (profile_version(profile) if profile is not None else None) != daemon._profile_versions.get(name):
@@ -145,9 +146,44 @@ def reserve(daemon, name, week, candidates, claimed, live):
     return ticket
 
 
-def _pending_state(daemon, name):
-    row = daemon.players.get(name) or {}
+def snapshot(row):
     return (profile_version(profile_payload(row)), row.get('vault_connection'), row.get('vault_b64'))
+
+
+def _pending_state(daemon, name):
+    return snapshot(daemon.players.get(name) or {})
+
+
+def _checkpoint(daemon, name, live):
+    # Only the original character, never the speculative reward copy.
+    if daemon.players.get(name) is not live or admission.held(daemon, name):
+        raise StaleProfile
+    payload = profile_payload(live)
+    known = daemon._profile_versions.get(name)
+    if profile_version(payload) == known:
+        return
+    versions = {}
+    store = daemon.cluster_store
+    with _transaction(store) as db:
+        profile_refresh.verify_vault(db, name, live)
+        prior = _profile(db, name)
+        if (profile_version(prior) if prior is not None else None) != known:
+            raise StaleProfile
+        store.save_players_unlocked({name: live}, versions=versions)
+        if _profile(db, name) != payload or versions.get(name) != profile_version(payload):
+            raise RuntimeError('Recovery write was not confirmed')
+    daemon._profile_versions.update(versions)
+
+
+def _reconcile(daemon, name, live):
+    if daemon.players.get(name) is not live:
+        raise StaleProfile
+    try:
+        daemon._ensure_player(name, refresh_from_disk=True, weekly_retry=True)
+        _checkpoint(daemon, name, live)
+    except Exception:
+        daemon._weekly_refresh_required.add(name)
+        raise
 
 
 def retry_menu_reload(daemon, name):
@@ -156,31 +192,36 @@ def retry_menu_reload(daemon, name):
     if name not in pending or name not in daemon._weekly_refresh_required:
         return
     try:
-        if pending[name] != _pending_state(daemon, name):
+        live, prior = pending[name]
+        if daemon.players.get(name) is not live or prior != _pending_state(daemon, name):
             return
-        daemon._ensure_player(name, refresh_from_disk=True, weekly_retry=True)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, RecursionError):
+        _reconcile(daemon, name, live)
+    except (StaleProfile, OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, RecursionError):
         return
     if name not in daemon._weekly_refresh_required:
         pending.pop(name, None)
 
 
-def recover(daemon, name, reason):
+def recover(daemon, name, reason, *, ticket=None):
     # Only detached copies contain speculative rewards. Reconcile progress
     # using the same revision checks as other menus. A failed read can retry
     # without placing an additional admission hold on a weekly-only pause.
     if name in daemon._weekly_refresh_required:
         return report(daemon, reason)
     daemon._weekly_refresh_required.add(name)
+    live = ticket.live if ticket is not None else daemon.players.get(name)
+    if not live or daemon.players.get(name) is not live:
+        getattr(daemon, '_weekly_failed_reload', {}).pop(name, None)
+        return report(daemon, 'Character changed. Weekly progress needs operator review.')
     try:
-        daemon._ensure_player(name, refresh_from_disk=True, weekly_retry=True)
+        _reconcile(daemon, name, live)
     except Exception:
         reason = 'Weekly profile could not be reloaded. Operator review required.'
     if name in daemon._weekly_refresh_required:
         if not hasattr(daemon, '_weekly_failed_reload'):
             daemon._weekly_failed_reload = {}
         try:
-            daemon._weekly_failed_reload[name] = _pending_state(daemon, name)
+            daemon._weekly_failed_reload[name] = (live, _pending_state(daemon, name))
         except (ValueError, TypeError, RecursionError):
             daemon._weekly_failed_reload.pop(name, None)
     return report(daemon, reason)

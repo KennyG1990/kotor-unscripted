@@ -372,7 +372,7 @@ def test_claim_never_discards_prior_progress(tmp_path, monkeypatch, fault):
         elif fault == 'already_blocked':
             assert NAME in d._weekly_refresh_required
         else:
-            assert disk['xp_granted'] == 85
+            assert disk['xp_granted'] == (99 if fault == 'local' else 85)
             assert not disk['weekly_bounties']['claimed']
 
 
@@ -459,8 +459,52 @@ def test_first_profile_failed_delivery_never_marks_speculative_progress(tmp_path
         monkeypatch.setattr(d.craft_mgr, 'grant_salvage_core', lambda *a: (False, 'interrupted'))
         assert not claim(d)[0] and grants(host) == 1
         assert not p['weekly_bounties']['claimed'] and p['xp_granted'] == 85
-        d._save_players()
+        d.shutdown()
     with server(tmp_path, host) as d:
         assert 'REVIEW' in menu(d)
         assert not claim(d)[0] and grants(host) == 1
         assert d.players[NAME]['xp_granted'] == 85
+
+
+def test_offline_weekly_conflict_cannot_be_replaced_on_arrival(tmp_path):
+    from kotor_player2.mmo_server import admission
+
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        p = pending(d)
+        d.cluster_store.save_players({NAME: dict(d.cluster_store.load_player(NAME), district='other')})
+        assert not claim(d, offline=True)[0] and NAME in d._weekly_refresh_required
+        assert admission.select(d, host.clients) == []
+        assert p['xp_granted'] == 85 and d.shutdown().saved == 1
+
+
+@pytest.mark.parametrize('change', ['edit', 'ignored', 'replace'])
+def test_immediate_shutdown_after_concurrent_local_change(tmp_path, monkeypatch, change):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        p = pending(d)
+        send = host.cmd
+
+        def interrupt(cmd):
+            if cmd.startswith('coopsandbox grant '):
+                if change == 'replace':
+                    d.players[NAME] = dict(p, xp_granted=99)
+                else:
+                    p['xp_granted'] = 99
+                if change == 'ignored':
+                    with d.cluster_store.transaction() as db:
+                        db.execute("""CREATE TRIGGER ignore_recovery BEFORE UPDATE ON players
+                                      BEGIN SELECT RAISE(IGNORE); END""")
+            return send(cmd)
+
+        monkeypatch.setattr(host, 'cmd', interrupt)
+        assert not claim(d)[0] and grants(host) == 1
+        assert d.players[NAME]['xp_granted'] == 99
+        result = d.shutdown()
+        if change != 'edit':
+            assert result.saved == 1
+            copy, = (tmp_path/'srv').glob('held-progress-*/*.json')
+            assert json.loads(copy.read_bytes())['profile']['xp_granted'] == 99
+    with server(tmp_path, host) as d:
+        assert d.players[NAME]['xp_granted'] == (99 if change == 'edit' else 85)
+        assert not claim(d)[0] and grants(host) == 1

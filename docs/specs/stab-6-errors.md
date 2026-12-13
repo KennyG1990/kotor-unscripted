@@ -28,7 +28,7 @@ Classify by player impact. Return explicit failures for state writes, preserve r
 
 A failed save or dispatch produces a visible outcome and one useful operator record. Cosmetic faults remain isolated.
 
-For #501, reserve a weekly payout and checkpoint pending edits on an existing save together. Calculate the payout on a copy. Only publish it after rechecking the character, stored version and committed result. An unresolved claim stays under review. Retain conflicting edits across departure for a separate shutdown copy. See tests/test_weekly_claims.py for interruption, retry and a new character whose first save has yet to complete.
+For #501, reserve a weekly payout and checkpoint pending edits on an existing save together. Calculate the payout on a copy. Only publish it after rechecking the character, stored version and committed result. An unresolved claim stays under review. After a failed grant, save only the original character if its revision still matches. Retain conflicting edits across departure for a separate shutdown copy. An abrupt exit before a new character’s first save can still lose that unsaved profile. See tests/test_weekly_claims.py for interruption, retry and a new character whose first save has yet to complete.
 
 For #499, opening a menu must preserve unsaved XP and quest changes, even without a dirty flag. A fresh stored version can replace a clean profile. Competing edits pause that action and preserve both copies. The weekly read retry and native arrival each have their own recovery path. Test the Destiny menu through a fresh process, two-player removals, legacy defaults, seeded arrivals and blocked harvesters in tests/test_profile_writes.py.
 

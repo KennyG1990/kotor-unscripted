@@ -277,7 +277,11 @@ class WeeklyBountyManager:
         if pname in daemon._weekly_refresh_required:
             return False, 'Weekly progress needs review. Reopen the menu.'
         live = daemon._ensure_player(pname)
-        prec = deepcopy(live)
+        try:
+            prec = deepcopy(live)
+            original = weekly_claims.snapshot(prec)
+        except (TypeError, ValueError, RecursionError):
+            return weekly_claims.report(daemon, 'Weekly profile unavailable. Review character progress.')
         wb = self.ensure_state(prec, ts=ts)
         contracts = self.contracts_for_daemon(daemon, ts=ts)
         sq = str(slot_query or '').strip().lower()
@@ -300,7 +304,7 @@ class WeeklyBountyManager:
 
         try:
             ticket = weekly_claims.reserve(
-                daemon, pname, wb['week_key'], [c['slot'] for c in ready], claimed_set, live,
+                daemon, pname, wb['week_key'], [c['slot'] for c in ready], claimed_set, live, original,
             )
         except weekly_claims.StaleProfile:
             return weekly_claims.recover(daemon, pname, 'Weekly profile changed. Reopen the menu.')
@@ -312,7 +316,7 @@ class WeeklyBountyManager:
             return self._deliver(daemon, guest_entry, prec, wb, ticket, contracts)
         except Exception:
             # Delivery may have reached the host. Never remove a reservation on error.
-            return weekly_claims.recover(daemon, pname, 'Weekly reward needs operator review. No automatic retry.')
+            return weekly_claims.recover(daemon, pname, 'Weekly reward needs operator review. No automatic retry.', ticket=ticket)
 
     def _deliver(self, daemon, guest_entry, prec, wb, ticket, contracts):
         pname = ticket.name

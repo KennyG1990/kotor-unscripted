@@ -130,7 +130,9 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
                             guest=dict(id=guest.get('id'), name=guest.get('name')))
             continuing = prior and transit.same_session(prior, row)
             retry = name in daemon._level_retry
-            if prior and name in daemon._active_guest_names and not level_checkpoint.present(guest):
+            if name in daemon._weekly_refresh_required and (not continuing or name not in daemon._active_guest_names):
+                blocked = True
+            elif prior and name in daemon._active_guest_names and not level_checkpoint.present(guest):
                 blocked = True
             elif not retry and (not continuing or folded(name) in daemon._held_profiles):
                 try:
