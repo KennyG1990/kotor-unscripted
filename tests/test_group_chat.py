@@ -1,0 +1,111 @@
+"""Character membership and native connection addressing must agree."""
+import base64
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from kotor_player2.sandbox_cluster import SandboxClusterCoordinator
+
+
+def client(cid, connection, character):
+    return dict(id=cid, name=connection, guest=dict(id=cid+100, name=character))
+
+
+def shard(*clients):
+    host = Mock()
+    host.state.return_value = dict(clients=deepcopy(list(clients)))
+    members = {'Aria', 'Kira'}
+    daemon = SimpleNamespace(
+        _supports_poll_events=True, _held_profiles=set(), _held_senders=set(),
+        _party_of=lambda name: dict(id=1, leader='Aria') if name in members else dict(id=4),
+        ops_mgr=SimpleNamespace(ops_of=lambda name: dict(id=7 if name in members else 3)),
+        consume_relay_messages=Mock(return_value=[]),
+    )
+    return dict(daemon=daemon, host=host, last_clients=list(clients))
+
+
+@pytest.fixture
+def relay():
+    src = shard(client(1, 'Pilot One', 'Aria'))
+    # The bystander owns the connection named after the intended character.
+    dst = shard(client(2, 'Pilot Two', 'Kira'), client(3, 'Kira', 'Dax'))
+    cluster = SimpleNamespace(shards={'tar_m02aa': src, 'manm26aa': dst},
+                              _incomplete_roster=False, _chat_seen_seqs={})
+    msg = dict(seq=1, sender=1, name='[Knight] Pilot One', channel='party', text='Hi')
+    src['daemon'].consume_relay_messages.return_value = [msg]
+
+    def send():
+        SandboxClusterCoordinator._relay_cross_shard_chat(cluster)
+        return [call.args[0] for call in dst['host'].cmd.call_args_list]
+    return src, dst, msg, send
+
+
+@pytest.mark.parametrize('channel', ['ops', 'party'])
+@pytest.mark.parametrize('label', ['[Knight] Pilot One', 'Pilot One', 'Aria'])
+def test_titles_and_character_names_never_select_a_bystander(relay, channel, label):
+    src, dst, msg, send = relay
+    msg.update(name=label, channel=channel)
+    if label != 'Aria':
+        # An unrelated character with the display name may be on hold.
+        src['daemon']._held_profiles.add(label.casefold())
+    b64 = base64.b64encode(label.encode()).decode()
+    assert send() == [f'coopsandbox chat_inject party 0 {b64} SGk= Pilot Two']
+
+
+@pytest.mark.parametrize('side', ['source', 'destination'])
+@pytest.mark.parametrize('fault', ['reconnect', 'switch', 'duplicate', 'no-guest', 'held', 'offline', 'bad-roster'])
+def test_unresolved_group_member_never_sends(relay, side, fault):
+    src, dst, msg, send = relay
+    msg['name'] = 'Aria'
+    area = src if side == 'source' else dst
+    current = area['host'].state.return_value['clients']
+    first = current[0]
+    if fault == 'reconnect':
+        first['id'] += 30
+    elif fault == 'switch':
+        first['guest']['id'] += 40
+    elif fault == 'duplicate':
+        current.append(client(6, first['name'].upper(), 'Other'))
+    elif fault == 'no-guest':
+        first.pop('guest')
+    elif fault == 'held':
+        area['daemon']._held_profiles.add(first['guest']['name'].casefold())
+    elif fault == 'offline':
+        area['host'].state.side_effect = OSError()
+    elif fault == 'bad-roster':
+        current.append(None)
+    assert send() == []
+
+
+@pytest.mark.parametrize('sender', [0, 5, None, '1', True])
+def test_unresolved_sender_id_cannot_fall_back_to_label(relay, sender):
+    src, dst, msg, send = relay
+    msg.update(sender=sender, name='Aria')
+    assert send() == []
+
+
+@pytest.mark.parametrize('connection', ['2', '3', ' Pilot', 'Double  Space', 'Bad\nName', ''])
+def test_ambiguous_name_or_lossy_native_target_is_refused(relay, connection):
+    src, dst, msg, send = relay
+    msg.update(name='Aria')
+    dst['last_clients'][0]['name'] = connection
+    dst['host'].state.return_value['clients'][0]['name'] = connection
+    assert send() == []
+
+
+def test_unlabelled_old_event_requires_plain_connection_name(relay):
+    src, dst, msg, send = relay
+    msg.pop('sender')
+    src['last_clients'][0]['name'] = msg['name']
+    src['host'].state.return_value['clients'][0]['name'] = msg['name']
+    assert send() == []
+
+
+def test_global_still_broadcasts_without_a_group_lookup(relay):
+    src, dst, msg, send = relay
+    msg.update(channel='global', name='Aria')
+    assert send() == ['coopsandbox chat_inject global 0 QXJpYQ== SGk=']
+    for area in src, dst:
+        area['host'].state.assert_not_called()

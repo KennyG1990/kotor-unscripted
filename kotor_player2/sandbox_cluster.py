@@ -28,7 +28,7 @@ import threading
 import time
 
 from . import vendor_expiry
-from .mmo_server import admission, capacity, checkpoint, held_recovery, party_relay, restart, roster, transit, travel_profiles, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, restart, roster, transit, travel_profiles, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1929,7 +1929,9 @@ class SandboxClusterCoordinator:
                         self._chat_seen_seqs.popitem(last=False)
                 ch = str(m.get('channel') or 'local').strip().lower()
                 sender_name = str(m.get('name') or 'Player')
-                if (self._incomplete_roster or admission.held(sdaemon, sender_name)
+                if self._incomplete_roster:
+                    continue
+                if ch not in ('party', 'ops') and (admission.held(sdaemon, sender_name)
                         or m.get('sender') in getattr(sdaemon, '_held_senders', ())):
                     continue
                 colour = int(m.get('colour') or 0)
@@ -1940,19 +1942,9 @@ class SandboxClusterCoordinator:
                 name_b64 = base64.b64encode(sender_name.encode('utf-8', 'replace')).decode('ascii')
                 text_b64 = base64.b64encode(text.encode('utf-8', 'replace')).decode('ascii')
 
-                party_id = 0
-                ops_id = 0
-                if ch == 'party':
-                    party_id = party_relay.party_id(sdaemon, sender_name)
-                    if party_id <= 0:
-                        continue
-                elif ch == 'ops':
-                    try:
-                        oinfo = src_shard['daemon'].ops_mgr.ops_of(sender_name)
-                        ops_id = int(oinfo['id']) if oinfo and oinfo.get('id') else 0
-                    except Exception:
-                        ops_id = 0
-                    if ops_id <= 0:
+                if ch in ('party', 'ops'):
+                    group = group_chat.source_group(src_shard, m, ch)
+                    if group <= 0:
                         continue
 
                 for dst_zid, dst_shard in shards:
@@ -1974,34 +1966,8 @@ class SandboxClusterCoordinator:
                                 dst_shard['host'].cmd(f'coopsandbox chat_inject planet {colour} {name_b64} {text_b64}')
                             except Exception:
                                 pass
-                    elif ch == 'party':
-                        for c in (dst_shard.get('last_clients') or ()):
-                            cname = str((c.get('guest') or {}).get('name') or c.get('name') or '').strip()
-                            if not cname or any(ch_bad in cname for ch_bad in ('\r', '\n', '\x00')):
-                                continue
-                            c_pid = party_relay.party_id(dst_shard['daemon'], cname)
-                            if c_pid == party_id:
-                                try:
-                                    dst_shard['host'].cmd(f'coopsandbox chat_inject party {colour} {name_b64} {text_b64} {cname}')
-                                except Exception:
-                                    pass
-                    elif ch == 'ops':
-                        for c in (dst_shard.get('last_clients') or ()):
-                            cname = str((c.get('guest') or {}).get('name') or c.get('name') or '').strip()
-                            if admission.held(dst_shard['daemon'], cname):
-                                continue
-                            if not cname or any(ch_bad in cname for ch_bad in ('\r', '\n', '\x00')):
-                                continue
-                            try:
-                                co = dst_shard['daemon'].ops_mgr.ops_of(cname)
-                                c_oid = int(co['id']) if co and co.get('id') else 0
-                            except Exception:
-                                c_oid = 0
-                            if c_oid == ops_id:
-                                try:
-                                    dst_shard['host'].cmd(f'coopsandbox chat_inject party {colour} {name_b64} {text_b64} {cname}')
-                                except Exception:
-                                    pass
+                    elif ch in ('party', 'ops'):
+                        group_chat.deliver(dst_shard, ch, group, colour, name_b64, text_b64)
 
     def write_cluster_status(self, *, now=None):
         # Diagnostic reads must not initialize a new world if storage disappears.
