@@ -78,6 +78,11 @@ jobs:
           tests/test_raid_tracker_progress.py
           tests/test_periodic_progress.py
           tests/test_checkpoint_progress.py
+          tests/test_profile_writes.py
+          tests/test_bank_credits.py
+          tests/test_bank_items.py
+          tests/test_bank_locker.py
+          tests/test_bank_reservation.py
           tests/test_travel_inventory.py
           tests/test_item_receipt.py
           tests/test_weekly_claims.py
