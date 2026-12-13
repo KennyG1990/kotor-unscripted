@@ -76,6 +76,22 @@ def read(daemon, name):
         _pause(daemon, name)
 
 
+def check_batch(daemon, names, *, refresh):
+    """Pause every divergent profile before returning a failure to a bulk caller."""
+    failed = False
+    for name in names:
+        try:
+            if refresh:
+                read(daemon, name)
+            else:
+                # The caller holds the store lock, usually inside BEGIN IMMEDIATE.
+                _snapshot(daemon, name, daemon.cluster_store, saving=True)
+        except Paused:
+            failed = True
+    if failed:
+        raise Paused
+
+
 @contextmanager
 def writing(daemon, names):
     """Check only participating profiles inside the transaction, after any host I/O."""
@@ -85,8 +101,7 @@ def writing(daemon, names):
         return
     versions = {}
     with store.transaction():
-        for name in names:
-            _snapshot(daemon, name, store, saving=True)
+        check_batch(daemon, names, refresh=False)
         yield versions
     daemon._profile_versions.update(versions)
 

@@ -2,7 +2,7 @@
 import json
 import time
 
-from . import vaults
+from . import travel_profiles, vaults
 
 
 def _capture(daemon, roster):
@@ -78,6 +78,9 @@ def request_saves(cluster, source, *, deadline=None):
             host, daemon = shard['host'], shard['daemon']
             if getattr(cluster, '_incomplete_roster', False) is True or getattr(daemon, '_held_profiles', None):
                 raise ValueError('Character ownership unresolved')
+            candidates = daemon._dirty_players | daemon._active_guest_names
+            roster = {}
+            snapshots = {}
             if cluster.config.authoritative_vault:
                 if key not in rosters or key in conflicts:
                     raise ValueError('Unconfirmed or conflicting roster')
@@ -85,19 +88,37 @@ def request_saves(cluster, source, *, deadline=None):
                 stage = 'conflicting profile'
                 # A shard may retain a dirty profile after the traveller has moved on.
                 # Never let that stale row overwrite another shard's active character.
-                candidates = daemon._dirty_players | daemon._active_guest_names
                 if any(owners.get(name.casefold(), key) != key for name in candidates):
                     raise ValueError('Profile is active elsewhere')
+            names = candidates | set(roster)
+            stage = 'character storage' if roster else 'profile storage'
+            travel_profiles.check_batch(daemon, names, refresh=True)
+            if cluster.config.authoritative_vault:
                 stage = 'character export'
-                snapshots = _capture(daemon, roster)
-                if vaults.active(host) != roster:
-                    raise ValueError('Roster changed')
-                stage = 'character storage'
-                if snapshots:
-                    vaults.persist(daemon, snapshots)
-                    written[key] = snapshots
+                try:
+                    snapshots = _capture(daemon, roster)
+                    if vaults.active(host) != roster:
+                        raise ValueError('Roster changed')
+                finally:
+                    # Even a failed host call can overlap changes on another area.
+                    if names:
+                        stage = 'character storage' if roster else 'profile storage'
+                        with daemon.cluster_store.lock:
+                            travel_profiles.check_batch(daemon, names, refresh=False)
+                        stage = 'character export'
+            # No database lock across host calls. A profile written by the
+            # vault batch must never be overwritten by a second blind flush.
             stage = 'profile storage'
-            daemon._save_players()
+            others = candidates - set(snapshots)
+            if others:
+                travel_profiles.save(daemon, others)
+            elif not snapshots:
+                daemon._save_players(names=[])
+            if snapshots:
+                stage = 'character storage'
+                vaults.persist(daemon, snapshots, check_revision=True)
+                written[key] = snapshots
+            daemon._dirty_players.difference_update(candidates | set(snapshots))
             stage = 'world save request'
             if time.monotonic() >= deadline:
                 raise TimeoutError('Checkpoint expired')
