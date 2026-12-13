@@ -397,9 +397,10 @@ def test_menu_cannot_adopt_an_incompatible_revision(route, monkeypatch, change):
 
 
 @pytest.mark.parametrize('edited', [True, False])
-def test_legacy_defaults_are_not_a_player_edit(route, edited):
+@pytest.mark.parametrize('named', [True, False])
+def test_legacy_defaults_are_not_a_player_edit(route, edited, named):
     c, d, _, _ = route
-    c.cluster_store.save_players({'Aria': dict(name='Aria', district='old')})
+    c.cluster_store.save_players({'Aria': dict(name='Aria', district='old') if named else dict(district='old')})
     p = d._ensure_player('Aria')
     if edited:
         p['npc_opinions']['test'] = 3
@@ -477,3 +478,68 @@ def test_background_harvester_waits_for_profile_reconciliation(tmp_path, monkeyp
         assert admission.held(daemon, 'Vex') and profiles.progress(p) == 7
     finally:
         daemon.shutdown()
+
+
+def test_guild_kick_matches_the_guild_managers_name_rules(route):
+    _, d, _, guest = route
+    assert d.guild_mgr.create('Aria', 'TEAM', 'Test Guild')[0]
+    for member in ['Straße', 'Strasse']:
+        profiles.quest(d, member, dirty=False, guild_tag='TEAM')
+        assert d.guild_mgr.invite('Aria', member)[0]
+        assert d.guild_mgr.accept(member)[0]
+    d._handle_guild_command('Aria', guest, 'kick Strasse', [guest])
+    assert d.guild_mgr.guild_of('Strasse') is None
+    assert d.guild_mgr.guild_of('Straße')['tag'] == 'TEAM'
+    assert d.players['Strasse']['guild_tag'] == ''
+    assert d.players['Straße']['guild_tag'] == 'TEAM'
+
+
+@pytest.mark.parametrize('change', ['token', 'connection', 'payload', 'vault-only'])
+def test_refresh_never_combines_new_profile_with_old_vault(route, change):
+    _, d, _, _ = route
+    p = profiles.quest(d, dirty=False)
+    p.update(owner_token='111', vault_b64='OLD')
+    d._save_players(names=['Aria'], write_vaults=True)
+    known = d._profile_versions.copy()
+    other = dict(p, district='new', vault_connection='Aria')
+    if change == 'token':
+        other['owner_token'] = '222'
+    elif change == 'connection':
+        other['vault_connection'] = 'Other'
+    else:
+        other['vault_b64'] = 'NEW'
+    if change == 'vault-only':
+        d.cluster_store.save_player_vault('Aria', '111', 'NEW')
+    else:
+        d.cluster_store.save_players({'Aria': other}, write_vaults=True)
+    before = d.cluster_store.load_player('Aria', include_vault=True)
+    with pytest.raises(RuntimeError):
+        d._ensure_player('Aria', refresh_from_disk=True)
+    assert d._profile_versions == known and p['vault_b64'] == 'OLD'
+    assert admission.held(d, 'Aria')
+    d._save_players()
+    assert d.cluster_store.load_player('Aria', include_vault=True) == before
+
+
+def test_held_owner_and_failed_private_notice_do_not_break_other_clicks(route, monkeypatch):
+    from unittest.mock import Mock
+
+    _, _, ship, aria = route
+    other = dict(id=8, name='Bryn', guest=dict(id=201, name='Bryn', level=3))
+    quest = dict(qid='q', progress=0)
+    profiles.quest(ship, active_dynamic_quests=[quest])
+    profiles.other_save(ship)
+    monkeypatch.setattr(ship, '_sandbox_op', Mock(side_effect=RuntimeError('no host')))
+    ship._pending_menus[7] = [lambda: ship._open_destiny_menu(7, 'Aria', aria)]
+    later = Mock()
+    ship._pending_menus[8] = [later]
+    clients = [aria, other]
+    ship._process_chat_and_clicks(dict(clients=clients), chat_events=[
+        dict(sender=cid, text='!_menu 0', time=cid) for cid in (7, 8)])
+    later.assert_called_once()
+    assert admission.held(ship, 'Aria')
+    ship.parties[1] = dict(id=1, leader='Aria', members=['Aria', 'Bryn'])
+    ship.dq_spawns['q'] = dict(owner='Aria')
+    ship._poll_interactions(clients, {}, 1, polled_events=[
+        dict(clientId=8, player='Bryn', actorId=201, targetId=22, role='dq_corpse_q')])
+    assert quest == dict(qid='q', progress=0)

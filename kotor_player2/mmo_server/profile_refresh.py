@@ -19,6 +19,9 @@ def initialize(daemon, name, row, apply_defaults):
         return
     try:
         clean = _digest(row) == known
+        if not clean and row.get('name') == name:
+            # The loader supplies the key missing from some legacy payloads.
+            clean = _digest({k: v for k, v in row.items() if k != 'name'}) == known
     except (ValueError, TypeError, RecursionError):
         # Existing fleet normalization can repair legacy non-finite values.
         clean = False
@@ -63,6 +66,19 @@ def refresh(daemon, name, current):
     try:
         with store.lock:
             disk = _read(store, name, observed, include_vault=current is not None and known is None)
+            if current is not None and known is not None:
+                # The native inventory can change without advancing the profile.
+                # Check it in SQLite without loading a second copy of the blob.
+                with store._use_conn_unlocked() as db:
+                    binding = db.execute(
+                        'SELECT connection_name, owner_token, vault_b64 = ? FROM player_vaults WHERE name=?',
+                        (current.get('vault_b64') or '', name),
+                    ).fetchone()
+                if binding is not None:
+                    if binding != (current.get('vault_connection') or '', current.get('owner_token'), 1):
+                        raise ValueError('Changed vault')
+                elif current.get('vault_b64') or current.get('vault_connection'):
+                    raise ValueError('Missing vault')
         if disk is None and known is not None:
             raise ValueError('Profile missing')
         if current is not None:
@@ -90,4 +106,8 @@ def action(daemon, speaker, guest):
     try:
         yield
     except (travel_profiles.Paused, vaults.OwnerConflict):
-        daemon._say_private(speaker, guest, '[SAVE] Action paused. Character progress needs review.')
+        try:
+            daemon._say_private(speaker, guest, '[SAVE] Action paused. Character progress needs review.')
+        except (travel_profiles.Paused, vaults.OwnerConflict):
+            # A ship fallback cannot resolve a held profile to a private phase.
+            pass

@@ -124,8 +124,8 @@ class TradeAndGuildMixin:
                 if canon:
                     tname = canon
             group = self.guild_mgr.guild_of(speaker)
-            if group and group['leader'].casefold() == speaker.casefold() and speaker.casefold() != tname.casefold():
-                member = next((n for n in group['members'] if n.casefold() == tname.casefold()), None)
+            if group and group['leader'].lower() == speaker.lower() and speaker.lower() != tname.lower():
+                member = next((n for n in group['members'] if n.lower() == tname.lower()), None)
                 if member is None:
                     self._say_private(speaker, guest_entry, '[GUILD] Player is not a member.')
                     return

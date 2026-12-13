@@ -42,6 +42,8 @@ class InteractionsMixin:
             owner_name = str(sp.get('owner') or '').strip()
             same_party = self._same_dq_party(owner_name, pname)
             if same_party:
+                if admission.held(self, owner_name):
+                    return None, None, None
                 oprec = self._ensure_player(owner_name, mark_dirty=True)
                 oq = next(
                     (x for x in (oprec.get('active_dynamic_quests') or [])
