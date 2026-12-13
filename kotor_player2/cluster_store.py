@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 
-from . import legacy_import, legacy_players, world_identity
+from . import legacy_import, legacy_players, legacy_world, world_identity
 from .mmo_server import vaults
 
 
@@ -248,16 +248,6 @@ def _vault_digest(owner_token: str, vault_b64: str) -> str:
     h.update(b'\x00')
     h.update(str(vault_b64 or '').encode('utf-8'))
     return h.hexdigest()
-
-
-def _read_json_file(path: Path):
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
 
 
 def profile_payload(record: dict) -> str:
@@ -562,37 +552,25 @@ class ClusterStore:
 
             # 2. conquest.json / conquest.json.bak
             if self._meta_flag_unlocked(conn, 'legacy_conquest_migrated') != '1':
-                count_c = int(conn.execute('SELECT COUNT(*) FROM conquest_territories').fetchone()[0])
-                c_path = self.state_dir / 'conquest.json'
-                c_bak = self.state_dir / 'conquest.json.bak'
-                c_data = _read_json_file(c_path)
-                if c_data is None or not isinstance(c_data.get('territories'), dict):
-                    c_data = _read_json_file(c_bak)
-                if count_c == 0 and isinstance(c_data, dict) and isinstance(c_data.get('territories'), dict):
-                    self._write_conquest_conn(conn, c_data, now_ts)
-                    self._set_meta_flag_unlocked(conn, 'legacy_conquest_migrated', '1')
+                conquest = legacy_world.conquest(self.state_dir)
+                if conquest is not None:
+                    if conn.execute('SELECT EXISTS(SELECT 1 FROM conquest_territories) OR '
+                                    'EXISTS(SELECT 1 FROM conquest_meta)').fetchone()[0]:
+                        raise legacy_import.ImportRefused('Legacy conquest alongside saved territories.')
+                    self._write_conquest_conn(conn, conquest, now_ts)
                     migrated_now.append('conquest')
-                elif not c_path.is_file() and not c_bak.is_file():
-                    self._set_meta_flag_unlocked(conn, 'legacy_conquest_migrated', '1')
+                self._set_meta_flag_unlocked(conn, 'legacy_conquest_migrated', '1')
 
             # 3. guilds.json + guild_invites.json
             if self._meta_flag_unlocked(conn, 'legacy_guilds_migrated') != '1':
-                count_g = int(conn.execute('SELECT COUNT(*) FROM guilds').fetchone()[0])
-                g_path = self.state_dir / 'guilds.json'
-                i_path = self.state_dir / 'guild_invites.json'
-                g_data = _read_json_file(g_path)
-                i_data = _read_json_file(i_path)
-                if count_g == 0 and (isinstance(g_data, dict) or isinstance(i_data, dict)):
-                    self._write_guilds_conn(
-                        conn,
-                        {k: v for k, v in (g_data or {}).items() if isinstance(v, dict)},
-                        {str(k).lower(): str(v).upper() for k, v in (i_data or {}).items() if isinstance(v, str)},
-                        now_ts,
-                    )
-                    self._set_meta_flag_unlocked(conn, 'legacy_guilds_migrated', '1')
+                guilds = legacy_world.guilds(self.state_dir)
+                if guilds is not None:
+                    if conn.execute('SELECT EXISTS(SELECT 1 FROM guilds) OR '
+                                    'EXISTS(SELECT 1 FROM guild_invites)').fetchone()[0]:
+                        raise legacy_import.ImportRefused('Legacy guilds alongside saved guild records.')
+                    self._write_guilds_conn(conn, *guilds, now_ts)
                     migrated_now.append('guilds')
-                elif not g_path.is_file() and not i_path.is_file():
-                    self._set_meta_flag_unlocked(conn, 'legacy_guilds_migrated', '1')
+                self._set_meta_flag_unlocked(conn, 'legacy_guilds_migrated', '1')
 
             # 4. crafting.json
             if self._meta_flag_unlocked(conn, 'legacy_crafting_migrated') != '1':
@@ -620,32 +598,14 @@ class ClusterStore:
 
             # 6. ops_groups.json
             if self._meta_flag_unlocked(conn, 'legacy_ops_groups_migrated') != '1':
-                count_o = int(conn.execute('SELECT COUNT(*) FROM ops_groups').fetchone()[0])
-                o_path = self.state_dir / 'ops_groups.json'
-                o_data = _read_json_file(o_path)
-                if count_o == 0 and isinstance(o_data, dict):
-                    raw_groups = o_data.get('groups')
-                    groups: dict[int, dict] = {}
-                    if isinstance(raw_groups, dict):
-                        for k, v in raw_groups.items():
-                            gid = _parse_ops_int(k)
-                            if gid is not None and isinstance(v, dict):
-                                groups[gid] = v
-                    raw_invites = o_data.get('invites')
-                    invites: dict[str, int] = {}
-                    if isinstance(raw_invites, dict):
-                        for k, v in raw_invites.items():
-                            clean_k = str(k).strip().lower()
-                            oid_v = _parse_ops_int(v)
-                            if clean_k and oid_v is not None and oid_v > 0:
-                                invites[clean_k] = oid_v
-                    next_raw = _safe_int(o_data.get('next_ops_id'), default=0)
-                    next_oid = max(1, next_raw or (max(groups.keys(), default=0) + 1))
-                    self._write_ops_groups_conn(conn, groups, invites, next_oid, now_ts)
-                    self._set_meta_flag_unlocked(conn, 'legacy_ops_groups_migrated', '1')
+                groups = legacy_world.operations(self.state_dir)
+                if groups is not None:
+                    if conn.execute('SELECT EXISTS(SELECT 1 FROM ops_groups) OR EXISTS(SELECT 1 FROM ops_invites) '
+                                    'OR EXISTS(SELECT 1 FROM ops_meta)').fetchone()[0]:
+                        raise legacy_import.ImportRefused('Legacy operations alongside saved groups.')
+                    self._write_ops_groups_conn(conn, *groups, now_ts)
                     migrated_now.append('ops_groups')
-                elif not o_path.is_file():
-                    self._set_meta_flag_unlocked(conn, 'legacy_ops_groups_migrated', '1')
+                self._set_meta_flag_unlocked(conn, 'legacy_ops_groups_migrated', '1')
 
         if migrated_now:
             archive_map = {
