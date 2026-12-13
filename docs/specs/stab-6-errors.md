@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b, dae5c3b, 47c8c55, 73b086d
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b, dae5c3b, 47c8c55, 73b086d, ce549a5, 80f8cf4
 validation: Partial, see #284
 ---
 
@@ -33,6 +33,8 @@ For #457, an ordinary save must compare the last observed profile inside the wri
 Bank actions save only the participant. A failed debit before delivery must never charge on a later save. Keep an uncertain deposit for review. Credit transfers (#465) record the original wallet, bank, proposed balance and operation ID before dispatch. On a supported host verify the matching receipt and current balance. On an older host require a positive reply and the observed wallet change. Never retry a missing payment or automatically refund an uncertain withdrawal.
 
 Keep an unresolved transfer pending across restart. Show review in the bank menu and prevent further credit transfers until reconciled. For an authoritative vault, save the corresponding character with the balance. Check tests/test_bank_credits.py. Two local clients on f0fe20e4c4 reopened a pre-disconnect backup with 3,850 credits in the wallet and 150 in the bank after two withheld replies. This covers one coordinator. For physical inventory (#466), require a compatible host, enough saved capacity for the entire batch including preserved equipment, and a matching receipt and backpack change. Resolve the original forged effects and wear before removal. Reserve the full item description until settlement. A missing reply or failed partial reversal needs review. Keep it unavailable after reopening.
+
+For #492, stop all hosts and run `python tools/compare_held_progress.py "STATE_DIRECTORY" --market`. Use the same installation and privacy options as the bank report below. Queued goods, unconfirmed returns, purchases, seller credits and payouts are distinct. A matching listing does not establish delivery. Missing legacy links are unverified. The report flags absent holder groups in nonempty storage even when a live loader could default them to empty. Preserve the world and review conflicts before any action.
 
 For #478, stop all hosts before running `python tools/compare_held_progress.py "STATE_DIRECTORY" --bank`. For redirected launcher storage add `--install "INSTALL_DIRECTORY"`. Use `--names` only during private review. The current list shows unresolved requests, including those without a separate recovery file. Paused copies can repeat a current or resolved request. Never total the two lists or infer delivery from the requested amount. An unreadable ticket still needs review. The command cannot retry or settle a transfer. Preserve all files if inspection fails.
 
