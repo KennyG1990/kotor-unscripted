@@ -53,11 +53,19 @@ jobs:
           tests/test_scale_outcomes.py
           tests/test_world_slots.py
           tests/test_companion_launch.py
+          tests/test_companion_installation.py
+          tests/test_install_repair.py
+          tests/test_server_guard.py
+          tests/test_launcher_preflight.py
+          tests/test_launcher_prompt_consent.py
+          tests/test_voice.py
           tests/test_player2_attribution.py
           tests/test_controller_modules.py
           tests/test_timeline.py
           tests/test_timeline_retention.py
           tests/test_transit.py
+          tests/test_transit_capacity.py
+          tests/test_mmo_ops_groups.py
           tests/test_comlink_party.py
           tests/test_travel_handoff.py
           tests/test_travel_inventory.py
@@ -67,6 +75,7 @@ jobs:
           tests/test_galaxy_invasions.py
           tests/test_cluster_store.py
           tests/test_cluster_storage_identity.py
+          tests/test_cold_world_identity.py
           tests/test_vault_names.py
           tests/test_raid_loot_split.py
           tests/test_spec_sheets.py

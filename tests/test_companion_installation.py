@@ -19,7 +19,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'engine_set', lambda root: chosen)
     monkeypatch.setattr(engine, 'copy_runtime', Mock())
     monkeypatch.setattr(engine, 'available_port', lambda: 1)
-    monkeypatch.setattr(engine.socket, 'socket', MagicMock())
+    # Only exercise installation selection. The fake socket never binds on CI.
+    monkeypatch.setattr(engine, 'socket', MagicMock())
 
     def start(exe, folder, runtime, name, *args, **kw):
         calls.append(folder)
