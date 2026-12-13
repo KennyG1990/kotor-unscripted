@@ -7,6 +7,7 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import mmo_economy as econ
+from ..mmo_server import travel_profiles, vaults
 
 from .catalog import (
     AXES,
@@ -288,11 +289,11 @@ class HarvestersMixin:
             rec = self._ensure_crafter_unlocked(pname)
             prev_materials = json.loads(json.dumps(rec['materials']))
             if use_techparts:
-                slot = next((l for l in rec['materials'] if l.get('family') == 'techparts' and int(l.get('qty') or 0) > 0), None)
+                slot = next((lot for lot in rec['materials'] if lot.get('family') == 'techparts' and int(lot.get('qty') or 0) > 0), None)
                 if slot is None:
                     return False, f"[HARVESTER] {pname}: need 1x Precision Tech Parts in crafting bag for Tech discount refuel."
                 slot['qty'] = int(slot['qty']) - 1
-                rec['materials'] = [l for l in rec['materials'] if int(l.get('qty') or 0) > 0]
+                rec['materials'] = [lot for lot in rec['materials'] if int(lot.get('qty') or 0) > 0]
 
             if guest_entry is not None and daemon is not None:
                 try:
@@ -379,13 +380,17 @@ class HarvestersMixin:
 
                 yield_qty = HARVESTER_BASE_YIELD
                 if zone_owner and hasattr(daemon, '_ensure_player'):
-                    prec_o = daemon._ensure_player(owner, refresh_from_disk=True)
+                    try:
+                        prec_o = daemon._ensure_player(owner, refresh_from_disk=True)
+                    except (travel_profiles.Paused, vaults.OwnerConflict):
+                        kept.append(h)
+                        continue
                     pfid = conquest_mod.player_primary_faction(prec_o)
                     if pfid == zone_owner and factions_mod.censure_record(prec_o, pfid).get('status') not in ('probation', 'excommunicated'):
                         yield_qty = 2
 
                 while cycles_left > 0 and (ts - last_at) >= HARVESTER_CYCLE_SEC:
-                    in_hopper = sum(int(l.get('qty') or 0) for l in hopper)
+                    in_hopper = sum(int(lot.get('qty') or 0) for lot in hopper)
                     if in_hopper >= HARVESTER_HOPPER_CAP:
                         break
                     gain = min(yield_qty, HARVESTER_HOPPER_CAP - in_hopper)
@@ -401,7 +406,11 @@ class HarvestersMixin:
 
                 if cycles_left <= 0 and daemon is not None and hasattr(daemon, '_ensure_player'):
                     from .. import mmo_ship_fleet as fleet_mod
-                    refueled, fuel_spent = fleet_mod.try_orbital_refuel_harvester(daemon, owner, planet)
+                    try:
+                        refueled, fuel_spent = fleet_mod.try_orbital_refuel_harvester(daemon, owner, planet)
+                    except (travel_profiles.Paused, vaults.OwnerConflict):
+                        kept.append(h)
+                        continue
                     if refueled:
                         cycles_left = int(fleet_mod.ENGINEER_REFUEL_CYCLES)
                         h['fuel_cycles_left'] = cycles_left

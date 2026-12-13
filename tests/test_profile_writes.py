@@ -325,3 +325,155 @@ finally:
         daemon.cluster_store.close()
 """
     subprocess.run([sys.executable, '-c', code, str(tmp_path)], timeout=20, check=True)
+
+
+@pytest.mark.parametrize('marked', [True, False])
+def test_open_destiny_keeps_pending_xp_and_nested_quest(route, monkeypatch, marked):
+    import json
+    import subprocess
+    import sys
+
+    c, d, _, guest = route
+    p = profiles.quest(d, xp_granted=11)
+    nested = p['active_faction_quest']
+    p['xp_granted'] = 85
+    if not marked:
+        d._dirty_players.discard('Aria')
+        d._active_guest_names.add('Aria')
+    monkeypatch.setattr(d, 'send_remote_menu', lambda *a, **kw: True)
+    assert d._open_destiny_menu(7, 'Aria', guest)
+    assert d.players['Aria'] is p and p['xp_granted'] == 85
+    assert p['active_faction_quest'] is nested and profiles.progress(p) == 7
+    assert d.cluster_store.load_player('Aria')['xp_granted'] == 11
+    d._save_players()
+    read = """import json, sys
+from kotor_player2.cluster_store import ClusterStore
+with ClusterStore(sys.argv[1]) as store:
+    p = store.load_player('Aria')
+    print(json.dumps([p['xp_granted'], p['active_faction_quest']['progress']]))
+"""
+    assert json.loads(subprocess.check_output([sys.executable, '-c', read, str(c.state_dir)], timeout=30)) == [85, 7]
+
+
+@pytest.mark.parametrize('change', ['conflict', 'deleted', 'corrupt', 'renamed', 'weekly', 'io'])
+def test_menu_cannot_adopt_an_incompatible_revision(route, monkeypatch, change):
+    from unittest.mock import Mock
+
+    c, d, _, guest = route
+    p = profiles.quest(d)
+    before = d._profile_versions.copy()
+    profiles.quest(d, 'Bryn')
+    if change == 'conflict':
+        profiles.other_save(d)
+    elif change == 'deleted':
+        with c.cluster_store.transaction() as db:
+            db.execute("DELETE FROM players WHERE name='Aria'")
+    elif change == 'corrupt':
+        with c.cluster_store.transaction() as db:
+            db.execute("UPDATE players SET profile_json='{' WHERE name='Aria'")
+    elif change == 'renamed':
+        c.cluster_store.save_players({'Aria': dict(p, name='Other')})
+    elif change == 'weekly':
+        d._weekly_refresh_required.add('Aria')
+    else:
+        monkeypatch.setattr(d.cluster_store, 'load_player_unlocked', Mock(side_effect=OSError('private')))
+    menu, report = Mock(), Mock()
+    monkeypatch.setattr(d, 'send_remote_menu', menu)
+    monkeypatch.setattr(d, '_say_private', report)
+    d._pending_menus[7] = [lambda: d._open_destiny_menu(7, 'Aria', guest)]
+    d._process_chat_and_clicks(dict(clients=[guest]), chat_events=[dict(sender=7, text='!_menu 0', time=1)])
+    menu.assert_not_called()
+    report.assert_called_once()
+    assert 'private' not in report.call_args.args[2] and 7 not in d._pending_menus
+    assert d._profile_versions['Aria'] == before['Aria']
+    assert d.players['Aria'] is p and profiles.progress(p) == 7
+    if change == 'weekly':
+        assert 'Aria' in d._weekly_refresh_required
+    else:
+        assert admission.held(d, 'Aria')
+    d._save_players(names=['Bryn'])
+    with ClusterStore(c.state_dir) as reopened:
+        assert profiles.progress(reopened.load_player('Bryn')) == 7
+
+
+@pytest.mark.parametrize('edited', [True, False])
+def test_legacy_defaults_are_not_a_player_edit(route, edited):
+    c, d, _, _ = route
+    c.cluster_store.save_players({'Aria': dict(name='Aria', district='old')})
+    p = d._ensure_player('Aria')
+    if edited:
+        p['npc_opinions']['test'] = 3
+    assert d._ensure_player('Aria') is p
+    c.cluster_store.save_players({'Aria': dict(name='Aria', district='new')})
+    if edited:
+        with pytest.raises(RuntimeError):
+            d._ensure_player('Aria', refresh_from_disk=True)
+        assert p['npc_opinions'] == {'test': 3} and p['district'] == 'old'
+    else:
+        assert d._ensure_player('Aria', refresh_from_disk=True) is p
+        assert p['district'] == 'new' and not admission.held(d, 'Aria')
+
+
+@pytest.mark.parametrize('group', ['ship', 'guild'])
+def test_target_conflict_precedes_removal(route, group):
+    _, d, _, guest = route
+    captain = profiles.quest(d, dirty=False, ship_guest_invites=['Bryn'])
+    member = profiles.quest(d, 'Bryn', visiting_ship_owner='Aria')
+    profiles.other_save(d, 'Bryn')
+    if group == 'ship':
+        assert not d._kick_from_ship('Aria', guest, 'Bryn', [guest])[0]
+        assert captain['ship_guest_invites'] == ['Bryn']
+        assert member['visiting_ship_owner'] == 'Aria'
+    else:
+        assert d.guild_mgr.create('Aria', 'TEAM', 'Test Guild')[0]
+        assert d.guild_mgr.invite('Aria', 'Bryn')[0]
+        assert d.guild_mgr.accept('Bryn')[0]
+        d._handle_guild_command('Aria', guest, 'kick Bryn', [guest])
+        assert d.guild_mgr.guild_of('Bryn')['tag'] == 'TEAM'
+    assert profiles.progress(member) == 7 and admission.held(d, 'Bryn')
+
+
+@pytest.mark.parametrize('fault', ['progress', 'binding', 'active'])
+def test_seeded_destination_must_be_empty_and_match_the_incoming_vault(route, fault):
+    _, src, ship, guest = route
+    target = ship._ensure_player('Aria')
+    assert src._board_ship('Aria', guest, clients=[guest])
+    if fault == 'progress':
+        target['xp_granted'] = 85
+    elif fault == 'binding':
+        target['vault_b64'] = 'OLD'
+    else:
+        ship._active_guest_names.add('Aria')
+    before = target.copy()
+    with pytest.raises(RuntimeError):
+        ship._ensure_player('Aria', refresh_from_disk=True)
+    assert target == before and 'Aria' not in ship._profile_versions
+    assert admission.held(ship, 'Aria')
+
+
+@pytest.mark.parametrize('territory', [True, False])
+def test_background_harvester_waits_for_profile_reconciliation(tmp_path, monkeypatch, territory):
+    from test_mmo_crafting import HarvesterTests
+    from kotor_player2 import conquest
+
+    host, daemon = HarvesterTests()._make_daemon(tmp_path)
+    try:
+        manager = daemon.craft_mgr
+        guest = host.clients[0]
+        assert manager.buy_harvester_deed(daemon, guest, 'Vex', 1)[0]
+        now = 1700000000.0
+        assert manager.deploy_harvester(daemon, guest, 'Vex', 'ore', now_ts=now)[0]
+        with manager.lock:
+            manager._load_unlocked()
+            rig = manager.data['harvesters'][0]
+            rig.update(fuel_cycles_left=0, dry_since=now)
+            manager._save_unlocked()
+        p = profiles.quest(daemon, 'Vex')
+        profiles.other_save(daemon, 'Vex')
+        monkeypatch.setattr(conquest, 'is_contestable_zone', lambda *a: (territory, ''))
+        monkeypatch.setattr(daemon.conquest_mgr, 'get_territory', lambda *a: dict(owner='test'))
+        assert not manager.step_harvesters(daemon, now_ts=now+999, reap_grace_sec=1)
+        assert len(manager.list_harvesters('Vex')) == 1
+        assert admission.held(daemon, 'Vex') and profiles.progress(p) == 7
+    finally:
+        daemon.shutdown()

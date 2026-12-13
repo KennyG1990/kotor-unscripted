@@ -141,7 +141,7 @@ def retry_menu_reload(daemon, name):
     if pending[name] != _pending_state(daemon, name):
         return
     try:
-        daemon._ensure_player(name, refresh_from_disk=True)
+        daemon._ensure_player(name, refresh_from_disk=True, weekly_rollback=True)
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return
     if name not in daemon._weekly_refresh_required:
@@ -153,7 +153,7 @@ def recover(daemon, name, reason):
     # concurrent profile update. Do not flush speculative state on autosave.
     daemon._weekly_refresh_required.add(name)
     try:
-        daemon._ensure_player(name, refresh_from_disk=True)
+        daemon._ensure_player(name, refresh_from_disk=True, weekly_rollback=True)
         if name not in daemon._profile_versions:
             # Loading an unreadable row can also return None. Only a genuinely
             # new character has nothing on disk that an autosave could replace.

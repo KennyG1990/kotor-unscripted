@@ -1,6 +1,8 @@
 """Player-to-player trade and guilds."""
 from __future__ import annotations
 
+from ..mmo_server import travel_profiles, vaults
+
 
 class TradeAndGuildMixin:
     """Player-to-player trade and guilds."""
@@ -121,9 +123,23 @@ class TradeAndGuildMixin:
                 canon = next((k for k in list(self.players.keys()) if str(k).lower() == raw_target.lower()), '')
                 if canon:
                     tname = canon
+            group = self.guild_mgr.guild_of(speaker)
+            if group and group['leader'].casefold() == speaker.casefold() and speaker.casefold() != tname.casefold():
+                member = next((n for n in group['members'] if n.casefold() == tname.casefold()), None)
+                if member is None:
+                    self._say_private(speaker, guest_entry, '[GUILD] Player is not a member.')
+                    return
+                tname = member
+                try:
+                    kprec = self._ensure_player(tname, refresh_from_disk=True)
+                except (travel_profiles.Paused, vaults.OwnerConflict):
+                    self._say_private(speaker, guest_entry, '[GUILD] Removal paused. Character progress needs review.')
+                    return
+            else:
+                self._say_private(speaker, guest_entry, '[GUILD] Only the leader may remove another member.')
+                return
             ok, msg = self.guild_mgr.kick(speaker, tname)
             if ok:
-                kprec = self._ensure_player(tname, refresh_from_disk=True, mark_dirty=True)
                 kprec['guild_tag'] = ''
                 self._dirty_players.add(tname)
                 self._save_players()

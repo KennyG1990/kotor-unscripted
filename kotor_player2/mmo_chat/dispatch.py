@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from .. import dynamic_quests as dq_mod
+from ..mmo_server import admission, profile_refresh
 
 
 # The only `!` lines the server answers: chat channels between players, and the replies the game's own menu
@@ -156,6 +157,8 @@ class ChatDispatchMixin:
 
         now = time.monotonic()
         for speaker, guest, msg in parsed_entries:
+            if admission.held(self, speaker):
+                continue
             mlow = msg.lower()
             if mlow.startswith('/w '):
                 msg = '!w ' + msg[3:]
@@ -281,7 +284,8 @@ class ChatDispatchMixin:
                 if 0 <= pick_idx < len(actions):
                     fn = actions[pick_idx]
                     if callable(fn):
-                        fn()
+                        with profile_refresh.action(self, speaker, guest):
+                            fn()
                 continue
 
             if vlow == '!_startzone':

@@ -8,7 +8,7 @@ from .. import mmo_crafting as craft_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
-from ..mmo_server import admission, transit, travel_profiles
+from ..mmo_server import admission, profile_refresh, transit, travel_profiles
 from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import is_unique_item
@@ -103,7 +103,7 @@ class InteractionsMixin:
                 # The interaction identifies the connection, not its character name.
                 entry = next((c for c in clients if c.get('id') == cid), None)
                 character = (entry or {}).get('guest') or {}
-                if (not entry or entry.get('name', character.get('name')) != pname
+                if (not entry or admission.held(self, admission.character(entry)) or entry.get('name', character.get('name')) != pname
                         or not character.get('id') or ev.get('actorId') != character['id']):
                     continue
                 self.interactions_handled += 1
@@ -119,11 +119,14 @@ class InteractionsMixin:
                 guest = self._find_guest_by_name(clients, pname)
                 if guest is None:
                     continue
+            if admission.held(self, admission.character(guest)):
+                continue
             self.interactions_handled += 1
 
             if self.flashpoint is not None and role.startswith('fp_'):
-                if self.flashpoint.handle_interact(guest, int(cid), pname, role, target_id):
-                    continue
+                with profile_refresh.action(self, pname, guest):
+                    if self.flashpoint.handle_interact(guest, int(cid), pname, role, target_id):
+                        continue
 
             if role in ('ebon_board', 'local_transit', 'shuttle_term'):
                 if role == 'shuttle_term':
@@ -361,7 +364,8 @@ class InteractionsMixin:
             elif role.startswith('pv_'):
                 vendors_mod.open_player_vendor_menu(self, int(cid), pname, guest, vendor_id=role[3:])
             elif role.startswith('craft_node_'):
-                craft_mod.handle_node_harvest(self, int(cid), pname, guest, role)
+                with profile_refresh.action(self, pname, guest):
+                    craft_mod.handle_node_harvest(self, int(cid), pname, guest, role)
             elif role.startswith('craft_harv_'):
                 craft_mod.open_harvester_menu(self, int(cid), pname, guest, role[len('craft_harv_'):])
             elif role == 'craft_bench':
@@ -546,7 +550,8 @@ class InteractionsMixin:
             elif role == 'rift_holo':
                 self._handle_claim_command(pname, guest, now)
             elif role.startswith('merc_') and hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
-                self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)
+                with profile_refresh.action(self, pname, guest):
+                    self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)
             elif role == 'player' and target_id > 0:
                 target_c = next(
                     (c for c in clients if int((c.get('guest') or {}).get('id') or 0) == target_id),

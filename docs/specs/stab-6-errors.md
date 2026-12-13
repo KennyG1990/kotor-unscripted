@@ -28,6 +28,8 @@ Classify by player impact. Return explicit failures for state writes, preserve r
 
 A failed save or dispatch produces a visible outcome and one useful operator record. Cosmetic faults remain isolated.
 
+For #499, opening a menu must preserve unsaved XP and quest changes, even without a dirty flag. A fresh stored version can replace a clean profile. Competing edits pause that action and preserve both copies. The weekly reward rollback and native arrival each have their own recovery path. Test the Destiny menu through a fresh process, two-player removals, legacy defaults, seeded arrivals and blocked harvesters in tests/test_profile_writes.py.
+
 For #457, an ordinary save must compare the last observed profile inside the write transaction. Keep both versions when edits conflict. Targeted saves must refuse the group. A general save must persist unrelated players and report the conflict. Check fresh-process reads, legacy vaults, interrupted writes and competing workers in tests/test_profile_writes.py.
 
 Bank actions save only the participant. A failed debit before delivery must never charge on a later save. Keep an uncertain deposit for review. Credit transfers (#465) record the original wallet, bank, proposed balance and operation ID before dispatch. On a supported host verify the matching receipt and current balance. On an older host require a positive reply and the observed wallet change. Never retry a missing payment or automatically refund an uncertain withdrawal.

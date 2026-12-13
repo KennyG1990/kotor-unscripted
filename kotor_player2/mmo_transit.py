@@ -9,7 +9,7 @@ from . import (
     mmo_ship_fleet as fleet_mod,
     sandbox as sandbox_mod,
 )
-from .mmo_server import admission, hud_delivery, transit, travel_profiles
+from .mmo_server import admission, hud_delivery, transit, travel_profiles, vaults
 from .mmo_director import PRIMER_SPELL_LABELS
 from .mmo_progression import d20_level_from_xp
 
@@ -316,14 +316,17 @@ class TransitAndHudMixin:
             self._say_to_player(speaker, guest_entry, msg)
             return False, msg
 
-        prec = self._ensure_player(speaker, refresh_from_disk=True)
+        try:
+            prec = self._ensure_player(speaker, refresh_from_disk=True)
+            tprec = self._ensure_player(tname, refresh_from_disk=True)
+        except (travel_profiles.Paused, vaults.OwnerConflict):
+            return False, '[SHIP] Boarding access unchanged. Character progress needs review.'
         invites = [str(x).strip() for x in (prec.get('ship_guest_invites') or ()) if str(x).strip()]
         revoke_keys = {raw.lower(), tname.lower()}
         kept = [x for x in invites if x.lower() not in revoke_keys]
         prec['ship_guest_invites'] = kept
         self._dirty_players.add(speaker)
 
-        tprec = self._ensure_player(tname, refresh_from_disk=True)
         was_visiting = str(tprec.get('visiting_ship_owner') or '').lower() == speaker.lower()
         if was_visiting:
             tprec['visiting_ship_owner'] = ''

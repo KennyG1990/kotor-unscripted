@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from . import admission, profile_writes, travel_profiles, vaults
+from . import admission, profile_refresh, profile_writes, travel_profiles, vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -63,6 +63,7 @@ class PlayerRecordsMixin:
         self._recently_evicted[gname] = time.monotonic() + 5.0
         self.players.pop(gname, None)
         self._profile_versions.pop(gname, None)
+        self._initialized_profiles.pop(gname, None)
         self._downed_players.pop(gname, None)
 
     def sync_vault_snapshots(self, filter_name: str = '', *, clients=None, check_transfer=None, captured=None) -> int:
@@ -202,6 +203,7 @@ class PlayerRecordsMixin:
 
     def _load_players(self):
         self._profile_versions = {}
+        self._initialized_profiles = {}
         self._weekly_refresh_required = set()
         store = getattr(self, 'cluster_store', None)
         if store is not None:
@@ -398,7 +400,55 @@ class PlayerRecordsMixin:
             raid_clears=0,
         )
 
-    def _ensure_player(self, name, *, refresh_from_disk=False, mark_dirty=False, include_vault=False):
+    @staticmethod
+    def _apply_defaults(rec):
+        rec.setdefault('granted_items', [])
+        rec.setdefault('raid_attunements', [])
+        rec.setdefault('raid_trophies', [])
+        rec.setdefault('raid_titles', [])
+        rec.setdefault('fp_enclave_mastery', False)
+        rec.setdefault('raid_clears', 0)
+        rec.setdefault('affiliations', [])
+        rec.setdefault('reputation', {})
+        rec.setdefault('faction_ranks', {})
+        rec.setdefault('unlocked_perks', [])
+        rec.setdefault('hidden_completed', [])
+        rec.setdefault('active_faction_quest', None)
+        rec.setdefault('alignment', 50)
+        rec.setdefault('pvp_ffa', False)
+        rec.setdefault('pvp_align', False)
+        rec.setdefault('pvp_kills', 0)
+        rec.setdefault('pvp_deaths', 0)
+        rec.setdefault('bounty_credits', 0)
+        rec.setdefault('owner_token', '')
+        rec.setdefault('vault_b64', '')
+        rec.setdefault('flashpoint_clears', 0)
+        rec.setdefault('uniques_earned', [])
+        rec.setdefault('nonforce_spec', '')
+        rec.setdefault('starter_feats_granted', False)
+        rec.setdefault('ship_planet', 'manm26aa')
+        rec.setdefault('unlocked_ships', ['ship_ebon_hawk'])
+        rec.setdefault('active_ship_hull', 'ship_ebon_hawk')
+        rec.setdefault('ship_guest_invites', [])
+        rec.setdefault('visiting_ship_owner', '')
+        fleet_mod.ensure_fleet_fields(rec)
+        rec.setdefault('party_id', 0)
+        rec.setdefault('party_leader', '')
+        rec.setdefault('origin_chosen', False)
+        rec.setdefault('starting_zone', '')
+        origins_mod.ensure_origin_fields(rec)
+        destiny_mod.ensure_destiny_fields(rec)
+        rec.setdefault('active_dynamic_quests', [])
+        rec.setdefault('dynamic_quests_completed', 0)
+        rec.setdefault('influence', 0)
+        rec.setdefault('npc_opinions', {})
+        rec.setdefault('bank_credits', 0)
+        rec.setdefault('bank_items', [])
+        rec.setdefault('guild_tag', '')
+        rec.setdefault('last_death_recap', '')
+
+    def _ensure_player(self, name, *, refresh_from_disk=False, mark_dirty=False, include_vault=False,
+                       weekly_rollback=False):
         if admission.held(self, name):
             raise vaults.OwnerConflict('Character ownership unresolved')
         cur = self.players.get(name)
@@ -406,7 +456,9 @@ class PlayerRecordsMixin:
         if rec is None:
             store = getattr(self, 'cluster_store', None)
             disk_row = None
-            if store is not None:
+            if store is not None and refresh_from_disk and not (include_vault or weekly_rollback):
+                disk_row = profile_refresh.refresh(self, name, cur)
+            elif store is not None:
                 disk_row = self._call_store(
                     store.load_player_unlocked,
                     store.load_player,
@@ -439,50 +491,7 @@ class PlayerRecordsMixin:
             self.players[name] = rec
             self._dirty_players.add(name)
         else:
-            rec.setdefault('granted_items', [])
-            rec.setdefault('raid_attunements', [])
-            rec.setdefault('raid_trophies', [])
-            rec.setdefault('raid_titles', [])
-            rec.setdefault('fp_enclave_mastery', False)
-            rec.setdefault('raid_clears', 0)
-            rec.setdefault('affiliations', [])
-            rec.setdefault('reputation', {})
-            rec.setdefault('faction_ranks', {})
-            rec.setdefault('unlocked_perks', [])
-            rec.setdefault('hidden_completed', [])
-            rec.setdefault('active_faction_quest', None)
-            rec.setdefault('alignment', 50)
-            rec.setdefault('pvp_ffa', False)
-            rec.setdefault('pvp_align', False)
-            rec.setdefault('pvp_kills', 0)
-            rec.setdefault('pvp_deaths', 0)
-            rec.setdefault('bounty_credits', 0)
-            rec.setdefault('owner_token', '')
-            rec.setdefault('vault_b64', '')
-            rec.setdefault('flashpoint_clears', 0)
-            rec.setdefault('uniques_earned', [])
-            rec.setdefault('nonforce_spec', '')
-            rec.setdefault('starter_feats_granted', False)
-            rec.setdefault('ship_planet', 'manm26aa')
-            rec.setdefault('unlocked_ships', ['ship_ebon_hawk'])
-            rec.setdefault('active_ship_hull', 'ship_ebon_hawk')
-            rec.setdefault('ship_guest_invites', [])
-            rec.setdefault('visiting_ship_owner', '')
-            fleet_mod.ensure_fleet_fields(rec)
-            rec.setdefault('party_id', 0)
-            rec.setdefault('party_leader', '')
-            rec.setdefault('origin_chosen', False)
-            rec.setdefault('starting_zone', '')
-            origins_mod.ensure_origin_fields(rec)
-            destiny_mod.ensure_destiny_fields(rec)
-            rec.setdefault('active_dynamic_quests', [])
-            rec.setdefault('dynamic_quests_completed', 0)
-            rec.setdefault('influence', 0)
-            rec.setdefault('npc_opinions', {})
-            rec.setdefault('bank_credits', 0)
-            rec.setdefault('bank_items', [])
-            rec.setdefault('guild_tag', '')
-            rec.setdefault('last_death_recap', '')
+            profile_refresh.initialize(self, name, rec, self._apply_defaults)
         if mark_dirty:
             self._dirty_players.add(name)
         return rec
