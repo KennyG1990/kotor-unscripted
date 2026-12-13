@@ -988,6 +988,27 @@ class ClusterStore:
                     (k, _json_dumps_compact(state[k])),
                 )
 
+    def read_locker_unlocked(self, key: str) -> dict | None:
+        # Never replace a malformed crafting row with an empty locker.
+        if self._tx_conn is None:
+            raise RuntimeError('Locker reads require a transaction')
+        row = self._tx_conn.execute(
+            'SELECT state_json FROM crafting_players WHERE player_lower=?', (key,)).fetchone()
+        if row is None:
+            return None
+        record = json.loads(row[0])
+        if not isinstance(record, dict):
+            raise ValueError('Unreadable crafting record')
+        return record
+
+    def write_locker_unlocked(self, key: str, record: dict) -> None:
+        if self._tx_conn is None:
+            raise RuntimeError('Locker writes require a transaction')
+        self._tx_conn.execute(
+            'INSERT INTO crafting_players (player_lower, state_json, updated_at) VALUES (?, ?, ?) '
+            'ON CONFLICT(player_lower) DO UPDATE SET state_json=excluded.state_json, updated_at=excluded.updated_at',
+            (key, _json_dumps_compact(record), time.time()))
+
     def load_crafting_unlocked(self) -> dict | None:
         self._ensure_schema_unlocked()
         with self._use_conn_unlocked() as conn:

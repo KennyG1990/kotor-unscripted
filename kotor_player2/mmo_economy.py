@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from _thread import LockType
 import base64
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import wraps
 import json
@@ -16,7 +17,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
-from .mmo_server import bank_credits, bank_items, travel_profiles, vaults
+from .mmo_server import bank_credits, bank_items, bank_locker, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -701,18 +702,6 @@ def _parse_positive_qty(val, max_qty: int = MAX_TRADE_QTY) -> int | None:
     return n
 
 
-def _bank_save(daemon, speaker, *, undo_debit=None):
-    try:
-        daemon._save_players(names=[speaker])
-    except Exception as exc:
-        if undo_debit is not None:
-            # No grant was sent. A later flush must not charge for this attempt.
-            undo_debit()
-            raise travel_profiles.Paused from exc
-        # A deposit or a refund may already have affected the live inventory.
-        travel_profiles._pause(daemon, speaker)
-
-
 def _bank_action(action):
     @wraps(action)
     def guarded(daemon, guest_entry, speaker, target, count=1):
@@ -808,8 +797,6 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         prec = bank_credits.read(daemon, speaker)
         if "bank_pending" in prec:
             return bank_credits._review(daemon)
-        tref = _target_ref(guest_entry, speaker)
-        bitems = _bank_items_list(prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
             if amt <= 0:
@@ -820,6 +807,8 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         if qty is None:
             return False, f"{speaker}: withdrawal quantity must be 1..{MAX_TRADE_QTY}."
         q = target[1:] if target.startswith('#') else target
+        revision = daemon._profile_versions.get(speaker)
+        bitems = deepcopy(_bank_items_list(prec))
         entry = None
         entry_idx = -1
         idx = _parse_int(q)
@@ -838,45 +827,19 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         if entry is None:
             return False, f"{speaker}: no vaulted item matching '{target}'."
 
-        have = int(entry.get('count') or 1)
+        have = entry.get('count', 1)
+        if type(have) is not int or have < 1:
+            return bank_credits._review(daemon)
         if qty > have:
             return False, f"{speaker}: Vault only holds {have}x {entry.get('name') or entry.get('resref')}."
         meta = entry.get('metadata') if isinstance(entry.get('metadata'), dict) and entry.get('metadata') else None
         if meta and qty != 1:
             return False, f"{speaker}: special/forged vaulted items must be withdrawn one at a time."
 
-        resref = str(entry.get('resref') or '').lower()
-        item_label = entry.get('name') or resref
-        if not meta or meta.get('craft_kind') not in ('subcomponent', 'essence', 'schematic'):
-            item = dict(entry, count=qty)
-            return bank_items.transfer(daemon, guest_entry, speaker, prec, item, index=entry_idx)
-
-        removed_entry = qty >= have
-        if removed_entry:
-            bitems.pop(entry_idx)
-        else:
-            entry['count'] = have - qty
-        daemon._dirty_players.add(speaker)
-
-        def _undo_item_debit():
-            if removed_entry:
-                bitems.insert(min(entry_idx, len(bitems)), entry)
-            else:
-                entry['count'] = have
-
-        _bank_save(daemon, speaker, undo_debit=_undo_item_debit)
-
-        def _restore_vault_item():
-            _undo_item_debit()
-            daemon._dirty_players.add(speaker)
-            _bank_save(daemon, speaker)
-
-        from . import mmo_vendors as vendors_mod
-        ok_del, err_del = vendors_mod._deliver_listing_item(daemon, speaker, tref, resref, meta)
-        if not ok_del:
-            _restore_vault_item()
-            return False, f"{speaker}: withdrawal failed ({err_del}) — kept safely in your Vault."
-        return True, f"[BANK] {speaker} withdrew 1x {item_label} from Vault."
+        if meta and meta.get('craft_kind') in ('subcomponent', 'essence', 'schematic'):
+            return bank_locker.withdraw(daemon, guest_entry, speaker, prec, entry_idx, bitems, revision)
+        item = dict(entry, count=qty)
+        return bank_items.transfer(daemon, guest_entry, speaker, prec, item, index=entry_idx)
 
 
 class TradeManager:
