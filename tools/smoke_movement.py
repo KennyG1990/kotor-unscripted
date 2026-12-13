@@ -1,0 +1,92 @@
+"""Read a Free Mode smoke directory offline. Never replay input or change its verdict."""
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+
+
+def _position(view, actor):
+    matches = [obj for obj in view['objects'] if obj['id'] == actor]
+    if len(matches) != 1 or view['controlled'] != actor:
+        raise ValueError('Actor changed')
+    x, y, _ = matches[0]['pos']
+    if not all(type(n) in (int, float) and math.isfinite(n) for n in (x, y)):
+        raise ValueError('Invalid position')
+    return x, y
+
+
+def diagnose(events, status):
+    """Correlate only the first movement probe. Never infer acceptance from a queued command."""
+    unknown = {'decision': 'inconclusive'}
+    start = None
+    request = None
+    moved = False
+    last_tick = None
+    for event in events:
+        if event['role'] != 'GuestPlayer':
+            continue
+        reply = event['reply']
+        command = event['command']
+        if request and command != 'coopdump':
+            break
+        if command.startswith('coopmove '):
+            if not start or reply.get('ok') is not True or reply.get('cmd') != command:
+                return unknown
+            line, = reply['output']
+            match = re.fullmatch(r'coop move_to seq=(\d+) actor=(\d+) target=0', line)
+            if not match:
+                return unknown
+            seq, actor = map(int, match.groups())
+            if not actor or actor != start['controlled']:
+                return unknown
+            request = (seq, actor)
+            origin = _position(start, actor)
+            last_tick = start['tick']
+        elif command == 'coopdump':
+            if reply.get('ok') is not True:
+                return unknown
+            view = json.loads(''.join(reply['output']))
+            if not request:
+                start = view
+                continue
+            if view['generation'] != start['generation'] or view['tick'] < last_tick:
+                return unknown
+            last_tick = view['tick']
+            moved |= math.dist(origin, _position(view, actor)) > 0.5
+    if not request or last_tick <= start['tick']:
+        return unknown
+    verdict = status.get('lastResult') or {}
+    if (status.get('mode') != 'free' or status.get('state') != 'joined'
+            or status.get('generation') != start['generation'] or status['slot']['id'] != actor
+            or type(verdict.get('seq')) is not int or verdict['seq'] != seq
+            or type(verdict.get('hostTick')) is not int
+            or not start['tick'] <= verdict['hostTick'] <= status['appliedTick']):
+        return unknown
+    if verdict.get('accepted') is False:
+        decision = 'busy' if verdict.get('reason') == 'busy' else 'rejected'
+    elif verdict.get('accepted') is True and verdict.get('reason') == 'none':
+        decision = 'accepted'
+    else:
+        return unknown
+    return dict(decision=decision, moved=moved, sequence=seq, host_tick=verdict['hostTick'])
+
+
+def inspect_run(folder):
+    try:
+        summary = json.loads((folder / 'result.json').read_text(encoding='utf-8'))
+        if summary['mode'] != 'free' or not re.fullmatch('[0-9a-f]{64}', summary['engine_sha256']):
+            raise ValueError('Invalid run')
+        source = 'guest/failure-net.json' if summary['failed'] else 'guest-net.json'
+        status = json.loads((folder / source).read_text(encoding='utf-8'))
+        with (folder / 'transcript.jsonl').open(encoding='utf-8') as stream:
+            result = diagnose((json.loads(line) for line in stream), status)
+        return dict(result, engine=summary['engine_sha256'], run_failed=bool(summary['failed']))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        return {'decision': 'inconclusive'}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('run', type=Path)
+    print(json.dumps(inspect_run(parser.parse_args().run)))
