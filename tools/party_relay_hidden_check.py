@@ -20,13 +20,19 @@ def roster(shard):
     return guests
 
 
+def require_addressing(shard):
+    daemon = shard['daemon']
+    if (getattr(daemon, '_party_chat_ids', None) is not True
+            or getattr(daemon, '_party_member_ids', None) is not True):
+        raise RuntimeError('Party addressing unavailable')
+
+
 def check_split(cluster, clients, pid, *, departed):
     if set(clients) != set(NAMES) or set(cluster.shards) != {UPPER, LOWER}:
         raise RuntimeError('Expected exactly two hosts and three guests')
     for zone, expected in ((UPPER, {LEAD: pid}), (LOWER, {MEMBER: 0 if departed else pid, OTHER: 0})):
         shard = cluster.shards[zone]
-        if getattr(shard['daemon'], '_party_chat_ids', None) is not True:
-            raise RuntimeError('Party addressing unavailable')
+        require_addressing(shard)
         entries = roster(shard)
         status = shard['host'].state('coopsandbox pvp status')
         native = {r['name']: (r['client_id'], r['id'], r['party_id']) for r in status['guests']}
@@ -85,6 +91,7 @@ def deliveries(peers, messages):
 
 
 def command(shard, name, action):
+    require_addressing(shard)
     rows = roster(shard)
     return shard['daemon']._handle_party_command(name, rows[name], action, list(rows.values()))
 

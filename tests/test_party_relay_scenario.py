@@ -46,6 +46,7 @@ class Peer:
 
 class World:
     _party_chat_ids = True
+    _party_member_ids = True
 
     def __init__(self, on_send=lambda *_: None):
         self.on_send = on_send
@@ -80,6 +81,15 @@ class World:
         relay.scenario(self, clients, lambda *_: None, lambda *_, **kw: None, self.records.append)
 
 
+@pytest.mark.parametrize('flag', [False, None, 1])
+def test_refuse_legacy_host_before_creating_a_party(flag):
+    w = World()
+    w._party_member_ids = flag
+    with pytest.raises(RuntimeError, match='Party addressing'):
+        w.play()
+    assert not any(w.parties.values())
+
+
 def test_bidirectional_with_early_and_late_controls():
     w = World()
     w.play()
@@ -90,7 +100,8 @@ def test_bidirectional_with_early_and_late_controls():
 
 
 @pytest.mark.parametrize('fault', ['duplicate', 'bystander', 'after_leave', 'wrong_sender', 'wrong_channel',
-                                   'lost_control', 'legacy', 'wrong_area', 'late_duplicate', 'overflow'])
+                                   'lost_control', 'legacy', 'legacy_membership', 'wrong_area',
+                                   'late_duplicate', 'overflow'])
 def test_no_credit_for_bad_relay(fault, monkeypatch):
     ticks = iter(range(0, 2000, 4))
     monkeypatch.setattr(relay, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
@@ -114,6 +125,8 @@ def test_no_credit_for_bad_relay(fault, monkeypatch):
             w.peers[B].lines[-1]['name'] = C
         elif fault == 'wrong_channel':
             w.peers[B].lines[-1]['channel'] = 'global'
+        elif fault == 'legacy_membership':
+            w._party_member_ids = False
         elif fault == 'legacy':
             w._party_chat_ids = False
         elif fault == 'wrong_area':
