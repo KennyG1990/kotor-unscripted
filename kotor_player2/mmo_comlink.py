@@ -211,8 +211,9 @@ def open_sell_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 
 
 
 
+@travel_profiles.guarded
 def open_bank_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     bank_cr = int(prec.get('bank_credits') or 0)
     bitems = list(prec.get('bank_items') or ())
     try:
@@ -723,8 +724,9 @@ def open_faction_leads_menu(daemon, cid: int, pname: str, guest_entry: dict, pag
 
 
 
+@travel_profiles.guarded
 def open_story_and_destiny_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     ch = story_mod.ensure_chronicle(prec)
     dest_tag = destiny_mod.format_destiny_tag(prec) or f'None (Choose at Lv{destiny_mod.DESTINY_UNLOCK_LEVEL}+)'
     nems = story_mod.active_nemeses(prec)
@@ -755,8 +757,9 @@ def open_story_and_destiny_menu(daemon, cid: int, pname: str, guest_entry: dict)
     )
 
 
+@travel_profiles.guarded
 def open_factions_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     rep_map = prec.get('reputation') or {}
     affs = set(prec.get('affiliations') or ())
     lines = []
@@ -1181,12 +1184,13 @@ def open_mercenary_menu(daemon, cid: int, pname: str, guest_entry: dict, page: i
     return daemon.send_remote_menu(int(cid), menu_spec, actions)
 
 
+@travel_profiles.guarded
 def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Weekly Rotating Bounties & Streak Tracker (`BOUNTY-1`)."""
     bmgr = getattr(daemon, 'bounty_mgr', None)
     if bmgr is None:
         return False
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     now = time.time()
     wb = bmgr.ensure_state(prec, ts=now)
     contracts = bmgr.contracts_for_daemon(daemon, ts=now)
@@ -1241,12 +1245,13 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
     )
 
 
+@travel_profiles.guarded
 def open_titles_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Strict whitelisted player Title selector (`BOUNTY-1`)."""
     bmgr = getattr(daemon, 'bounty_mgr', None)
     if bmgr is None:
         return False
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     bmgr.evaluate_title_unlocks(prec)
     unlocked = list(prec.get('unlocked_titles') or ())
     specs = [bounties_mod.TITLE_BY_ID[tid] for tid in unlocked if tid in bounties_mod.TITLE_BY_ID]
@@ -1342,12 +1347,13 @@ def taunt_nearest_hostile(daemon, guest_entry: dict, speaker: str) -> tuple[bool
     return True, msg
 
 
+@travel_profiles.guarded
 def open_conquest_beacon_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Open native `ModMenuScreen` Control Beacon interface for `daemon.zone.zone_id`."""
     cmgr = getattr(daemon, 'conquest_mgr', None)
     if cmgr is None:
         return False
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fid = conquest_mod.player_primary_faction(prec)
     snap = cmgr.get_territory(daemon.zone.zone_id)
     held = cmgr.held_counts()
@@ -1436,12 +1442,13 @@ def open_conquest_beacon_menu(daemon, cid: int, pname: str, guest_entry: dict) -
     )
 
 
+@travel_profiles.guarded
 def open_field_quartermaster_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Open Warfront Field Quartermaster supply menu with Conquest tariffs & rival refusal."""
     cmgr = getattr(daemon, 'conquest_mgr', None)
     snap = cmgr.get_territory(daemon.zone.zone_id) if cmgr is not None else None
     zone_owner = str((snap or {}).get('owner') or '').strip().lower()
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     pfid = conquest_mod.player_primary_faction(prec)
     cen = factions_mod.censure_record(prec, pfid) if pfid else {'status': 'good_standing'}
     on_prob = cen.get('status') in ('probation', 'excommunicated')
