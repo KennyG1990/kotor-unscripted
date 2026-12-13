@@ -67,10 +67,11 @@ def test_retry_only_failed_chunk(standalone, monkeypatch):
     monkeypatch.setattr(d.host, 'cmd', send)
     d._publish_mmo_hud(guests(66), {}, 10)
     assert [len(c) for c in calls] == [32, 32, 2]
+    assert [cid for chunk in calls for cid in chunk] == list(range(1, 67))
     assert set(d._last_hud_sent) == set(calls[0] + calls[2])
     d._publish_mmo_hud(guests(66), {}, 10.2)
     assert len(calls) == 4
-    assert calls[3] == calls[1]
+    assert calls[3] == calls[1] == list(range(33, 65))
 
 
 @pytest.mark.parametrize('bad', [reply(ok=False), dict(ok=True, output=[]), dict(ok=True, output=['not json'])])
