@@ -45,6 +45,7 @@ from kotor_player2 import (  # noqa: E402
     sandbox_server as sbx_srv,
 )
 from kotor_player2.profile import ProfileStore  # noqa: E402
+from benchmark_client import WorldArrival  # noqa: E402
 import scale_outcomes as evidence  # noqa: E402
 import mmo_systematic_overhaul_harness as msys  # noqa: E402
 from sandbox_client import build_client_args  # noqa: E402
@@ -481,6 +482,7 @@ def _launch_batch_clients(
         pending[cname] = dict(
             spec=sp, cport=cport, proc=proc, ch=None,
             guest_sent=False, ready=False, t_spawn=t_spawn, join_sec=None,
+            arrival=WorldArrival('tar_m02aa', 'k1'),
         )
         # Brief 1.1s stagger so processes don't slam disk identically while overlapping initialization
         stagger_until = time.monotonic() + 1.1
@@ -520,19 +522,7 @@ def _launch_batch_clients(
                 ds = ch.state('dumpstate') or {}
             except RuntimeError:
                 continue
-            mod = str(ds.get('module') or '').strip().lower()
-            gid = str(ds.get('game_id') or '').strip().lower()
-            slot = st.get('slot') or {}
-            if (
-                mod == 'tar_m02aa'
-                and gid == 'k1'
-                and st.get('state') == 'joined'
-                and st.get('loaded')
-                and (st.get('sheet') or {}).get('valid')
-                and slot.get('status') == 'guest'
-                and int(slot.get('id') or 0) > 0
-                and ds.get('screen') == 'in_game'
-            ):
+            if item['arrival'].ready(ch, st, ds):
                 item['ready'] = True
                 item['join_sec'] = round(time.monotonic() - item['t_spawn'], 2)
         if all_done:
@@ -552,6 +542,7 @@ def _wait_all_transfers(
     reserve,
     timeout: float = 120.0,
 ) -> dict:
+    arrivals = {name: WorldArrival(mod, game) for name, (_, mod, game) in targets.items()}
     done_sec: dict[str, float] = {}
     step_ms: list[float] = []
     sys_samples: list[dict] = []
@@ -574,7 +565,7 @@ def _wait_all_transfers(
             sys_samples.append(_sample_host_and_gpu(proc_cache, shard_pids, client_pids, reserve))
             next_sys = now + 1.0
         pending = False
-        for cname, (ch, exp_mod, exp_game) in targets.items():
+        for cname, (ch, _, _) in targets.items():
             if cname in done_sec:
                 continue
             pending = True
@@ -583,19 +574,7 @@ def _wait_all_transfers(
                 ds = ch.state('dumpstate') or {}
             except RuntimeError:
                 continue
-            mod = str(ds.get('module') or '').strip().lower()
-            gid = str(ds.get('game_id') or '').strip().lower()
-            slot = st.get('slot') or {}
-            if (
-                mod == exp_mod.lower()
-                and gid == exp_game.lower()
-                and st.get('state') == 'joined'
-                and st.get('loaded')
-                and (st.get('sheet') or {}).get('valid')
-                and slot.get('status') == 'guest'
-                and int(slot.get('id') or 0) > 0
-                and ds.get('screen') == 'in_game'
-            ):
+            if arrivals[cname].ready(ch, st, ds):
                 done_sec[cname] = round(time.monotonic() - t_req, 2)
         if not pending:
             return dict(arrivals_sec=done_sec, step_ms=step_ms, samples=sys_samples)

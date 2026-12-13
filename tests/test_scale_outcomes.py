@@ -189,3 +189,38 @@ def test_interrupted_and_existing_output():
         assert scale.finish_report(out, dict(all_passed=False)) == 1
         with pytest.raises(FileExistsError):
             scale.start_report(out, 'zone')
+
+
+def test_benchmark_requires_new_world_sample_after_menu():
+    from unittest.mock import Mock
+    from tools.benchmark_client import WorldArrival
+
+    channel = Mock()
+    status = dict(state='joined', loaded=True, slot=dict(status='guest', id=7), sheet=dict(valid=True))
+    world = dict(screen='in_game_menu', module='TAR_M02AA', game_id='k1')
+    for _ in range(2):
+        arrival = WorldArrival('tar_m02aa', 'K1')
+        for _ in range(5):
+            assert not arrival.ready(channel, status, world)
+        channel.cmd.assert_called_once_with('closescreen')
+        assert not arrival.ready(channel, dict(status, loaded=False), dict(world, screen='in_game'))
+        assert arrival.ready(channel, status, dict(world, screen='in_game'))
+        channel.reset_mock()
+
+
+@pytest.mark.parametrize('change', [
+    dict(state='joining'), dict(loaded=False), dict(slot=dict(status='guest', id=0)),
+    dict(slot=dict(status='waiting', id=7)), dict(sheet=dict(valid=False)),
+    dict(module='other'), dict(game_id='k2'), dict(screen='dialog'),
+])
+def test_benchmark_never_dismisses_or_accepts_unready_client(change):
+    from unittest.mock import Mock
+    from tools.benchmark_client import WorldArrival
+
+    channel = Mock()
+    arrival = WorldArrival('tar_m02aa', 'k1')
+    for screen in ('in_game_menu', 'in_game'):
+        status = dict(state='joined', loaded=True, slot=dict(status='guest', id=7), sheet=dict(valid=True))
+        world = dict(screen=screen, module='tar_m02aa', game_id='k1')
+        assert not arrival.ready(channel, status | change, world | change)
+    channel.cmd.assert_not_called()
