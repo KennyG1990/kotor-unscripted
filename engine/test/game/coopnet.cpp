@@ -8382,7 +8382,7 @@ TEST_F(CoopFreeWhisperIsolationTest, phase_assignment_binds_connection_guest_and
     EXPECT_EQ(101u, out.at("guestId").to_number<uint32_t>());
     EXPECT_EQ(7u, out.at("generation").to_number<uint32_t>());
     EXPECT_EQ(0u, out.at("phase_id").to_number<uint32_t>());
-    EXPECT_EQ("Pilot Two", out.at("player").as_string());
+    EXPECT_EQ("PilotTwo", out.at("player").as_string()); // Hello strips spaces.
 }
 
 TEST_F(CoopFreeWhisperIsolationTest, membership_requires_the_loaded_guest_and_retries_preserve_new_hostility) {
