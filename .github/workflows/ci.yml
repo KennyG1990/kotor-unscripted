@@ -72,6 +72,7 @@ jobs:
           tests/test_mmo_ops_groups.py
           tests/test_comlink_party.py
           tests/test_travel_handoff.py
+          tests/test_travel_identity.py
           tests/test_travel_inventory.py
           tests/test_item_receipt.py
           tests/test_weekly_claims.py
