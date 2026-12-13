@@ -7,13 +7,18 @@ import time
 UPPER, LOWER = 'tar_m02aa', 'tar_m03aa'
 LEAD, MEMBER, OTHER = NAMES = ('Aria', 'Bryn', 'Dax')
 
+# Lower City receives Dax first and Bryn second. Verify the actual numeric
+# collision on that host instead of assuming the allocation order held.
+ALIASES = {LEAD: 'PilotA', MEMBER: 'PilotB', OTHER: '2'}
+SAME_NAMES = {name: name for name in NAMES}
 
-def roster(shard):
+
+def roster(shard, labels):
     net = shard['host'].state('netstatus')
     guests = {}
     for row in net['clients']:
         name = row['guest']['name']
-        if (not row['welcomed'] or row['name'] != name or name in guests
+        if (not row['welcomed'] or row['name'] != labels.get(name) or name in guests
                 or not row['guest']['id'] or row['generation'] != net['generation']):
             raise RuntimeError('Unsettled host roster')
         guests[name] = row
@@ -27,28 +32,38 @@ def require_addressing(shard):
         raise RuntimeError('Party addressing unavailable')
 
 
-def check_split(cluster, clients, pid, *, departed):
+def check_split(cluster, clients, pid, labels, *, departed):
     if set(clients) != set(NAMES) or set(cluster.shards) != {UPPER, LOWER}:
         raise RuntimeError('Expected exactly two hosts and three guests')
+    observed = {}
     for zone, expected in ((UPPER, {LEAD: pid}), (LOWER, {MEMBER: 0 if departed else pid, OTHER: 0})):
         shard = cluster.shards[zone]
         require_addressing(shard)
-        entries = roster(shard)
+        entries = roster(shard, labels)
         status = shard['host'].state('coopsandbox pvp status')
         native = {r['name']: (r['client_id'], r['id'], r['party_id']) for r in status['guests']}
         if (set(entries) != set(expected) or len(status['guests']) != len(expected)
-                or set(native) != set(expected) or status['ok'] is not True):
+                or set(native) != {labels[n] for n in expected} or status['ok'] is not True):
             raise RuntimeError('Wrong host population')
+        if zone == LOWER and labels == ALIASES:
+            member, other = entries[MEMBER], entries[OTHER]
+            if (str(member['id']) != other['name'] or member['id'] == other['id']
+                    or member['guest']['id'] == other['guest']['id']):
+                raise RuntimeError('Numeric bystander collision not established')
         for name, party in expected.items():
             row = entries[name]
             state = clients[name].state()
             scene = clients[name].state('dumpstate')
-            if (native[name] != (row['id'], row['guest']['id'], party)
+            if (native[labels[name]] != (row['id'], row['guest']['id'], party)
                     or state['state'] != 'joined' or not state['loaded'] or not state['sheet']['valid']
                     or state['clientId'] != row['id'] or state['generation'] != row['generation']
                     or state['slot']['status'] != 'guest' or state['slot']['id'] != row['guest']['id']
                     or scene['module'].lower() != zone or scene['screen'] != 'in_game'):
                 raise RuntimeError(f'Wrong area, guest or party for {name}')
+            client_id, actor_id, party_id = native[row['name']]
+            observed[name] = dict(area=zone, connection=row['name'], client_id=client_id,
+                                  actor_id=actor_id, generation=row['generation'], party_id=party_id)
+    return observed
 
 
 def history(channel):
@@ -90,29 +105,30 @@ def deliveries(peers, messages):
     return complete
 
 
-def command(shard, name, action):
+def command(shard, name, action, labels):
     require_addressing(shard)
-    rows = roster(shard)
+    rows = roster(shard, labels)
     return shard['daemon']._handle_party_command(name, rows[name], action, list(rows.values()))
 
 
-def scenario(cluster, clients, pump, ready, record):
+def scenario(cluster, clients, pump, ready, record, *, split_names=False):
+    labels = ALIASES if split_names else SAME_NAMES
     gateway = cluster.shards[UPPER]
-    pid = command(gateway, LEAD, 'create')['id']
+    pid = command(gateway, LEAD, 'create', labels)['id']
     if type(pid) is not int or not 1 <= pid <= 10000:
         raise RuntimeError('No strike party')
-    command(gateway, LEAD, f'invite {MEMBER}')
-    command(gateway, MEMBER, 'accept')
+    command(gateway, LEAD, f'invite {MEMBER}', labels)
+    command(gateway, MEMBER, 'accept', labels)
     pump(cluster, 1.5)
     if set(gateway['daemon']._party_of(MEMBER)['members']) != {LEAD, MEMBER}:
         raise RuntimeError('Invite failed')
     cluster.ensure_shard(LOWER)
     for name in (OTHER, MEMBER):
-        if not cluster.request_player_transfer(gateway['daemon'], roster(gateway)[name], LOWER):
+        if not cluster.request_player_transfer(gateway['daemon'], roster(gateway, labels)[name], LOWER):
             raise RuntimeError(f'Transfer refused for {name}')
         ready(cluster, [clients[name]], LOWER, timeout=60)
         pump(cluster, 1.5)
-    check_split(cluster, clients, pid, departed=False)
+    check_split(cluster, clients, pid, labels, departed=False)
     peers = {**clients, **{zone: area['host'] for zone, area in cluster.shards.items()}}
     for guest in clients.values():
         for op in ('clear', 'filter all', 'hide 0', 'pin 1'):
@@ -121,9 +137,9 @@ def scenario(cluster, clients, pump, ready, record):
     prefix = 'Relay' + secrets.token_hex(5)
 
     def send(sender, channel, recipients, *, departed=False):
-        check_split(cluster, clients, pid, departed=departed)
+        before = check_split(cluster, clients, pid, labels, departed=departed)
         token = prefix + chr(65 + len(messages))
-        messages.append((sender, channel, token, recipients))
+        messages.append((labels[sender], channel, token, recipients))
         clients[sender].cmd(f'coopchatsay {channel} {token}')
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -136,15 +152,18 @@ def scenario(cluster, clients, pump, ready, record):
             pump(cluster, 0.75)
             if not deliveries(peers, messages):
                 raise RuntimeError('Incomplete observation during settling')
-        check_split(cluster, clients, pid, departed=departed)
-        record(dict(sender=sender, channel=channel, marker=token, seen_once=sorted(recipients),
+        after = check_split(cluster, clients, pid, labels, departed=departed)
+        if before != after:
+            raise RuntimeError('Party roster changed during delivery')
+        record(dict(sender=sender, connection=labels[sender], channel=channel, marker=token,
+                    roster=after, seen_once=sorted(recipients),
                     excluded=sorted(set(peers) - recipients), departed=departed))
 
     party = {LEAD, MEMBER, UPPER, LOWER}
     send(LEAD, 'global', set(peers))
     send(LEAD, 'party', party)
     send(MEMBER, 'party', party)
-    if command(cluster.shards[LOWER], MEMBER, 'leave') != pid:
+    if command(cluster.shards[LOWER], MEMBER, 'leave', labels) != pid:
         raise RuntimeError('Nonleader did not leave the original party')
     pump(cluster, 2)
     send(LEAD, 'party', {LEAD, UPPER}, departed=True)
@@ -153,4 +172,4 @@ def scenario(cluster, clients, pump, ready, record):
 
 if __name__ == '__main__':
     from party_relay_lab import main
-    main(scenario, NAMES, UPPER)
+    main(scenario, NAMES, UPPER, ALIASES)

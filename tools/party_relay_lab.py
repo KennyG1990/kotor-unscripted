@@ -110,7 +110,7 @@ def stop(cluster, channels, procs, logs):
         raise RuntimeError('Unclean shutdown: ' + ', '.join(problems))
 
 
-def run(args, seats, scenario, names, upper):
+def run(args, seats, scenario, names, upper, aliases):
     import psutil
     import hidden_clients
     import mmo_systematic_overhaul_harness as harness
@@ -119,7 +119,8 @@ def run(args, seats, scenario, names, upper):
     os.environ.update(REONE_COOP_LOOPBACK='1', NO_PROXY='127.0.0.1,localhost')
     network_access.detect_lan_ipv4 = lambda: '127.0.0.1'
     sys.addaudithook(offline)
-    folder = Path(tempfile.mkdtemp(prefix='relay513-', dir=ROOT / 'local'))
+    prefix = 'relay547-' if args.split_names else 'relay513-'
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT / 'local'))
     print('Evidence', folder.name, flush=True)
     game = harness._build_isolated_game_dir(args.lab / 'test-install', folder / 'k1')
     port = next(p for p in (engine.available_port(socket.SOCK_DGRAM) for _ in range(30))
@@ -155,7 +156,8 @@ def run(args, seats, scenario, names, upper):
         def record(item):
             print(json.dumps(item), file=report, flush=True)
 
-        record(dict(revision=args.revision, engine=args.engine_sha256, started=time.time()))
+        record(dict(revision=args.revision, engine=args.engine_sha256, started=time.time(),
+                    split_names=args.split_names))
         try:
             guard()
             cluster.boot_gateway()
@@ -166,26 +168,30 @@ def run(args, seats, scenario, names, upper):
                 engine.verify_engine(path / 'engine.exe', args.engine_sha256)
                 _, guest = hidden_clients._spawn_profile_client(
                     path, game, name, 'soldier', 'female', f'127.0.0.1:{port}', path,
-                    folder / (name + '.json'), cluster, processes, logs, channels)
+                    folder / (name + '.json'), cluster, processes, logs, channels,
+                    connection_name=aliases[name] if args.split_names else name)
                 clients[name] = guest
                 harness._wait_clients_ready(cluster, [guest], upper, timeout=60)
                 harness._pump_cluster(cluster, 1)
                 if str(guest.state()['screen']) not in ('in_game', '4'):
                     guest.cmd('key Escape')
                     harness._pump_cluster(cluster, 1)
-            scenario(cluster, clients, harness._pump_cluster, harness._wait_clients_ready, record)
+            scenario(cluster, clients, harness._pump_cluster, harness._wait_clients_ready, record,
+                     split_names=args.split_names)
         finally:
             stop(cluster, channels, processes, logs)
         record(dict(finished=time.time(), clean_exit=True))
     print('Completed five relay observations and shutdown')
 
 
-def main(scenario, names, upper):
+def main(scenario, names, upper, aliases):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lab', required=True, type=Path)
     parser.add_argument('--revision', required=True)
     parser.add_argument('--engine-sha256', required=True)
     parser.add_argument('--execute', action='store_true')
+    parser.add_argument('--split-names', action='store_true',
+                        help='Run #547 with distinct connections and a numeric bystander')
     parser.add_argument('--controls-confirmed', action='store_true',
                         help='Operator confirms same-build native, Free, Story, friend checks and reserved slot')
     args = parser.parse_args()
@@ -208,4 +214,4 @@ def main(scenario, names, upper):
     seats = preflight(build, engine, args)
     ram, busy = build.resources()
     require_reserve(ram, gpu_free(), busy)
-    run(args, seats, scenario, names, upper)
+    run(args, seats, scenario, names, upper, aliases)

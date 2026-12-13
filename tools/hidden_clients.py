@@ -26,11 +26,13 @@ def _spawn_profile_client(
     procs: list,
     log_files: list,
     channels: list,
+    *,
+    connection_name: str | None = None,
 ):
     proc, ch = mmo_h._launch_client_with_retry(
         cdir,
         iso_game_dir,
-        name,
+        connection_name if connection_name is not None else name,
         addr,
         ['--width', '1920', '--height', '1080'],
         log_base,

@@ -251,3 +251,95 @@ def test_guest_hud_is_required(missing):
     peer.state = lambda _: missing
     with pytest.raises(RuntimeError, match='HUD observation'):
         relay.deliveries({A: peer}, [(A, 'party', 'marker', {A})])
+
+
+class SplitWorld(World):
+    """Use independent wire names, actor IDs and area-local client IDs."""
+
+    def __init__(self, fault=None):
+        super().__init__()
+        self.fault = fault
+        self.labels = {A: 'PilotA', B: 'PilotB', C: '2'}
+        self.ids = {A: 1, B: 2, C: 3}
+        for name, peer in self.peers.items():
+            peer.state = self.state_for(name, peer.state)
+            peer.cmd = self.send_as(name, peer.cmd)
+
+    def send_as(self, name, send):
+        def command(line):
+            result = send(line)
+            if line.startswith('coopchatsay '):
+                for peer in self.peers.values():
+                    if peer.lines and peer.lines[-1]['text'] == line.split()[-1]:
+                        if self.fault != 'sender':
+                            peer.lines[-1]['name'] = self.labels[name]
+                if self.fault == 'leak' and ' party ' in line:
+                    self.peers[C].lines.append(self.peers[A].lines[-1])
+            return result
+        return command
+
+    def state_for(self, name, read):
+        def state(command='netstatus'):
+            data = read(command)
+            if name in self.labels:
+                if command == 'netstatus':
+                    data['clientId'] = self.ids[name]
+                return data
+            for row in data.get('clients', ()):
+                character = row['guest']['name']
+                row['name'] = self.labels[character]
+                row['id'] = self.ids[character]
+            for row in data.get('guests', ()):
+                character = row['name']
+                if self.fault != 'native':
+                    row['name'] = self.labels[character]
+                row['client_id'] = self.ids[character]
+            return data
+        return state
+
+    def request_player_transfer(self, source, entry, zone):
+        character = entry['guest']['name']
+        self.areas[character] = zone
+        self.ids[character] = 1 if character == C else (4 if self.fault == 'collision' else 2)
+        return True
+
+    def _handle_party_command(self, name, row, action, rows):
+        assert name == row['guest']['name'] and self.labels[name] == row['name']
+        return super()._handle_party_command(name, dict(row, name=name), action, [dict(row, name=name)])
+
+    def play_variant(self):
+        clients = {n: self.peers[n] for n in relay.NAMES}
+        relay.scenario(self, clients, lambda *_: None, lambda *_, **kw: None, self.records.append,
+                       split_names=True)
+
+
+def test_distinct_labels_and_numeric_bystander():
+    world = SplitWorld()
+    world.play_variant()
+    assert [row['connection'] for row in world.records] == ['PilotA', 'PilotA', 'PilotB', 'PilotA', 'PilotA']
+    assert [r['excluded'] for r in world.records] == [[], [C], [C], sorted([B, C, DOWN]), []]
+    for row in world.records:
+        roster = row['roster']
+        assert roster[B] == dict(area=DOWN, connection='PilotB', client_id=2, actor_id=67,
+                                 generation=1, party_id=0 if row['departed'] else 7)
+        assert roster[C] == dict(area=DOWN, connection='2', client_id=1, actor_id=69,
+                                 generation=1, party_id=0)
+
+
+def test_matching_rosters_must_remain_stable_during_delivery():
+    world = SplitWorld()
+    world.on_send = lambda w, _: w.ids.update({A: 8})
+    with pytest.raises(RuntimeError, match='roster changed'):
+        world.play_variant()
+    assert not world.records
+
+
+@pytest.mark.parametrize('fault', ['collision', 'sender', 'native', 'leak'])
+def test_distinct_names_require_actual_collision_and_correct_delivery(fault):
+    with pytest.raises(RuntimeError):
+        SplitWorld(fault).play_variant()
+
+
+def test_default_remains_strict_about_matching_names():
+    with pytest.raises(RuntimeError, match='roster'):
+        SplitWorld().play()
