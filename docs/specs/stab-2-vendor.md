@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_vendors.py, cluster_store.py
-commits: 33e8d34, 4aecbcb, 314d115, debb7c0, b6a0b68, a90f85b
+commits: 33e8d34, 4aecbcb, 314d115, debb7c0, b6a0b68, a90f85b, 4faa2d7, c9035cc
 validation: Partial, see #281, #297, #316, #318 and #319
 ---
 
@@ -43,6 +43,10 @@ Commit 33e8d34 reserves the listing before debit, checks actual balances and ite
 Hidden run 20261212T145022Z passed 17 of 17 on f2185661. A database backup made after delivery but before final settlement restored both clients on a new server. The buyer paid 400 once, the seller received 380 once and the fee was 20. Earlier run 20261212T144717Z lost its temporary client profiles during test cleanup. See #281 for the preserved failure and recovery. Independent acceptance is pending.
 
 At 4aecbcb the same check also accepts `--interrupt` with `reserve`, `debit`, `grant` or `collect`. Four interrupted operations and the confirmed-delivery case passed 75 checks on two hidden clients. Each new server used a database backup made before disconnect. Read-only comparisons found matching purchase and pending payout records in the original and recovered databases. This simulates a stopped operation. It does not prove recovery after a hard crash or intervening saves.
+
+## Expired stalls
+
+Under #486, after the grace period the market must stop selling the stock. Pack the stall, close listings, credit the owner and preserve overflow for collection in a single transaction. A conflicting owner, pending settlement or unreadable market must keep the affected return on hold. Use tests/test_vendor_expiry.py and stop a disposable process before commit. After two restarts the owner must receive exactly one return. Separate withdrawal of overflow remains outside this guarantee.
 
 ## Recovery contract
 
