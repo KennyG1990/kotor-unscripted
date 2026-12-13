@@ -1,4 +1,7 @@
 """Synchronize a committed strike party or Ops team with one native guest."""
+from dataclasses import dataclass
+import sqlite3
+
 from . import admission, transit
 
 
@@ -29,18 +32,36 @@ def _exact(daemon, cid, guest, generation, pid, peace):
                                              for k, v in expected.items())
 
 
-def _legacy(daemon, row, pid, joining, retry):
+@dataclass
+class Attempt:
+    session: tuple
+    joining: bool
+    peace_sent: bool = False
+    clear_sent: bool = False
+    warned: bool = False
+
+
+def _current(daemon, row):
     # Never send a name. The old console checks every name before checking an ID.
-    roster = admission.checked_roster(daemon.host.state('netstatus'))['clients']
+    net = admission.checked_roster(daemon.host.state('netstatus'))
+    cid = row['id']
+    matches = [c for c in net['clients'] if c['id'] == cid]
+    visit = row.get('generation')
+    return (len(matches) == 1 and transit.same_session(row, matches[0])
+            and visit == matches[0].get('generation') == net.get('generation')
+            and not any(c['id'] != cid and c.get('name') == str(cid) for c in net['clients']))
+
+
+def _legacy(daemon, row, pid, attempt):
     cid = row['id']
     connection = row['name']
-    if (not connection or sum(c['id'] == cid for c in roster) != 1
-            or not any(transit.same_session(row, c) for c in roster)
-            or any(c['id'] != cid and c.get('name') == str(cid) for c in roster)):
+    if not connection or not _current(daemon, row):
         return False
-    # Clear also ends hostility. If the reply was lost, repeat only the
-    # membership operation, never a peace command affecting later combat.
-    clear = not pid and not retry
+    # Mark each side effect just before dispatch. An uncertain delivery can
+    # retry membership without ending hostility that started after the reply.
+    clear = not pid and not attempt.clear_sent
+    if clear:
+        attempt.clear_sent = True
     args = ('clear', cid) if clear else ('set', pid, cid)
     result = daemon._sandbox_op('party', *args, require_receipt=True)
     if (result.get('ok') is not True or type(result.get('party_id')) is not int
@@ -50,7 +71,10 @@ def _legacy(daemon, row, pid, joining, retry):
         return result.get('player') == connection
     if result.get('members') != [connection]:
         return False
-    if joining and not retry:
+    if attempt.joining and not attempt.peace_sent:
+        if not _current(daemon, row):
+            return False
+        attempt.peace_sent = True
         receipt = daemon._sandbox_op('pvp', 'peace', cid, require_receipt=True)
         return receipt.get('ok') is True and receipt.get('cleared') == connection
     return True
@@ -66,33 +90,35 @@ def publish(daemon, name, row, *, force=False, joining=False):
         forget(daemon, name)
         return
     party = daemon._party_of(name)
-    pid = party['id'] if party else 0
-    if hasattr(daemon, 'ops_mgr'):
-        pid = daemon.ops_mgr.effective_cpp_party_id(daemon, name, pid)
+    base = party['id'] if party else 0
     exact = daemon._party_member_ids
     visit = row.get('generation')
-    key = (cid, guest, visit, row.get('name'), row.get('address'), pid, exact)
-    if (not force and not joining and daemon._synced_party.get(name) == pid
-            and daemon._party_bindings.get(name) == key):
-        return
-    pending, peace = daemon._party_pending.get(name, (None, False))
-    retry = key == pending
-    peace = joining or (retry and peace)
-    forget(daemon, name)
-    daemon._party_pending[name] = key, peace
+    session = (cid, guest, visit, row.get('name'), row.get('address'), base)
+    attempt = daemon._party_pending.get(name)
+    if joining or attempt is None or attempt.session != session:
+        attempt = Attempt(session, joining)
+    confirmed = False
     try:
+        pid = daemon.ops_mgr.effective_cpp_party_id(daemon, name, base)
+        key = (session, pid, exact)
+        matched = daemon._synced_party.get(name) == pid and daemon._party_bindings.get(name) == key
+        if matched and not force and not joining:
+            return
         if exact is True:
-            confirmed = _exact(daemon, cid, guest, visit, pid, peace)
+            confirmed = _exact(daemon, cid, guest, visit, pid, attempt.joining)
         elif exact is False:
-            confirmed = _legacy(daemon, row, pid, peace, retry)
-        else:
-            confirmed = False
-    except (KeyError, TypeError, AttributeError, RuntimeError, ValueError, OSError):
-        confirmed = False
+            if matched and not pid:
+                attempt.clear_sent = True
+            confirmed = _legacy(daemon, row, pid, attempt)
+    except (KeyError, TypeError, AttributeError, RuntimeError, ValueError, OSError, sqlite3.Error):
+        pass
+    forget(daemon, name)
     if confirmed:
-        daemon._party_pending.pop(name, None)
         daemon._party_bindings[name] = key
         daemon._synced_party[name] = pid
-    elif not retry:
-        daemon.events.append('[PARTY] Native team update unconfirmed. Retrying on the next game update.')
-        daemon.events = daemon.events[-20:]
+    else:
+        daemon._party_pending[name] = attempt
+        if not attempt.warned:
+            attempt.warned = True
+            daemon.events.append('[PARTY] Native team update unconfirmed. Retrying on the next game update.')
+            daemon.events = daemon.events[-20:]

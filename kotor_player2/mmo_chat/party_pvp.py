@@ -245,11 +245,6 @@ class PartyAndPvpMixin:
         members = party['members']
         if gname in members:
             members.remove(gname)
-        if evicting:
-            party_delivery.forget(self, gname)
-        else:
-            row = self._find_guest_by_name(clients, gname)
-            party_delivery.publish(self, gname, row, force=True)
         if not members:
             self.parties.pop(pid, None)
             for target, invited in list(self.party_invites.items()):
@@ -257,6 +252,11 @@ class PartyAndPvpMixin:
                     self.party_invites.pop(target)
         elif (not evicting) and party['leader'] == gname:
             party['leader'] = members[0]
+        if evicting:
+            party_delivery.forget(self, gname)
+        else:
+            row = self._find_guest_by_name(clients, gname)
+            party_delivery.publish(self, gname, row, force=True)
         if not silent:
             if members:
                 self._say(f"[PARTY] {gname} left Party #{pid} (Leader: {party['leader']}).")

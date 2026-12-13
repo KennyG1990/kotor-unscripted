@@ -189,3 +189,89 @@ def test_pending_join_never_makes_peace_for_a_new_guest(world, monkeypatch):
     d.host.clients[1]['guest']['id'] = 202
     tick(d)
     assert calls[-1] == ['party_member', '2', '202', '7', '1', '0']
+
+@pytest.mark.parametrize('successor', [True, False])
+def test_failed_ops_read_cannot_interrupt_committed_leave(world, monkeypatch, successor):
+    import sqlite3
+    d = world('tar_m02aa', 'Aria', 'Bryn', 'Dax')
+    current(d, monkeypatch)
+    calls = wire(d, monkeypatch, receipt)
+    party = command(d, 'invite Bryn')
+    if successor:
+        command(d, 'accept', 1)
+    command(d, 'invite Dax')
+    calls.clear()
+
+    def unavailable(*_):
+        raise sqlite3.OperationalError('busy')
+
+    monkeypatch.setattr(d.ops_mgr, 'effective_cpp_party_id', unavailable)
+    assert command(d, 'leave') == 1
+    assert not calls and 'Aria' not in d._synced_party
+    assert d.cluster_store.load_player('Aria')['party_id'] == 0
+    if successor:
+        assert party['leader'] == 'Bryn'
+        assert d.cluster_store.load_player('Bryn')['party_leader'] == 'Bryn'
+    else:
+        assert not d.parties and not d.party_invites
+    monkeypatch.setattr(d.ops_mgr, 'effective_cpp_party_id', lambda *args: args[-1])
+    tick(d)
+    assert d._synced_party['Aria'] == 0
+
+
+@pytest.mark.parametrize('change', ['other', 'generation', 'global_generation'])
+def test_check_roster_again_before_legacy_peace(world, monkeypatch, change):
+    d = world('tar_m02aa', 'Aria', 'Bryn')
+    for row in d.host.clients:
+        row['generation'] = 7
+    command(d, 'invite Bryn')
+    live = dict(clients=[dict(row) for row in d.host.clients], generation=7)
+    monkeypatch.setattr(d.host, 'state', lambda _: live)
+
+    def respond(args):
+        if change == 'other':
+            live['clients'].append(dict(id=3, name='2'))
+        elif change == 'generation':
+            live['clients'][1]['generation'] = 8
+        else:
+            live['generation'] = 8
+        return dict(ok=True, members=['Bryn'], party_id=1, cleared='Bryn')
+
+    calls = wire(d, monkeypatch, respond)
+    command(d, 'accept', 1)
+    assert calls == [['party', 'set', '1', '2']]
+    assert 'Bryn' not in d._synced_party
+
+
+def test_legacy_unsent_join_still_clears_hostility_once_when_safe(world, monkeypatch):
+    d = world('tar_m02aa', 'Aria', 'Bryn')
+    command(d, 'invite Bryn')
+    d.host.clients.append(dict(id=3, name='2'))
+    calls = wire(d, monkeypatch, lambda _: dict(ok=True, members=['Bryn'], party_id=1, cleared='Bryn'))
+    command(d, 'accept', 1)
+    assert not calls
+    d.host.clients.pop()
+    tick(d)
+    tick(d)
+    assert calls == [['party', 'set', '1', '2'], ['pvp', 'peace', '2']]
+
+
+@pytest.mark.parametrize('lost', ['set', 'peace'])
+def test_legacy_lost_reply_never_repeats_peace(world, monkeypatch, lost):
+    d = world('tar_m02aa', 'Aria', 'Bryn')
+    command(d, 'invite Bryn')
+    failed = False
+
+    def respond(args):
+        nonlocal failed
+        if not failed and args[1] == lost:
+            failed = True
+            raise RuntimeError('receipt lost')
+        return dict(ok=True, members=['Bryn'], party_id=1, cleared='Bryn')
+
+    calls = wire(d, monkeypatch, respond)
+    command(d, 'accept', 1)
+    tick(d)
+    tick(d)
+    assert calls.count(['pvp', 'peace', '2']) == 1
+    assert d._synced_party['Bryn'] == 1
