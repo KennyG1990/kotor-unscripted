@@ -48,6 +48,8 @@ jobs:
           tests/test_mmo_vendors.py
           tests/test_vendor_purchase.py
           tests/test_vendor_recovery.py
+          tests/test_vendor_expiry.py
+          tests/test_vendor_claims.py
           tests/test_savepoints.py
           tests/test_server_checkpoint.py
           tests/test_hud_delivery.py
@@ -84,6 +86,7 @@ jobs:
           tests/test_bank_items.py
           tests/test_bank_locker.py
           tests/test_bank_reservation.py
+          tests/test_bank_state.py
           tests/test_travel_inventory.py
           tests/test_item_receipt.py
           tests/test_weekly_claims.py
