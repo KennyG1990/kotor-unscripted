@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b, dae5c3b
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b, dae5c3b, 47c8c55, 73b086d
 validation: Partial, see #284
 ---
 
@@ -49,6 +49,10 @@ Exercise repeated failures, unavailable logs, retries and stale input. Do not pr
 ## Validation
 
 Inject faults into representative operations and assert player state, operator output and successful retry.
+
+## Unreadable bank records
+
+#487 keeps unreadable balances and stacks unchanged across display, transfers, vendor returns and autosave. Show a review notice before moving goods. A pending transfer takes priority. A missing legacy count represents one item, and native durability 255 represents no wear. Check tests/test_bank_state.py and tests/test_vendor_expiry.py plus a cold reopen. Never repair an ambiguous save by guessing.
 
 ## Candidate evidence
 
