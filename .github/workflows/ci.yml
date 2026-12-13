@@ -73,6 +73,11 @@ jobs:
           tests/test_comlink_party.py
           tests/test_travel_handoff.py
           tests/test_travel_identity.py
+          tests/test_travel_profiles.py
+          tests/test_comlink_progress.py
+          tests/test_raid_tracker_progress.py
+          tests/test_periodic_progress.py
+          tests/test_checkpoint_progress.py
           tests/test_travel_inventory.py
           tests/test_item_receipt.py
           tests/test_weekly_claims.py
