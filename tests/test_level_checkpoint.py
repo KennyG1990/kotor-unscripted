@@ -1,16 +1,35 @@
 """A level earned on an ordinary tick must survive before the periodic save."""
 from unittest.mock import Mock
-import time
+import http.client
 
 import pytest
 
 from kotor_player2.cluster_store import ClusterStore
+from kotor_player2 import network_access
+from kotor_player2.mmo_server import level_checkpoint
 import test_server_checkpoint
 import test_travel_handoff
 from test_vault_names import joined
 
 standalone = test_server_checkpoint.standalone
 route = test_travel_handoff.route
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def refuse(*args, **kwargs):
+        pytest.fail('Unexpected HTTP request in offline checkpoint test')
+
+    monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
+    monkeypatch.setattr(http.client.HTTPConnection, 'request', refuse)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    timer = Mock()
+    timer.monotonic.return_value = 1000.0
+    monkeypatch.setattr(level_checkpoint, 'time', timer)
+    return timer.monotonic
 
 
 def start(d, key='Hero'):
@@ -124,7 +143,7 @@ def test_race_during_export_cannot_be_undone_by_bulk_save(standalone, monkeypatc
     assert d.cluster_store.load_player('Other')['last_level'] == 3
 
 
-def test_retry_only_after_backoff_and_outer_commit(standalone, monkeypatch):
+def test_retry_only_after_backoff_and_outer_commit(standalone, monkeypatch, clock):
     d = standalone
     row = start(d)
     row['guest']['level'] = 8
@@ -148,7 +167,7 @@ def test_retry_only_after_backoff_and_outer_commit(standalone, monkeypatch):
         assert d.players['Hero']['vault_b64'] == 'T0xE'
         assert d.cluster_store.load_player('Hero')['last_level'] == 7
         assert d.cluster_store.load_player_vault('Hero')[1] == 'T0xE'
-    time.sleep(1.1)
+    clock.return_value += 1.1
     d.step()
     assert not d._held_profiles
     assert d.cluster_store.load_player('Hero')['last_level'] == 8
@@ -207,7 +226,7 @@ def test_new_escrow_without_artificial_flush(standalone, dirty):
 
 
 @pytest.mark.parametrize('same_owner', [True, False])
-def test_new_session_after_missed_export(standalone, same_owner):
+def test_new_session_after_missed_export(standalone, same_owner, clock):
     d = standalone
     row = start(d)
     row['guest']['level'] = 8
@@ -216,7 +235,7 @@ def test_new_session_after_missed_export(standalone, same_owner):
     assert d._held_profiles == {'hero'}
     d.host.vault_store['Hero'].update(token='111' if same_owner else '222', b64='UkVKT0lO')
     d.host.clients = [joined(2, 'Hero', 9)]
-    time.sleep(1.1)
+    clock.return_value += 1.1
     d.step()
     assert bool(d._held_profiles) != same_owner
     assert d.cluster_store.load_player('Hero')['last_level'] == (9 if same_owner else 7)

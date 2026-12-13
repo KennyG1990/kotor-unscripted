@@ -52,6 +52,7 @@ jobs:
           tests/test_server_checkpoint.py
           tests/test_hud_delivery.py
           tests/test_held_recovery.py
+          tests/test_level_checkpoint.py
           tests/test_held_comparison.py
           tests/test_scale_outcomes.py
           tests/test_world_slots.py
