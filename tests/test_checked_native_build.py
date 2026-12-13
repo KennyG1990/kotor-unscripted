@@ -11,6 +11,34 @@ ENGINE = 'plan: Linking CXX executable bin/engine.exe'
 TESTS = 'plan: Linking CXX executable bin/tests.exe'
 
 
+@pytest.mark.parametrize('free,expected', [
+    (10239, []),
+    (10240, [['lib/resource.lib']]),
+])
+def test_resource_link_requires_its_own_reserve_and_cannot_authorize_game(free, expected):
+    resource = r'plan: Linking CXX static library lib\resource.lib'
+    issued = []
+    readings = iter([(free, []), (9000, [])])
+
+    def runner(targets, dry):
+        if targets == ['tests', 'engine']:
+            assert dry
+            return GAME if issued else resource + '\n' + GAME
+        if dry:
+            return GAME if issued else resource
+        issued.append(targets)
+
+    with pytest.raises(build.Hold, match='reserve unavailable'):
+        build.build(runner, lambda: next(readings))
+    assert issued == expected
+
+
+@pytest.mark.parametrize('step', ['executable lib/resource.lib', 'static library lib/resources.lib'])
+def test_rejects_a_different_resource_link(step):
+    with pytest.raises(build.Hold):
+        build.plan('plan: Linking CXX ' + step)
+
+
 def test_one_batch_then_separate_links():
     pending = [COMPILE, GAME, ENGINE, TESTS]
     issued = []

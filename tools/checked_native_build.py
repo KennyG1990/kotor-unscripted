@@ -17,7 +17,12 @@ class Hold(RuntimeError):
     pass
 
 
-LINKS = {'lib/game.lib': 'static library', 'bin/engine.exe': 'executable', 'bin/tests.exe': 'executable'}
+LINKS = {
+    'lib/game.lib': 'static library',
+    'lib/resource.lib': 'static library',
+    'bin/engine.exe': 'executable',
+    'bin/tests.exe': 'executable',
+}
 FLOOR_MIB = 10240
 
 
