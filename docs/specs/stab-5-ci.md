@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee, bd99f45, 6196b10, 6232b1c, f5dccb1, 1b7d8e9
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee, bd99f45, 6196b10, 6232b1c, f5dccb1, 1b7d8e9, f0ec7a3
 validation: Partial, see #282
 ---
 
@@ -40,9 +40,9 @@ Compare the original five failures with fresh GitHub Actions results on the cand
 
 The first expanded matrix exposed a rendering dependency during inventory test collection. The offline comparison now imports without the rendering stack. Both Python jobs in [run 48988612064](https://github.com/KennyG1990/kotor-unscripted/actions/runs/48988612064) passed at 8b51395, including the five original failures.
 
-The 63-file selection (#515) includes simulated party chat, guest display checks and cleanup after a failed quit. It retains the 62 files from #510. At 1b7d8e9 the Windows checkout passed 1,633 checks. The staged engine check skipped. Preserve the separate fixture and hosted gates.
+The 65-file selection (#521) retains all 63 files from #515 and adds tests/test_party_delivery.py and tests/test_ship_delivery.py. The relay diagnostic requires both native party capabilities on both hosts. At f0ec7a3 Windows passed 1,687 checks. The unstaged checkout skipped the library test. That test passed separately on the b6ea963b02 runtime fixture. Both isolated seats matched the 15 required local binaries. Hosted results remain pending.
 
-The 56-file selection (#482) adds offline first-movement diagnosis on both platforms. Windows passed 1,247 checks. The separate library test skipped in this checkout. The f0fe20e4c4 development folder was rejected for its test-only DLL. The runtime fixture passed the library test and matched all 15 required binaries from either seat. The newer #480 and #481 engine still needs its own fixture. Hosted results remain pending.
+The 56-file selection (#482) adds offline first-movement diagnosis on both platforms. Windows passed 1,247 checks. The separate library test skipped in this checkout. The f0fe20e4c4 development folder was rejected for its test-only DLL. The runtime fixture passed the library test and matched all 15 required binaries from either seat.
 
 The 55-file selection (#470) adds ordinary profile writes, credits, physical items, crafting lockers and stale bank selections on both platforms. The exact Windows list passed 1,186 checks. The package check passed separately against f0fe20e4c4 with 15 matching binaries per seat. The Windows native suite passed 4,273 checks with 13 skips. Hosted results for this selection remain pending.
 
