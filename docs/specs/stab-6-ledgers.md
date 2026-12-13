@@ -32,4 +32,4 @@ Exercise truncation, mixed rows, normalized locker key collision, invalid counte
 
 ## Validation
 
-Run LegacyLedgerImport and LegacyCharacterImport in tests/test_cluster_store.py with the coupled vendor, crafting and world tests. Compare first save and two fresh processes after repair. Record evidence on #562. Roll back only the scoped diff to e869068. Existing omissions, nested game semantics and protected verification remain separate.
+Run LegacyLedgerImport and LegacyCharacterImport in tests/test_legacy_ledgers.py and tests/test_legacy_characters.py with the coupled vendor, crafting and world tests. Compare first save and two fresh processes after repair. Record evidence on #562. Roll back only the scoped diff to e869068. Existing omissions, nested game semantics and protected verification remain separate.

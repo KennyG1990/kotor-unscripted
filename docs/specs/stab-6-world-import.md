@@ -32,4 +32,4 @@ Include truncated and mixed documents, inaccessible primary with a readable back
 
 ## Validation
 
-Run WorldImport in tests/test_cluster_store.py and the coupled world, recovery, social, crafting, travel and raid suites on disposable offline Windows data. Interrupt conversion, repair, reopen in fresh processes and compare records. Record evidence on #565. Revert the scoped change to 0cb8c6a while retaining sources. Existing omissions, nested game rules and independent acceptance remain separate.
+Run WorldImport in tests/test_legacy_world.py and the coupled world, recovery, social, crafting, travel and raid suites on disposable offline Windows data. Interrupt conversion, repair, reopen in fresh processes and compare records. Record evidence on #565. Revert the scoped change to 0cb8c6a while retaining sources. Existing omissions, nested game rules and independent acceptance remain separate.

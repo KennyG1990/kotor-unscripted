@@ -26,6 +26,8 @@ Inventory test callers, imports, CI, board references, package contents and supp
 
 The package tests keep registration and license checks in test_package.py. Run test_package_outputs.py for portable folder preservation and test_package_pair.py for installer consistency and checkout matching. Server status and contention checks live in test_status_snapshot.py. Keep test_server_checkpoint.py available to its fixture consumers (#559).
 
+The first import checks live in test_legacy_characters.py, test_legacy_ledgers.py and test_legacy_world.py. Keep test_cluster_store.py for transactions, concurrency, vaults and cross-domain integration. All four run in CI (#571).
+
 ## Acceptance Criteria
 
 A clean checkout runs the documented checks. The player package includes the required runtime and excludes development-only probes.

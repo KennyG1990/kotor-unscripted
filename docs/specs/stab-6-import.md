@@ -32,4 +32,4 @@ Check a damaged primary, bad backup, inaccessible file, mixed rows, duplicate ke
 
 ## Validation
 
-Run LegacyCharacterImport in tests/test_cluster_store.py and the travel, vault and world identity checks. Use isolated processes to verify first refusal, repaired import and reopen. See #560 for evidence. Restore only the isolated code diff on regression. Never remove databases, journals or markers to force another import. Independent verification remains pending.
+Run LegacyCharacterImport in tests/test_legacy_characters.py and the travel, vault and world identity checks. Use isolated processes to verify first refusal, repaired import and reopen. See #560 for evidence. Restore only the isolated code diff on regression. Never remove databases, journals or markers to force another import. Independent verification remains pending.
