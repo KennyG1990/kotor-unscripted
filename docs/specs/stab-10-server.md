@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon.py, sandbox_cluster.py
-commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c
+commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4
 validation: Partial, see #289
 ---
 
@@ -46,7 +46,7 @@ The first hidden run failed when a player tried to leave via retired chat. Use t
 
 Destination selection (#369) counts occupied seats and incoming travellers during startup, deferral, redirection and arrival. The coordinator reserves a seat while choosing the instance. The server checks the destination roster again before importing the character and before redirecting. A different connection with the same character name cannot take over an expected arrival. Concurrency and full-shard checks use simulated hosts. The hidden run covered one real guest over eight transfers and a fresh client. A native join after the final check can still race the redirect.
 
-The cluster and standalone writers share detached profile reads in mmo_server/roster.py (#397, #404). Check status, health, ordinary game ticks, payroll and save/reopen in tests/test_server_checkpoint.py (#406). Native HUD delivery needs a separate check (#408).
+The cluster and standalone writers share detached profile reads in mmo_server/roster.py (#397, #404). Check status, health, ordinary game ticks, payroll and save/reopen in tests/test_server_checkpoint.py (#406). HUD delivery now lives in mmo_server/hud_delivery.py (#413). A partial batch receipt leaves the whole affected chunk eligible for retry. Check tests/test_hud_delivery.py for lost updates, legacy hosts, packet limits and returning to a previous objective. The intended recipient for numeric names still needs a native check (#408).
 
 The admission module (#407) separates connected clients from guests eligible for gameplay. Simulated hosts cover duplicate names, explicit vault ownership, partial area reports, stale saves, disconnect and return in tests/test_vault_names.py. Legacy unbound saves keep their previous compatibility rules. Conflicting progress can remain in memory and needs reconciliation before shutdown. Native multizone recovery and independent verification remain open.
 
