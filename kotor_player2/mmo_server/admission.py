@@ -5,7 +5,7 @@ import sqlite3
 import time
 
 from ..cluster_store import profile_version
-from . import transit, vaults
+from . import level_checkpoint, transit, vaults
 
 
 @dataclass
@@ -103,7 +103,7 @@ def _confirmed(daemon, row, name, previous):
         return False
     if owners and (bound or name not in owners):
         session = vaults.roster([row])
-        export = vaults.capture(daemon, session, filtered=True)
+        export = level_checkpoint.capture(daemon, session)
         token = vaults.token_id(export[name][1])
         if bound and vaults.token_id(owners[name][1]) != token:
             return False
@@ -127,15 +127,21 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
         blocked = (incomplete or folded(name) in names or folded(key) in keys
                    or slots[row.get('id')] > 1)
         if not blocked and name and guest.get('id'):
-            if (not prior or not transit.same_session(prior, row)
-                    or folded(name) in daemon._held_profiles):
+            identity = dict(id=row.get('id'), name=row.get('name'), address=row.get('address'),
+                            guest=dict(id=guest.get('id'), name=guest.get('name')))
+            continuing = prior and transit.same_session(prior, row)
+            retry = name in daemon._level_retry
+            if prior and name in daemon._active_guest_names and not level_checkpoint.present(guest):
+                blocked = True
+            elif not retry and (not continuing or folded(name) in daemon._held_profiles):
                 try:
                     blocked = not _confirmed(daemon, row, name, prior)
                 except (KeyError, ValueError, TypeError, AttributeError, RuntimeError, OSError, sqlite3.Error):
                     blocked = True
+            if not blocked and (continuing or retry):
+                blocked = not level_checkpoint.confirm(daemon, name, identity, guest)
             if not blocked:
-                identities[name] = dict(id=row.get('id'), name=row.get('name'), address=row.get('address'),
-                                        guest=dict(id=guest.get('id'), name=guest.get('name')))
+                identities[name] = identity
         if blocked:
             held.add(folded(name))
             blocked_senders.add(row.get("id"))
@@ -152,13 +158,14 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
             if key not in present:
                 try:
                     if _resume(daemon, name):
+                        daemon._level_retry.pop(name, None)
                         continue
                 except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error):
                     pass
             held.add(key)
     daemon._held_senders = blocked_senders
     if held and held != daemon._held_profiles:
-        daemon.events.append('[SAVE] Character progress paused. Check for duplicate names or a changed saved owner.')
+        daemon.events.append('[SAVE] Character progress paused. Check the live character, save storage and ownership.')
         daemon.events = daemon.events[-20:]
     for name, prior in daemon._guest_sessions.items():
         if folded(name) in held:
@@ -194,7 +201,7 @@ def save_uncontested(daemon, clients):
             if daemon._recently_evicted.get(name, 0) > time.monotonic():
                 continue
             session = vaults.roster([client])
-            snapshot = vaults.capture(daemon, session, filtered=True)
+            snapshot = level_checkpoint.capture(daemon, session)
             if transit.connected(daemon, client):
                 vaults.persist(daemon, snapshot)
                 total += 1

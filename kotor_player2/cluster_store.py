@@ -251,6 +251,11 @@ def _read_json_file(path: Path):
         return None
 
 
+def profile_payload(record: dict) -> str:
+    return _json_dumps_compact({k: v for k, v in record.items()
+                                if k not in ('vault_b64', 'vault_connection')})
+
+
 def profile_version(payload: str) -> bytes:
     """Track a daemon's last observed hot row without keeping another copy of it."""
     return hashlib.sha256(payload.encode('utf-8')).digest()
@@ -740,8 +745,7 @@ class ClusterStore:
             for pname, prec in records.items():
                 if not pname or not isinstance(prec, dict):
                     continue
-                payload = _json_dumps_compact({k: v for k, v in prec.items()
-                                               if k not in ('vault_b64', 'vault_connection')})
+                payload = profile_payload(prec)
                 conn.execute(
                     """
                     INSERT INTO players (name, profile_json, updated_at)

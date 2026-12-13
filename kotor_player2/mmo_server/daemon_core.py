@@ -95,6 +95,7 @@ class DaemonCoreMixin:
         self.seen_chat_events_window = []
         self.players = self._load_players()
         self._guest_sessions = {}
+        self._level_retry = {}
         self._held_profiles = set()
         self._shutdown = held_recovery.Shutdown()
         self._held_senders = set()
