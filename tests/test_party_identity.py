@@ -16,12 +16,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
     daemons = []
 
-    def area(zone, *names):
+    def area(zone, *names, shared=None):
         host = _EconomyFakeHost()
         for i, name in enumerate(names, 1):
             host.register_player(name, i)
         config = sandbox_server.SandboxServerConfig(zone_id=zone, bot_count=0).clean()
-        d = sandbox_server.SandboxServerDaemon(tmp_path, host, tmp_path/'world', config)
+        d = sandbox_server.SandboxServerDaemon(tmp_path, host, tmp_path/'world', config, cluster_store=shared)
         daemons.append(d)
         d._say = host.say_log.append
         d._supports_poll_events = True

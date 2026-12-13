@@ -297,6 +297,9 @@ class ClusterStore:
         self._tx_conn: sqlite3.Connection | None = None
         self._tx_depth: int = 0
         self._schema_ready: bool = False
+        # Sticky for this coordinator lifetime. Never resume a conflicting
+        # group on another area while an operator is reviewing its records.
+        self.paused_parties: set[int] = set()
         self._wal_configured: bool = False
         self._vault_hashes: MutableMapping[str, str] = {}
         self.hot_player_writes: int = 0

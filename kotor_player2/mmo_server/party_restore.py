@@ -31,7 +31,7 @@ def _ambiguous(pid, members):
     leaders = set(members.values())
     # A leaderless legacy roster can use its area-local display leader.
     # Never mix it with a different group that has an explicit captain.
-    return len(leaders) > 1
+    return len(leaders) > 1 or any(owner and owner not in members for owner in leaders)
 
 
 def stored(db, pid):
@@ -54,7 +54,7 @@ def _pause(daemon, pid):
 
 
 def initialize(daemon):
-    daemon._paused_parties = set()
+    daemon._paused_parties = daemon.cluster_store.paused_parties
     for pid, members in _groups(daemon.players.items()).items():
         if _ambiguous(pid, members):
             _pause(daemon, pid)

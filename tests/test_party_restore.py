@@ -147,3 +147,59 @@ def test_legacy_roster_gains_one_explicit_leader_on_join(world):
     again = arrive(world('ebo_m12aa', 'Bryn', 'Dax', 'Aria'))
     assert again._party_of('Bryn')['leader'] == 'Aria'
     assert set(again._synced_phase.values()) == {12}
+
+
+def test_unrestored_leader_cannot_clear_only_their_own_membership(world):
+    seed(world('manm26aa'), dict.fromkeys(['Aria', 'Bryn'], 'Aria'))
+    d = world('tar_m02aa', 'Aria')
+    assert command(d, 'leave') is None
+    assert d.cluster_store.load_player('Aria')['party_id'] == 12
+    assert d.players['Aria']['party_id'] == 12
+
+
+def test_late_collision_unlinks_first_arrival_without_reassigning_owner(world):
+    seed(world('manm26aa'), {'Aria': 'Aria'})
+    d = world('ebo_m12aa', 'Aria', 'Bryn')
+    clients = d.host.clients
+    d.host.clients = clients[:1]
+    arrive(d)
+    assert d._synced_phase['Aria'] == 12
+    seed(world('tar_m02aa'), {'Bryn': 'Bryn'})
+    d.host.clients = clients
+    arrive(d)
+    assert not d.parties
+    assert all(d._synced_party[name] == 0 for name in ('Aria', 'Bryn'))
+    assert d._synced_phase['Bryn'] != d._synced_phase['Aria']
+    for name in ('Aria', 'Bryn'):
+        assert d.cluster_store.load_player(name)['party_leader'] == name
+
+
+
+def test_old_captain_now_belongs_to_another_party(world):
+    old = world('manm26aa')
+    seed(old, {'Aria': 'Aria', 'Bryn': 'Aria', 'Dax': 'Aria'})
+    old.players['Aria']['party_id'] = 13
+    old._save_players(names=['Aria'])
+    d = arrive(world('ebo_m12aa', 'Aria', 'Bryn', 'Dax'))
+    assert d._party_of('Aria')['id'] == 13
+    for name in ('Bryn', 'Dax'):
+        assert d._party_of(name) is None
+        assert d._ship_instance_for(name)['owner'] == name
+
+
+def test_late_conflict_pauses_active_peers_on_the_shared_store(world):
+    from kotor_player2.mmo_server import party_relay
+
+    seed(world('manm26aa'), {'Aria': 'Aria', 'Bryn': 'Aria'})
+    a = arrive(world('ebo_m12aa', 'Aria'))
+    b = world('tar_m02aa', 'Bryn', shared=a.cluster_store)
+    arrive(b)
+    assert party_relay.party_id(b, 'Bryn') == 12
+    seed(world('danm13'), {'Kira': 'Kira'})
+    a.host.register_player('Kira', 2)
+    arrive(a)
+    assert party_relay.party_id(b, 'Bryn') == 0
+    assert b._party_of('Bryn') is None
+    b._sync_guest_party_and_pvp(b.host.clients, 50)
+    assert b._synced_party['Bryn'] == 0
+    assert b._ship_instance_for('Bryn')['owner'] == 'Bryn'

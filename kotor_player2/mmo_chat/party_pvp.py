@@ -108,7 +108,7 @@ class PartyAndPvpMixin:
 
     def _party_of(self, gname):
         for p in self.parties.values():
-            if gname in p.get('members', ()):
+            if gname in p.get('members', ()) and p['id'] not in self._paused_parties:
                 return p
         return None
 
@@ -248,13 +248,7 @@ class PartyAndPvpMixin:
         if not evicting and party_restore.paused(self, self.players.get(gname, {})):
             return None
         if not party:
-            if not evicting:
-                prec = self.players.get(gname)
-                if isinstance(prec, dict) and (prec.get('party_id') or prec.get('party_leader')):
-                    prec['party_id'] = 0
-                    prec['party_leader'] = ''
-                    self._dirty_players.add(gname)
-                    self._save_players()
+            # An absent local party cannot establish a saved departure.
             return None
         if not evicting and not party_changes.commit(self, party, gname):
             self._say('[PARTY] Change paused. Gather the party in one area and check saved progress.')
