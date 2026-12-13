@@ -332,12 +332,13 @@ class HarvestersMixin:
     def _despawn_harvester_object(daemon, hrec: dict) -> None:
         hid = str(hrec.get('harvester_id') or '')
         zh = getattr(daemon, 'zone_harvesters', None)
-        if isinstance(zh, dict):
-            zh.pop(hid, None)
+        live = zh.pop(hid, None) if isinstance(zh, dict) else None
         terms = getattr(daemon, 'terminals', None)
         if isinstance(terms, dict):
             terms.pop(f'craft_harv_{hid}', None)
-        oid = int(hrec.get('obj_id') or 0)
+        # Engine IDs belong to this area process. A saved ID may predate
+        # the latest spawn or refer to a different object after a restart.
+        oid = int(live.get('id') or 0) if isinstance(live, dict) else 0
         if oid > 0 and daemon is not None and hasattr(daemon, '_sandbox_op'):
             try:
                 daemon._sandbox_op('remove_object', oid)
@@ -365,7 +366,8 @@ class HarvestersMixin:
         changed = False
 
         with self.lock:
-            self._load_unlocked()
+            if not self._load_background_unlocked():
+                return []
             kept = []
             for h in self.data['harvesters']:
                 if zid and str(h.get('zone_id') or '').lower() != zid:
@@ -450,7 +452,8 @@ class HarvestersMixin:
 
             if changed:
                 self.data['harvesters'] = kept
-                self._save_unlocked()
+                if not self._save_background_unlocked():
+                    return []
 
         for rh in reaped:
             self._despawn_harvester_object(daemon, rh)

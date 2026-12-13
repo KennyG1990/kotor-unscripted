@@ -220,25 +220,23 @@ class SynthesisMixin:
                 self.sessions.pop(pkey, None)
                 removed.append(pkey)
                 continue
-            if sess.get('finished'):
-                self.abort_synthesis_session(pkey)
-                removed.append(pkey)
-                continue
             last_ts = float(sess.get('updated_at') or sess.get('started_at') or 0.0)
-            if last_ts > 0.0 and (now - last_ts) >= cutoff:
-                self.abort_synthesis_session(pkey)
-                removed.append(pkey)
+            if sess.get('finished') or (last_ts > 0.0 and (now - last_ts) >= cutoff):
+                ok, _ = self.abort_synthesis_session(pkey)
+                if ok:
+                    removed.append(pkey)
         return removed
 
     def abort_synthesis_session(self, pname: str) -> tuple[bool, str]:
         pkey = str(pname or '').strip().lower()
-        sess = self.sessions.pop(pkey, None)
+        sess = self.sessions.get(pkey)
         if not isinstance(sess, dict):
             return False, f'{pname}: no active Workbench Synthesis session to abort.'
         wo_id = str(sess.get('work_order_id') or '').strip()
         if wo_id:
             with self.lock:
-                self._load_unlocked()
+                if not self._load_background_unlocked():
+                    return False, 'Crafting paused. Work order retained for retry.'
                 order = next((o for o in self.data.get('work_orders') or () if o.get('order_id') == wo_id), None)
                 if (
                     isinstance(order, dict)
@@ -249,7 +247,10 @@ class SynthesisMixin:
                     order['crafter'] = None
                     order['claimed_at'] = None
                     order['expires_at'] = None
-                    self._save_unlocked()
+                    if not self._save_background_unlocked():
+                        return False, 'Crafting paused. Work order retained for retry.'
+        if self.sessions.get(pkey) is sess:
+            self.sessions.pop(pkey, None)
         return True, f'[WORKBENCH] {pname} aborted synthesis — all parts, catalysts & credits preserved.'
 
     def advance_synthesis_session(self, daemon, guest_entry: dict | None, pname: str, action: str) -> tuple[bool, str, dict | None]:

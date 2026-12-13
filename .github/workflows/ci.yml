@@ -47,6 +47,7 @@ jobs:
           tests/test_server_rcon_and_security.py
           tests/test_diagnostics_and_crash_reporter.py
           tests/test_mmo_crafting.py
+          tests/test_crafting_storage.py
           tests/test_mmo_vendors.py
           tests/test_vendor_purchase.py
           tests/test_vendor_recovery.py

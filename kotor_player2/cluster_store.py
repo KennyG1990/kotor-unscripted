@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 
-from . import legacy_import, legacy_players, legacy_world, world_identity
+from . import crafting_storage, legacy_import, legacy_players, legacy_world, world_identity
 from .mmo_server import vaults
 
 
@@ -984,41 +984,26 @@ class ClusterStore:
             'ON CONFLICT(player_lower) DO UPDATE SET state_json=excluded.state_json, updated_at=excluded.updated_at',
             (key, _json_dumps_compact(record), time.time()))
 
-    def load_crafting_unlocked(self) -> dict | None:
+    def load_crafting_unlocked(self, *, with_revision=False):
         self._ensure_schema_unlocked()
         with self._use_conn_unlocked() as conn:
-            prows = conn.execute('SELECT player_lower, state_json FROM crafting_players').fetchall()
-            mrows = conn.execute('SELECT key, value_json FROM crafting_meta').fetchall()
-            if not prows and not mrows:
-                return None
-            out: dict = {'players': {}}
-            for plower, sjson in prows:
-                try:
-                    rec = json.loads(sjson)
-                except ValueError:
-                    rec = None
-                if isinstance(rec, dict):
-                    out['players'][plower] = rec
-            for k, vjson in mrows:
-                try:
-                    out[k] = json.loads(vjson)
-                except ValueError:
-                    pass
-            return out
+            state, revision = crafting_storage.read(conn)
+        return (state, revision) if with_revision else state
 
-    def load_crafting(self) -> dict | None:
+    def load_crafting(self, *, with_revision=False):
         with self.lock:
-            return self.load_crafting_unlocked()
+            return self.load_crafting_unlocked(with_revision=with_revision)
 
-    def save_crafting_unlocked(self, state: dict) -> None:
-        now_ts = time.time()
+    def save_crafting_unlocked(self, state: dict, *, expected=None) -> bytes:
         with self.transaction_unlocked() as conn:
-            self._write_crafting_conn(conn, state, now_ts)
+            revision = crafting_storage.check_write(conn, state, expected)
+            self._write_crafting_conn(conn, state, time.time())
             self._set_meta_flag_unlocked(conn, 'legacy_crafting_migrated', '1')
+        return revision
 
-    def save_crafting(self, state: dict) -> None:
+    def save_crafting(self, state: dict, *, expected=None) -> bytes:
         with self.lock:
-            self.save_crafting_unlocked(state)
+            return self.save_crafting_unlocked(state, expected=expected)
 
     # ------------------------------------------------------------------
     # Vendors
