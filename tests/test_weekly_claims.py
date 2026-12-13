@@ -529,3 +529,110 @@ def test_weekly_hold_keeps_an_idle_area_until_shutdown(route, monkeypatch):
     assert 'ebo_m12aa' in cluster.shards
     assert ship.players[NAME] is p and p['xp_granted'] == 85
     assert cluster.shutdown().saved == 1
+
+
+def test_first_claim_interrupted_before_first_save_can_be_reviewed(tmp_path):
+    script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+from test_weekly_claims import server, claim, NAME, _BountyFakeHost
+host = _BountyFakeHost()
+send = host.cmd
+def crash(cmd):
+    result = send(cmd)
+    if cmd.startswith('coopsandbox grant '):
+        os._exit(53)
+    return result
+host.cmd = crash
+with server(Path(sys.argv[1]), host) as d:
+    d.bounty_mgr.record_progress(d, NAME, 'cull', 20)
+    d.players[NAME].update(xp_granted=85, active_faction_quest={'progress': 7, 'session': 'PRIVATE'})
+    claim(d)
+"""
+    child = subprocess.run([sys.executable, '-B', '-c', script, str(tmp_path)], timeout=45)
+    assert child.returncode == 53
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        assert NAME not in d.players
+        with d.cluster_store.lock, d.cluster_store._use_conn_unlocked() as db:
+            assert db.execute('SELECT confirmed FROM weekly_claims').fetchall() == [(0,)]
+            raw, = db.execute('SELECT record FROM weekly_first_progress').fetchone()
+            assert 'PRIVATE' not in raw and 'owner_token' not in raw
+            p = json.loads(raw)['profile']
+            assert p['xp_granted'] == 85 and p['active_faction_quest'] == {'progress': 7}
+            assert not p['weekly_bounties']['claimed']
+        d.bounty_mgr.record_progress(d, NAME, 'cull', 20)
+        assert not claim(d)[0] and grants(host) == 0
+        assert d.players[NAME]['xp_granted'] == 0
+    from test_held_comparison import fingerprint
+    root = tmp_path/'srv'
+    before = fingerprint(root)
+    report = subprocess.run([sys.executable, 'tools/compare_held_progress.py', str(root)],
+                            check=True, capture_output=True, text=True, timeout=30)
+    assert NAME not in report.stdout and 'PRIVATE' not in report.stdout
+    row, = json.loads(report.stdout)['records']
+    assert row['source'] == 'weekly' and row['paused']['xp_granted'] == 85
+    assert row['current']['xp_granted'] is None and row['base_revision'] == 'never observed'
+    assert fingerprint(root) == before
+
+
+@pytest.mark.parametrize('fault', ['none', 'ignore', 'damaged', 'cleanup', 'other'])
+def test_first_claim_copy_tracks_only_its_own_publication(tmp_path, monkeypatch, fault):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        d.bounty_mgr.record_progress(d, NAME, 'cull', 20)
+        d.players[NAME]['xp_granted'] = 85
+        store = d.cluster_store
+        send = host.cmd
+
+        def intercept(cmd):
+            if cmd.startswith('coopsandbox grant '):
+                with store.lock, store._use_conn_unlocked() as db:
+                    assert db.execute('SELECT COUNT(*) FROM weekly_first_progress').fetchone() == (1,)
+                    assert db.execute('SELECT COUNT(*) FROM players').fetchone() == (0,)
+                if fault == 'other':
+                    store.save_players({NAME: dict(name=NAME, xp_granted=500, district='other')})
+            return send(cmd)
+
+        monkeypatch.setattr(host, 'cmd', intercept)
+        with store.transaction() as db:
+            if fault == 'ignore':
+                db.execute("""CREATE TRIGGER ignore_snapshot BEFORE INSERT ON weekly_first_progress
+                              BEGIN SELECT RAISE(IGNORE); END""")
+            elif fault == 'damaged':
+                db.execute("""CREATE TRIGGER change_snapshot AFTER INSERT ON weekly_first_progress
+                              BEGIN UPDATE weekly_first_progress SET record='{}'; END""")
+            elif fault == 'cleanup':
+                db.execute("""CREATE TRIGGER refuse_cleanup BEFORE DELETE ON weekly_first_progress
+                              BEGIN SELECT RAISE(IGNORE); END""")
+        assert claim(d)[0] == (fault == 'none')
+        with store.lock, store._use_conn_unlocked() as db:
+            copies = db.execute('SELECT record FROM weekly_first_progress').fetchall()
+            slots = db.execute('SELECT confirmed FROM weekly_claims').fetchall()
+        if fault in ('ignore', 'damaged'):
+            assert not copies and not slots and grants(host) == 0
+        elif fault == 'none':
+            assert not copies and slots == [(1,)] and grants(host) == 1
+            assert store.load_player(NAME)['xp_granted'] > 85
+        else:
+            assert slots == [(0,)] and len(copies) == 1 and grants(host) == 1
+            assert json.loads(copies[0][0])['profile']['xp_granted'] == 85
+            assert store.load_player(NAME)['xp_granted'] == (500 if fault == 'other' else 85)
+
+
+def test_later_claim_does_not_retire_first_interrupted_copy(tmp_path, monkeypatch):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        for slot in ['cull', 'contract', 'elite']:
+            d.bounty_mgr.record_progress(d, NAME, slot, 20)
+        d.players[NAME]['xp_granted'] = 85
+        with monkeypatch.context() as patch:
+            patch.setattr(d.craft_mgr, 'grant_salvage_core', lambda *a: (False, 'interrupted'))
+            assert not claim(d)[0]
+        with d.cluster_store.lock, d.cluster_store._use_conn_unlocked() as db:
+            earlier, = db.execute('SELECT * FROM weekly_first_progress').fetchall()
+        assert claim(d, '')[0] and grants(host) == 2
+        with d.cluster_store.lock, d.cluster_store._use_conn_unlocked() as db:
+            assert db.execute('SELECT * FROM weekly_first_progress').fetchall() == [earlier]
+            assert dict(db.execute('SELECT slot, confirmed FROM weekly_claims')) == dict(cull=0, contract=1, elite=1)

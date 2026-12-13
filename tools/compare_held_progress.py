@@ -16,7 +16,7 @@ if not __package__:
 from tools import bank_review, market_review
 from kotor_player2 import server_guard, world_identity
 from kotor_player2.cluster_store import profile_version
-from kotor_player2.mmo_server import admission
+from kotor_player2.mmo_server import admission, weekly_progress
 from kotor_player2.mmo_server.held_recovery import _progress
 
 
@@ -86,7 +86,11 @@ def _decode(raw):
 
 
 def _record(path, world):
-    row = _decode(path.read_text(encoding='utf-8'))
+    return _decode_record(path.read_text(encoding='utf-8'), world)
+
+
+def _decode_record(raw, world):
+    row = _decode(raw)
     if (set(row) != {'format', 'world', 'area', 'captured_ns', 'base_revision', 'profile'}
             or type(row['format']) is not int or row['format'] != 1 or row['world'] != world
             or not isinstance(row['area'], str) or not row['area'].strip()
@@ -136,8 +140,14 @@ def _difference(db, row):
         if (key not in current or key not in held
                 or json.dumps(current[key], sort_keys=True) != json.dumps(held[key], sort_keys=True)):
             changed.append(key)
-    return dict(base_revision=revision, current=_stats(current), paused=_stats(held),
-                changed_fields=len(changed))
+    result = dict(base_revision=revision, current=_stats(current), paused=_stats(held),
+                  changed_fields=len(changed))
+    if 'weekly_status' in row:
+        result['current_exists'] = bool(found)
+        for label, profile in [('paused', held), ('current', current)]:
+            xp = profile.get('xp_granted')
+            result[label]['xp_granted'] = xp if type(xp) is int and xp >= 0 else None
+    return result
 
 
 def _check_names(db, records):
@@ -200,6 +210,9 @@ def compare(root, *, names=False, install=None, bank=False, market=False):
         result, aliases = [], {}
         with closing(sqlite3.connect(uri, uri=True)) as db:
             world_identity.verify(db, world)
+            if not market:
+                records.extend((Path('weekly-' + uid), row)
+                               for uid, row in weekly_progress.snapshots(db, world, _decode_record))
             _check_names(db, records)
             records.sort(key=lambda pair: (pair[1]['captured_ns'], pair[0].name))
             if market:
@@ -210,8 +223,12 @@ def compare(root, *, names=False, install=None, bank=False, market=False):
                 for path, row in records:
                     name = row['profile']['name']
                     alias = aliases.setdefault(name, len(aliases) + 1)
-                    result.append(dict(character=name if names else f'Character {alias}', record=path.stem,
-                                       captured_ns=row['captured_ns'], **_difference(db, row)))
+                    entry = dict(character=name if names else f'Character {alias}', record=path.stem,
+                                 captured_ns=row['captured_ns'], **_difference(db, row))
+                    if 'weekly_status' in row:
+                        entry.update(source='weekly', reservation=row['weekly_status'],
+                                     note='Earlier snapshot only. Delivery and missing progress are unconfirmed.')
+                    result.append(entry)
         if before != _snapshot(root, world):
             raise Unavailable()
         return result

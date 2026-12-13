@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from ..cluster_store import profile_payload, profile_version, transaction_held
-from . import admission, profile_refresh
+from . import admission, profile_refresh, weekly_progress
 
 
 class StaleProfile(Exception):
@@ -20,6 +20,7 @@ class Reservation:
     profile: str | None
     live: dict
     original: tuple
+    first_copy: tuple | None
 
     @property
     def keys(self):
@@ -136,11 +137,15 @@ def reserve(daemon, name, week, candidates, claimed, live, original):
             if _profile(db, name) != payload or versions.get(name) != original[0]:
                 raise RuntimeError('Weekly checkpoint not saved')
             profile = payload
-        ticket = Reservation(name, week, slots, profile, live, original)
+        copy = None
+        if slots and profile is None:
+            copy = weekly_progress.preserve(db, daemon, name, week, slots, live)
+        ticket = Reservation(name, week, slots, profile, live, original, copy)
         result = db.executemany(
             'INSERT INTO weekly_claims (player_key, week, slot) VALUES (?, ?, ?)', ticket.keys,
         )
-        if result.rowcount != len(slots):
+        saved = _status(db, name, week)
+        if result.rowcount != len(slots) or any(saved.get(slot) != 0 for slot in slots):
             raise RuntimeError('Weekly reservation incomplete')
     daemon._profile_versions.update(versions)
     return ticket
@@ -244,6 +249,8 @@ def finish(daemon, ticket, player, confirmed):
         store.save_players_unlocked({ticket.name: player}, versions=versions)
         if _profile(db, ticket.name) != payload or versions.get(ticket.name) != profile_version(payload):
             raise RuntimeError('Weekly profile not saved')
+        if ticket.first_copy:
+            weekly_progress.retire(db, ticket.first_copy)
         if confirmed:
             result = db.executemany(
                 'UPDATE weekly_claims SET confirmed = 1 '

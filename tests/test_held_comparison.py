@@ -494,3 +494,50 @@ def test_invalid_metadata_cannot_look_like_an_empty_market(world, key, raw):
     output = report.compare(root, market=True)
     assert output['entries'] == [dict(kind='unreadable market metadata', character='Unknown')]
     assert fingerprint(root) == before
+
+
+def test_older_world_comparison_does_not_create_weekly_storage(tmp_path):
+    with ClusterStore(tmp_path) as store:
+        with store.transaction() as db:
+            db.execute('DROP TABLE weekly_first_progress')
+    before = fingerprint(tmp_path)
+    assert report.compare(tmp_path) == []
+    assert fingerprint(tmp_path) == before
+
+
+@pytest.mark.parametrize('case', ['orphan', 'newer', 'wrong-world', 'private', 'blank-slots', 'duplicate'])
+def test_weekly_copy_is_historical_and_must_be_identifiable(tmp_path, case):
+    from kotor_player2.mmo_server.held_recovery import _payload
+
+    with ClusterStore(tmp_path) as store:
+        world_id = store._world_id
+        row = json.loads(_payload('tar_m02aa', world_id, 'Aria', None, dict(name='Aria', xp_granted=85)))
+        slots = ['cull', 'elite']
+        if case == 'wrong-world':
+            row['world'] = 'elsewhere'
+        if case == 'private':
+            row['profile']['active_quest'] = dict(session='PRIVATE')
+        if case == 'blank-slots':
+            slots = []
+        if case == 'duplicate':
+            slots = ['cull', 'cull']
+        if case == 'newer':
+            store.save_players({'Aria': dict(name='Aria', xp_granted=99)})
+        with store.transaction() as db:
+            db.execute('INSERT INTO weekly_first_progress VALUES(?,?,?,?,?)',
+                       ('a'*32, 'aria', '2026-W50', json.dumps(slots), json.dumps(row)))
+            db.execute("INSERT INTO weekly_claims VALUES('aria','2026-W50','cull',0)")
+            if case != 'orphan':
+                db.execute("INSERT INTO weekly_claims VALUES('aria','2026-W50','elite',0)")
+    before = fingerprint(tmp_path)
+    if case in ('newer', 'orphan'):
+        current, = report.compare(tmp_path)
+        assert current['reservation'] == ('pending' if case == 'newer' else 'unmatched')
+        assert current['current_exists'] == (case == 'newer')
+        assert current['current']['xp_granted'] == (99 if case == 'newer' else None)
+        assert current['paused']['xp_granted'] == 85
+        assert 'Aria' not in json.dumps(current)
+    else:
+        with pytest.raises(ValueError):
+            report.compare(tmp_path)
+    assert fingerprint(tmp_path) == before
