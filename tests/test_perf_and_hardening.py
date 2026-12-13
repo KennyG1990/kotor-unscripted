@@ -46,6 +46,44 @@ class _CountingFakeHost:
         self.hud_batches = []
         self.step_delay_sec = 0.0
 
+    def _client(self, target):
+        # Legacy coopfree.cpp resolves connection names before numeric IDs.
+        for row in self.clients:
+            if row['name'].lower() == target.lower():
+                return row
+        return next((row for row in self.clients if str(row['id']) == target), None)
+
+    def _receipt(self, op, args):
+        if len(args) < 2:
+            return None
+        if op == 'party' and args[0].lower() == 'clear':
+            client = self._client(args[1])
+            if client and (client.get('guest') or {}).get('id'):
+                return dict(ok=True, player=client['name'], party_id=0)
+            return None
+        raw = args[1]
+        digits = raw[1:] if raw[:1] in ('+', '-') else raw
+        if not digits.isascii() or not digits.isdecimal():
+            return None
+        digits = digits.lstrip('0') or '0'
+        if len(digits) > 10:
+            return None
+        number = int(digits) * (-1 if raw.startswith('-') else 1)
+        if not -(2**31) <= number < 2**31:
+            return None
+        if op == 'set_alignment':
+            client = self._client(args[0])
+            if client:
+                return dict(ok=True, player=client['name'], good_evil=max(0, min(100, number)))
+        if op == 'party' and args[0].lower() == 'set' and len(args) >= 3 and number >= 0:
+            members = []
+            for target in args[2:]:
+                client = self._client(target)
+                if client and (client.get('guest') or {}).get('id'):
+                    members.append(client['name'])
+            return dict(ok=True, party_id=number, members=members)
+        return None
+
     def cmd(self, raw: str):
         self.all_cmds.append(raw)
         if raw.startswith('coopsandbox '):
@@ -53,6 +91,9 @@ class _CountingFakeHost:
             op = parts[1].lower() if len(parts) > 1 else ''
             args = parts[2:]
             self.ops.append((op, args))
+            if op in ('set_alignment', 'party'):
+                receipt = self._receipt(op, args)
+                return dict(ok=True, output=[json.dumps(receipt)] if receipt is not None else [])
             if op == 'step_bundle':
                 if self.step_delay_sec > 0.0:
                     time.sleep(self.step_delay_sec)

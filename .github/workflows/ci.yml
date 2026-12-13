@@ -93,6 +93,8 @@ jobs:
           tests/test_ship_delivery.py
           tests/test_alignment_delivery.py
           tests/test_alignment_native.py
+          tests/test_tick_receipts.py
+          tests/test_perf_and_hardening.py
           tests/test_travel_handoff.py
           tests/test_travel_identity.py
           tests/test_travel_profiles.py
