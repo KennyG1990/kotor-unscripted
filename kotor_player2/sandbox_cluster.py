@@ -28,6 +28,7 @@ import threading
 import time
 
 from . import vendor_expiry
+from .load_telemetry import read_load_telemetry
 from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, restart, roster, transit, travel_profiles, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
@@ -529,82 +530,6 @@ class ClusterUdpMux:
             self._front_sock.close()
         except OSError:
             pass
-
-
-def read_load_telemetry(path, *, cursor: int = 0, max_events: int = 200) -> dict:
-    """Read complete NDJSON events from `LOAD-1` `--load-telemetry` output without failing on partial writes."""
-    tpath = Path(path) if path else None
-    safe_cursor = max(0, int(cursor or 0))
-    cap = max(1, min(1000, int(max_events or 200)))
-    summary = dict(
-        ok=True,
-        exists=False,
-        stage='idle',
-        loaded_count=0,
-        missing_count=0,
-        error_count=0,
-        fatal=False,
-        fatal_detail='',
-        ready=False,
-        events=[],
-        next_cursor=safe_cursor,
-    )
-    if tpath is None or not tpath.is_file():
-        return summary
-    try:
-        raw = tpath.read_bytes()
-    except OSError:
-        return summary
-    summary['exists'] = True
-    # Only parse complete newline-terminated lines so concurrent writes never truncate JSON.
-    last_nl = raw.rfind(b'\n')
-    if last_nl < 0:
-        return summary
-    text = raw[:last_nl + 1].decode('utf-8', errors='replace')
-    parsed: list[dict] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            ev = json.loads(stripped)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        clean_ev = dict(
-            ts_ms=int(ev.get('ts_ms') or 0),
-            kind=str(ev.get('kind') or 'stage'),
-            stage=str(ev.get('stage') or ''),
-            resource=diag_mod.scrub_sensitive_text(str(ev.get('resource') or '')),
-            source=diag_mod.scrub_sensitive_text(str(ev.get('source') or '')),
-            loaded_count=int(ev.get('loaded_count') or 0),
-            missing_count=int(ev.get('missing_count') or 0),
-            error_count=int(ev.get('error_count') or 0),
-            ms=float(ev.get('ms') or 0.0),
-            fatal=bool(ev.get('fatal')),
-            detail=diag_mod.scrub_sensitive_text(str(ev.get('detail') or '')),
-        )
-        parsed.append(clean_ev)
-        if clean_ev['stage']:
-            summary['stage'] = clean_ev['stage']
-        summary['loaded_count'] = max(summary['loaded_count'], clean_ev['loaded_count'])
-        summary['missing_count'] = max(summary['missing_count'], clean_ev['missing_count'])
-        summary['error_count'] = max(summary['error_count'], clean_ev['error_count'])
-        if clean_ev['kind'] == 'ready' or clean_ev['stage'] == 'ready':
-            summary['ready'] = True
-        if clean_ev['fatal'] or clean_ev['kind'] == 'fatal':
-            summary['fatal'] = True
-            summary['ready'] = False
-            msg_parts = [p for p in (clean_ev['resource'], clean_ev['detail']) if p]
-            summary['fatal_detail'] = ': '.join(msg_parts) if msg_parts else (clean_ev['stage'] or 'fatal_load_error')
-    total = len(parsed)
-    if safe_cursor > total:
-        safe_cursor = 0
-    slice_events = parsed[safe_cursor:safe_cursor + cap]
-    summary['events'] = slice_events
-    summary['next_cursor'] = safe_cursor + len(slice_events)
-    return summary
 
 
 def build_dedicated_args(exe_path, game_dir, cfg: sbx_srv.SandboxServerConfig, control_port: int, *,
