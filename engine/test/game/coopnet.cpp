@@ -7370,6 +7370,7 @@ TEST_F(CoopNetTest, authoritative_vault_clamps_new_guests_blocks_impostors_and_i
     CoopConfig cfg2 = hostCfg;
     auto shard2 = std::make_shared<CoopSession>(*_game, cfg2, std::move(hub2));
     ASSERT_EQ("", shard2->hostSandboxOp({"vault_mode", "1"}, out));
+    EXPECT_TRUE(out.contains("vaultArrival") && out.at("vaultArrival").as_bool());
     ASSERT_EQ("", shard2->hostSandboxOp({"vault_import", "Aria", tokStr, b64Str}, out));
 
     // Legitimate owner hops to Shard 2 with ariaToken: accepted with zero hijack!
@@ -7379,14 +7380,58 @@ TEST_F(CoopNetTest, authoritative_vault_clamps_new_guests_blocks_impostors_and_i
     hub2Ptr->push(5, net::encode(h2));
     shard2->pollNetwork();
     bool welcomed2 = false;
+    uint32_t slot = 0;
     for (const auto &pkt : hub2Ptr->outbound[5]) {
         net::Welcome w;
         if (net::decode(pkt, w)) {
             welcomed2 = true;
+            slot = w.clientId;
             EXPECT_EQ(ariaToken, w.rejoinToken);
         }
     }
     EXPECT_TRUE(welcomed2);
+
+    // The Python-validated roster must still match at the point of import.
+    const auto otherToken = ariaToken == 77 ? "78" : "77";
+    auto arrival = [&](std::string key, std::string token, std::string character,
+                       std::string data, boost::json::array roster) {
+        out.clear();
+        auto expected = encodeBase64(boost::json::serialize(boost::json::array {character, roster}));
+        return shard2->hostSandboxOp({"vault_arrive", key, token, data, expected}, out);
+    };
+    auto changed = echoed;
+    changed.name = "Bryn";
+    changed.credits = 17;
+    auto bytes = net::encode(changed);
+    auto other = encodeBase64(std::string(bytes.begin(), bytes.end()));
+    boost::json::array waiting;
+    waiting.push_back(boost::json::array {slot, "Aria", nullptr});
+    EXPECT_NE("", arrival("aRIA", otherToken, "Bryn", other, waiting));
+    EXPECT_NE("", arrival("Link", tokStr, "Bryn", other, waiting));
+    EXPECT_NE("", arrival("Link", otherToken, "Bryn", other, {}));
+    ASSERT_EQ("", arrival("Link", otherToken, "Bryn", other, waiting));
+    EXPECT_TRUE(out.at("arrived").as_bool());
+    EXPECT_EQ("Bryn", out.at("character").as_string());
+
+    hub2Ptr->push(5, net::encode(echoed));
+    shard2->pollNetwork();
+    boost::json::array active;
+    active.push_back(boost::json::array {slot, "Aria", "Aria"});
+    EXPECT_NE("", arrival("Link", otherToken, "Bryn", other, waiting));
+    EXPECT_NE("", arrival("Link", otherToken, "Aria", b64Str, active));
+    EXPECT_NE("", arrival("Aria", otherToken, "Bryn", other, active));
+    EXPECT_NE("", arrival("Link", otherToken, "Different", other, active));
+    ASSERT_EQ("", arrival("Link", otherToken, "Bryn", other, active));
+    out.clear();
+    ASSERT_EQ("", shard2->hostSandboxOp({"vault_export", "Aria"}, out));
+    auto &saved = out.at("players").as_array();
+    ASSERT_EQ(1u, saved.size());
+    EXPECT_EQ(tokStr, saved[0].as_object().at("token").as_string());
+    EXPECT_EQ(b64Str, saved[0].as_object().at("b64").as_string());
+
+    hub2Ptr->drop(5);
+    shard2->pollNetwork();
+    ASSERT_EQ("", arrival("Aria", tokStr, "Aria", b64Str, {}));
 }
 
 TEST_F(CoopNetTest, instance_phase_isolation_blocks_collision_targeting_and_cross_phase_leaks) {

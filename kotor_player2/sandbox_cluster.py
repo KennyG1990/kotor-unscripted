@@ -1274,6 +1274,7 @@ class SandboxClusterCoordinator:
                     or self._transit.active.get(name) != key or self._transit.paused
                     or capacity.seats_used(self._transit, key, clients, departing=name) >= self.config.max_players):
                 raise HandoffRefused('Destination no longer has a free seat')
+        return clients
 
     def _can_depart(self, source, name, entry):
         # Checked under the boot lock before both scheduling and dispatch.
@@ -1359,7 +1360,7 @@ class SandboxClusterCoordinator:
         authoritative = self.config.authoritative_vault
 
         def check_destination():
-            self._require_seat(dest_key, dest, guest_entry)
+            return self._require_seat(dest_key, dest, guest_entry)
 
         try:
             check_destination()

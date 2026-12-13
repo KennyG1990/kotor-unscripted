@@ -40,6 +40,8 @@ class WorldInitMixin:
         self.market_strict = False
         try:
             mode = self._sandbox_op('vault_mode', 1 if self.config.authoritative_vault else 0)
+            if isinstance(mode, dict) and mode.get('ok') is True and mode.get('vaultArrival') is True:
+                self._vault_arrival = True
             self.market_strict = bool(self.config.authoritative_vault and isinstance(mode, dict)
                                       and mode.get('ok') is True and mode.get('strict') is True)
         except RuntimeError:

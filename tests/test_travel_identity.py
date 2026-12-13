@@ -1,4 +1,6 @@
 """Live identities at the Ebon Hawk transfer boundaries, with disposable hosts."""
+import base64
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -237,3 +239,88 @@ def test_one_bad_source_read_after_optional_export_stops_travel(route, monkeypat
     monkeypatch.setattr(src.host, 'state', roster)
     assert not c.request_player_transfer(src, row, SHIP)
     assert not ship.host.vault_store and not src.host.redirects
+
+
+@pytest.mark.parametrize('strict', [True, False])
+@pytest.mark.parametrize('fault', ['refused', 'empty', 'missing_marker', 'bad_key', 'bad_character',
+                                   'bad_token', 'no_ack', 'transport'])
+def test_guarded_arrival_requires_exact_receipt_without_replay(route, monkeypatch, strict, fault):
+    c, src, ship, row = route
+    c.config.authoritative_vault = strict
+    row['name'] = 'Link'
+    src.host.vault_store['Link'] = dict(name='Link', token='700', b64='TElWRQ==')
+    ship._vault_arrival = True
+    ship.host.clients = [other(), dict(id=9, name='Loading')]
+    ship._ensure_player('Aria')['vault_b64'] = 'prior'
+    original = ship._sandbox_op
+    attempts = []
+
+    def reply(op, *args, **kwargs):
+        if op not in ('vault_import', 'vault_arrive'):
+            return original(op, *args, **kwargs)
+        attempts.append(op)
+        assert op == 'vault_arrive' and kwargs == dict(require_receipt=True)
+        assert args[:3] == ('Link', '700', 'TElWRQ==')
+        assert json.loads(base64.b64decode(args[3])) == [
+            'Aria', [[8, 'Second', 'Bryn'], [9, 'Loading', None]]]
+        ack = dict(ok=True, arrived=True, name='Link', character='Aria', token='700')
+        if len(attempts) > 1:
+            return ack
+        if fault == 'transport':
+            raise RuntimeError('disconnected')
+        if fault == 'empty':
+            return {}
+        return dict(ack, **dict(refused=dict(ok=False), missing_marker=dict(arrived=1),
+                                bad_key=dict(name='Aria'), bad_character=dict(character='Link'),
+                                bad_token=dict(token=700), no_ack=dict(ok=1))[fault])
+
+    monkeypatch.setattr(ship, '_sandbox_op', reply)
+    assert not c.request_player_transfer(src, row, SHIP)
+    assert attempts == ['vault_arrive'] and not src.host.redirects
+    assert not c._transit.arrivals and not ship.host.expected_phases
+    assert ship.players['Aria']['vault_b64'] == 'prior'
+    assert c.request_player_transfer(src, row, SHIP)
+    assert attempts == ['vault_arrive', 'vault_arrive']
+    assert src.host.redirects and ship.players['Aria']['vault_b64'] == 'TElWRQ=='
+
+
+@pytest.mark.parametrize('strict', [True, False])
+def test_capability_advertised_before_first_tick_and_not_downgraded(route, monkeypatch, strict):
+    c, src, ship, row = route
+    ship.config.authoritative_vault = strict
+    original = ship._sandbox_op
+    capability = True
+
+    def command(op, *args, **kwargs):
+        if op == 'vault_mode':
+            return dict(ok=True, strict=strict, vaultArrival=capability)
+        return original(op, *args, **kwargs)
+
+    monkeypatch.setattr(ship, '_sandbox_op', command)
+    ship.initialize_world()
+    assert ship._vault_arrival is True
+    capability = 'yes'
+    ship.initialize_world()
+    assert ship._vault_arrival is True
+
+
+def test_guarded_optional_seed_sends_only_the_exact_export(route, monkeypatch):
+    c, src, ship, row = route
+    c.config.authoritative_vault = False
+    ship._vault_arrival = True
+    store = c.cluster_store
+    attempts = []
+    original = ship._sandbox_op
+
+    def command(op, *args, **kwargs):
+        if op in ('vault_import', 'vault_arrive'):
+            attempts.append((op, args[2]))
+            return dict(ok=True, arrived=True, name='Aria', character='Aria', token='1007')
+        return original(op, *args, **kwargs)
+
+    monkeypatch.setattr(ship, '_sandbox_op', command)
+    for field in ('load_vault_record_unlocked', 'load_vault_record'):
+        monkeypatch.setattr(store, field, lambda name: ('Aria', '1007', 'T0xE'))
+    assert c.request_player_transfer(src, row, SHIP)
+    assert attempts == [('vault_arrive', 'RkFLRV9WQVVMVA==')]
+    assert src.host.redirects

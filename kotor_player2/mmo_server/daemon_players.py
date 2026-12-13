@@ -65,14 +65,14 @@ class PlayerRecordsMixin:
         self._profile_versions.pop(gname, None)
         self._downed_players.pop(gname, None)
 
-    def sync_vault_snapshots(self, filter_name: str = '', *, clients=None, check_transfer=None) -> int:
+    def sync_vault_snapshots(self, filter_name: str = '', *, clients=None, check_transfer=None, captured=None) -> int:
         """Save only active native snapshots whose clients stayed connected through export."""
         if self._held_profiles:
             if clients is None or filter_name:
                 return 0
             return admission.save_uncontested(self, clients)
         if check_transfer:
-            clients = check_transfer()
+            clients, _ = check_transfer()
         try:
             before = vaults.roster(clients) if clients is not None else vaults.active(self.host)
             now = time.monotonic()
@@ -86,13 +86,15 @@ class PlayerRecordsMixin:
                 return 0
         except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
             return 0
-        if check_transfer and vaults.roster(check_transfer()) != before:
+        if check_transfer and vaults.roster(check_transfer()[0]) != before:
             return 0
         try:
             vaults.persist(self, snapshots)
         except vaults.OwnerConflict:
             self.events.append('[VAULT] Ambiguous character ownership. Previous snapshot retained.')
             return 0
+        if captured is not None:
+            captured.update(snapshots)
         if not filter_name:
             self._last_vault_sync = time.monotonic()
         return len(snapshots)

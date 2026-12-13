@@ -1,5 +1,6 @@
-"""Transfer a single live character without consulting the destination cache."""
-
+"""Transfer one live character without seeding it from the destination cache."""
+import base64
+import json
 
 from . import admission, transit, vaults
 
@@ -42,23 +43,48 @@ def require_connected(source, entry):
     return clients
 
 
+def guarded_import(destination, name, key, token, payload, clients):
+    """An advertised native operation must confirm the exact import or cancel the trip."""
+    try:
+        roster = [[row['id'], row.get('name') or '', (row.get('guest') or {}).get('name')]
+                  for row in clients]
+        raw = json.dumps([name, roster], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        expected = base64.b64encode(raw).decode('ascii')
+        reply = destination._sandbox_op('vault_arrive', key, token, payload, expected, require_receipt=True)
+        if (reply.get('ok') is True and reply.get('arrived') is True and reply.get('name') == key
+                and reply.get('character') == name and reply.get('token') == token):
+            return
+    except Exception as exc:
+        raise HandoffRefused('Destination arrival unavailable') from exc
+    raise HandoffRefused('Destination did not confirm arrival')
+
+
 def seed_optional(source, destination, entry, check_destination):
     """Only a fresh snapshot may seed a client-owned trip. A lost session cancels it."""
     def check_transfer():
         try:
             clients = require_connected(source, entry)
-            check_destination()
-            return clients
+            return clients, check_destination()
         except HandoffRefused:
             raise
         except Exception as exc:
             raise HandoffRefused('Could not confirm transfer session') from exc
 
     name = entry['guest']['name']
-    if source.sync_vault_snapshots(filter_name=name, check_transfer=check_transfer):
+    captured = {}
+    if source.sync_vault_snapshots(filter_name=name, check_transfer=check_transfer, captured=captured):
         check_transfer()
-        expected = (entry.get('name') or name, source.players[name]['owner_token'])
-        destination.import_player_vault(name, expected=expected, check_transfer=check_transfer)
+        record = captured.get(name)
+        if not record or record[0] != (entry.get('name') or name):
+            raise HandoffRefused('Traveller snapshot changed')
+        if getattr(destination, '_vault_arrival', False) is True:
+            # No second storage read or cache refresh is needed for a native arrival.
+            _, clients = check_transfer()
+            guarded_import(destination, name, *record, clients)
+            check_transfer()
+            update_cached_vault(destination, name, *record)
+        else:
+            destination.import_player_vault(name, expected=record[:2], check_transfer=check_transfer)
 
 
 def prepare_character(source, destination, entry, *, check_destination=None):
@@ -80,16 +106,22 @@ def prepare_character(source, destination, entry, *, check_destination=None):
         check_destination()
     vaults.persist(source, {name: (key, token, payload)})
     require_connected(source, entry)
-    if check_destination:
-        check_destination()
-    reply = destination._sandbox_op('vault_import', key, token, payload)
-    if (reply.get('ok') is not True or reply.get('name') != key
-            or str(reply.get('token')) != token):
-        raise HandoffRefused('Destination did not confirm the exported character')
+    clients = check_destination() if check_destination else None
+    if getattr(destination, '_vault_arrival', False) is True:
+        guarded_import(destination, name, key, token, payload, clients)
+    else:
+        reply = destination._sandbox_op('vault_import', key, token, payload)
+        if (reply.get('ok') is not True or reply.get('name') != key
+                or str(reply.get('token')) != token):
+            raise HandoffRefused('Destination did not confirm the exported character')
 
     require_connected(source, entry)
     if check_destination:
         check_destination()
+    update_cached_vault(destination, name, key, token, payload)
+
+
+def update_cached_vault(destination, name, key, token, payload):
     # An ordinary arrival profile save can write its cached vault before the next export.
     cached = destination.players.get(name)
     if cached is not None:

@@ -4902,6 +4902,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         out["ok"] = true;
         out["strict"] = _authoritativeVault;
+        out["vaultArrival"] = true;
         return "";
     }
 
@@ -4943,7 +4944,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "vault_import") {
+    const bool arrival = op == "vault_arrive";
+    if (arrival || op == "vault_import") {
+        if (arrival && (args.size() != 5 || args[4].size() > 48 * 1024)) {
+            return "coopsandbox vault_arrive: missing or oversized roster";
+        }
         if (args.size() < 4) {
             return "Usage: coopsandbox vault_import <player_name> <token_u64> <b64>";
         }
@@ -4975,6 +4980,38 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         auto why = hostCheckGuest(g);
         if (!why.empty()) {
             return "coopsandbox vault_import: " + why;
+        }
+        if (arrival) {
+            if (!tok || args[2] != std::to_string(tok) || boost::trim_copy(g.name).empty()) {
+                return "coopsandbox vault_arrive: incomplete identity";
+            }
+            // Match the exact statusJson() identities that Python checked with Unicode
+            // case folding. Never accept even an unrelated roster change without retry.
+            boost::json::array roster;
+            for (const auto &[connection, client] : _clients) {
+                if (boost::iequals(boost::trim_copy(client.name), boost::trim_copy(pname)) ||
+                    client.rejoinToken == tok) {
+                    return "coopsandbox vault_arrive: connection occupied";
+                }
+                boost::json::value character = nullptr;
+                if (client.guestReceived) {
+                    auto live = _guests.find(client.name);
+                    if (live == _guests.end() || boost::trim_copy(live->second.name).empty() ||
+                        boost::iequals(boost::trim_copy(live->second.name), boost::trim_copy(g.name))) {
+                        return "coopsandbox vault_arrive: character occupied or unavailable";
+                    }
+                    character = live->second.name;
+                }
+                roster.push_back(boost::json::array {client.clientId, client.name, character});
+            }
+            try {
+                const auto expected = boost::json::parse(decodeBase64(args[4]));
+                if (expected != boost::json::array {g.name, roster}) {
+                    return "coopsandbox vault_arrive: character or roster changed";
+                }
+            } catch (const std::exception &) {
+                return "coopsandbox vault_arrive: invalid roster";
+            }
         }
         auto eraseCaseVariants = [](auto &map, const std::string &canonical) {
             for (auto it = map.begin(); it != map.end();) {
@@ -5014,6 +5051,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["name"] = pname;
         out["token"] = std::to_string(tok);
+        if (arrival) {
+            out["arrived"] = true;
+            out["character"] = _guests.at(pname).name;
+        }
         return "";
     }
 
