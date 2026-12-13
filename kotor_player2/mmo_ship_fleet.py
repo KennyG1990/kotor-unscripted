@@ -621,6 +621,7 @@ def process_crew_payroll(
     *,
     now_ts: float | None = None,
     payroll_interval_sec: float = PAYROLL_INTERVAL_SEC,
+    guest: dict | None = None,
 ) -> list[str]:
     now = _safe_float(time.time() if now_ts is None else now_ts, time.time())
     notes: list[str] = []
@@ -628,6 +629,10 @@ def process_crew_payroll(
     interval = max(1.0, _safe_float(payroll_interval_sec, PAYROLL_INTERVAL_SEC))
     with _fleet_lock(daemon):
         prec = daemon._ensure_player(pname, refresh_from_disk=True)
+        if guest is not None:
+            # A fresh escrow read also reloads the level from the last save.
+            from .mmo_progression import effective_level
+            prec['last_level'] = effective_level(guest, prec, daemon.config.galaxy_mode)
         ensure_fleet_fields(prec)
         for role, entry in prec['ship_crew'].items():
             if not isinstance(entry, dict):

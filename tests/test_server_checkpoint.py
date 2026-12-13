@@ -872,3 +872,97 @@ def test_guest_level_saved_without_status_poll(standalone):
     clients[1]['guest']['level'] = 12
     d._provision_new_guests(clients)
     assert d.players['Hero']['last_level'] == 9
+
+
+def test_normal_tick_keeps_waiting_connection_out_of_payroll_and_hud(standalone, monkeypatch):
+    from kotor_player2 import mmo_ship_fleet as fleet
+    from kotor_player2.cluster_store import ClusterStore
+
+    d = standalone
+    waiting = dict(id=91, name='Waiting')
+    active = dict(id=92, name='Link', guest=dict(id=32, name='Hero', level=7))
+    d.host.clients = [waiting, active]
+    d.initialize_world()
+    hud = Mock(wraps=d._publish_mmo_hud)
+    payroll = Mock(wraps=fleet.process_crew_payroll)
+    monkeypatch.setattr(d, '_publish_mmo_hud', hud)
+    monkeypatch.setattr(fleet, 'process_crew_payroll', payroll)
+
+    def tick():
+        d._last_fleet_payroll_tick = 0
+        hud.reset_mock()
+        payroll.reset_mock()
+        d.step()
+        d._save_players()
+
+    tick()
+    with ClusterStore(d.server_dir) as fresh:
+        assert fresh.load_player('Waiting') is None
+        assert fresh.load_player('Hero')['last_level'] == 7
+    assert [c['id'] for c in hud.call_args.args[0]] == [92]
+    payroll.assert_called_once_with(d, 'Hero', guest=active['guest'])
+    assert len(d.host.state('netstatus')['clients']) == 2
+    waiting['guest'] = dict(id=33, name='Arrived', level=4)
+    tick()
+    assert [c['id'] for c in hud.call_args.args[0]] == [91, 92]
+    assert [c.args[1] for c in payroll.call_args_list] == ['Arrived', 'Hero']
+    assert d.cluster_store.load_player('Arrived')['last_level'] == 4
+    assert 'Waiting' not in d.players
+
+
+def test_active_guest_rows_exclude_stale_connections(standalone):
+    d = standalone
+    active = dict(id=8, guest=dict(name='Here', id=100))
+    d._active_guest_names.update(['Here', 'Away'])
+    d._active_client_cids.update(Here=8, Away=9)
+    d._recently_evicted['Away'] = float('inf')
+    rows = [dict(id=7, guest=dict(name='Here', id=99)), active,
+            dict(id=9, guest=dict(name='Away', id=101)), dict(id=8, name='Here'),
+            dict(id='bad', guest=dict(name='Here', id=100))]
+    assert d._active_guest_rows(rows[1:]) == [active]
+    assert d._active_guest_rows(rows) == []
+
+
+def test_payroll_refresh_uses_live_level_and_fresh_escrow(standalone):
+    from kotor_player2 import mmo_ship_fleet as fleet
+
+    d = standalone
+    guest = dict(id=32, name='Hero', level=7)
+    d.host.clients = [dict(id=92, guest=guest)]
+    d.initialize_world()
+    d.step()
+    d._save_players()
+    record = d.cluster_store.load_player('Hero')
+    assert record['last_level'] == 7
+    import time
+    record.update(ship_fuel_escrow=600, ship_crew=dict(captain=dict(
+        rank=1, last_payroll_at=time.time() - fleet.PAYROLL_INTERVAL_SEC - 10)))
+    d.cluster_store.save_players({'Hero': record})
+    guest['level'] = 9
+    d._last_fleet_payroll_tick = 0
+    d.step()
+    updated = d.cluster_store.load_player('Hero')
+    assert updated['ship_fuel_escrow'] == 600 - fleet.CREW_UPKEEP_COSTS[1]
+    assert updated['last_level'] == 9
+
+
+@pytest.mark.parametrize('reverse', [True, False])
+def test_same_name_connections_never_choose_payroll_by_order(standalone, monkeypatch, reverse):
+    from kotor_player2 import mmo_ship_fleet as fleet
+
+    d = standalone
+    d.initialize_world()
+    rows = [dict(id=i, name=f'Link{i}', guest=dict(id=20+i, name='Hero', level=3)) for i in (1, 2)]
+    d.host.clients = rows[::-1] if reverse else rows
+    payroll = Mock(return_value=[])
+    hud = Mock()
+    monkeypatch.setattr(fleet, 'process_crew_payroll', payroll)
+    monkeypatch.setattr(d, '_publish_mmo_hud', hud)
+    d.step()
+    assert hud.call_args.args[0] == []
+    payroll.assert_not_called()
+    d.host.clients = [rows[0]]
+    d._last_fleet_payroll_tick = 0
+    d.step()
+    assert [c['id'] for c in hud.call_args.args[0]] == [1]
+    assert payroll.call_count == 1

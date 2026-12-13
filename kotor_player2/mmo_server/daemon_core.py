@@ -440,7 +440,8 @@ class DaemonCoreMixin:
             self.krayt_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.step(self, clients, by_id, now, polled_events=polled_events)
-        self._publish_mmo_hud(clients, by_id, now)
+        active_guests = self._active_guest_rows(clients)
+        self._publish_mmo_hud(active_guests, by_id, now)
         if (now - self._last_vendor_tick) >= 15.0:
             self._last_vendor_tick = now
             vendors_mod.step_vendors(self, now)
@@ -451,10 +452,10 @@ class DaemonCoreMixin:
                     self._say(h_msg)
         if (now - getattr(self, '_last_fleet_payroll_tick', 0.0)) >= 30.0:
             self._last_fleet_payroll_tick = now
-            for c_ent in clients or ():
+            for c_ent in active_guests:
                 pn_c = ((c_ent.get('guest') or {}).get('name') or c_ent.get('name') or '').strip()
                 if pn_c:
-                    for p_msg in fleet_mod.process_crew_payroll(self, pn_c):
+                    for p_msg in fleet_mod.process_crew_payroll(self, pn_c, guest=c_ent['guest']):
                         self._say_to_player(pn_c, c_ent, p_msg)
         if (now - self._last_conquest_upkeep_at) >= 15.0:
             self._last_conquest_upkeep_at = now
@@ -560,6 +561,31 @@ class DaemonCoreMixin:
             else:
                 self._say(f"[DESTINY] {pname}: {res['message']}")
         return res
+
+    def _active_guest_rows(self, clients):
+        """Keep connection-only and departing rows out of character services."""
+        active = {}
+        now = time.monotonic()
+        for client in clients:
+            guest = client.get('guest') or {}
+            name = guest.get('name') or client.get('name')
+            if name not in self._active_guest_names or now < self._recently_evicted.get(name, 0):
+                continue
+            try:
+                cid = int(client.get('id'))
+                gid = int(guest.get('id') or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if gid <= 0:
+                continue
+            # Payroll uses a stripped name. Do not let roster order select the
+            # owner of a shared name, even if the last row won the CID cache.
+            key = name.strip()
+            if key in active or self._active_client_cids.get(name) != cid:
+                active[key] = None
+            else:
+                active[key] = client
+        return [client for client in active.values() if client is not None]
 
     def write_status(self, *, net=None):
         clients = (net or {}).get('clients') or []
