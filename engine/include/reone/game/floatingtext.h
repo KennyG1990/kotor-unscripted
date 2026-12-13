@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "conditionlayout.h"
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -67,7 +69,9 @@ public:
     bool hasText(uint32_t objectId, const std::string &text) const;
 
     void update(float dt);
-    void render();
+    void render(std::vector<conditionlayout::Box> *occupied = nullptr);
+    void renderConditions(std::vector<conditionlayout::Box> &occupied);
+    bool hasConditions() const;
     void reset();
 
 private:

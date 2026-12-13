@@ -198,7 +198,7 @@ bool HUD::coopOverlaysShown() const {
     return camera == CameraType::ThirdPerson || camera == CameraType::FirstPerson;
 }
 
-void HUD::renderCoopNameTags() {
+void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
     _coopPortraits.clear();
     if (!coopOverlaysShown()) {
         return;
@@ -237,6 +237,11 @@ void HUD::renderCoopNameTags() {
         glm::vec4 viewport(0.0f, 0.0f, 1.0f, 1.0f);
         float pad = 4.0f * scale;
         float lineHeight = font.height() * scale * 1.2f;
+        auto reserve = [bounds](float x, float y, float width, float height) {
+            if (bounds) {
+                bounds->push_back({x - width * 0.5f, y - height * 0.5f, x + width * 0.5f, y + height * 0.5f});
+            }
+        };
         const auto &mmoHud = coop->mmoHudState();
         std::set<uint32_t> partyLocalIds;
         std::set<uint32_t> pvpLocalIds;
@@ -285,6 +290,7 @@ void HUD::renderCoopNameTags() {
                 displayName = "[PARTY] " + displayName;
             }
             float width = font.measure(displayName, scale);
+            reserve(x, y, width + 2.0f * pad, lineHeight);
             glm::vec4 bg = (isRevivable || isPvp) ? glm::vec4(0.32f, 0.04f, 0.06f, 0.86f) : glm::vec4(0.0f, 0.0f, 0.0f, 0.55f);
             fillRect(_services, {x - width * 0.5f - pad, y - lineHeight * 0.5f}, {width + 2.0f * pad, lineHeight}, bg);
             font.render(displayName, glm::vec3(x, y, 0.0f), glm::vec4(nameColor, 1.0f), TextGravity::CenterCenter, scale);
@@ -302,6 +308,7 @@ void HUD::renderCoopNameTags() {
                     float rw = std::max(148.0f * scale, font.measure(rTag, scale * 0.86f) + 2.0f * pad);
                     float ry = y + lineHeight * 0.9f;
                     float barH = 6.0f * scale;
+                    reserve(x, ry + barH * 0.5f, rw, lineHeight + barH + 8.0f * scale);
                     fillRect(_services, {x - rw * 0.5f, ry - lineHeight * 0.48f}, {rw, lineHeight + barH + 3.0f * scale},
                              glm::vec4(0.04f, 0.16f, 0.12f, 0.90f));
                     font.render(rTag, glm::vec3(x, ry - 1.0f * scale, 0.0f), glm::vec4(0.42f, 1.0f, 0.72f, 1.0f),
@@ -320,6 +327,7 @@ void HUD::renderCoopNameTags() {
                         std::string hint = inRange ? "HOLD [E] REVIVE" : "MOVE CLOSER [E] REVIVE";
                         float hw = font.measure(hint, scale * 0.82f) + 2.0f * pad;
                         float hy = y + lineHeight * 0.85f;
+                        reserve(x, hy, hw + 3.0f, lineHeight + 3.0f);
                         glm::vec4 borderCol = inRange ? glm::vec4(0.24f, 0.92f, 0.54f, 0.92f)
                                                       : glm::vec4(0.95f, 0.72f, 0.22f, 0.92f);
                         glm::vec4 textCol = inRange ? glm::vec4(0.48f, 1.0f, 0.68f, 1.0f)
@@ -335,6 +343,7 @@ void HUD::renderCoopNameTags() {
                 std::string crown = "[HOLOCRON CARRIER]";
                 float cw = font.measure(crown, scale * 0.85f);
                 float cy = y - lineHeight * 1.1f;
+                reserve(x, cy, cw + 2.0f * pad, lineHeight);
                 fillRect(_services, {x - cw * 0.5f - pad, cy - lineHeight * 0.45f}, {cw + 2.0f * pad, lineHeight * 0.9f},
                          glm::vec4(0.24f, 0.16f, 0.02f, 0.82f));
                 font.render(crown, glm::vec3(x, cy, 0.0f), glm::vec4(1.0f, 0.84f, 0.24f, 1.0f), TextGravity::CenterCenter, scale * 0.85f);
@@ -363,6 +372,7 @@ void HUD::renderCoopNameTags() {
             std::string tag = "[PRIMER: " + primer.label + " - DETONATE!]";
             float pw = std::max(150.0f * scale, font.measure(tag, scale * 0.88f) + 2.0f * pad);
             float barH = 4.0f * scale;
+            reserve(x, y + barH * 0.5f, pw, lineHeight + barH + 6.0f * scale);
             fillRect(_services, {x - pw * 0.5f, y - lineHeight * 0.52f}, {pw, lineHeight + barH + 2.0f * scale},
                      glm::vec4(0.04f, 0.12f, 0.20f, 0.88f));
             font.render(tag, glm::vec3(x, y - 2.0f * scale, 0.0f), glm::vec4(0.38f, 0.94f, 1.0f, 1.0f),

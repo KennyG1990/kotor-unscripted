@@ -18,6 +18,7 @@
 #include "reone/game/floatingtext.h"
 
 #include <algorithm>
+#include <map>
 #include <sstream>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -282,7 +283,97 @@ void FloatingText::update(float dt) {
         _entries.end());
 }
 
-void FloatingText::render() {
+bool FloatingText::hasConditions() const {
+    return std::any_of(_entries.begin(), _entries.end(), [](const Entry &entry) {
+        return entry.style == Style::Condition;
+    });
+}
+
+void FloatingText::renderConditions(std::vector<conditionlayout::Box> &occupied) {
+    // The ordinary pass has already populated the current font.
+    auto camera = _game.getActiveCamera();
+    auto node = camera ? camera->cameraSceneNode() : nullptr;
+    auto graphicsCamera = node ? node->camera() : nullptr;
+    if (!_font || !graphicsCamera) {
+        return;
+    }
+    const auto &options = _game.options().graphics;
+    const glm::mat4 &projection = graphicsCamera->projection();
+    const glm::mat4 &view = graphicsCamera->view();
+    const glm::vec3 cameraForward = graphicsCamera->forward();
+    const glm::vec3 cameraPosition = graphicsCamera->position();
+    const float layoutScale = std::min(options.width / 800.0f, options.height / 600.0f) * options.guiScale;
+    const float textScale = layoutScale * options.guiTextScale * kK1CombatTextScale;
+    const float lineHeight = _font->height() * textScale;
+
+    _services.graphics.uniforms.setGlobals([&options](auto &globals) {
+        globals.reset();
+        globals.projection = glm::ortho(
+            0.0f,
+            static_cast<float>(options.width),
+            static_cast<float>(options.height),
+            0.0f,
+            0.0f,
+            100.0f);
+        globals.projectionInv = glm::inverse(globals.projection);
+    });
+
+    // Conditions share an actor anchor and move as a single unit. Use the
+    // current camera rather than an offset captured before the camera moved.
+    std::map<uint32_t, std::vector<const Entry *>> groups;
+    for (const auto &entry : _entries) {
+        if (entry.style == Style::Condition) {
+            groups[entry.objectId].push_back(&entry);
+        }
+    }
+    _services.graphics.context.withViewport({0, 0, options.width, options.height}, [&]() {
+        _services.graphics.context.withDepthTestMode(DepthTestMode::None, [&]() {
+            _services.graphics.context.withDepthMask(false, [&]() {
+                _services.graphics.context.withBlendMode(BlendMode::Normal, [&]() {
+                    const float gap = std::max(2.0f, layoutScale * 3.0f);
+                    for (const auto &[id, lines] : groups) {
+                        auto actor = _game.getObjectById(id);
+                        if (!actor || !actor->isRuntimeLive() || !actor->visible() || !actor->sceneNode()) {
+                            continue;
+                        }
+                        auto head = actor->getSelectablePosition();
+                        if (glm::dot(cameraForward, head - cameraPosition) <= 0.0f) {
+                            continue;
+                        }
+                        auto point = projectToScreen(head, view, projection, options.width, options.height);
+                        if (!(point.x >= 0 && point.x <= options.width && point.y >= 0 && point.y <= options.height)) {
+                            continue;
+                        }
+                        float halfWidth = 0.0f;
+                        int first = lines.front()->stack, last = first;
+                        for (const auto *line : lines) {
+                            halfWidth = std::max(halfWidth, _font->measure(line->text, textScale) * 0.5f);
+                            first = std::min(first, line->stack);
+                            last = std::max(last, line->stack);
+                        }
+                        halfWidth += gap;
+                        float x = std::clamp(point.x, halfWidth, std::max(halfWidth, options.width - halfWidth));
+                        float y = point.y - kFloatingTextOffsetY * layoutScale;
+                        conditionlayout::Box stack{x - halfWidth, y - last * lineHeight, x + halfWidth,
+                                                   y - (first - 1) * lineHeight};
+                        auto placed = conditionlayout::place(stack, occupied, options.height, gap);
+                        occupied.push_back(placed);
+                        for (const auto *line : lines) {
+                            float cy = placed.top + (last - line->stack + 0.5f) * lineHeight;
+                            float alpha = std::clamp(line->remaining * 2.0f, 0.0f, 1.0f);
+                            _font->render(line->text, glm::vec3(x, cy + layoutScale, 0.0f),
+                                          glm::vec4(0.03f, 0.01f, 0.05f, alpha), TextGravity::CenterCenter, textScale);
+                            _font->render(line->text, glm::vec3(x, cy, 0.0f),
+                                          glm::vec4(1.0f, 0.48f, 0.92f, alpha), TextGravity::CenterCenter, textScale);
+                        }
+                    }
+                });
+            });
+        });
+    });
+}
+
+void FloatingText::render(std::vector<conditionlayout::Box> *occupied) {
     // Entries are only added where the running game floats them.
     if (_entries.empty()) {
         return;
@@ -332,24 +423,27 @@ void FloatingText::render() {
 
     _services.graphics.context.withViewport(
         {0, 0, options.width, options.height},
-        [this, &projection, &view, cameraForward, cameraPosition,
+        [this, &projection, &view, cameraForward, cameraPosition, occupied,
          &options, layoutScale, textScale, lineHeight]() {
             _services.graphics.context.withDepthTestMode(
                 DepthTestMode::None,
-                [this, &projection, &view, cameraForward, cameraPosition,
+                [this, &projection, &view, cameraForward, cameraPosition, occupied,
                  &options, layoutScale, textScale, lineHeight]() {
                     _services.graphics.context.withDepthMask(
                         false,
-                        [this, &projection, &view, cameraForward, cameraPosition,
+                        [this, &projection, &view, cameraForward, cameraPosition, occupied,
                          &options, layoutScale, textScale, lineHeight]() {
                             _services.graphics.context.withBlendMode(
                                 BlendMode::Normal,
-                                [this, &projection, &view, cameraForward, cameraPosition,
+                                [this, &projection, &view, cameraForward, cameraPosition, occupied,
                                  &options, layoutScale, textScale, lineHeight]() {
                                     for (auto it = _entries.rbegin();
                                          it != _entries.rend();
                                          ++it) {
                                         const Entry &entry = *it;
+                                        if (entry.style == Style::Condition) {
+                                            continue;
+                                        }
                                         auto object = _game.getObjectById(entry.objectId);
                                         if (!object) {
                                             continue;
@@ -392,6 +486,9 @@ void FloatingText::render() {
                                                                    : (entry.style == Style::AllySpeech
                                                                           ? glm::vec3(0.48f, 0.88f, 1.0f)
                                                                           : glm::vec3(1.0f, 0.50f, 0.25f));
+                                            if (occupied) {
+                                                occupied->push_back({bx, by, bx + boxW, by + boxH});
+                                            }
                                             auto drawQuad = [&](float qx, float qy, float qw, float qh, const glm::vec4 &col) {
                                                 glm::mat4 transform(1.0f);
                                                 transform = glm::translate(transform, glm::vec3(qx, qy, 0.0f));
@@ -443,7 +540,6 @@ void FloatingText::render() {
                                         case Style::Miss:
                                             color = kMissColor;
                                             break;
-                                        case Style::Condition:
                                         case Style::Experience:
                                         default:
                                             color = kExperienceColor;
@@ -455,6 +551,11 @@ void FloatingText::render() {
                                                   kFloatingTextOffsetY * layoutScale -
                                                   (entry.stack - 0.5f) * lineHeight;
                                         float alpha = entry.remaining / entry.duration;
+                                        if (occupied) {
+                                            const float half = 0.5f * _font->measure(entry.text, textScale);
+                                            occupied->push_back({x - half, y - lineHeight * 0.5f,
+                                                                 x + half, y + lineHeight * 0.5f});
+                                        }
 
                                         _font->render(
                                             entry.text,

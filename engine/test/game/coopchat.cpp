@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "reone/game/conditionfeedback.h"
+#include "reone/game/conditionlayout.h"
 
 #include "reone/game/coopchat.h"
 #include "reone/game/coopchatui.h"
@@ -478,4 +479,52 @@ TEST(ConditionFeedback, rejects_invalid_targets_text_and_speech) {
                                 "cc1|7|4294967296|D", "cc1|7|8|X", "cc1|7|8"}) {
         EXPECT_FALSE(conditionfeedback::decode(payload, 7)) << payload;
     }
+}
+
+TEST(ConditionLayout, keeps_both_taris_stacks_above_crowded_names) {
+    using namespace conditionlayout;
+    // Approximate 1920x1080 name bounds from each of the two guest views.
+    for (bool second : {false, true}) {
+        std::vector<Box> names = second
+            ? std::vector<Box>{{949, 297, 1080, 319}, {899, 340, 1075, 363}, {931, 359, 984, 382}}
+            : std::vector<Box>{{930, 294, 1065, 316}, {869, 319, 1045, 342}, {906, 329, 966, 351}};
+        const Box stack = second ? Box{825, 321, 983, 389} : Box{818, 272, 978, 340};
+        ASSERT_TRUE(std::any_of(names.begin(), names.end(), [&](Box name) { return overlaps(stack, name, 0); }));
+        auto placed = place(stack, names, 1080, 5);
+        EXPECT_EQ(stack.left, placed.left);
+        EXPECT_EQ(stack.right, placed.right);
+        EXPECT_EQ(stack.bottom - stack.top, placed.bottom - placed.top);
+        EXPECT_LE(placed.bottom, names.front().top - 5);
+        std::reverse(names.begin(), names.end());
+        EXPECT_EQ(placed.top, place(stack, names, 1080, 5).top);
+        EXPECT_EQ(stack.top, place(stack, {}, 1080, 5).top);
+    }
+}
+
+TEST(ConditionLayout, keeps_clear_targets_stable_and_uses_space_below_top_edge) {
+    using namespace conditionlayout;
+    const Box stack{100, 12, 200, 62};
+    std::vector<Box> names{{300, 10, 400, 50}};
+    EXPECT_EQ(stack.top, place(stack, names, 600, 4).top);
+    names.push_back({140, 20, 260, 40});
+    auto first = place(stack, names, 600, 4);
+    EXPECT_EQ(44, first.top);
+    names.push_back(first);
+    auto next = place(stack, names, 600, 4);
+    EXPECT_EQ(98, next.top);
+    EXPECT_EQ(4, place({100, -10, 200, 40}, {}, 600, 4).top);
+    EXPECT_EQ(596, place({100, 580, 200, 630}, {}, 600, 4).bottom);
+}
+
+TEST(ConditionLayout, moves_above_damage_and_speech_without_moving_either) {
+    using namespace conditionlayout;
+    const Box label{845, 306, 948, 340};
+    const Box damage{870, 272, 925, 306};
+    const Box speech{850, 221, 980, 261};
+    const Box name{870, 319, 1050, 342};
+    EXPECT_TRUE(overlaps(place(label, {name}, 1080, 5), damage, 0));
+    auto placed = place(label, {speech, damage, name}, 1080, 5);
+    EXPECT_EQ(216, placed.bottom);
+    EXPECT_EQ(label.left, placed.left);
+    EXPECT_EQ(label.right, placed.right);
 }
