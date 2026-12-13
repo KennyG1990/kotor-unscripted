@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee
 validation: Partial, see #282
 ---
 
@@ -39,6 +39,8 @@ Compare the original five failures with fresh GitHub Actions results on the cand
 ## Candidate evidence
 
 The first expanded matrix exposed a rendering dependency during inventory test collection. The offline comparison now imports without the rendering stack. Both Python jobs in [run 48988612064](https://github.com/KennyG1990/kotor-unscripted/actions/runs/48988612064) passed at 8b51395, including the five original failures.
+
+The 55-file selection (#470) adds ordinary profile writes, credits, physical items, crafting lockers and stale bank selections on both platforms. The exact Windows list passed 1,186 checks. The package check passed separately against a76e0dd094. The new native engine and hosted results remain pending.
 
 The 50-file selection (#455) adds ship profile continuity, Comlink and raid tracker reads, automatic saves and manual checkpoints. Run all five on Windows and Ubuntu. The local Windows run passed 1,035 checks. The library check passed separately against the isolated a76e0dd094 runtime. Hosted results remain pending.
 

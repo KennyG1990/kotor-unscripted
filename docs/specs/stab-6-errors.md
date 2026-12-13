@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b
 validation: Partial, see #284
 ---
 
@@ -32,7 +32,9 @@ For #457, an ordinary save must compare the last observed profile inside the wri
 
 Bank actions save only the participant. A failed debit before delivery must never charge on a later save. Keep an uncertain deposit for review. Credit transfers (#465) record the original wallet, bank, proposed balance and operation ID before dispatch. On a supported host verify the matching receipt and current balance. On an older host require a positive reply and the observed wallet change. Never retry a missing payment or automatically refund an uncertain withdrawal.
 
-Keep an unresolved transfer pending across restart. Show review in the bank menu and prevent further credit transfers until reconciled. For an authoritative vault, save the corresponding character with the balance. Check tests/test_bank_credits.py. Two local clients on a76e0dd094 reopened a pre-disconnect backup with 3,850 credits in the wallet and 150 in the bank after two withheld replies. This covers one coordinator. Item recovery remains separate under #466.
+Keep an unresolved transfer pending across restart. Show review in the bank menu and prevent further credit transfers until reconciled. For an authoritative vault, save the corresponding character with the balance. Check tests/test_bank_credits.py. Two local clients on a76e0dd094 reopened a pre-disconnect backup with 3,850 credits in the wallet and 150 in the bank after two withheld replies. This covers one coordinator. For physical inventory (#466), require a compatible host, enough saved capacity for the entire batch including preserved equipment, and a matching receipt and backpack change. Resolve the original forged effects and wear before removal. Reserve the full item description until settlement. A missing reply or failed partial reversal needs review. Keep it unavailable after reopening.
+
+For #469, move a crafting part, essence or schematic between the bank and its locker in one database transaction. Preserve unrelated rows. Refuse absent stock, duplicate parts, unreadable records and a replaced selection. For #471 pin the original bank selection, profile revision, owner and character bytes through every host query. A canceled write must roll back the cached changes before a later save. Exercise tests/test_bank_items.py, tests/test_bank_locker.py and tests/test_bank_reservation.py. The 206 local checks include a second worker trying the same withdrawal, SQL failures, cancellation and reopening. A new native build and independent replay remain required for #466.
 
 For #461, a standalone server using a plain shared lock must finish credit and item operations. Two workers cannot withdraw the same balance twice. Inside a transaction, refuse bank reads and writes on the same lock, including a sibling store. Check rollback and unrelated locks in a bounded subprocess. The coordinator retains its existing reentrant lock.
 
