@@ -57,6 +57,7 @@ class DaemonCoreMixin:
             if cluster_store is not None
             else store_mod.ClusterStore(self.server_dir, lock=self.shared_players_lock, keep_open=False)
         )
+        self._hud_client_ids = False
         self._supports_poll_events = None
         self._last_relay_messages = []
         self._last_step_snapshot = None
@@ -383,6 +384,8 @@ class DaemonCoreMixin:
                     and 'events' in sb
                 ):
                     self._supports_step_bundle = True
+                    if sb.get("hudClientIds") is True:
+                        self._hud_client_ids = True
                     self._supports_poll_events = True
                     dump = sb.get('dump') or {}
                     net = sb.get('net') or {}
@@ -478,7 +481,7 @@ class DaemonCoreMixin:
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.step(self, clients, by_id, now, polled_events=polled_events)
         active_guests = self._active_guest_rows(clients)
-        self._publish_mmo_hud(active_guests, by_id, now)
+        self._publish_mmo_hud(active_guests, by_id, now, roster=raw.get("clients") or [])
         if (now - self._last_vendor_tick) >= 15.0:
             self._last_vendor_tick = now
             vendors_mod.step_vendors(self, now)

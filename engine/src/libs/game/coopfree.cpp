@@ -5150,6 +5150,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["dump"] = boost::json::parse(_game.dumpStateJson(radius));
         out["net"] = statusJson();
+        out["hudClientIds"] = true;
         appendPollEventsFields(out);
         boost::json::object guestActions;
         if (includeActions != 0) {
@@ -5298,11 +5299,26 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "mmo_hud_to") {
+    // Legacy console commands resolve names before numbers. The daemon can
+    // opt into a connection-only address without changing those commands.
+    const bool hudById = op == "mmo_hud_to_id" || op == "mmo_hud_batch_ids";
+    auto hudRecipient = [&](const std::string &who) -> HostClient * {
+        if (!hudById) {
+            return findClient(who);
+        }
+        for (auto &[connection, client] : _clients) {
+            if (client.welcomed && std::to_string(client.clientId) == who) {
+                return &client;
+            }
+        }
+        return nullptr;
+    };
+
+    if (op == "mmo_hud_to" || op == "mmo_hud_to_id") {
         if (args.size() < 3) {
             return "Usage: coopsandbox mmo_hud_to <who> <base64_json>";
         }
-        auto *client = findClient(args[1]);
+        auto *client = hudRecipient(args[1]);
         if (!client) {
             return "no such player";
         }
@@ -5321,11 +5337,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         hostNotice(*client, NoticeKind::MmoHudState, args[2]);
         out["ok"] = true;
         out["guest"] = client->name;
+        if (hudById) {
+            out["clientId"] = client->clientId;
+        }
         out["updates"] = _mmoHudUpdates;
         return "";
     }
 
-    if (op == "mmo_hud_batch") {
+    if (op == "mmo_hud_batch" || op == "mmo_hud_batch_ids") {
         if (args.size() < 2) {
             return "Usage: coopsandbox mmo_hud_batch <base64_json_array>";
         }
@@ -5362,7 +5381,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             if (!pair[0].is_string() || !pair[1].is_string()) {
                 return "coopsandbox mmo_hud_batch: invalid entry types";
             }
-            std::string who(pair[0].as_string().c_str());
+            const auto &target = pair[0].as_string();
+            std::string who(target.c_str(), target.size());
             std::string b64(pair[1].as_string().c_str());
             if (who.empty() || who.size() > 64) {
                 return "coopsandbox mmo_hud_batch: invalid player identifier";
@@ -5385,7 +5405,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         int sent = 0;
         int skipped = 0;
         for (const auto &entry : entries) {
-            auto *client = findClient(entry.who);
+            auto *client = hudRecipient(entry.who);
             if (!client || !client->welcomed) {
                 ++skipped;
                 continue;

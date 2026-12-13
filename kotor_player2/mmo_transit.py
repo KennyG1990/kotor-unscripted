@@ -514,7 +514,7 @@ class TransitAndHudMixin:
                 return moved
         return self._travel_to_zone(speaker, dest_id, guest_entry=guest_entry)
 
-    def _publish_mmo_hud(self, clients, by_id, now):
+    def _publish_mmo_hud(self, clients, by_id, now, *, roster=None):
         if not clients:
             return
         hud_sanctuary = self._zone_is_safe()
@@ -742,7 +742,7 @@ class TransitAndHudMixin:
             update = hud_delivery.pending(self._last_hud_sent, int(cid), payload, now)
             if update is not None:
                 dirty.append(update)
-        hud_delivery.send(self, dirty, now)
+        hud_delivery.send(self, dirty, now, roster=clients if roster is None else roster)
 
     def _raid_level_block(self, dest_id: str, speaker: str, actor_c, names=None) -> bool:
         if not self.config.enforce_raid_level_gate:
