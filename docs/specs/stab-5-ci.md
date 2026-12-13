@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b
 validation: Partial, see #282
 ---
 
@@ -39,6 +39,8 @@ Compare the original five failures with fresh GitHub Actions results on the cand
 ## Candidate evidence
 
 The first expanded matrix exposed a rendering dependency during inventory test collection. The offline comparison now imports without the rendering stack. Both Python jobs in [run 48988612064](https://github.com/KennyG1990/kotor-unscripted/actions/runs/48988612064) passed at 8b51395, including the five original failures.
+
+The 44-file selection (#429) adds tests/test_level_checkpoint.py for immediate disconnect, shutdown, save conflicts and retry. Local Windows Python 3.12 passed 840 checks, with one staged-library skip covered separately by the isolated fixture for 166be6f035. Both development seats matched the engine and 14 runtime libraries. Hosted runs on this revision remain pending.
 
 The 43-file selection (#421) includes the 58 shutdown and offline comparison checks in tests/test_held_recovery.py and tests/test_held_comparison.py. Require separate paused progress, no replay, visible refusal and unchanged offline worlds. Local fixture runs cannot establish the hosted Windows or Linux verdict.
 
