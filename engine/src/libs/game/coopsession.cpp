@@ -1033,6 +1033,7 @@ void CoopSession::hostSendModuleInfo(HostClient &client) {
     }
     send(client.connection, encode(message));
     client.moduleGeneration = _generation;
+    client.lastBusyMove.reset();
     // A new module visit starts from nothing: the first snapshot is full.
     client.history.clear();
     client.ackedTick = 0;
@@ -1850,6 +1851,9 @@ void CoopSession::beforeTick() {
                  (reason == CommandReject::None ? "accepted" : commandRejectName(reason)) + " before tick " +
                  std::to_string(tick + 1));
             CommandResult result {command.seq, reason == CommandReject::None, reason, static_cast<uint32_t>(tick + 1)};
+            if (command.type == CommandType::MoveTo && reason == CommandReject::Busy && targets.busySource) {
+                client.lastBusyMove = HostClient::BusyMove{command.seq, command.actor, result.hostTick, targets.busySource};
+            }
             send(client.connection, encode(result));
         }
     }
@@ -4576,6 +4580,12 @@ json::object CoopSession::statusJson() const {
                 rejects[commandRejectName(static_cast<CommandReject>(reason))] = count;
             }
             entry["rejects"] = std::move(rejects);
+            if (client.lastBusyMove && client.moduleGeneration == _generation) {
+                const auto &busy = *client.lastBusyMove;
+                entry["lastBusyMove"] = json::object{
+                    {"seq", busy.seq}, {"actor", busy.actor}, {"generation", client.moduleGeneration},
+                    {"hostTick", busy.hostTick}, {"source", busy.source}};
+            }
             entry["violations"] = client.violations;
             entry["snapshots"] = client.snapshotsSent;
             entry["snapshotBytes"] = client.snapshotBytes;

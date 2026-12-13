@@ -167,7 +167,16 @@ net::CommandReject validateCoopCommand(
     }
     auto module = game.module();
     // A workbench's own talk on the host is one player's screen, not a scene: the others play on.
-    if (!module || !module->area() || game.movie() || (!acceptsInput(game.currentScreen()) && !coopPersonalConversation(game))) {
+    if (!module || !module->area()) {
+        targets.busySource = "world";
+        return CommandReject::Busy;
+    }
+    if (game.movie()) {
+        targets.busySource = "movie";
+        return CommandReject::Busy;
+    }
+    if (!acceptsInput(game.currentScreen()) && !coopPersonalConversation(game)) {
+        targets.busySource = game.currentScreen() == Game::Screen::Conversation ? "conversation" : "screen";
         return CommandReject::Busy;
     }
     auto &area = *module->area();
@@ -177,10 +186,11 @@ net::CommandReject validateCoopCommand(
         return CommandReject::ActorUnavailable;
     }
     if (!actor->isCommandable()) {
-        // A script took the creature for a scene (SetCommandable FALSE).
+        targets.busySource = "commandable"; // SetCommandable FALSE
         return CommandReject::Busy;
     }
     if (coopScriptHoldsCreature(game, *actor)) {
+        targets.busySource = game.areClicksBlocked() ? "clicks" : "script";
         // A script is moving the creature (a door's jump, a conversation it
         // must start, an animation): as in single player, nothing the player
         // does cuts it short. Input is taken again once the sequence is done.

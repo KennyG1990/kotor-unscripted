@@ -769,6 +769,13 @@ private:
         uint64_t commandsAccepted {0};
         uint64_t commandsRejected {0};
         std::map<uint8_t, uint64_t> rejectCounts;
+        struct BusyMove {
+            uint32_t seq;
+            uint32_t actor;
+            uint32_t hostTick;
+            const char *source;
+        };
+        std::optional<BusyMove> lastBusyMove;
         uint64_t snapshotsSent {0};
         uint64_t snapshotBytes {0};
         uint64_t maxSnapshotBytes {0};

@@ -72,22 +72,43 @@ def diagnose(events, status):
     return dict(decision=decision, moved=moved, sequence=seq, host_tick=verdict['hostTick'])
 
 
-def _tutorial_offset(folder, failed, guest, receipt_tick):
+def _matched_host(folder, failed, guest, receipt_tick):
+    path = 'host/failure-net.json' if failed else 'host-net.json'
+    host = json.loads((folder / path).read_text(encoding='utf-8'))
+    row, = host['clients']  # the two-seat smoke has exactly one guest
+    if (host['role'] != 'host' or guest['role'] != 'client' or host['mode'] != 'free'
+            or not host['module'] or host['module'] != guest['module'] or row['welcomed'] is not True
+            or type(host['tick']) is not int or host['tick'] + 1 < receipt_tick):
+        raise ValueError('Host mismatch')
+    for values in ((host['generation'], row['generation'], guest['generation']),
+                   (row['id'], guest['clientId']), (row['guest']['id'], guest['slot']['id'])):
+        if any(type(v) is not int or v <= 0 or v != values[0] for v in values):
+            raise ValueError('Guest mismatch')
+    return host, row
+
+
+def _busy_source(row, guest, receipt_tick):
+    """Only attribute a refusal when the host reports that exact command."""
+    try:
+        report = row['lastBusyMove']
+        for key, expected in (('actor', guest['slot']['id']), ('generation', guest['generation']),
+                              ('seq', guest['lastResult']['seq']), ('hostTick', receipt_tick)):
+            if type(report[key]) is not int or report[key] != expected:
+                return None
+        if report['source'] in ('world', 'movie', 'screen', 'conversation', 'commandable', 'clicks', 'script'):
+            return report['source']
+    except (KeyError, TypeError):
+        pass
+    return None
+
+
+def _tutorial_offset(folder, failed, host, receipt_tick):
     """The host reports its next tick. Proximity to a conversation is not a cause."""
     try:
-        network = 'host/failure-net.json' if failed else 'host-net.json'
         dump = 'host/failure-state.json' if failed else 'host-state.json'
-        host = json.loads((folder / network).read_text(encoding='utf-8'))
         state = json.loads((folder / dump).read_text(encoding='utf-8'))
-        row, = host['clients']  # the two-seat smoke has exactly one guest
-        if (host['role'] != 'host' or state['coop']['role'] != 'host' or guest['role'] != 'client'
-                or host['mode'] != 'free' or row['welcomed'] is not True
-                or not host['module'] == state['module'] == guest['module'] == 'end_m01aa'):
+        if state['coop']['role'] != 'host' or not host['module'] == state['module'] == 'end_m01aa':
             return None
-        for values in ((host['generation'], row['generation'], guest['generation']),
-                       (row['id'], guest['clientId']), (row['guest']['id'], guest['slot']['id'])):
-            if any(type(v) is not int or v <= 0 or v != values[0] for v in values):
-                return None
         end, = (r for r in state['conversationEnds'] if r['dialog'] == 'end_trask01' and r['entry'] == 45)
         if (end['normal'] is True and type(end['entry']) is int
                 and all(type(n) is int for n in (end['tick'], state['tick'], host['tick']))
@@ -108,7 +129,15 @@ def inspect_run(folder):
         with (folder / 'transcript.jsonl').open(encoding='utf-8') as stream:
             result = diagnose((json.loads(line) for line in stream), status)
         if 'host_tick' in result:
-            offset = _tutorial_offset(folder, summary['failed'], status, result['host_tick'])
+            try:
+                host, row = _matched_host(folder, summary['failed'], status, result['host_tick'])
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                return dict(result, engine=summary['engine_sha256'], run_failed=bool(summary['failed']))
+            if result['decision'] == 'busy':
+                source = _busy_source(row, status, result['host_tick'])
+                if source:
+                    result['busy_source'] = source
+            offset = _tutorial_offset(folder, summary['failed'], host, result['host_tick'])
             if offset is not None:
                 result['tutorial_end_minus_receipt_ticks'] = offset
         return dict(result, engine=summary['engine_sha256'], run_failed=bool(summary['failed']))

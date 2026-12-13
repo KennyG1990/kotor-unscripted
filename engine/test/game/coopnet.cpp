@@ -273,6 +273,28 @@ TEST_F(CoopNetTest, a_client_drives_only_its_own_live_party_creature) {
     EXPECT_EQ(net::CommandReject::ActorUnavailable, check(net::CommandType::Cancel));
 }
 
+TEST_F(CoopNetTest, a_busy_move_records_only_the_current_validation_branch) {
+    traskJoins();
+    net::Command move;
+    move.actor = _trask->id();
+    move.type = net::CommandType::MoveTo;
+    CoopCommandTargets targets;
+    auto checkMove = [&]() { return validateCoopCommand(*_game, move, move.actor, targets); };
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    EXPECT_EQ(net::CommandReject::Busy, checkMove());
+    EXPECT_STREQ("conversation", targets.busySource);
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    _trask->setCommandable(false);
+    EXPECT_EQ(net::CommandReject::Busy, checkMove());
+    EXPECT_STREQ("commandable", targets.busySource);
+    _trask->setCommandable(true);
+    EXPECT_EQ(net::CommandReject::None, checkMove());
+    EXPECT_EQ(nullptr, targets.busySource);
+    _game->blockClicksFor(0.5f);
+    EXPECT_EQ(net::CommandReject::Busy, checkMove());
+    EXPECT_STREQ("clicks", targets.busySource);
+}
+
 TEST_F(CoopNetTest, story_state_the_host_owns_blocks_input) {
     traskJoins();
     TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
@@ -669,6 +691,38 @@ TEST_F(CoopSessionTest, handshake_rejects_free_mode_and_k2_mismatch) {
     auto rejects = _client.take<net::Reject>(net::MessageType::Reject);
     ASSERT_EQ(1u, rejects.size());
     EXPECT_EQ(net::RejectReason::ModeMismatch, rejects[0].reason);
+}
+
+TEST_F(CoopSessionTest, host_reports_busy_movement_for_one_module_visit) {
+    _client.send(hello());
+    exchange();
+    _client.send(net::SlotRequest{});
+    exchange();
+    traskJoins();
+    tick();
+    _game->blockClicksFor(2.0f);
+    net::Command move;
+    move.seq = 1;
+    move.actor = _trask->id();
+    move.type = net::CommandType::MoveTo;
+    move.point = {3.0f, 1.0f, 0.0f};
+    _client.send(move);
+    tick();
+    auto replies = _client.take<net::CommandResult>(net::MessageType::CommandResult);
+    ASSERT_EQ(1u, replies.size());
+    ASSERT_EQ(net::CommandReject::Busy, replies[0].reason);
+    auto status = _session->statusJson();
+    auto &row = status.at("clients").as_array().at(0).as_object();
+    auto &busy = row.at("lastBusyMove").as_object();
+    EXPECT_EQ("clicks", std::string(busy.at("source").as_string()));
+    EXPECT_EQ(move.seq, busy.at("seq").to_number<uint32_t>());
+    EXPECT_EQ(move.actor, busy.at("actor").to_number<uint32_t>());
+    EXPECT_EQ(replies[0].hostTick, busy.at("hostTick").to_number<uint32_t>());
+    EXPECT_EQ(row.at("generation"), busy.at("generation"));
+    TestGameModule::replaceActiveModule(*_game, _game->newArea());
+    tick();
+    auto next = _session->statusJson();
+    EXPECT_FALSE(next.at("clients").as_array().at(0).as_object().contains("lastBusyMove"));
 }
 
 TEST_F(CoopSessionTest, a_slot_waits_for_a_companion_then_commands_reach_the_host) {

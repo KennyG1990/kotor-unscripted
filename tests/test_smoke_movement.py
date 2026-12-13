@@ -98,3 +98,24 @@ def test_unrelated_tutorial_evidence_never_changes_movement_result(tmp_path, cha
     result = host_evidence(tmp_path, change)
     assert result['decision'] == 'busy' and 'tutorial_end_minus_receipt_ticks' not in result
     assert 'private' not in str(result)
+
+
+def busy_details(host, **update):
+    item = dict(actor=7, generation=3, seq=4, hostTick=105, source='clicks')
+    item.update(update)
+    host['clients'][0]['lastBusyMove'] = item
+
+
+@pytest.mark.parametrize('source', ['world', 'movie', 'screen', 'conversation', 'commandable', 'clicks', 'script'])
+def test_only_exact_busy_receipt_explains_rejection(tmp_path, source):
+    result = host_evidence(tmp_path, lambda h, s: busy_details(h, source=source))
+    assert result['busy_source'] == source and result['decision'] == 'busy'
+
+
+@pytest.mark.parametrize('wrong', [
+    dict(actor=8), dict(seq=5), dict(seq=4.0), dict(hostTick=104), dict(generation=2), dict(source='private'),
+])
+def test_different_busy_move_cannot_explain_the_command(tmp_path, wrong):
+    result = host_evidence(tmp_path, lambda h, s: busy_details(h, **wrong))
+    assert result['decision'] == 'busy' and 'busy_source' not in result
+    assert 'private' not in str(result)
