@@ -123,11 +123,12 @@ def _payload(area, world, name, revision, row):
 def _preserve(areas, deadline):
     pending = []
     for area, daemon in areas:
-        if not getattr(daemon, '_held_profiles', None):
+        weekly = getattr(daemon, '_weekly_refresh_required', set())
+        if not weekly and not getattr(daemon, '_held_profiles', None):
             continue
         store = daemon.cluster_store
-        for name in sorted(daemon._active_guest_names | daemon._dirty_players):
-            if admission.held(daemon, name):
+        for name in sorted(daemon._active_guest_names | daemon._dirty_players | weekly):
+            if name in weekly or admission.held(daemon, name):
                 pending.append((store.state_dir, area, store._world_id, name,
                                 daemon._profile_versions.get(name), daemon.players.get(name)))
     if not pending:

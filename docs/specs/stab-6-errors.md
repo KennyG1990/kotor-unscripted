@@ -28,7 +28,9 @@ Classify by player impact. Return explicit failures for state writes, preserve r
 
 A failed save or dispatch produces a visible outcome and one useful operator record. Cosmetic faults remain isolated.
 
-For #499, opening a menu must preserve unsaved XP and quest changes, even without a dirty flag. A fresh stored version can replace a clean profile. Competing edits pause that action and preserve both copies. The weekly reward rollback and native arrival each have their own recovery path. Test the Destiny menu through a fresh process, two-player removals, legacy defaults, seeded arrivals and blocked harvesters in tests/test_profile_writes.py.
+For #501, reserve a weekly payout and checkpoint pending edits on an existing save together. Calculate the payout on a copy. Only publish it after rechecking the character, stored version and committed result. An unresolved claim stays under review. Retain conflicting edits across departure for a separate shutdown copy. See tests/test_weekly_claims.py for interruption, retry and a new character whose first save has yet to complete.
+
+For #499, opening a menu must preserve unsaved XP and quest changes, even without a dirty flag. A fresh stored version can replace a clean profile. Competing edits pause that action and preserve both copies. The weekly read retry and native arrival each have their own recovery path. Test the Destiny menu through a fresh process, two-player removals, legacy defaults, seeded arrivals and blocked harvesters in tests/test_profile_writes.py.
 
 For #457, an ordinary save must compare the last observed profile inside the write transaction. Keep both versions when edits conflict. Targeted saves must refuse the group. A general save must persist unrelated players and report the conflict. Check fresh-process reads, legacy vaults, interrupted writes and competing workers in tests/test_profile_writes.py.
 

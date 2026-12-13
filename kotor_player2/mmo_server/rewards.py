@@ -49,13 +49,18 @@ def claimant(daemon, entry, requested):
     return None
 
 
-def grant(daemon, entry, xp, credits, *, expected=None):
+def grant(daemon, entry, xp, credits, *, expected=None, pending=None):
     """Account only for observed changes from fresh pre-grant balances."""
     guest = entry.get('guest') or {}
     name = guest.get('name') or entry.get('name')
     if not name or (expected is not None and name != expected):
         return _failed(daemon, 'Reward recipient mismatch')
-    player = daemon._ensure_player(name, mark_dirty=True)
+    if pending is None:
+        player = daemon._ensure_player(name, mark_dirty=True)
+    elif expected is not None and pending.get('name') == name:
+        player = pending
+    else:
+        return _failed(daemon, 'Reward profile mismatch')
     bonuses = factions.passive_bonuses_for_player(player)
     want_xp = round(max(0, xp) * daemon.config.xp_multiplier * bonuses['xp_mult'])
     want_cr = round(max(0, credits) * getattr(daemon.config, 'credit_multiplier', 1.0) * bonuses['credit_mult'])

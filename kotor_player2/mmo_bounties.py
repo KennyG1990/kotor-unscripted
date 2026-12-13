@@ -8,6 +8,7 @@ Contracts:
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import datetime as _dt
 import math
@@ -273,7 +274,10 @@ class WeeklyBountyManager:
             if not pname:
                 return False, 'Weekly claim cancelled. Reopen the menu with the active character.'
         ts = time.time() if ts is None else ts
-        prec = daemon._ensure_player(pname)
+        if pname in daemon._weekly_refresh_required:
+            return False, 'Weekly progress needs review. Reopen the menu.'
+        live = daemon._ensure_player(pname)
+        prec = deepcopy(live)
         wb = self.ensure_state(prec, ts=ts)
         contracts = self.contracts_for_daemon(daemon, ts=ts)
         sq = str(slot_query or '').strip().lower()
@@ -296,7 +300,7 @@ class WeeklyBountyManager:
 
         try:
             ticket = weekly_claims.reserve(
-                daemon, pname, wb['week_key'], [c['slot'] for c in ready], claimed_set,
+                daemon, pname, wb['week_key'], [c['slot'] for c in ready], claimed_set, live,
             )
         except weekly_claims.StaleProfile:
             return weekly_claims.recover(daemon, pname, 'Weekly profile changed. Reopen the menu.')
@@ -330,7 +334,7 @@ class WeeklyBountyManager:
             claimed_names.append(c['title'])
 
         if guest_entry is not None:
-            award = rewards.grant(daemon, guest_entry, total_xp, total_cr, expected=pname)
+            award = rewards.grant(daemon, guest_entry, total_xp, total_cr, expected=pname, pending=prec)
         else:
             award = rewards.Reward(total_xp, total_cr)
             prec['xp_granted'] = int(prec.get('xp_granted') or 0) + total_xp

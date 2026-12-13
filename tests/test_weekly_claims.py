@@ -312,3 +312,155 @@ def test_unreadable_first_profile_is_not_an_absent_row(tmp_path, monkeypatch):
             d._save_players()
         with d.cluster_store.transaction() as db:
             assert db.execute('SELECT profile_json FROM players WHERE name = ?', (NAME,)).fetchone() == ('{',)
+
+
+def pending(d):
+    ready(d)
+    p = d.players[NAME]
+    p.update(xp_granted=85, active_faction_quest={'progress': 7})
+    return p
+
+
+@pytest.mark.parametrize('fault', ['stale', 'already_blocked', 'after', 'craft', 'offline', 'local', 'replace'])
+def test_claim_never_discards_prior_progress(tmp_path, monkeypatch, fault):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        p = pending(d)
+        send = host.cmd
+        seen = []
+
+        def other_write():
+            disk = d.cluster_store.load_player(NAME)
+            disk['district'] = 'other'
+            d.cluster_store.save_players({NAME: disk})
+
+        def intercept(cmd):
+            if cmd.startswith('coopsandbox grant '):
+                seen.append((p['weekly_bounties']['claimed'].copy(), p['xp_granted']))
+                if fault == 'after':
+                    p['active_faction_quest']['progress'] = 9
+                    other_write()
+                if fault == 'local':
+                    p['xp_granted'] = 99
+                if fault == 'replace':
+                    d.players[NAME] = dict(p, xp_granted=100)
+            return send(cmd)
+
+        if fault == 'stale':
+            other_write()
+        elif fault == 'already_blocked':
+            d._weekly_refresh_required.add(NAME)
+        elif fault in ('craft', 'offline'):
+            monkeypatch.setattr(d.craft_mgr, 'grant_salvage_core', lambda *a: (False, 'interrupted'))
+        monkeypatch.setattr(host, 'cmd', intercept)
+        assert not claim(d, offline=fault == 'offline')[0]
+        expected = 0 if fault in ('stale', 'already_blocked', 'offline') else 1
+        assert grants(host) == expected
+        live = d.players[NAME]
+        assert live['xp_granted'] == {'local': 99, 'replace': 100}.get(fault, 85)
+        assert live['active_faction_quest']['progress'] == (9 if fault == 'after' else 7)
+        assert not live['weekly_bounties']['claimed']
+        assert seen == [([], 85)] * expected
+        assert not claim(d, offline=fault == 'offline')[0] and grants(host) == expected
+        disk = d.cluster_store.load_player(NAME)
+        if fault in ('stale', 'after'):
+            assert disk['district'] == 'other'
+            assert NAME in d._weekly_refresh_required
+            assert d.shutdown().saved == 1
+            copy, = (tmp_path/'srv').glob('held-progress-*/*.json')
+            assert json.loads(copy.read_bytes())['profile']['active_faction_quest'] == live['active_faction_quest']
+        elif fault == 'already_blocked':
+            assert NAME in d._weekly_refresh_required
+        else:
+            assert disk['xp_granted'] == 85
+            assert not disk['weekly_bounties']['claimed']
+
+
+def test_forced_exit_after_grant_keeps_earlier_quest_without_replaying(tmp_path):
+    script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+from test_weekly_claims import server, pending, claim, _BountyFakeHost
+host = _BountyFakeHost()
+send = host.cmd
+def exit_after(cmd):
+    reply = send(cmd)
+    if cmd.startswith('coopsandbox grant '):
+        os._exit(51)
+    return reply
+host.cmd = exit_after
+with server(Path(sys.argv[1]), host) as d:
+    pending(d)
+    claim(d)
+"""
+    child = subprocess.run([sys.executable, '-B', '-c', script, str(tmp_path)], timeout=45)
+    assert child.returncode == 51
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        assert d.players[NAME]['xp_granted'] == 85
+        assert d.players[NAME]['active_faction_quest']['progress'] == 7
+        assert 'REVIEW' in menu(d)
+        assert not claim(d)[0] and grants(host) == 0
+
+
+def test_checkpoint_refusal_rolls_back_reservation_and_prevents_grant(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        p = pending(d)
+        rev = d._profile_versions.copy()
+        with d.cluster_store.transaction() as db:
+            db.execute("""CREATE TRIGGER ignore_pre BEFORE UPDATE ON players
+                          BEGIN SELECT RAISE(IGNORE); END""")
+        assert not claim(d)[0] and grants(host) == 0
+        assert d._profile_versions == rev and p['xp_granted'] == 85
+        with d.cluster_store.transaction() as db:
+            assert not db.execute('SELECT * FROM weekly_claims').fetchall()
+            db.execute('DROP TRIGGER ignore_pre')
+        assert claim(d)[0] and grants(host) == 1
+        assert d.players[NAME] is p and p['xp_granted'] > 85
+        assert d.cluster_store.load_player(NAME)['xp_granted'] == p['xp_granted']
+
+
+def test_disconnect_and_return_cannot_replace_weekly_hold(tmp_path):
+    from kotor_player2.mmo_server import admission
+
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        p = pending(d)
+        d._active_guest_names.add(NAME)
+        d.cluster_store.save_players({NAME: dict(d.cluster_store.load_player(NAME), district='other')})
+        assert not claim(d)[0] and NAME in d._weekly_refresh_required
+        d._provision_new_guests(admission.select(d, []))
+        assert d.players[NAME] is p and p['xp_granted'] == 85
+        assert admission.select(d, host.clients) == []
+        assert d.cluster_store.load_player(NAME)['district'] == 'other'
+        assert d.shutdown().saved == 1
+
+
+def test_weekly_success_keeps_other_quest_references(tmp_path):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        p = pending(d)
+        quest = p['active_faction_quest']
+        assert claim(d)[0] and grants(host) == 1
+        assert p['active_faction_quest'] is quest
+        quest['progress'] = 9
+        d._save_players(names=[NAME])
+        assert d.cluster_store.load_player(NAME)['active_faction_quest']['progress'] == 9
+
+
+def test_first_profile_failed_delivery_never_marks_speculative_progress(tmp_path, monkeypatch):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        d.bounty_mgr.record_progress(d, NAME, 'cull', 20)
+        p = d.players[NAME]
+        p['xp_granted'] = 85
+        monkeypatch.setattr(d.craft_mgr, 'grant_salvage_core', lambda *a: (False, 'interrupted'))
+        assert not claim(d)[0] and grants(host) == 1
+        assert not p['weekly_bounties']['claimed'] and p['xp_granted'] == 85
+        d._save_players()
+    with server(tmp_path, host) as d:
+        assert 'REVIEW' in menu(d)
+        assert not claim(d)[0] and grants(host) == 1
+        assert d.players[NAME]['xp_granted'] == 85

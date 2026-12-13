@@ -4,7 +4,8 @@ from dataclasses import dataclass
 import json
 import sqlite3
 
-from ..cluster_store import profile_payload, profile_version
+from ..cluster_store import profile_payload, profile_version, transaction_held
+from . import admission, profile_refresh
 
 
 class StaleProfile(Exception):
@@ -17,6 +18,8 @@ class Reservation:
     week: str
     slots: tuple[str, ...]
     profile: str | None
+    live: dict
+    original: tuple
 
     @property
     def keys(self):
@@ -34,7 +37,7 @@ def report(daemon, reason):
 @contextmanager
 def _transaction(store):
     # Releasing a savepoint would leave the reservation subject to outer rollback.
-    if store._tx_conn is not None:
+    if transaction_held(store.lock) or store._tx_conn is not None:
         raise RuntimeError('Weekly claim requires a separate transaction')
     with store.lock:
         if store._tx_conn is not None:
@@ -104,12 +107,18 @@ def label(history, claimed, contract, count):
     return 'READY' if count >= contract['target'] else f"{count}/{contract['target']}"
 
 
-def reserve(daemon, name, week, candidates, claimed):
+def reserve(daemon, name, week, candidates, claimed, live):
     if name in daemon._weekly_refresh_required:
         raise StaleProfile
     if not name.strip():
         raise ValueError('Missing weekly recipient')
+    versions = {}
+    original = _pending_state(daemon, name)
+    payload = profile_payload(live)
+    if daemon.players.get(name) is not live or live.get('name') != name:
+        raise StaleProfile
     with _transaction(daemon.cluster_store) as db:
+        profile_refresh.verify_vault(db, name, live)
         profile = _profile(db, name)
         if (profile_version(profile) if profile is not None else None) != daemon._profile_versions.get(name):
             raise StaleProfile
@@ -119,12 +128,20 @@ def reserve(daemon, name, week, candidates, claimed):
             raise StaleProfile
         existing = _status(db, name, week)
         slots = tuple(slot for slot in candidates if slot not in existing)
-        ticket = Reservation(name, week, slots, profile)
+        # Checkpoint unsaved progress alongside the reservation. A first-ever
+        # profile is still created by finish, subject to the absent-row check.
+        if slots and profile is not None and payload != profile:
+            daemon.cluster_store.save_players_unlocked({name: live}, versions=versions)
+            if _profile(db, name) != payload or versions.get(name) != original[0]:
+                raise RuntimeError('Weekly checkpoint not saved')
+            profile = payload
+        ticket = Reservation(name, week, slots, profile, live, original)
         result = db.executemany(
             'INSERT INTO weekly_claims (player_key, week, slot) VALUES (?, ?, ?)', ticket.keys,
         )
         if result.rowcount != len(slots):
             raise RuntimeError('Weekly reservation incomplete')
+    daemon._profile_versions.update(versions)
     return ticket
 
 
@@ -138,35 +155,34 @@ def retry_menu_reload(daemon, name):
     pending = getattr(daemon, '_weekly_failed_reload', {})
     if name not in pending or name not in daemon._weekly_refresh_required:
         return
-    if pending[name] != _pending_state(daemon, name):
-        return
     try:
-        daemon._ensure_player(name, refresh_from_disk=True, weekly_rollback=True)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        if pending[name] != _pending_state(daemon, name):
+            return
+        daemon._ensure_player(name, refresh_from_disk=True, weekly_retry=True)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, RecursionError):
         return
     if name not in daemon._weekly_refresh_required:
         pending.pop(name, None)
 
 
 def recover(daemon, name, reason):
-    # Even a failure in an earlier leg (e.g. crafting) can coincide with a
-    # concurrent profile update. Do not flush speculative state on autosave.
+    # Only detached copies contain speculative rewards. Reconcile progress
+    # using the same revision checks as other menus. A failed read can retry
+    # without placing an additional admission hold on a weekly-only pause.
+    if name in daemon._weekly_refresh_required:
+        return report(daemon, reason)
     daemon._weekly_refresh_required.add(name)
     try:
-        daemon._ensure_player(name, refresh_from_disk=True, weekly_rollback=True)
-        if name not in daemon._profile_versions:
-            # Loading an unreadable row can also return None. Only a genuinely
-            # new character has nothing on disk that an autosave could replace.
-            store = daemon.cluster_store
-            with store.lock, store._use_conn_unlocked() as db:
-                if _profile(db, name) is None:
-                    daemon._weekly_refresh_required.discard(name)
+        daemon._ensure_player(name, refresh_from_disk=True, weekly_retry=True)
     except Exception:
         reason = 'Weekly profile could not be reloaded. Operator review required.'
     if name in daemon._weekly_refresh_required:
         if not hasattr(daemon, '_weekly_failed_reload'):
             daemon._weekly_failed_reload = {}
-        daemon._weekly_failed_reload[name] = _pending_state(daemon, name)
+        try:
+            daemon._weekly_failed_reload[name] = _pending_state(daemon, name)
+        except (ValueError, TypeError, RecursionError):
+            daemon._weekly_failed_reload.pop(name, None)
     return report(daemon, reason)
 
 
@@ -175,10 +191,17 @@ def finish(daemon, ticket, player, confirmed):
     store = daemon.cluster_store
     versions = {}
     with _transaction(store) as db:
-        if _profile(db, ticket.name) != ticket.profile:
+        profile_refresh.verify_vault(db, ticket.name, ticket.live)
+        revision = profile_version(ticket.profile) if ticket.profile is not None else None
+        if (daemon.players.get(ticket.name) is not ticket.live
+                or admission.held(daemon, ticket.name) or ticket.name in daemon._weekly_refresh_required
+                or _pending_state(daemon, ticket.name) != ticket.original
+                or daemon._profile_versions.get(ticket.name) != revision
+                or _profile(db, ticket.name) != ticket.profile):
             raise StaleProfile
+        payload = profile_payload(player)
         store.save_players_unlocked({ticket.name: player}, versions=versions)
-        if profile_version(_profile(db, ticket.name)) != versions[ticket.name]:
+        if _profile(db, ticket.name) != payload or versions.get(ticket.name) != profile_version(payload):
             raise RuntimeError('Weekly profile not saved')
         if confirmed:
             result = db.executemany(
@@ -189,3 +212,5 @@ def finish(daemon, ticket, player, confirmed):
             if result.rowcount != len(ticket.slots):
                 raise RuntimeError('Weekly confirmation incomplete')
     daemon._profile_versions.update(versions)
+    # Preserve references held by ongoing quests and other systems.
+    ticket.live.update({k: v for k, v in player.items() if k not in ticket.live or ticket.live[k] != v})

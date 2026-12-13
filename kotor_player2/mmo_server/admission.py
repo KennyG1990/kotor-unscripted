@@ -151,7 +151,11 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
     # sees the name. A complete departure can release the original cache.
     for name in daemon._active_guest_names | daemon._dirty_players:
         key = folded(name)
-        if key in names or incomplete:
+        # A disconnected character cannot use the menu to retry a failed
+        # weekly read. Keep their working copy until it can be reconciled.
+        if name in daemon._weekly_refresh_required and name not in identities:
+            held.add(key)
+        elif key in names or incomplete:
             held.add(key)
         elif key in daemon._held_profiles and name not in identities:
             if key not in present:

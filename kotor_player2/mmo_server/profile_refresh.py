@@ -56,9 +56,25 @@ def _read(store, name, observed, *, include_vault):
     return disk
 
 
-def refresh(daemon, name, current):
+def verify_vault(db, name, current):
+    # The native inventory can change without advancing the profile.
+    # Check it in SQLite without loading a second copy of the blob.
+    binding = db.execute(
+        'SELECT connection_name, owner_token, vault_b64 = ? FROM player_vaults WHERE name=?',
+        (current.get('vault_b64') or '', name),
+    ).fetchone()
+    if binding is not None:
+        key, token, matches = binding
+        if ((key or name) != (current.get('vault_connection') or name)
+                or token != current.get('owner_token') or not matches):
+            raise ValueError('Changed vault')
+    elif current.get('vault_b64') or current.get('vault_connection'):
+        raise ValueError('Missing vault')
+
+
+def refresh(daemon, name, current, *, weekly_retry=False):
     """Return a replacement only when the original hot profile is still clean."""
-    if name in daemon._weekly_refresh_required:
+    if name in daemon._weekly_refresh_required and not weekly_retry:
         raise travel_profiles.Paused('Weekly recovery required')
     store = daemon.cluster_store
     known = daemon._profile_versions.get(name)
@@ -67,20 +83,8 @@ def refresh(daemon, name, current):
         with store.lock:
             disk = _read(store, name, observed, include_vault=current is None or known is None)
             if current is not None and known is not None:
-                # The native inventory can change without advancing the profile.
-                # Check it in SQLite without loading a second copy of the blob.
                 with store._use_conn_unlocked() as db:
-                    binding = db.execute(
-                        'SELECT connection_name, owner_token, vault_b64 = ? FROM player_vaults WHERE name=?',
-                        (current.get('vault_b64') or '', name),
-                    ).fetchone()
-                if binding is not None:
-                    key, token, matches = binding
-                    if ((key or name) != (current.get('vault_connection') or name)
-                            or token != current.get('owner_token') or not matches):
-                        raise ValueError('Changed vault')
-                elif current.get('vault_b64') or current.get('vault_connection'):
-                    raise ValueError('Missing vault')
+                    verify_vault(db, name, current)
         if disk is None and known is not None:
             raise ValueError('Profile missing')
         if current is not None:
@@ -94,7 +98,7 @@ def refresh(daemon, name, current):
             elif (digest := _digest(current)) != known and daemon._initialized_profiles.get(name) != (known, digest):
                 raise ValueError('Competing changes')
     except (sqlite3.Error, OSError, ValueError, TypeError, RecursionError):
-        if current is not None:
+        if current is not None and not weekly_retry:
             daemon._dirty_players.add(name)
             daemon._held_profiles.add(admission.folded(name))
         raise travel_profiles.Paused('Character refresh paused') from None

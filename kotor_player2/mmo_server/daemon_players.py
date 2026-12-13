@@ -452,7 +452,7 @@ class PlayerRecordsMixin:
         rec.setdefault('last_death_recap', '')
 
     def _ensure_player(self, name, *, refresh_from_disk=False, mark_dirty=False, include_vault=False,
-                       weekly_rollback=False):
+                       weekly_retry=False):
         if admission.held(self, name):
             raise vaults.OwnerConflict('Character ownership unresolved')
         cur = self.players.get(name)
@@ -460,8 +460,10 @@ class PlayerRecordsMixin:
         if rec is None:
             store = getattr(self, 'cluster_store', None)
             disk_row = None
-            if store is not None and refresh_from_disk and not (include_vault or weekly_rollback):
-                disk_row = profile_refresh.refresh(self, name, cur)
+            if store is not None and refresh_from_disk and not include_vault:
+                disk_row = profile_refresh.refresh(self, name, cur, weekly_retry=weekly_retry)
+                if weekly_retry:
+                    self._weekly_refresh_required.discard(name)
             elif store is not None:
                 disk_row = self._call_store(
                     store.load_player_unlocked,
