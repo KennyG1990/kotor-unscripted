@@ -458,3 +458,39 @@ def test_market_report_after_lost_grant(tmp_path, monkeypatch):
     assert report.compare(tmp_path, market=True)['entries'] == [
         dict(kind='unconfirmed return', character='Character 1', listing='unverified')]
     assert fingerprint(tmp_path) == before
+
+
+@pytest.mark.parametrize('case', ['queue', 'pending'])
+def test_invalid_claim_still_conflicts_with_healthy_reference(world, case):
+    root, _ = world
+    good = dict(listing_id='L1', resref='medpac')
+    bad = dict(good, count=-1)
+    stall = dict(owner='Aria', owner_lower='aria', claim_items=[good])
+    other = dict(owner='Carth', owner_lower='carth')
+    if case == 'queue':
+        other['claim_items'] = [bad]
+    else:
+        other['pending_claim'] = dict(item=bad)
+    listing = dict(good, owner='Aria', owner_lower='aria', vendor_id='v1',
+                   status='reclaimed', store_kind='player_vendor')
+    _market(root, listings=dict(L1=listing), stalls=dict(v1=stall, v2=other))
+    entries = report.compare(root, market=True)['entries']
+    assert len(entries) == 2 and entries[-1]['listing'] == 'conflict'
+
+
+@pytest.mark.parametrize('key,raw', [('listings', '{}'), ('next_listing_id', 'true'),
+                                     ('version', '-1'), ('npc_quota', '[]'),
+                                     ('payout_history', '{}'), ('unknown', 'PRIVATE')])
+def test_invalid_metadata_cannot_look_like_an_empty_market(world, key, raw):
+    root, _ = world
+    _market(root)
+    db = sqlite3.connect(root / 'cluster.db')
+    try:
+        db.execute('INSERT OR REPLACE INTO vendor_meta VALUES (?,?)', (key, raw))
+        db.commit()
+    finally:
+        db.close()
+    before = fingerprint(root)
+    output = report.compare(root, market=True)
+    assert output['entries'] == [dict(kind='unreadable market metadata', character='Unknown')]
+    assert fingerprint(root) == before

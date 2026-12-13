@@ -74,8 +74,12 @@ def _number(value):
     return number
 
 
+def _value(raw):
+    return json.loads(raw, object_pairs_hook=_object, parse_constant=_number, parse_float=_number)
+
+
 def _decode(raw):
-    data = json.loads(raw, object_pairs_hook=_object, parse_constant=_number, parse_float=_number)
+    data = _value(raw)
     if not isinstance(data, dict):
         raise Unavailable()
     return data
@@ -199,7 +203,7 @@ def compare(root, *, names=False, install=None, bank=False, market=False):
             _check_names(db, records)
             records.sort(key=lambda pair: (pair[1]['captured_ns'], pair[0].name))
             if market:
-                result = market_review.summarize(db, _decode, names=names)
+                result = market_review.summarize(db, _value, names=names)
             elif bank:
                 result = bank_review.summarize(db, records, _decode, names=names)
             else:

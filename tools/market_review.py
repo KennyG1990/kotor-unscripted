@@ -37,7 +37,8 @@ def summarize(db, decode, *, names=False):
     def read(raw):
         if isinstance(raw, str):
             try:
-                return decode(raw)
+                value = decode(raw)
+                return value if isinstance(value, dict) else None
             except (ValueError, OverflowError, RecursionError):
                 pass
         return None
@@ -63,6 +64,18 @@ def summarize(db, decode, *, names=False):
                 add('seller credit pending', row['owner'])
         elif status not in ('listed', 'sold_player', 'sold_npc', 'cancelled', 'reclaimed', 'reclaimed_to_vault'):
             add('unrecognized listing state', row['owner'])
+
+    def count_links(row):
+        if not isinstance(row, dict):
+            return
+        queue = row.get('claim_items')
+        ticket = row.get('pending_claim')
+        items = list(queue) if isinstance(queue, list) else []
+        if isinstance(ticket, dict):
+            items.append(ticket.get('item'))
+        for item in items:
+            if isinstance(item, dict) and _name(item.get('listing_id')):
+                references[item['listing_id']] += 1
 
     def holder(row, key, stall):
         if not isinstance(row, dict) or not _name(row.get('owner')):
@@ -96,6 +109,18 @@ def summarize(db, decode, *, names=False):
             pending.append((key, owner, item, 'queued return'))
 
     meta = dict(db.execute("SELECT key, value_json FROM vendor_meta"))
+    for key, raw in meta.items():
+        if key in ('shelves', 'player_vendors'):
+            continue
+        try:
+            value = decode(raw) if isinstance(raw, str) else None
+            if (not isinstance(raw, str) or key == 'listings'
+                    or (key == 'npc_quota' and not isinstance(value, dict))
+                    or (key == 'payout_history' and not isinstance(value, list))
+                    or (key in ('version', 'next_listing_id', 'next_vendor_id') and not _positive(value))):
+                add('unreadable market metadata')
+        except (ValueError, OverflowError, RecursionError):
+            add('unreadable market metadata')
     for key in ('shelves', 'player_vendors'):
         if key not in meta and not meta and not listings:
             continue
@@ -105,6 +130,7 @@ def summarize(db, decode, *, names=False):
             continue
         for vid, data in group.items():
             if key == 'player_vendors':
+                count_links(data)
                 holder(data, vid, True)
             elif isinstance(data, dict):
                 for who, shelf in data.items():
@@ -112,9 +138,6 @@ def summarize(db, decode, *, names=False):
             else:
                 add('unreadable shelves')
 
-    for _, _, item, _ in pending:
-        if _name(item.get('listing_id')):
-            references[item['listing_id']] += 1
     for vid, owner, item, kind in pending:
         lid = item.get('listing_id')
         if _name(lid) and references[lid] > 1:
