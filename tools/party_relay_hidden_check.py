@@ -59,12 +59,15 @@ def deliveries(peers, messages):
         for _ in range(3):
             lines = history(peer)
             hud = peer.state('coopchatui status') if name in NAMES else None
-            if hud is None or hud['totalLines'] == len(lines):
+            if name not in NAMES:
+                break
+            if (not isinstance(hud, dict) or hud.get('hidden') is not False or hud.get('pinned') is not True
+                    or not isinstance(hud.get('visible'), list) or type(hud.get('totalLines')) is not int):
+                raise RuntimeError('HUD observation unavailable')
+            if hud['totalLines'] == len(lines):
                 break
         else:
             raise RuntimeError('Could not obtain a stable HUD observation')
-        if hud is not None and (hud['hidden'] or not hud['pinned'] or not isinstance(hud['visible'], list)):
-            raise RuntimeError('HUD observation unavailable')
         for sender, channel, token, recipients in messages:
             expected = int(name in recipients)
             found = [s for s in lines if token in s]

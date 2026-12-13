@@ -230,3 +230,11 @@ def test_unrelated_line_between_hud_and_history():
 
     peer.cmd = racing_read
     assert relay.deliveries({A: peer}, [(A, 'party', 'marker', {A})])
+
+@pytest.mark.parametrize('missing', [None, {}, [], dict(hidden=False, pinned=True, totalLines=1, visible=None)])
+def test_guest_hud_is_required(missing):
+    peer = World().peers[A]
+    peer.lines.append(dict(name=A, channel='party', text='marker'))
+    peer.state = lambda _: missing
+    with pytest.raises(RuntimeError, match='HUD observation'):
+        relay.deliveries({A: peer}, [(A, 'party', 'marker', {A})])
