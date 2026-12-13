@@ -15,8 +15,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <chrono>
+#include <iostream>
+
 #include <gtest/gtest.h>
 
+#include "reone/resource/container/folder.h"
 #include "reone/resource/resources.h"
 #include "reone/system/logutil.h"
 #include "reone/system/stream/fileoutput.h"
@@ -109,4 +113,54 @@ TEST(Resources, should_index_providers_and_get_resources_without_caching) {
     // cleanup
 
     std::filesystem::remove_all(tmpDirPath);
+}
+
+TEST(Resources, nested_folders_keep_lookup_order_and_directory_links) {
+    namespace fs = std::filesystem;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = fs::temp_directory_path() / ("reone-folder-" + std::to_string(stamp));
+    ASSERT_TRUE(fs::create_directory(root));
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(dir, ignored);
+        }
+    } cleanup {root};
+
+    const auto source = root / "voices";
+    const auto target = root / "external";
+    fs::create_directories(source / "area" / "actor");
+    fs::create_directory(target);
+    auto write = [](const fs::path &path, char value) {
+        FileOutputStream out(path);
+        out.write(&value, 1);
+        out.close();
+    };
+    write(source / "area" / "actor" / "Line.WAV", 'v');
+    write(source / "area" / "actor" / "repeat.txt", 'n');
+    write(target / "extra.wav", 'x');
+
+    FolderResourceContainer voices(source);
+    voices.init();
+    // Add another copy after the first insert. Directory iteration order
+    // is unspecified, but the first indexed resource must still win.
+    write(source / "Repeat.TXT", 'r');
+    voices.init();
+    EXPECT_EQ(2u, voices.resourceIds().size());
+    EXPECT_EQ(ByteBuffer {'v'}, voices.findResourceData(ResourceId("line", ResType::Wav)).value());
+    EXPECT_EQ(ByteBuffer {'n'}, voices.findResourceData(ResourceId("repeat", ResType::Txt)).value());
+    EXPECT_FALSE(voices.findResourceData(ResourceId("extra", ResType::Wav)));
+
+    std::error_code error;
+    fs::create_directory_symlink(target, source / "alias", error);
+    if (!error) {
+        FolderResourceContainer linked(source);
+        linked.init();
+        EXPECT_EQ(3u, linked.resourceIds().size());
+        EXPECT_EQ(ByteBuffer {'x'}, linked.findResourceData(ResourceId("extra", ResType::Wav)).value());
+    } else {
+        RecordProperty("directory_link_unavailable", error.value());
+        std::cout << "Directory link unavailable, error " << error.value() << std::endl;
+    }
 }
