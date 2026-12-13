@@ -8,13 +8,14 @@ Zero-Joule deterministic companion system:
 """
 from __future__ import annotations
 
+
 from dataclasses import dataclass
 import math
 from pathlib import Path
 import re
 import time
 
-from . import budget as budget_mod, factions as factions_mod, mmo_economy as econ, settings_page
+from . import budget as budget_mod, factions as factions_mod, mmo_economy as econ, raid_storage, settings_page
 
 
 _ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
@@ -552,7 +553,10 @@ class MercenaryManager:
             opts = ', '.join(sorted(SIGNATURE_LIEUTENANT_PRESETS))
             return False, f"[LIEUTENANT] Unknown preset '{preset_arg}'. Choose: {opts}.", None
 
-        members, is_ops = self.group_members_for(daemon, owner)
+        try:
+            members, is_ops = self.group_members_for(daemon, owner, require_roster=True)
+        except raid_storage.Unavailable:
+            return False, "Raid roster unavailable. Retry after the group updates resume.", None
         if is_ops and len(members) >= MAX_GROUP_SLOTS:
             return False, f"[LIEUTENANT] {owner}: Signature Lieutenants cannot join Raid Ops groups (> 4 slots already).", None
         group_mercs = self.mercs_for_group(daemon, members)
@@ -948,11 +952,12 @@ class MercenaryManager:
             f"Persona: {prof['personality']}"
         )
 
-    def group_members_for(self, daemon, owner: str) -> tuple[list[str], bool]:
+    def group_members_for(self, daemon, owner: str, *, require_roster=False) -> tuple[list[str], bool]:
         """Return `(human_member_names, is_ops)` for `owner`'s party or Ops group."""
         ops_mgr = getattr(daemon, 'ops_mgr', None)
         if ops_mgr is not None:
-            ops = ops_mgr.ops_of(owner)
+            lookup = getattr(ops_mgr, 'checked_ops_of', ops_mgr.ops_of) if require_roster else ops_mgr.ops_of
+            ops = lookup(owner)
             if ops is not None:
                 members = list(ops_mgr.members_of(ops))
                 if owner not in members:
@@ -1002,7 +1007,10 @@ class MercenaryManager:
         extra_hire_cost: int = 0,
     ) -> tuple[bool, str]:
         prec = daemon._ensure_player(owner, refresh_from_disk=True)
-        members, is_ops = self.group_members_for(daemon, owner)
+        try:
+            members, is_ops = self.group_members_for(daemon, owner, require_roster=True)
+        except raid_storage.Unavailable:
+            return False, "Raid roster unavailable. Retry after the group updates resume."
         if is_ops and len(members) >= MAX_GROUP_SLOTS:
             return False, f"{owner}: Mercenaries cannot join Raid Ops groups (> 4 slots already)."
         human_count = len(members)

@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 
-from . import crafting_storage, guild_storage, legacy_import, legacy_players, legacy_world, world_identity
+from . import crafting_storage, guild_storage, legacy_import, legacy_players, legacy_world, raid_storage, world_identity
 from .mmo_server import vaults
 
 
@@ -1145,53 +1145,23 @@ class ClusterStore:
             ('next_ops_id', _json_dumps_compact(safe_next)),
         )
 
-    def load_ops_groups_unlocked(self) -> tuple[dict[int, dict], dict[str, int], int]:
+    def load_ops_groups_unlocked(self, *, with_revision=False):
         self._ensure_schema_unlocked()
-        groups: dict[int, dict] = {}
-        invites: dict[str, int] = {}
-        next_ops_id = 1
         with self._use_conn_unlocked() as conn:
-            for oid, sjson in conn.execute('SELECT ops_id, state_json FROM ops_groups'):
-                try:
-                    orec = json.loads(sjson)
-                except ValueError:
-                    orec = None
-                oid_int = _parse_ops_int(oid)
-                if isinstance(orec, dict) and oid_int is not None:
-                    groups[oid_int] = orec
-            for plower, oid in conn.execute('SELECT player_lower, ops_id FROM ops_invites'):
-                oid_int = _parse_ops_int(oid)
-                if oid_int is not None:
-                    invites[str(plower).lower()] = oid_int
-            row = conn.execute("SELECT value_json FROM ops_meta WHERE key = 'next_ops_id'").fetchone()
-            if row:
-                try:
-                    next_ops_id = max(1, _safe_int(json.loads(row[0]), default=1))
-                except (ValueError, TypeError):
-                    next_ops_id = 1
-        next_ops_id = max(next_ops_id, max(groups.keys(), default=0) + 1)
-        return groups, invites, next_ops_id
+            snapshot = raid_storage.read(conn, roster=with_revision)
+        return snapshot if with_revision else snapshot[:3]
 
-    def load_ops_groups(self) -> tuple[dict[int, dict], dict[str, int], int]:
+    def load_ops_groups(self, *, with_revision=False):
         with self.lock:
-            return self.load_ops_groups_unlocked()
+            return self.load_ops_groups_unlocked(with_revision=with_revision)
 
-    def save_ops_groups_unlocked(
-        self,
-        groups: dict[int, dict],
-        invites: dict[str, int],
-        next_ops_id: int,
-    ) -> None:
-        now_ts = time.time()
+    def save_ops_groups_unlocked(self, groups, invites, next_ops_id, *, expected=None):
         with self.transaction_unlocked() as conn:
-            self._write_ops_groups_conn(conn, groups, invites, next_ops_id, now_ts)
+            digest = raid_storage.check_write(conn, groups, invites, next_ops_id, expected)
+            self._write_ops_groups_conn(conn, groups, invites, next_ops_id, time.time())
             self._set_meta_flag_unlocked(conn, 'legacy_ops_groups_migrated', '1')
+        return digest
 
-    def save_ops_groups(
-        self,
-        groups: dict[int, dict],
-        invites: dict[str, int],
-        next_ops_id: int,
-    ) -> None:
+    def save_ops_groups(self, groups, invites, next_ops_id, *, expected=None):
         with self.lock:
-            self.save_ops_groups_unlocked(groups, invites, next_ops_id)
+            return self.save_ops_groups_unlocked(groups, invites, next_ops_id, expected=expected)
