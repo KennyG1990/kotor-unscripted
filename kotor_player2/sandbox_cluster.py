@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import capacity, checkpoint, restart, transit, weekly_claims, world_slots
+from .mmo_server import capacity, checkpoint, restart, roster, transit, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1992,47 +1992,12 @@ class SandboxClusterCoordinator:
             )
             bphase, btotal = d._boss_human_phase() if hasattr(d, '_boss_human_phase') else (1, 4)
 
-            clients_detail = []
-            for c in clients:
-                g = c.get('guest') or {}
-                gname = g.get('name') or c.get('name')
-                if storage_ready:
-                    prec = d._ensure_player(gname)
-                    level = d._effective_level(c)
-                else:
-                    prec = d.players.get(gname, {})
-                    level = g.get('level') or prec.get('last_level') or 1
-                rej = int(c.get('commandsRejected') or 0)
-                viol = int(c.get('violations') or 0)
-                if viol > 0:
-                    issues.append(f'Player {gname} on {zid} has {viol} protocol violation(s)')
-                clients_detail.append(dict(
-                    id=c.get('id'),
-                    name=gname,
-                    address=str(c.get('address') or ''),
-                    ping_ms=int(c.get('pingMs') if c.get('pingMs') is not None else -1),
-                    acks=int(c.get('acks') or 0),
-                    resends=int(c.get('resends') or 0),
-                    accepted=int(c.get('commandsAccepted') or 0),
-                    rejected=rej,
-                    violations=viol,
-                    phase=int(c.get('phase') or 0),
-                    level=level,
-                    hp=g.get('hp', 0),
-                ))
-                online_players.append(dict(
-                    id=c.get('id'),
-                    name=gname,
-                    zone=zid,
-                    port=shard['port'],
-                    address=str(c.get('address') or ''),
-                    ping_ms=int(c.get('pingMs') if c.get('pingMs') is not None else -1),
-                    level=level,
-                    xp=g.get('xp', 0),
-                    credits=g.get('credits', 0),
-                    affiliations=list(prec.get('affiliations') or ()),
-                    reputation=dict(prec.get('reputation') or {}),
-                ))
+            clients_detail, players, warnings = roster.shard_rows(
+                zid, shard['port'], clients, d.players,
+                self.cluster_store if storage_ready else None, d.config.galaxy_mode,
+            )
+            online_players.extend(players)
+            issues.extend(warnings)
 
             if not alive:
                 issues.append(f'Shard {zid} process exited unexpectedly')

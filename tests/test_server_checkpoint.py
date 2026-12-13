@@ -719,3 +719,98 @@ def test_health_poll_cannot_recreate_displaced_database(cluster, tmp_path):
             store.db_path.rename(tmp_path / 'unexpected.db')
         moved.rename(store.db_path)
     assert '1 weekly reward slot pending' in cluster.execute_rcon('health')['output_text']
+
+
+def test_status_never_registers_a_player_even_after_save_and_reopen(cluster):
+    from kotor_player2.cluster_store import ClusterStore
+
+    shard = cluster.shards[cluster.gateway_zone]
+    daemon = shard['daemon']
+    shard['last_clients'] = [
+        dict(id=91, guest=dict(id=42, name='PreviewOnly', level=4, xp=10000)),
+        dict(id=92, name='NoGuestYet'),
+        dict(id=93),
+    ]
+    before = set(daemon.players), daemon._dirty_players.copy(), daemon._profile_versions.copy()
+    for verb in ('status', 'health', 'status'):
+        result = cluster.execute_rcon(verb)
+        assert result['ok']
+        if verb == 'status':
+            assert [(r['name'], r['level']) for r in result['data']['players']] == [
+                ('PreviewOnly', 5), ('NoGuestYet', 1), (None, 1)]
+    assert (set(daemon.players), daemon._dirty_players, daemon._profile_versions) == before
+    daemon._save_players()
+    with ClusterStore(cluster.state_dir) as fresh:
+        for name in ('PreviewOnly', 'NoGuestYet', 'Traveller'):
+            assert fresh.load_player(name) is None
+
+
+def test_status_displays_stored_player_without_hydrating_gameplay(cluster):
+    shard = cluster.shards[cluster.gateway_zone]
+    daemon = shard['daemon']
+    store = cluster.cluster_store
+    store.save_players({'Visitor': dict(name='Visitor', xp_granted=15000, last_level=2,
+                                        affiliations=['Guild'], reputation={'Guild': 12})})
+    shard['last_clients'] = [dict(id=41, name='Connection', pingMs=0, commandsRejected=2, violations=1,
+                                  guest=dict(name='Visitor', hp=5, credits=17))]
+    snap = cluster.execute_rcon('status')['data']
+    assert snap['online_players'] == [dict(id=41, name='Visitor', zone=cluster.gateway_zone,
+                                           port=shard['port'], address='', ping_ms=0, level=6, xp=0,
+                                           credits=17, affiliations=['Guild'], reputation={'Guild': 12})]
+    assert snap['active_shards'][0]['clients_detail'] == [
+        dict(id=41, name='Visitor', address='', ping_ms=0, acks=0, resends=0, accepted=0, rejected=2,
+             violations=1, phase=0, level=6, hp=5)]
+    assert snap['health']['status'] == 'warn'
+    assert 'Visitor' not in daemon.players and 'Visitor' not in daemon._profile_versions
+    assert store.load_player('Visitor')['last_level'] == 2
+
+
+def test_status_leaves_active_profile_unchanged_but_gameplay_advances_it(cluster):
+    from copy import deepcopy
+
+    shard = cluster.shards[cluster.gateway_zone]
+    daemon = shard['daemon']
+    guest = dict(name='Active', level=2, classes=[{'level': 3}, {'level': 4}])
+    shard['last_clients'] = [dict(id=18, guest=guest)]
+    record = daemon._ensure_player('Active')
+    record.update(last_level=3, affiliations=['New'], reputation={'New': 1})
+    before = deepcopy(record)
+    player = cluster.write_cluster_status()['online_players'][0]
+    assert player['level'] == 7
+    player['affiliations'].clear()
+    player['reputation'].clear()
+    assert record == before
+    assert daemon._effective_level(shard['last_clients'][0]) == 7
+    assert record['last_level'] == 7
+
+
+def test_status_recovers_from_lost_player_table_without_creating_profile(cluster):
+    shard = cluster.shards[cluster.gateway_zone]
+    shard['last_clients'] = [dict(id=1, guest=dict(name='Newcomer', level=3))]
+    with cluster.cluster_store.transaction() as db:
+        db.execute('ALTER TABLE players RENAME TO missing_players')
+    try:
+        snap = cluster.write_cluster_status()
+        assert snap['health']['status'] == 'warn'
+        assert 'Player profile unavailable' in str(snap['health']['issues'])
+        assert snap['online_players'][0]['level'] == 3
+    finally:
+        with cluster.cluster_store.transaction() as db:
+            db.execute('ALTER TABLE missing_players RENAME TO players')
+    assert cluster.write_cluster_status()['health']['status'] == 'healthy'
+    assert 'Newcomer' not in shard['daemon'].players
+
+
+@pytest.mark.parametrize('mode,expected', [('k1', 20), ('combined', 50), ('k2', 50)])
+def test_roster_xp_caps_and_degraded_storage(mode, expected):
+    from kotor_player2.mmo_server.roster import shard_rows
+
+    clients = [dict(id=7, name='Known', guest=dict(xp=2000000))]
+    profiles = {'Known': {'last_level': 4}}
+    store = Mock()
+    for source, level in ((store, expected), (None, 4)):
+        details, players, warnings = shard_rows('test', 27016, clients, profiles, source, mode)
+        assert not warnings
+        assert details[0]['level'] == players[0]['level'] == level
+    store.load_player.assert_not_called()
+    assert profiles == {'Known': {'last_level': 4}}

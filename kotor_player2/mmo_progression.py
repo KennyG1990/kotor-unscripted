@@ -38,6 +38,22 @@ def d20_level_from_xp(xp, *, max_level: int = 20):
     return level
 
 
+def effective_level(guest, profile, galaxy_mode):
+    """Compute the displayed level. Only gameplay updates the saved record."""
+    max_lvl = 50 if galaxy_mode in ('k2', 'combined') else 20
+    class_lvl_sum = sum(
+        int(c.get('level') or 0)
+        for c in (guest.get('classes') or ())
+        if isinstance(c, dict)
+    )
+    return max(
+        int(guest.get('level') or 1),
+        class_lvl_sum,
+        d20_level_from_xp(int(guest.get('xp') or 0), max_level=max_lvl),
+        d20_level_from_xp(int(profile.get('xp_granted') or 0), max_level=max_lvl),
+    )
+
+
 class ProgressionAndQuestsMixin:
     """XP/credit rewards, class/prestige promotion, Force trials, factions, quests, and bounties."""
 
@@ -257,18 +273,7 @@ class ProgressionAndQuestsMixin:
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name') or 'Traveller'
         prec = self._ensure_player(gname)
-        max_lvl = 50 if self.config.galaxy_mode in ('k2', 'combined') else 20
-        class_lvl_sum = sum(
-            int(c.get('level') or 0)
-            for c in (g.get('classes') or ())
-            if isinstance(c, dict)
-        )
-        lvl = max(
-            int(g.get('level') or 1),
-            class_lvl_sum,
-            d20_level_from_xp(int(g.get('xp') or 0), max_level=max_lvl),
-            d20_level_from_xp(int(prec.get('xp_granted') or 0), max_level=max_lvl),
-        )
+        lvl = effective_level(g, prec, self.config.galaxy_mode)
         prec['last_level'] = lvl
         return lvl
 
