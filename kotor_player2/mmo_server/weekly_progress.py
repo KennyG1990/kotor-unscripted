@@ -27,13 +27,17 @@ def preserve(db, daemon, name, week, slots, live):
     return record_id, entry
 
 
+def verify(db, copy, *, retired):
+    record_id, entry = copy
+    if _stored(db, record_id) != (None if retired else entry):
+        raise RuntimeError('Weekly progress publication incomplete')
+
+
 def retire(db, copy):
     """Only the transaction publishing this exact character may retire its copy."""
-    record_id, entry = copy
-    if _stored(db, record_id) != entry:
-        raise RuntimeError('Weekly progress changed')
-    result = db.execute('DELETE FROM weekly_first_progress WHERE id=?', (record_id,))
-    if result.rowcount != 1 or _stored(db, record_id) is not None:
+    verify(db, copy, retired=False)
+    result = db.execute('DELETE FROM weekly_first_progress WHERE id=?', (copy[0],))
+    if result.rowcount != 1:
         raise RuntimeError('Weekly progress publication incomplete')
 
 

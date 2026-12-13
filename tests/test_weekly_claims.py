@@ -636,3 +636,30 @@ def test_later_claim_does_not_retire_first_interrupted_copy(tmp_path, monkeypatc
         with d.cluster_store.lock, d.cluster_store._use_conn_unlocked() as db:
             assert db.execute('SELECT * FROM weekly_first_progress').fetchall() == [earlier]
             assert dict(db.execute('SELECT slot, confirmed FROM weekly_claims')) == dict(cull=0, contract=1, elite=1)
+
+
+@pytest.mark.parametrize('phase, trigger', [
+    ('reserve', 'AFTER INSERT ON weekly_claims BEGIN DELETE FROM weekly_first_progress; END'),
+    ('cleanup', 'AFTER DELETE ON weekly_first_progress BEGIN DELETE FROM players; END'),
+    ('confirm', 'AFTER UPDATE ON weekly_claims BEGIN DELETE FROM players; END'),
+    ('slot', 'AFTER UPDATE ON weekly_claims BEGIN UPDATE weekly_claims SET confirmed=0; END'),
+])
+def test_final_transaction_readback_catches_late_changes(tmp_path, phase, trigger):
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        for slot in ('cull', 'elite'):
+            d.bounty_mgr.record_progress(d, NAME, slot, 20)
+        d.players[NAME]['xp_granted'] = 85
+        with d.cluster_store.transaction() as db:
+            db.execute('CREATE TRIGGER late_change ' + trigger)
+        assert not claim(d, '')[0]
+        with d.cluster_store.lock, d.cluster_store._use_conn_unlocked() as db:
+            slots = db.execute('SELECT confirmed FROM weekly_claims').fetchall()
+            copies = db.execute('SELECT record FROM weekly_first_progress').fetchall()
+        if phase == 'reserve':
+            assert not slots and not copies and grants(host) == 0
+        else:
+            assert slots == [(0,), (0,)] and grants(host) == 1
+            assert len(copies) == 1 and json.loads(copies[0][0])['profile']['xp_granted'] == 85
+            assert d.cluster_store.load_player(NAME)['xp_granted'] == 85
+            assert not claim(d, '')[0] and grants(host) == 1

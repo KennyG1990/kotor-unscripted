@@ -108,6 +108,19 @@ def label(history, claimed, contract, count):
     return 'READY' if count >= contract['target'] else f"{count}/{contract['target']}"
 
 
+def _verify(db, ticket, payload, *, published=False, confirmed=False):
+    # Recheck after the last statement, including any database triggers.
+    if _profile(db, ticket.name) != payload:
+        raise StaleProfile
+    profile_refresh.verify_vault(db, ticket.name, ticket.live)
+    if ticket.first_copy:
+        weekly_progress.verify(db, ticket.first_copy, retired=published)
+    for key in ticket.keys:
+        row = db.execute('SELECT confirmed FROM weekly_claims WHERE player_key=? AND week=? AND slot=?', key)
+        if row.fetchone() != (int(confirmed),):
+            raise RuntimeError('Weekly slot not confirmed')
+
+
 def reserve(daemon, name, week, candidates, claimed, live, original):
     if name in daemon._weekly_refresh_required:
         raise StaleProfile
@@ -144,9 +157,9 @@ def reserve(daemon, name, week, candidates, claimed, live, original):
         result = db.executemany(
             'INSERT INTO weekly_claims (player_key, week, slot) VALUES (?, ?, ?)', ticket.keys,
         )
-        saved = _status(db, name, week)
-        if result.rowcount != len(slots) or any(saved.get(slot) != 0 for slot in slots):
+        if result.rowcount != len(slots):
             raise RuntimeError('Weekly reservation incomplete')
+        _verify(db, ticket, profile)
     daemon._profile_versions.update(versions)
     return ticket
 
@@ -237,17 +250,16 @@ def finish(daemon, ticket, player, confirmed):
     store = daemon.cluster_store
     versions = {}
     with _transaction(store) as db:
-        profile_refresh.verify_vault(db, ticket.name, ticket.live)
+        _verify(db, ticket, ticket.profile)
         revision = profile_version(ticket.profile) if ticket.profile is not None else None
         if (daemon.players.get(ticket.name) is not ticket.live
                 or admission.held(daemon, ticket.name) or ticket.name in daemon._weekly_refresh_required
                 or _pending_state(daemon, ticket.name) != ticket.original
-                or daemon._profile_versions.get(ticket.name) != revision
-                or _profile(db, ticket.name) != ticket.profile):
+                or daemon._profile_versions.get(ticket.name) != revision):
             raise StaleProfile
         payload = profile_payload(player)
         store.save_players_unlocked({ticket.name: player}, versions=versions)
-        if _profile(db, ticket.name) != payload or versions.get(ticket.name) != profile_version(payload):
+        if versions.get(ticket.name) != profile_version(payload):
             raise RuntimeError('Weekly profile not saved')
         if ticket.first_copy:
             weekly_progress.retire(db, ticket.first_copy)
@@ -259,6 +271,7 @@ def finish(daemon, ticket, player, confirmed):
             )
             if result.rowcount != len(ticket.slots):
                 raise RuntimeError('Weekly confirmation incomplete')
+        _verify(db, ticket, payload, published=True, confirmed=confirmed)
     daemon._profile_versions.update(versions)
     # Preserve references held by ongoing quests and other systems.
     ticket.live.update({k: v for k, v in player.items() if k not in ticket.live or ticket.live[k] != v})
