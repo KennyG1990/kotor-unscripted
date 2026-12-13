@@ -26,6 +26,7 @@ from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
 from .ai_router import SandboxAiRouter
+from .roster import standalone_row
 from .config import SandboxServerConfig
 from .constants import _SANDBOX_OP_NAME_RE
 
@@ -568,20 +569,7 @@ class DaemonCoreMixin:
             zone=self.zone.zone_id,
             zone_label=self.zone.label,
             players=[
-                dict(
-                    id=c.get('id'),
-                    name=(c.get('guest') or {}).get('name') or c.get('name'),
-                    level=self._effective_level(c),
-                    xp=(c.get('guest') or {}).get('xp', 0),
-                    credits=(c.get('guest') or {}).get('credits', 0),
-                    party_id=(self._party_of((c.get('guest') or {}).get('name') or c.get('name')) or {}).get('id', 0),
-                    alignment=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('alignment', 50)),
-                    pvp_kills=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('pvp_kills', 0)),
-                    pvp_deaths=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('pvp_deaths', 0)),
-                    bounty_credits=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('bounty_credits', 0)),
-                    affiliations=list(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('affiliations') or ()),
-                    reputation=dict(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('reputation') or {}),
-                )
+                standalone_row(c, self.players, self.cluster_store, self.config.galaxy_mode, self._party_of)
                 for c in clients
             ],
             parties=[dict(id=p['id'], leader=p['leader'], members=list(p['members'])) for p in self.parties.values()],

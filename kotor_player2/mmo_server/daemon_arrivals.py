@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import time
 from ..mmo_director import ZONE_HUB_SPAWN_OVERRIDES
+from ..mmo_progression import effective_level
 
 from .constants import (
     CLASS_ID_TO_KEY,
@@ -151,6 +152,9 @@ class ArrivalsMixin:
             if arriving:
                 arriving_names.append(gname)
             prec = self._ensure_player(gname, refresh_from_disk=arriving)
+            # Remember the level before title checks and normal active-player saves.
+            # Status writers must never be responsible for advancing a profile.
+            prec['last_level'] = effective_level(g, prec, self.config.galaxy_mode)
             self._active_guest_names.add(gname)
             pid_saved = int(prec.get('party_id') or 0)
             if pid_saved > 0 and self._party_of(gname) is None:

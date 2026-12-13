@@ -814,3 +814,61 @@ def test_roster_xp_caps_and_degraded_storage(mode, expected):
         assert details[0]['level'] == players[0]['level'] == level
     store.load_player.assert_not_called()
     assert profiles == {'Known': {'last_level': 4}}
+
+
+@pytest.fixture
+def standalone(tmp_path):
+    from kotor_player2.sandbox_server import SandboxAiRouter, SandboxServerDaemon
+
+    root = _make_fake_mod_root(tmp_path / 'single')
+    cfg = SandboxServerConfig(zone_id='tar_m02aa', bot_count=0,
+                              max_llm_calls_per_hour=0, council_enabled=False).clean()
+    daemon = SandboxServerDaemon(root, FakeDedicatedHost(), root / 'srv', cfg, seed=3,
+                                 ai_router=SandboxAiRouter(root, cfg, explicit_key=''))
+    try:
+        yield daemon
+    finally:
+        daemon.shutdown()
+
+
+def test_standalone_status_does_not_register_or_refresh_players(standalone):
+    from copy import deepcopy
+
+    d = standalone
+    d.cluster_store.save_players({'Ready': dict(name='Ready', last_level=2, alignment=41, pvp_kills=3,
+                                                pvp_deaths=1, bounty_credits=20, affiliations=['Test'],
+                                                reputation={'Test': 6})})
+    d.parties[4] = dict(id=4, leader='Ready', members=['Ready'])
+    clients = [dict(id=90, name='Waiting'), dict(id=91, name='Connection',
+               guest=dict(id=50, name='Ready', level=7, xp=200, credits=6))]
+    before = deepcopy(d.players), d._dirty_players.copy(), d._profile_versions.copy()
+    for _ in range(2):
+        rows = d.write_status(net=dict(clients=clients))['players']
+        assert rows[0]['name'] == 'Waiting' and rows[0]['alignment'] == 50
+        assert rows[1] == dict(id=91, name='Ready', level=7, xp=200, credits=6, party_id=4,
+                               alignment=41, pvp_kills=3, pvp_deaths=1, bounty_credits=20,
+                               affiliations=['Test'], reputation={'Test': 6})
+    assert (d.players, d._dirty_players, d._profile_versions) == before
+    d._save_players()
+    assert d.cluster_store.load_player('Waiting') is None
+    assert d.cluster_store.load_player('Ready')['last_level'] == 2
+
+
+def test_guest_level_saved_without_status_poll(standalone):
+    from kotor_player2.cluster_store import ClusterStore
+
+    d = standalone
+    clients = [dict(id=91, name='Waiting'), dict(id=92, guest=dict(id=32, name='Hero', level=7))]
+    d._provision_new_guests(clients)
+    assert d.players['Hero']['last_level'] == 7
+    clients[1]['guest']['level'] = 9
+    d._provision_new_guests(clients)
+    assert d.players['Hero']['last_level'] == 9
+    d._save_players()
+    with ClusterStore(d.server_dir) as fresh:
+        assert fresh.load_player('Waiting') is None
+        assert fresh.load_player('Hero')['last_level'] == 9
+    d._recently_evicted['Hero'] = float('inf')
+    clients[1]['guest']['level'] = 12
+    d._provision_new_guests(clients)
+    assert d.players['Hero']['last_level'] == 9
