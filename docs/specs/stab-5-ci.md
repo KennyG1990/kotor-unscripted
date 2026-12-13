@@ -40,7 +40,7 @@ Compare the original five failures with fresh GitHub Actions results on the cand
 
 The first expanded matrix exposed a rendering dependency during inventory test collection. The offline comparison now imports without the rendering stack. Both Python jobs in [run 48988612064](https://github.com/KennyG1990/kotor-unscripted/actions/runs/48988612064) passed at 8b51395, including the five original failures.
 
-The 55-file selection (#470) adds ordinary profile writes, credits, physical items, crafting lockers and stale bank selections on both platforms. The exact Windows list passed 1,186 checks. The package check passed separately against a76e0dd094. The new native engine and hosted results remain pending.
+The 55-file selection (#470) adds ordinary profile writes, credits, physical items, crafting lockers and stale bank selections on both platforms. The exact Windows list passed 1,186 checks. The package check passed separately against f0fe20e4c4 with 15 matching binaries per seat. The Windows native suite passed 4,273 checks with 13 skips. Hosted results for this selection remain pending.
 
 The 50-file selection (#455) adds ship profile continuity, Comlink and raid tracker reads, automatic saves and manual checkpoints. Run all five on Windows and Ubuntu. The local Windows run passed 1,035 checks. The library check passed separately against the isolated a76e0dd094 runtime. Hosted results remain pending.
 

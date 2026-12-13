@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: docs/specs/cond-1*, docs/specs/house-2*, #190, #278, #151
-commits: 94a19ed
+commits: 2685811
 validation: Partial, candidate review only. See #291.
 ---
 
@@ -36,18 +36,18 @@ A failed persistence scenario blocks dependent integration. No assumed housing c
 
 Review #279 evidence, existing release checks, independent verdicts and candidate hashes. Recheck any affected paths after integration.
 
-## Branch readiness at 94a19ed
+## Branch readiness at 2685811
 
 Independently accepted milestones remain 0 of 12 under #279. The two STAB-4 sheets count once. There is no integrated candidate. Release stays blocked. The following 15 checks describe this branch only and do not replace the full release criteria.
 
 | Evidence | Count | Checks |
 | --- | ---: | --- |
-| Passed locally | 7 | Windows Python selection and separate library fixture (#461), Windows native suite with 13 skips (#439), Free Mode on retry, Story Mode, friend seat (#435), exact HUD recipients and direct two-title batch without fallback (#426) on engine a76e0dd094 |
-| Failed | 1 | Legacy numeric HUD targets (#408) reached the wrong guest on a76e0dd094 in both single and batch controls. |
+| Passed locally | 7 | Windows Python selection (#470) with separate library fixture, native suite (4,273 passed, 13 skipped), Free Mode (32), Story Mode (24), friend seat (9) under #466, exact HUD recipients and direct two-title batch without fallback (#426) on engine f0fe20e4c4 |
+| Failed | 1 | Legacy numeric HUD targets (#408) reached the wrong guest on f0fe20e4c4 in both single and batch controls. |
 | Missing | 4 | 32-player zone, 64-player galaxy, 128-player galaxy (#290), independent acceptance |
 | Stale | 3 | Cross-game soak and return on engine 166be6f035, [hosted CI](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49047617440) at 3f4592b and [release signoff](https://github.com/KennyG1990/kotor-unscripted/issues/151) on the earlier candidate |
 
-Free Mode timed out on guest movement once before passing unchanged. Keep #459 open. The separate Ebon Hawk check (#435) passed two round trips and a fresh-client reconnect on a76e0dd094 before the final bank error change. The separate native test (#439) confirmed the stored owner after disconnect and before retry. Neither check covers the multizone soak. Lost bank replies (#460) remain a separate release blocker. Check scale in a reserved environment. The designated verifier must independently replay all affected journeys on an integrated candidate.
+Free Mode passed on this build. Two earlier failures show a busy host response on the first move. Keep #459 open until the cause is known. The separate Ebon Hawk check (#435) passed two round trips and a fresh-client reconnect on a76e0dd094 before the final bank error change. The separate native test (#439) confirmed the stored owner after disconnect and before retry. Neither check covers the multizone soak. Lost bank replies (#460) still need independent recovery checks. Check scale in a reserved environment. The designated verifier must independently replay all affected journeys on an integrated candidate.
 
 The next combat check is the diminished and immune feedback in [COND-1](https://github.com/KennyG1990/kotor-unscripted/issues/190) using the current engine. The earlier 19 checks belong to #286. [HOUSE-2](https://github.com/KennyG1990/kotor-unscripted/issues/278) still needs Ken's decisions on price, collision, storage, placement and HOUSE-1. Neither feature is cleared for integration.
 
