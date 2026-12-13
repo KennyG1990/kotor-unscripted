@@ -24,6 +24,7 @@ from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
 from . import settings_page, vendor_expiry, vendor_purchase
+from .mmo_server import bank_state
 
 SHELF_RENT_COST = 100
 SHELF_LEASE_SEC = 7 * 86400
@@ -689,15 +690,13 @@ class VendorManager:
         used_credits = sum(_clean_int(ev.get('credits'), 0, low=0) for ev in recent)
         return used_items, used_credits, recent
 
-    @staticmethod
-    def _ensure_player_record(daemon, speaker: str) -> dict:
-        prec = daemon._ensure_player(speaker, refresh_from_disk=True, mark_dirty=True)
-        return prec
-
     def _store_item_in_player_vault_unlocked(self, daemon, owner: str, resref: str, name: str, metadata: dict | None = None) -> bool:
         """Store an unsold item inside owner's persistent Vault (`bank_items`) if space remains."""
-        prec = self._ensure_player_record(daemon, owner)
-        bitems = econ._bank_items_list(prec)
+        prec = daemon._ensure_player(owner)
+        if ('bank_pending' in prec or not bank_state.readable(prec)
+                or not bank_state.valid_item(dict(resref=resref, metadata={} if metadata is None else metadata))):
+            return False
+        bitems = prec.setdefault('bank_items', [])
         rr = str(resref or '').strip().lower()
         existing = next(
             (b for b in bitems if str(b.get('resref') or '').lower() == rr and not (metadata or {}) and not b.get('metadata')),
@@ -1040,7 +1039,9 @@ class VendorManager:
                     return False, f'{speaker}: you have no shelf earnings on {display_vendor}.'
 
             accrued = int(holder.get('accrued_credits') or 0)
-            claim_list = list(holder.get('claim_items') or ()) if target_kind == 'player_vendor' else []
+            claim_list = holder.get('claim_items', []) if target_kind == 'player_vendor' else []
+            if not isinstance(claim_list, list) or not all(bank_state.single_return(c) for c in claim_list):
+                return False, f'{speaker}: returned items need review on {display_vendor}.'
             if holder.get('pending_payout'):
                 return False, f'{speaker}: previous payout needs review on {display_vendor}.'
             if accrued <= 0 and not claim_list:
@@ -1053,7 +1054,9 @@ class VendorManager:
                     return False, message
                 if target_kind == 'player_vendor':
                     holder = self.data['player_vendors'][vid]
-                    claim_list = list(holder.get('claim_items') or ())
+                    claim_list = holder.get('claim_items', [])
+                    if not isinstance(claim_list, list) or not all(bank_state.single_return(c) for c in claim_list):
+                        return True, f'{speaker}: collected {paid} cr. Returned items need review.'
 
             delivered_items = 0
             kept_claims: list[dict] = []

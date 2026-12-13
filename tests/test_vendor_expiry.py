@@ -197,7 +197,8 @@ def test_bank_capacity_metadata_and_overflow_message(area):
     player['bank_items'] = [dict(resref=ITEM, count=2)] + [
         dict(resref=f'item_{i}', count=1) for i in range(market.econ.max_bank_slots_for(player) - 1)]
     rows = area.vendor_mgr.data['listings']
-    meta = dict(craft_id='forge8', forge_spec=dict(durability=85))
+    meta = dict(craft_kind='forged', craft_id='forge8',
+                forge_spec=dict(craft_id='forge8', resref=ITEM, durability=85))
     rows['L2'] = dict(rows['L1'], listing_id='L2', metadata=meta)
     area.vendor_mgr._save_unlocked()
     messages = []
@@ -316,3 +317,39 @@ def test_native_only_peer_update(area, tmp_path, changed):
         assert store.load_player_vault('Revan')[1] == 'second'
     finally:
         idle.cluster_store.close()
+
+
+def test_legacy_stack_merges_and_retries_once(area):
+    player = area._ensure_player('Revan')
+    player['bank_items'] = [dict(resref=ITEM)]
+    assert reap(area) and not reap(area)
+    assert area.cluster_store.load_player('Revan')['bank_items'] == [dict(resref=ITEM, count=2)]
+
+
+@pytest.mark.parametrize('destination', ['claim', 'listing'])
+def test_malformed_incoming_recipe_stays_at_stall(area, destination):
+    shop = area.vendor_mgr
+    item = dict(resref=ITEM, metadata=dict(craft_kind='forged', craft_id='x',
+                                          forge_spec=dict(craft_id='x', resref='wrong', durability=85)))
+    if destination == 'claim':
+        shop.data['player_vendors']['v1']['claim_items'].append(item)
+    else:
+        shop.data['listings']['L1'].update(item)
+    shop._save_unlocked()
+    before = area.cluster_store.load_vendors()
+    assert not reap(area)
+    assert not area.cluster_store.load_player('Revan')
+    assert area.cluster_store.load_vendors() == before
+
+
+@pytest.mark.parametrize('invalid', [None, {}, [dict(resref=ITEM, count=2)], [dict(resref=ITEM, metadata='bad')]])
+def test_unreadable_claim_cannot_be_discarded_or_paid(area, invalid):
+    shop = area.vendor_mgr
+    shop.data['player_vendors']['v1'].update(claim_items=invalid)
+    shop._save_unlocked()
+    before = area.cluster_store.load_vendors()
+    with patch.object(area, '_sandbox_op', side_effect=AssertionError) as command:
+        ok, reason = shop.collect_earnings(area, area.host.clients[0], 'Revan', vendor_id='v1')
+        assert not ok and 'review' in reason
+        command.assert_not_called()
+    assert area.cluster_store.load_vendors() == before

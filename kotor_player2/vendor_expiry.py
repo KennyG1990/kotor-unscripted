@@ -4,7 +4,7 @@ from copy import copy, deepcopy
 import math
 
 from .cluster_store import profile_payload, profile_version, transaction_held
-from .mmo_server import admission, vaults
+from .mmo_server import admission, bank_state, vaults
 
 STALL_GRACE_SEC = 48 * 3600
 TERMINAL = ('sold_player', 'sold_npc', 'reclaimed', 'reclaimed_to_vault', 'cancelled')
@@ -34,17 +34,8 @@ def expired(stall, now):
             and now >= end + STALL_GRACE_SEC)
 
 
-def _item(row):
-    return (isinstance(row, dict) and isinstance(row.get('resref'), str)
-            and bool(row['resref'].strip()) and isinstance(row.get('metadata', {}), dict))
-
-
 def _valid_bank(player):
-    items = player.get('bank_items', [])
-    credits = player.get('bank_credits', 0)
-    return ('bank_pending' not in player and type(credits) is int and credits >= 0
-            and isinstance(items, list)
-            and all(_item(i) and type(i.get('count')) is int and i['count'] > 0 for i in items))
+    return 'bank_pending' not in player and bank_state.readable(player)
 
 
 def _profile(area, db, owner, idle, evict):
@@ -97,7 +88,7 @@ def _stock(state, vid, stall, owner):
     amount = stall.get('accrued_credits', 0)
     if (stall.get('vendor_id', vid) != vid or stall.get('owner_lower', owner.lower()) != owner.lower()
             or 'pending_payout' in stall or type(amount) is not int or amount < 0
-            or not isinstance(claims, list) or not all(_item(c) for c in claims)):
+            or not isinstance(claims, list) or not all(bank_state.single_return(c) for c in claims)):
         return
     stock = []
     for lid, row in state['listings'].items():
@@ -106,7 +97,7 @@ def _stock(state, vid, stall, owner):
         if (row.get('status') != 'listed' or row.get('listing_id') != lid
                 or row.get('store_kind', 'player_vendor') != 'player_vendor'
                 or row.get('owner') != owner or row.get('owner_lower') != owner.lower()
-                or not _item(row) or any(c.get('listing_id') == lid for c in claims)):
+                or not bank_state.single_return(row) or any(c.get('listing_id') == lid for c in claims)):
             return
         stock.append(row)
     return stock
@@ -126,7 +117,7 @@ def _pack(stall, stock, player, now):
                          and b['resref'].lower() == ref), None)
         row.update(status='reclaimed_to_vault', reclaimed_at=now)
         if existing is not None:
-            existing['count'] += 1
+            existing['count'] = existing.get('count', 1) + 1
         elif len(items) < capacity:
             item = dict(resref=ref, name=row.get('name') or ref, count=1)
             if meta:

@@ -2,7 +2,7 @@
 from contextlib import nullcontext
 from copy import deepcopy
 
-from . import bank_credits, travel_profiles
+from . import bank_credits, bank_state, travel_profiles
 
 
 def _credit(manager, record, meta):
@@ -55,7 +55,8 @@ def withdraw(daemon, row, name, player, index, original, revision):
         guard = nullcontext() if manager.lock is store.lock else manager.lock
         with guard, store.lock:
             if (daemon.players.get(name) is not player or daemon._profile_versions.get(name) != revision
-                    or player.get('bank_items') != original or 'bank_pending' in player):
+                    or not bank_state.readable(player) or player.get('bank_items') != original
+                    or 'bank_pending' in player):
                 return bank_credits._review(daemon)
             cache = manager.data['players']
             if type(cache) is not dict:

@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 
-from . import travel_profiles
+from . import bank_state, travel_profiles
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,8 @@ def commit(daemon, name, player, expected, ticket, snapshot, **changes):
         if ticket is None:
             changes['bank_snapshot'] = hashlib.sha256(payload.encode('ascii')).hexdigest()
     with store.lock:
-        if (daemon.players.get(name) is not player or select(daemon, name, player) != expected
+        if (daemon.players.get(name) is not player or not bank_state.readable(player)
+                or not bank_state.readable({**player, **changes}) or select(daemon, name, player) != expected
                 or ('bank_pending' in player) != (expected.pending is not None)):
             raise ValueError('Bank selection changed')
         fields = set(changes) | {'bank_pending'}

@@ -16,7 +16,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
-from .mmo_server import bank_credits, bank_items, bank_locker, bank_reservation, travel_profiles, vaults
+from .mmo_server import bank_credits, bank_items, bank_locker, bank_reservation, bank_state, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -554,14 +554,6 @@ def sell_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 
     return True, f"[SHOP] {speaker} sold {count}x {display_name_for(match)} for +{payout} cr."
 
 
-def _bank_items_list(prec: dict) -> list[dict]:
-    items = prec.setdefault('bank_items', [])
-    if not isinstance(items, list):
-        items = []
-        prec['bank_items'] = items
-    return items
-
-
 def max_bank_slots_for(prec: dict | None) -> int:
     if not isinstance(prec, dict):
         return MAX_BANK_SLOTS
@@ -584,8 +576,10 @@ def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
         return f"[BANK] {speaker}: balance unavailable pending review."
     if 'bank_pending' in prec:
         return f"[BANK] {speaker}: pending bank transfer needs review."
-    credits = int(prec.get('bank_credits') or 0)
-    bitems = _bank_items_list(prec)
+    if not bank_state.readable(prec):
+        return f"[BANK] {speaker}: saved vault needs review. Contact the host."
+    credits = prec.get('bank_credits', 0)
+    bitems = prec.get('bank_items', [])
     max_slots = max_bank_slots_for(prec)
     preview = ', '.join(f"#{i + 1}:{it.get('name') or it.get('resref')}x{int(it.get('count') or 1)}" for i, it in enumerate(bitems[:6]))
     more = f' (+{len(bitems) - 6} more)' if len(bitems) > 6 else ''
@@ -719,6 +713,8 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
         prec = bank_credits.read(daemon, speaker)
         if "bank_pending" in prec:
             return bank_credits._review(daemon)
+        if not bank_state.readable(prec):
+            return False, f"{speaker}: saved vault needs review. Contact the host."
         selected = bank_reservation.select(daemon, speaker, prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
@@ -749,7 +745,10 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
         if craft_id:
             if qty != 1:
                 return False, f"{speaker}: forged item '{label}' ({craft_id}) must be deposited one at a time."
-            ok_meta, ferr, meta = _resolve_forged_item_metadata(daemon, match, label)
+            try:
+                ok_meta, ferr, meta = _resolve_forged_item_metadata(daemon, match, label)
+            except (ValueError, TypeError, OverflowError):
+                return False, f"{speaker}: forged item needs review. Keep it in your backpack."
             if not ok_meta:
                 return False, f"{speaker}: {ferr}."
             max_slots = max_bank_slots_for(prec)
@@ -757,7 +756,10 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 return False, f"{speaker}: Galactic Bank is full ({max_slots} stacks max)."
             if isinstance(meta.get('forge_spec'), dict):
                 fspec_bank = dict(meta['forge_spec'])
-                if len(match.get('customProps', match.get('props', []))) != len(fspec_bank.get('props', [])):
+                live_props = match.get('customProps', match.get('props', []))
+                props = fspec_bank.get('props', [])
+                if (not isinstance(live_props, list) or not isinstance(props, list) or len(live_props) != len(props)
+                        or type(fspec_bank.get('flags', 0)) is not int or type(match.get('craftFlags', 0)) is not int):
                     return False, f"{speaker}: cannot verify forged properties. Keep this item in your backpack."
                 # The recipe may predate wear. Preserve ledger-only flags and live engine state.
                 saved = int(fspec_bank.get('flags') or 0)
@@ -767,6 +769,8 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 fspec_bank['equip'] = False
                 meta['forge_spec'] = fspec_bank
             item = dict(resref=resref, name=label, count=1, metadata=meta)
+            if not bank_state.valid_item(item):
+                return False, f"{speaker}: forged item needs review. Keep it in your backpack."
             return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected)
 
         available = sum(
@@ -797,6 +801,8 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         prec = bank_credits.read(daemon, speaker)
         if "bank_pending" in prec:
             return bank_credits._review(daemon)
+        if not bank_state.readable(prec):
+            return False, f"{speaker}: saved vault needs review. Contact the host."
         selected = bank_reservation.select(daemon, speaker, prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
