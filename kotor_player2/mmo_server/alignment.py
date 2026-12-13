@@ -7,7 +7,7 @@ from . import admission, guest_delivery
 
 def discover(daemon, packet):
     # A missing or malformed flag must never downgrade an exact host.
-    if daemon._alignment_client_ids is not True:
+    if getattr(daemon, '_alignment_client_ids', None) is not True:
         value = packet.get('alignmentClientIds', False)
         daemon._alignment_client_ids = value if type(value) is bool else None
 

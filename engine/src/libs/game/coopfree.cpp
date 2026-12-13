@@ -5555,7 +5555,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         auto record = _guests.find(client->name);
         auto creature = _game.getObjectById<Creature>(client->guestId);
-        if (!creature || record == _guests.end() || record->second.name.empty() ||
+        if (!creature || !creature->isRuntimeLive() || record == _guests.end() || record->second.name.empty() ||
             creature->name() != record->second.name || encodeBase64(record->second.name) != args[5]) {
             return "coopsandbox set_alignment_id: character unavailable or changed";
         }
