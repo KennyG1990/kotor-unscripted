@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 
-from . import legacy_players, world_identity
+from . import legacy_import, legacy_players, world_identity
 from .mmo_server import vaults
 
 
@@ -596,27 +596,27 @@ class ClusterStore:
 
             # 4. crafting.json
             if self._meta_flag_unlocked(conn, 'legacy_crafting_migrated') != '1':
-                count_cr = int(conn.execute('SELECT COUNT(*) FROM crafting_players').fetchone()[0])
-                cr_path = self.state_dir / 'crafting.json'
-                cr_data = _read_json_file(cr_path)
-                if count_cr == 0 and isinstance(cr_data, dict):
-                    self._write_crafting_conn(conn, cr_data, now_ts)
-                    self._set_meta_flag_unlocked(conn, 'legacy_crafting_migrated', '1')
+                occupied = conn.execute(
+                    'SELECT EXISTS(SELECT 1 FROM crafting_players) OR EXISTS(SELECT 1 FROM crafting_meta)'
+                ).fetchone()[0]
+                ledger = legacy_import.read_ledger(
+                    self.state_dir, 'crafting.json', 'players', legacy_import.CRAFTING, occupied=occupied)
+                if ledger is not None:
+                    self._write_crafting_conn(conn, ledger, now_ts)
                     migrated_now.append('crafting')
-                elif not cr_path.is_file():
-                    self._set_meta_flag_unlocked(conn, 'legacy_crafting_migrated', '1')
+                self._set_meta_flag_unlocked(conn, 'legacy_crafting_migrated', '1')
 
             # 5. vendors.json
             if self._meta_flag_unlocked(conn, 'legacy_vendors_migrated') != '1':
-                count_v = int(conn.execute('SELECT COUNT(*) FROM vendor_listings').fetchone()[0])
-                v_path = self.state_dir / 'vendors.json'
-                v_data = _read_json_file(v_path)
-                if count_v == 0 and isinstance(v_data, dict):
-                    self._write_vendors_conn(conn, v_data, now_ts)
-                    self._set_meta_flag_unlocked(conn, 'legacy_vendors_migrated', '1')
+                occupied = conn.execute(
+                    'SELECT EXISTS(SELECT 1 FROM vendor_listings) OR EXISTS(SELECT 1 FROM vendor_meta)'
+                ).fetchone()[0]
+                ledger = legacy_import.read_ledger(
+                    self.state_dir, 'vendors.json', 'listings', legacy_import.VENDORS, occupied=occupied)
+                if ledger is not None:
+                    self._write_vendors_conn(conn, ledger, now_ts)
                     migrated_now.append('vendors')
-                elif not v_path.is_file():
-                    self._set_meta_flag_unlocked(conn, 'legacy_vendors_migrated', '1')
+                self._set_meta_flag_unlocked(conn, 'legacy_vendors_migrated', '1')
 
             # 6. ops_groups.json
             if self._meta_flag_unlocked(conn, 'legacy_ops_groups_migrated') != '1':
