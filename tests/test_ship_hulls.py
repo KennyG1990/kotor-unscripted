@@ -436,11 +436,17 @@ class ShipHullsTests(unittest.TestCase):
             settings_page._validate_spec(host.menus[-1][1])
             self.assertTrue(any('Starship Hangar' in r for r in host.menus[-1][1]['rows']))
 
+            ramp = {'clientId': 1, 'player': 'Capt', 'role': 'ebon_ramp', 'targetId': 9002}
+            before = len(host.menus)
+            host.interact_inbox = [ramp]
+            daemon._poll_interactions(host.clients, {c['id']: c for c in host.clients}, 99.0)
+            self.assertEqual(len(host.menus), before)
             host.interact_inbox = [
                 {'clientId': 1, 'player': 'Capt', 'role': 'ship_vault', 'targetId': 9001},
-                {'clientId': 1, 'player': 'Capt', 'role': 'ebon_ramp', 'targetId': 9002},
+                dict(ramp, actorId=g_capt['guest']['id']),
             ]
             daemon._poll_interactions(host.clients, {c['id']: c for c in host.clients}, 100.0)
+            self.assertEqual(len(host.menus), before + 2)
             vault_spec = host.menus[-2][1]
             ramp_spec = host.menus[-1][1]
             settings_page._validate_spec(vault_spec)
