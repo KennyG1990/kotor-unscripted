@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 import tempfile
@@ -34,11 +35,15 @@ class _BugHuntFakeHost:
     def cmd(self, text):
         s = str(text)
         self.commands.append(s)
+        if s.startswith('coopsandbox vault_export '):
+            data = json.dumps([self.wallets['1'], self.bags['1']]).encode()
+            record = dict(name='Revan', token='123', b64=base64.b64encode(data).decode())
+            return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
         if s.startswith('coopsandbox inventory '):
             tref = s.split()[2]
             return {
                 'ok': True,
-                'output': [json.dumps({'ok': True, 'credits': self.wallets.get(tref, 0), 'items': list(self.bags.get(tref, ()))})],
+                'output': [json.dumps({'ok': True, 'guest': 'Revan', 'clientId': 1, 'bankItems': True, 'credits': self.wallets.get(tref, 0), 'items': list(self.bags.get(tref, ()))})],
             }
         if s.startswith('coopsandbox grant '):
             parts = s.split()
@@ -50,7 +55,7 @@ class _BugHuntFakeHost:
                     self.bags.setdefault(tref, []).append({'resref': item_rr, 'name': item_rr, 'stack': 1, 'equipped': False})
                     added.append(item_rr)
             self.granted.append((tref, cr, tpl))
-            return {'ok': True, 'output': [json.dumps({'ok': True, 'credits': self.wallets[tref], 'items': added, 'skipped': []})]}
+            return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': 'Revan', 'credits': self.wallets[tref], 'items': added, 'skipped': []})]}
         if s.startswith('coopsandbox take_item '):
             parts = s.split()
             tref, rr, qty = parts[2], parts[3].lower(), int(parts[4])
@@ -65,7 +70,7 @@ class _BugHuntFakeHost:
                     if bag[idx]['resref'].lower() == rr and not bag[idx].get('equipped'):
                         bag.pop(idx)
                         actually_removed += 1
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'removed': actually_removed})]}
+                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': 'Revan', 'resref': rr, 'removed': actually_removed})]}
             bag = self.bags.get(tref, [])
             removed = 0
             for idx in range(len(bag) - 1, -1, -1):
@@ -74,7 +79,7 @@ class _BugHuntFakeHost:
                 if bag[idx]['resref'].lower() == rr and not bag[idx].get('equipped'):
                     bag.pop(idx)
                     removed += 1
-            return {'ok': True, 'output': [json.dumps({'ok': True, 'removed': removed})]}
+            return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': 'Revan', 'resref': rr, 'removed': removed})]}
         if s.startswith('coopsandbox '):
             return {'ok': True, 'output': [json.dumps({'ok': True})]}
         return {'ok': True}

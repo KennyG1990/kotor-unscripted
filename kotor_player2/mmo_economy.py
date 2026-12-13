@@ -16,7 +16,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
-from .mmo_server import bank_credits, travel_profiles, vaults
+from .mmo_server import bank_credits, bank_items, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -583,7 +583,7 @@ def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
     except (travel_profiles.Paused, vaults.OwnerConflict):
         return f"[BANK] {speaker}: balance unavailable pending review."
     if 'bank_pending' in prec:
-        return f"[BANK] {speaker}: pending credit transfer needs review."
+        return f"[BANK] {speaker}: pending bank transfer needs review."
     credits = int(prec.get('bank_credits') or 0)
     bitems = _bank_items_list(prec)
     max_slots = max_bank_slots_for(prec)
@@ -729,7 +729,8 @@ def _bank_action(action):
 def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
         prec = bank_credits.read(daemon, speaker)
-        tref = _target_ref(guest_entry, speaker)
+        if "bank_pending" in prec:
+            return bank_credits._review(daemon)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
             # Numeric input without '#' deposits credits!
@@ -767,22 +768,17 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 return False, f"{speaker}: Galactic Bank is full ({max_slots} stacks max)."
             if isinstance(meta.get('forge_spec'), dict):
                 fspec_bank = dict(meta['forge_spec'])
-                fspec_bank['flags'] = int(fspec_bank.get('flags') or 0) & ~CRAFT_FLAG_ATTUNED
+                if len(match.get('customProps', match.get('props', []))) != len(fspec_bank.get('props', [])):
+                    return False, f"{speaker}: cannot verify forged properties. Keep this item in your backpack."
+                # The recipe may predate wear. Preserve ledger-only flags and live engine state.
+                saved = int(fspec_bank.get('flags') or 0)
+                live = int(match.get('craftFlags', saved))
+                fspec_bank['flags'] = ((saved & ~7) | (live & 7)) & ~CRAFT_FLAG_ATTUNED
+                fspec_bank['durability'] = match.get('durability')
+                fspec_bank['equip'] = False
                 meta['forge_spec'] = fspec_bank
-            try:
-                tres = daemon._sandbox_op('take_item', tref, resref, 1, craft_id)
-                removed = int((tres or {}).get('removed') or 0)
-                if removed != 1:
-                    return False, f"{speaker}: could not deposit forged '{label}' ({craft_id})."
-            except RuntimeError as err:
-                return False, f"{speaker}: item deposit failed ({err})."
-            cmgr = getattr(daemon, 'craft_mgr', None)
-            if cmgr is not None and hasattr(cmgr, 'clear_item_attunement'):
-                cmgr.clear_item_attunement(craft_id, reason='vaulted')
-            bitems.append({'resref': resref, 'name': label, 'count': 1, 'metadata': meta})
-            daemon._dirty_players.add(speaker)
-            _bank_save(daemon, speaker)
-            return True, f"[BANK] {speaker} vaulted 1x {label} ({craft_id})."
+            item = dict(resref=resref, name=label, count=1, metadata=meta)
+            return bank_items.transfer(daemon, guest_entry, speaker, prec, item)
 
         available = sum(
             int(it.get('stack') or 1)
@@ -802,32 +798,16 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
         if existing is None and len(bitems) >= max_slots:
             return False, f"{speaker}: Galactic Bank is full ({max_slots} stacks max)."
 
-        try:
-            tres = daemon._sandbox_op('take_item', tref, resref, qty)
-            removed = int((tres or {}).get('removed') or 0)
-            if removed != qty:
-                if removed > 0:
-                    try:
-                        daemon._sandbox_op('grant', tref, 0, 0, ','.join([resref] * removed))
-                    except RuntimeError:
-                        pass
-                return False, f"{speaker}: item deposit failed (could only remove {removed}/{qty}x {resref}; rolled back)."
-        except RuntimeError as err:
-            return False, f"{speaker}: item deposit failed ({err})."
-
-        if existing is not None:
-            existing['count'] = int(existing.get('count') or 1) + qty
-        else:
-            bitems.append({'resref': resref, 'name': label, 'count': qty})
-        daemon._dirty_players.add(speaker)
-        _bank_save(daemon, speaker)
-        return True, f"[BANK] {speaker} vaulted {qty}x {label}."
+        item = dict(resref=resref, name=label, count=qty)
+        return bank_items.transfer(daemon, guest_entry, speaker, prec, item)
 
 
 @_bank_action
 def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
         prec = bank_credits.read(daemon, speaker)
+        if "bank_pending" in prec:
+            return bank_credits._review(daemon)
         tref = _target_ref(guest_entry, speaker)
         bitems = _bank_items_list(prec)
         amt = _parse_int(target)
@@ -867,6 +847,10 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
 
         resref = str(entry.get('resref') or '').lower()
         item_label = entry.get('name') or resref
+        if not meta or meta.get('craft_kind') not in ('subcomponent', 'essence', 'schematic'):
+            item = dict(entry, count=qty)
+            return bank_items.transfer(daemon, guest_entry, speaker, prec, item, index=entry_idx)
+
         removed_entry = qty >= have
         if removed_entry:
             bitems.pop(entry_idx)
@@ -887,33 +871,12 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
             daemon._dirty_players.add(speaker)
             _bank_save(daemon, speaker)
 
-        if meta:
-            from . import mmo_vendors as vendors_mod
-            ok_del, err_del = vendors_mod._deliver_listing_item(daemon, speaker, tref, resref, meta)
-            if not ok_del:
-                _restore_vault_item()
-                return False, f"{speaker}: withdrawal failed ({err_del}) — kept safely in your Vault."
-            return True, f"[BANK] {speaker} withdrew 1x {item_label} from Vault."
-
-        try:
-            gres = daemon._sandbox_op('grant', tref, 0, 0, ','.join([resref] * qty))
-            added = list((gres or {}).get('items') or ())
-            skipped = list((gres or {}).get('skipped') or ())
-            if len(added) != qty or skipped:
-                if added:
-                    try:
-                        daemon._sandbox_op('take_item', tref, resref, len(added))
-                    except RuntimeError:
-                        pass
-                _restore_vault_item()
-                return False, f"{speaker}: '{resref}' is unavailable in this game epoch — kept safely in your Vault."
-        except travel_profiles.Paused:
-            raise
-        except RuntimeError as err:
+        from . import mmo_vendors as vendors_mod
+        ok_del, err_del = vendors_mod._deliver_listing_item(daemon, speaker, tref, resref, meta)
+        if not ok_del:
             _restore_vault_item()
-            return False, f"{speaker}: withdrawal failed ({err})."
-
-        return True, f"[BANK] {speaker} withdrew {qty}x {item_label} from Vault."
+            return False, f"{speaker}: withdrawal failed ({err_del}) — kept safely in your Vault."
+        return True, f"[BANK] {speaker} withdrew 1x {item_label} from Vault."
 
 
 class TradeManager:

@@ -3144,6 +3144,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    // Bank operations opt in with a trailing marker and connection. Verify both
+    // on this tick, before a numeric name could redirect the ordinary command.
+    const size_t bankArg = op == "forge_item" ? 3 : 5;
+    const bool bank = (op == "grant" || op == "forge_item" || op == "take_item") &&
+                      args.size() > bankArg && args[bankArg] == "bank";
+    const bool bankDeposit = bank && op == "take_item" && args.size() == 8;
+    if (bank) {
+        auto *client = findClient(args[1]);
+        if ((!bankDeposit && args.size() != bankArg + 2) || !client || client->name != args[bankArg + 1] ||
+            std::to_string(client->clientId) != args[1] || !client->welcomed ||
+            !client->guestReceived || client->replaced) {
+            return "bank: guest unavailable";
+        }
+        hostSyncGuest(*client, false);
+    }
+
     if (op == "vendor_item") {
         if (args.size() != 6 || (args[4] != "grant" && args[4] != "forge_item") ||
             args[5].empty() || args[5].find(',') != std::string::npos) {
@@ -3219,6 +3235,26 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "coopsandbox grant: invalid xp or credit delta";
         }
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        if (bank) {
+            std::vector<std::string> batch;
+            boost::split(batch, args[4], boost::is_any_of(","));
+            if (xpDelta || crDelta || batch.empty() || batch.size() > 20 ||
+                batch.front().empty() || batch.front().size() > 16 ||
+                !std::all_of(batch.begin(), batch.end(), [&](const auto &s) { return s == batch.front(); })) {
+                return "bank: invalid batch";
+            }
+            if (!vendorItemFits(record->second, GuestItem {batch.front()}, batch.size())) {
+                boost::json::array skipped;
+                for (const auto &item : batch) {
+                    skipped.emplace_back(item);
+                }
+                out["ok"] = true;
+                out["guest"] = client->name;
+                out["items"] = boost::json::array {};
+                out["skipped"] = std::move(skipped);
+                return "";
+            }
+        }
         if (xpDelta > 0) {
             if (creature && creature->isRuntimeLive()) {
                 creature->giveXP(xpDelta);
@@ -6588,6 +6624,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["guest"] = client->name;
         out["credits"] = record->second.credits;
         out["items"] = std::move(itemsOut);
+        if (args.size() == 3 && args[2] == "bank") {
+            out["bankItems"] = true;
+            out["clientId"] = client->clientId;
+        }
         if (vendor) {
             out["clientId"] = client->clientId;
             out["vendorCredits"] = client->vendorCredits;
@@ -6596,7 +6636,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "take_item") {
+    if (op == "take_item" && !bankDeposit) {
+        if (bank && args[4] != "-") {
+            return "bank: expected a forged recipe";
+        }
         if (args.size() < 3) {
             return "Usage: coopsandbox take_item <who> <resref> [count] [craft_id]";
         }
@@ -6731,7 +6774,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "forge_item") {
+    if (op == "forge_item" || bankDeposit) {
         if (args.size() < 3) {
             return "Usage: coopsandbox forge_item <who> <base64_json>";
         }
@@ -6743,12 +6786,13 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (record == _guests.end()) {
             return "guest record not found";
         }
-        if (args[2].size() > 8192) {
+        const auto &recipe = bankDeposit ? args[7] : args[2];
+        if (recipe.size() > 8192) {
             return "coopsandbox forge_item: payload too large";
         }
         boost::json::value parsed;
         try {
-            parsed = boost::json::parse(decodeBase64(args[2]));
+            parsed = boost::json::parse(decodeBase64(recipe));
         } catch (const std::exception &e) {
             return std::string("coopsandbox forge_item: ") + e.what();
         }
@@ -6853,8 +6897,35 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             });
         }
 
-        if (args.size() == 4 && args[3] == "vendor" &&
+        if (bankDeposit) {
+            // The recipe is interpreted by the withdrawal parser above. Compare
+            // the actual saved properties, including proc chances, before removal.
+            const auto &items = record->second.items;
+            auto sameId = [&](const GuestItem &item) { return boost::iequals(item.craft.craftId, craftId); };
+            const auto it = std::find_if(items.begin(), items.end(), sameId);
+            if (args[2] != resref || args[3] != "1" || args[4] != craftId ||
+                it == items.end() || std::count_if(items.begin(), items.end(), sameId) != 1 ||
+                it->slot != kGuestInventory || it->stack != 1 || !boost::iequals(it->resref, resref) ||
+                !(it->craft == meta)) {
+                out["ok"] = true;
+                out["guest"] = client->name;
+                out["resref"] = resref;
+                out["craftId"] = craftId;
+                out["removed"] = 0;
+                return "";
+            }
+            return hostSandboxOp({"take_item", args[1], resref, "1", craftId}, out);
+        }
+        if ((bank || (args.size() == 4 && args[3] == "vendor")) &&
             !vendorItemFits(record->second, GuestItem {resref, 1, kGuestInventory, 0, static_cast<int16_t>(modelVar), meta})) {
+            if (bank) {
+                out["ok"] = true;
+                out["guest"] = client->name;
+                out["resref"] = resref;
+                out["craftId"] = craftId;
+                out["noSpace"] = true;
+                return "";
+            }
             return "coopsandbox forge_item: no saved inventory space";
         }
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;

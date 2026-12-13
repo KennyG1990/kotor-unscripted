@@ -122,7 +122,8 @@ class _EconomyFakeHost:
             if not c:
                 raise RuntimeError('no such player')
             pn = c['name']
-            return {'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])}
+            return dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]),
+                        **(dict(bankItems=True, clientId=c['id']) if parts[3:] == ['bank'] else {}))
         if op == 'grant':
             c = self._find_client(parts[2])
             if not c:
@@ -159,11 +160,15 @@ class _EconomyFakeHost:
                 'name': str(spec.get('name') or spec.get('resref') or ''),
                 'craftId': str(spec.get('craft_id') or ''),
                 'makerMark': str(spec.get('maker_mark') or ''),
+                'durability': spec.get('durability', 100),
+                'craftFlags': spec.get('flags', 0),
+                'customProps': spec.get('props', []),
                 'stack': 1,
                 'equipped': False,
                 'slot': 255,
             })
-            return {'ok': True}
+            return dict(ok=True, guest=pn, resref=spec['resref'], craftId=spec['craft_id'],
+                        durability=spec.get('durability', 100))
         if op == 'take_item':
             c = self._find_client(parts[2])
             if not c:
@@ -172,7 +177,7 @@ class _EconomyFakeHost:
             rr = parts[3].strip().lower()
             qty = int(parts[4]) if len(parts) > 4 else 1
             cid_req = parts[5].strip() if len(parts) > 5 else ''
-            if cid_req:
+            if cid_req and cid_req != '-':
                 removed = 0
                 new_bag = []
                 for it in self.bags[pn]:
@@ -183,7 +188,7 @@ class _EconomyFakeHost:
                 if removed < qty:
                     raise RuntimeError(f"insufficient craftId '{cid_req}'")
                 self.bags[pn] = new_bag
-                return {'ok': True, 'guest': pn, 'resref': rr, 'removed': removed}
+                return {'ok': True, 'guest': pn, 'resref': rr, 'craftId': cid_req, 'removed': removed}
             bag_total = sum(
                 int(it.get('stack') or 1)
                 for it in self.bags[pn]
@@ -457,7 +462,7 @@ class EconomyAndComlinkTests(unittest.TestCase):
                 }
                 daemon.craft_mgr._save_unlocked()
             host.bags['Revan'].append({
-                'resref': 'g_w_vbroswrd01', 'name': 'Élan—Blade', 'craftId': 'cr0099', 'stack': 1, 'equipped': False,
+                'resref': 'g_w_vbroswrd01', 'name': 'Élan—Blade', 'craftId': 'cr0099', 'durability': 100, 'craftFlags': 0, 'stack': 1, 'equipped': False,
             })
             host.bags['Revan'].append({
                 'resref': 'g_w_vbroswrd01', 'name': 'Plain Vibroblade', 'stack': 1, 'equipped': False,

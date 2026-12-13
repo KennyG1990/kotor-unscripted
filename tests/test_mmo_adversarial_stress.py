@@ -136,7 +136,7 @@ class MmoAdversarialStressTests(unittest.TestCase):
             self.assertEqual(host.wallets['Revan'], 2000)
             self.assertEqual(daemon._ensure_player('Revan', refresh_from_disk=True)['bank_credits'], 0)
 
-            # Negative: grant RuntimeError during withdraw leaves vault credits & items 100% intact
+            # Negative: explicit grant refusal during withdraw leaves vault credits & items 100% intact
             self.assertTrue(econ_mod.bank_deposit(daemon, g1, 'Revan', '500')[0])
             self.assertTrue(econ_mod.buy_item(daemon, g1, 'Revan', 'medpac', 1)[0])
             self.assertTrue(econ_mod.bank_deposit(daemon, g1, 'Revan', 'medpac', 1)[0])
@@ -145,7 +145,7 @@ class MmoAdversarialStressTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertEqual(daemon._ensure_player('Revan', refresh_from_disk=True)['bank_credits'], 500)
 
-            host.fail_next_grant_items = True
+            host.skip_grant_resrefs.add('g_i_medeqpmnt01')
             ok, _ = econ_mod.bank_withdraw(daemon, g1, 'Revan', 'medpac', 1)
             self.assertFalse(ok)
             items_after = daemon._ensure_player('Revan', refresh_from_disk=True)['bank_items']

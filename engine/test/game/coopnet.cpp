@@ -7061,6 +7061,55 @@ TEST(CoopFree, vendor_capacity_preserves_the_last_saved_item_and_checks_encoded_
     EXPECT_FALSE(vendorItemFits(guest, item));
 }
 
+TEST(CoopFree, bank_capacity_rejects_the_whole_batch_before_clipping_preserved_items) {
+    auto guest = sampleGuest();
+    const net::GuestItem item {"g_i_medeqpmnt01"};
+    guest.items.resize(net::kMaxGuestItems - 2, net::GuestItem {"other_epoch"});
+    ASSERT_TRUE(vendorItemFits(guest, item, 2));
+    guest.items.push_back(net::GuestItem {"other_epoch"});
+    EXPECT_FALSE(vendorItemFits(guest, item, 2));
+    EXPECT_TRUE(vendorItemFits(guest, item, 1));
+    EXPECT_FALSE(vendorItemFits(guest, item, 0));
+    EXPECT_EQ("other_epoch", guest.items.back().resref);
+    for (auto &entry : guest.items) {
+        entry.craft.craftId = "crafted";
+        entry.craft.customName = std::string(64, 'n');
+        entry.craft.makerMark = std::string(64, 'm');
+        entry.craft.customProps.resize(6);
+    }
+    ASSERT_GT(net::encode(guest).size(), net::kMaxGuestCharacterBytes);
+    EXPECT_FALSE(vendorItemFits(guest, item, 1));
+}
+
+TEST(CoopFree, equal_property_counts_do_not_imply_equal_forged_effects) {
+    net::ItemCraftMeta live;
+    live.craftId = "crafted";
+    live.customProps.push_back(net::ItemCustomProp {});
+    auto recipe = live;
+    EXPECT_TRUE(live == recipe);
+    ++recipe.customProps[0].costValue;
+    EXPECT_FALSE(live == recipe);
+    recipe = live;
+    --recipe.customProps[0].chanceAppear;
+    EXPECT_FALSE(live == recipe);
+}
+
+TEST_F(CoopFreeSessionTest, bank_requires_the_original_connection_and_a_uniform_batch) {
+    join(sampleGuest());
+    tick();
+    ASSERT_FALSE(_session->players().empty());
+    const auto who = std::to_string(_session->players()[0].clientId);
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"inventory", who, "bank"}, out));
+    EXPECT_TRUE(out.at("bankItems").as_bool());
+    EXPECT_FALSE(_session->hostSandboxOp({"grant", who, "0", "0", "one", "bank", "Other"}, out).empty());
+    EXPECT_FALSE(_session->hostSandboxOp({"take_item", who, "one", "1", "-", "bank", "Other"}, out).empty());
+    EXPECT_FALSE(_session->hostSandboxOp({"grant", who, "0", "0", "one,two", "bank", "Alice"}, out).empty());
+    EXPECT_FALSE(_session->hostSandboxOp({"grant", who, "0", "1", "one", "bank", "Alice"}, out).empty());
+    ASSERT_EQ("", _session->hostSandboxOp({"grant", who, "0", "0", "unknown,unknown", "bank", "Alice"}, out));
+    EXPECT_EQ(2u, out.at("skipped").as_array().size());
+}
+
 TEST_F(CoopFreeSessionTest, vendor_delivery_consumes_only_its_own_debit_once) {
     auto guest = sampleGuest();
     guest.credits = 500;

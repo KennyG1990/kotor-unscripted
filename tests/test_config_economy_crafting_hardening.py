@@ -38,7 +38,7 @@ class _BankHost(FakeDedicatedHost):
         parts = line.split()
         if parts[:2] == ['coopsandbox', 'vault_export']:
             client = next(c for c in self.clients if c['guest']['name'] == parts[2])
-            data = json.dumps(self.credits_by_cid[client['id']]).encode()
+            data = json.dumps([self.credits_by_cid[client['id']], self.inv_by_cid[client['id']]]).encode()
             record = dict(name=parts[2], token='123', b64=base64.b64encode(data).decode())
             return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
         if len(parts) >= 3 and parts[0] == 'coopsandbox' and parts[1] == 'inventory':
@@ -46,7 +46,10 @@ class _BankHost(FakeDedicatedHost):
             items = [dict(x) for x in self.inv_by_cid.get(cid, [])]
             cr = int(self.credits_by_cid.get(cid, 5000))
             name = next(c['guest']['name'] for c in self.clients if c['id'] == cid)
-            return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': name, 'credits': cr, 'items': items})]}
+            result = dict(ok=True, guest=name, credits=cr, items=items)
+            if parts[3:] == ['bank']:
+                result.update(clientId=cid, bankItems=True)
+            return dict(ok=True, output=[json.dumps(result)])
         if len(parts) >= 4 and parts[0] == 'coopsandbox' and parts[1] == 'take_item':
             cid = int(parts[2])
             resref = parts[3].lower()
@@ -60,7 +63,9 @@ class _BankHost(FakeDedicatedHost):
                         it['stack'] = have - take
                     else:
                         items.pop(idx)
-                    return {'ok': True, 'output': [json.dumps({'ok': True, 'removed': take})]}
+                    name = next(c['guest']['name'] for c in self.clients if c['id'] == cid)
+                    result = dict(ok=True, guest=name, resref=resref, removed=take)
+                    return dict(ok=True, output=[json.dumps(result)])
             return {'ok': True, 'output': [json.dumps({'ok': False, 'removed': 0})]}
         if len(parts) >= 5 and parts[0] == 'coopsandbox' and parts[1] == 'grant':
             cid = int(parts[2])

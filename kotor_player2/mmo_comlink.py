@@ -216,7 +216,7 @@ def open_bank_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     prec = bank_credits.read(daemon, pname)
     if 'bank_pending' in prec:
         spec = dict(button='Galactic Comlink', title='GALACTIC VAULT BANK',
-                    text='A credit transfer needs review. Do not repeat it. Contact the host.',
+                    text='A bank transfer needs review. Do not repeat it. Contact the host.',
                     rows=['1. < Back to Comlink Hub'], back='Close')
         return daemon.send_remote_menu(int(cid), spec, [
             lambda: open_main_comlink(daemon, cid, pname, guest_entry)])

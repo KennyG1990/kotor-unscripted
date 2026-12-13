@@ -76,12 +76,17 @@ class _KeyedGearHost:
             spec = json.loads(base64.b64decode(parts[3]).decode('utf-8'))
             self.menus.append((int(parts[2]), spec))
             return {'ok': True}
+        if op == 'vault_export':
+            pn = parts[2]
+            data = json.dumps([self.wallets[pn], self.bags[pn]]).encode()
+            return dict(ok=True, players=[dict(name=pn, token='123', b64=base64.b64encode(data).decode())])
         if op == 'inventory':
             cl = self._find_client(parts[2])
             if not cl:
                 raise RuntimeError('no such player')
             pn = cl['name']
-            return {'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])}
+            return dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]),
+                        **(dict(bankItems=True, clientId=cl['id']) if parts[3:] == ['bank'] else {}))
         if op == 'grant':
             cl = self._find_client(parts[2])
             if not cl:
@@ -129,7 +134,7 @@ class _KeyedGearHost:
                 else:
                     new_bag.append(it)
             self.bags[pn] = new_bag
-            return {'ok': True, 'removed': removed}
+            return dict(ok=True, guest=pn, resref=rr, removed=removed, craftId=cid)
         if op == 'respec':
             cl = self._find_client(parts[2])
             if not cl:

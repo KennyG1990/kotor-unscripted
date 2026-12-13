@@ -127,7 +127,8 @@ class _CraftFakeHost:
                 if not c:
                     raise RuntimeError('no such player')
                 pn = c['name']
-                result = dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]))
+                result = dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]),
+                              **(dict(bankItems=True, clientId=c['id']) if parts[3:] == ['bank'] else {}))
                 return dict(ok=True, output=[json.dumps(result)])
             if op == 'grant':
                 c = self._find_client(parts[2])
@@ -180,7 +181,7 @@ class _CraftFakeHost:
                     else:
                         new_bag.append(it)
                 self.bags[pn] = new_bag
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'removed': qty})]}
+                return {'ok': True, 'output': [json.dumps(dict(ok=True, guest=pn, resref=rr, craftId=target_cid, removed=qty))]}
             if op == 'forge_item':
                 c = self._find_client(parts[2])
                 if not c:
