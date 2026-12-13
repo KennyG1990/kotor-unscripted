@@ -54,35 +54,38 @@ def _profile(area, db, owner, idle, evict):
     row = db.execute('SELECT profile_json FROM players WHERE name=?', (owner,)).fetchone()
     if row and not isinstance(row[0], str):
         return
-    if (profile_version(row[0]) if row else None) != known and current is not None:
-        if (not idle or not known or not row or owner in area._dirty_players
-                or owner in area._active_guest_names or owner in area._guest_sessions
-                or profile_version(profile_payload(current)) != known):
-            return
-        # A hibernated peer can leave our startup cache behind the latest
-        # save. Never pair the newer revision with the old cached fields.
-        current = None
-        evict.add(owner)
     disk = area.cluster_store.load_player_unlocked(owner) if row else None
     if row and (not disk or disk.get('name') != owner or not _valid_bank(disk)):
         return
     if not row and known is not None:
         return
-    player = deepcopy(current) if current is not None else disk or area._new_player_record(owner)
-    if player.get('name') != owner or not _valid_bank(player):
-        return
     vault = db.execute('SELECT connection_name, owner_token, vault_b64 FROM player_vaults WHERE name=?',
                        (owner,)).fetchone()
+    stale = (profile_version(row[0]) if row else None) != known
     if vault:
         key, token, payload = vault
         if not vaults.valid(key or owner, token, payload):
             return
-        if player.get('owner_token') and vaults.token_id(player['owner_token']) != vaults.token_id(token):
+        for source in (current, disk):
+            if source and source.get('owner_token') and vaults.token_id(source['owner_token']) != vaults.token_id(token):
+                return
+        if current and (current.get('vault_b64') or current.get('vault_connection')):
+            if (current.get('vault_connection') or owner) != (key or owner) or not current.get('owner_token'):
+                return
+            stale |= current.get('vault_b64') != payload
+    elif current and (current.get('vault_connection') or current.get('vault_b64')):
+        return
+    if stale and current is not None:
+        if (not idle or not known or not row or owner in area._dirty_players
+                or owner in area._active_guest_names or owner in area._guest_sessions
+                or profile_version(profile_payload(current)) != known):
             return
-        if current and (current.get('vault_b64') or current.get('vault_connection')) and (
-                current.get('vault_b64') != payload or (current.get('vault_connection') or owner) != (key or owner)):
-            return
-    elif player.get('vault_connection') or player.get('vault_b64'):
+        # The saved inventory can advance separately from the profile. Drop
+        # a clean old cache only after committing against the current owner.
+        current = None
+        evict.add(owner)
+    player = deepcopy(current) if current is not None else disk or area._new_player_record(owner)
+    if player.get('name') != owner or not _valid_bank(player):
         return
     player.pop('vault_b64', None)
     player.pop('vault_connection', None)

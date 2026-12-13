@@ -290,3 +290,29 @@ def test_boot_with_delivered_item_cannot_delete_damaged_listing(area):
         assert db.execute("SELECT state_json FROM vendor_listings WHERE listing_id='L2'").fetchone() == ('unreadable',)
     assert store.load_vendors()['listings']['L1']['status'] == 'delivered'
     assert store.load_vendors()['player_vendors']['v1']['accrued_credits'] == 950
+
+
+@pytest.mark.parametrize('changed', ['bytes', 'active', 'binding', 'dirty'])
+def test_native_only_peer_update(area, tmp_path, changed):
+    player = area._ensure_player('Revan')
+    player.update(owner_token='123', vault_b64='first')
+    area._save_players()
+    _, idle = fixtures.MmoVendorsTests()._make_daemon(tmp_path)
+    try:
+        assert idle.players['Revan']['vault_b64'] == 'first'
+        store = area.cluster_store
+        store.save_player_vault('Revan', '456' if changed == 'binding' else '123', 'second')
+        if changed == 'active':
+            idle._active_guest_names.add('Revan')
+        if changed == 'dirty':
+            idle._dirty_players.add('Revan')
+        result = reap(idle)
+        if changed == 'bytes':
+            assert result and not reap(idle)
+            check_once(idle)
+            assert 'Revan' not in idle.players
+        else:
+            assert not result and idle.players['Revan']['vault_b64'] == 'first'
+        assert store.load_player_vault('Revan')[1] == 'second'
+    finally:
+        idle.cluster_store.close()
