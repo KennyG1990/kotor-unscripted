@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: sandbox_cluster.py, mmo_server/daemon_players.py, mmo_transit.py
-commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec
+commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec, 56915fa
 validation: Partial, see #280
 ---
 
@@ -37,6 +37,8 @@ Exercise missing, stale and refused records, exceptions, delayed boot, ship phas
 tests/test_travel_identity.py, tests/test_combined_k1_k2_galaxy.py, tests/test_vault_import_refusal.py and dedicated transfer fixtures. Inspect a hidden Ebon Hawk round trip, reconnect and compare persisted character fields.
 
 For #434, refuse a live or held character or connection at the destination, including during loading. Recheck both ends around save, import, ship phase and redirect. Check quest rollback and retry. Optional travel may skip a failed save but must never seed from an earlier connection or reset another player's autosave clock.
+
+For #442, reserve both the character and the connection across areas until confirmed arrival or timeout. Check overlapping requests, party travel, rejected clicks and retry. The ramp needs the native actor ID (#444). Check that even uncontested travel preserves unsaved quest progress and refuses conflicting saves under #443.
 
 ## Candidate evidence
 
