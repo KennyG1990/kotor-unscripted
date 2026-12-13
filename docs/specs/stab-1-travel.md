@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: sandbox_cluster.py, mmo_server/daemon_players.py, mmo_transit.py
-commits: db96c28, d3c1a57, 55a02b3
+commits: db96c28, d3c1a57, 55a02b3, b9122ee
 validation: Partial, see #280
 ---
 
@@ -34,9 +34,13 @@ Exercise missing, stale and refused records, exceptions, delayed boot, ship phas
 
 ## Validation
 
-tests/test_combined_k1_k2_galaxy.py, tests/test_vault_import_refusal.py and dedicated transfer fixtures. Inspect a hidden Ebon Hawk round trip, reconnect and compare persisted character fields.
+tests/test_travel_identity.py, tests/test_combined_k1_k2_galaxy.py, tests/test_vault_import_refusal.py and dedicated transfer fixtures. Inspect a hidden Ebon Hawk round trip, reconnect and compare persisted character fields.
+
+For #434, refuse a live or held character or connection at the destination, including during loading. Recheck both ends around save, import, ship phase and redirect. Check quest rollback and retry. Optional travel may skip a failed save but must never seed from an earlier connection or reset another player's autosave clock.
 
 ## Candidate evidence
+
+The #434 coordinator checks passed on disposable hosts, including late arrivals and K1 to K2 travel. The native host can still accept a new connection after the roster read. See #435 for enforcement during import. The older hidden runs below predate these changes. Repeat the hidden round trip on the current candidate.
 
 The active Ebon Hawk menu path redirected after a refused import in the baseline fixture. No loss of a real player save was established. The new handoff requires a fresh named character and destination confirmation. The hidden test passed nine checks across two round trips and a client reconnect. The initial inventory comparison remains recorded in #292. Multi-client interruption and independent acceptance remain open.
 
