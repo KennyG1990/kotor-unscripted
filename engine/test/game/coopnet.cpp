@@ -47,6 +47,8 @@
 #include "reone/game/effect/stunned.h"
 #include "reone/game/coopreplication.h"
 #include "reone/game/coopchat.h"
+#include "reone/game/conditionfeedback.h"
+#include "reone/game/floatingtext.h"
 #include "reone/game/companionbrain.h"
 #include "reone/game/coopsession.h"
 #include "reone/game/vendorcapacity.h"
@@ -1466,6 +1468,17 @@ namespace game {
 // tests has no client game to replicate into (design note v15_vfx_leftovers).
 class TestCoopSession {
 public:
+    static void loadVisit(CoopSession &session, uint32_t visit, uint32_t loaded) {
+        session._moduleLoaded = loaded != 0;
+        session._module.generation = visit;
+        session._loadedGeneration = loaded;
+    }
+
+    static void receiveCue(CoopSession &session, uint32_t visit, uint32_t target, conditionfeedback::Label label) {
+        session.clientHandleNotice(net::Notice{net::NoticeKind::CreatureBark,
+                                               conditionfeedback::encode(visit, target, label)});
+    }
+
     static void bindId(CoopSession &session, uint32_t hostId, uint32_t localId) {
         session._ids.bind(hostId, localId);
     }
@@ -1602,6 +1615,36 @@ protected:
     std::unique_ptr<net::ITransport> _host;
     std::unique_ptr<CoopSession> _session;
 };
+
+TEST_F(CoopClientSessionTest, condition_labels_require_a_current_mapped_free_mode_target) {
+    using conditionfeedback::Label;
+    auto &text = _game->floatingText();
+    TestCoopSession::loadVisit(*_session, 4, 4);
+    TestCoopSession::receiveCue(*_session, 4, kHostSith, Label::Immune);
+    EXPECT_FALSE(text.hasText(_sith->id(), "Immune")) << "Story Mode";
+
+    auto [host, client] = net::createLoopbackPair();
+    CoopConfig config;
+    config.role = CoopRole::Client;
+    config.mode = "free";
+    config.build = "build-A";
+    CoopSession guest(*_game, config, std::move(client));
+    TestCoopSession::bindId(guest, kHostSith, _sith->id());
+    TestCoopSession::loadVisit(guest, 4, 0);
+    TestCoopSession::receiveCue(guest, 4, kHostSith, Label::Immune);
+    TestCoopSession::loadVisit(guest, 4, 3);
+    TestCoopSession::receiveCue(guest, 3, kHostSith, Label::Immune);
+    TestCoopSession::loadVisit(guest, 4, 4);
+    TestCoopSession::receiveCue(guest, 3, kHostSith, Label::Immune);
+    TestCoopSession::receiveCue(guest, 4, _player->id(), Label::Immune);
+    EXPECT_FALSE(text.hasText(_sith->id(), "Immune"));
+    EXPECT_FALSE(text.hasText(_player->id(), "Immune")) << "No raw local ID fallback";
+    TestCoopSession::receiveCue(guest, 4, kHostSith, Label::Diminished);
+    TestCoopSession::receiveCue(guest, 4, kHostSith, Label::Immune);
+    EXPECT_TRUE(text.hasText(_sith->id(), "Diminished"));
+    EXPECT_TRUE(text.hasText(_sith->id(), "Immune"));
+    EXPECT_EQ(0u, text.activeSpeechCount());
+}
 
 TEST_F(CoopClientSessionTest, a_guest_draws_a_beam_from_its_own_copy_of_the_source) {
     // Design note v14_programmed_effects, section 6: the guest side.
