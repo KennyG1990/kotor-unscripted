@@ -72,9 +72,9 @@ def make_self_extracting_setup(stub_exe, zip_path, output_setup_exe):
     zip_offset = len(stub_bytes)
     trailer = struct.pack('<QQ8s', zip_offset, zip_size, TRAILER_MAGIC)
 
-    output_setup_exe = Path(output_setup_exe).resolve()
+    output_setup_exe = Path(output_setup_exe).absolute()
     output_setup_exe.parent.mkdir(parents=True, exist_ok=True)
-    with output_setup_exe.open('wb') as out:
+    with output_setup_exe.open('xb') as out:
         out.write(stub_bytes)
         with zip_path.open('rb') as zin:
             while chunk := zin.read(4 * 1024 * 1024):
