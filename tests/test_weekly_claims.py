@@ -663,3 +663,31 @@ def test_final_transaction_readback_catches_late_changes(tmp_path, phase, trigge
             assert len(copies) == 1 and json.loads(copies[0][0])['profile']['xp_granted'] == 85
             assert d.cluster_store.load_player(NAME)['xp_granted'] == 85
             assert not claim(d, '')[0] and grants(host) == 1
+
+
+def test_checkpoint_and_menu_retry_preserve_first_reservation(tmp_path):
+    from kotor_player2.mmo_server import weekly_claims
+
+    host = _BountyFakeHost()
+    with server(tmp_path, host) as d:
+        d.bounty_mgr.record_progress(d, NAME, 'cull', 20)
+        d.players[NAME]['xp_granted'] = 85
+        with d.cluster_store.transaction() as db:
+            db.execute('CREATE TRIGGER lose_hold AFTER INSERT ON players BEGIN '
+                       'DELETE FROM weekly_claims; DELETE FROM weekly_first_progress; END')
+        assert not claim(d)[0]
+        for _ in range(2):
+            assert NAME in d._weekly_refresh_required
+            with d.cluster_store.transaction() as db:
+                assert db.execute('SELECT confirmed FROM weekly_claims').fetchall() == [(0,)]
+                assert db.execute('SELECT COUNT(*) FROM weekly_first_progress').fetchone() == (1,)
+                assert not db.execute('SELECT 1 FROM players').fetchone()
+            weekly_claims.retry_menu_reload(d, NAME)
+            assert not claim(d)[0] and grants(host) == 1
+        with d.cluster_store.transaction() as db:
+            db.execute('DROP TRIGGER lose_hold')
+        assert 'REVIEW' in menu(d)
+        assert d.cluster_store.load_player(NAME)['xp_granted'] == 85
+    with server(tmp_path, host) as reopened:
+        assert 'REVIEW' in menu(reopened)
+        assert not claim(reopened)[0] and grants(host) == 1

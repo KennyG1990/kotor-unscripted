@@ -172,7 +172,7 @@ def _pending_state(daemon, name):
     return snapshot(daemon.players.get(name) or {})
 
 
-def _checkpoint(daemon, name, live):
+def _checkpoint(daemon, name, live, ticket):
     # Only the original character, never the speculative reward copy.
     if daemon.players.get(name) is not live or admission.held(daemon, name):
         raise StaleProfile
@@ -190,15 +190,17 @@ def _checkpoint(daemon, name, live):
         store.save_players_unlocked({name: live}, versions=versions)
         if _profile(db, name) != payload or versions.get(name) != profile_version(payload):
             raise RuntimeError('Recovery write was not confirmed')
+        if ticket is not None:
+            _verify(db, ticket, payload)
     daemon._profile_versions.update(versions)
 
 
-def _reconcile(daemon, name, live):
+def _reconcile(daemon, name, live, ticket):
     if daemon.players.get(name) is not live:
         raise StaleProfile
     try:
         daemon._ensure_player(name, refresh_from_disk=True, weekly_retry=True)
-        _checkpoint(daemon, name, live)
+        _checkpoint(daemon, name, live, ticket)
     except Exception:
         daemon._weekly_refresh_required.add(name)
         raise
@@ -210,10 +212,10 @@ def retry_menu_reload(daemon, name):
     if name not in pending or name not in daemon._weekly_refresh_required:
         return
     try:
-        live, prior = pending[name]
+        live, prior, ticket = pending[name]
         if daemon.players.get(name) is not live or prior != _pending_state(daemon, name):
             return
-        _reconcile(daemon, name, live)
+        _reconcile(daemon, name, live, ticket)
     except (StaleProfile, OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, RecursionError):
         return
     if name not in daemon._weekly_refresh_required:
@@ -232,14 +234,14 @@ def recover(daemon, name, reason, *, ticket=None):
         getattr(daemon, '_weekly_failed_reload', {}).pop(name, None)
         return report(daemon, 'Character changed. Weekly progress needs operator review.')
     try:
-        _reconcile(daemon, name, live)
+        _reconcile(daemon, name, live, ticket)
     except Exception:
         reason = 'Weekly profile could not be reloaded. Operator review required.'
     if name in daemon._weekly_refresh_required:
         if not hasattr(daemon, '_weekly_failed_reload'):
             daemon._weekly_failed_reload = {}
         try:
-            daemon._weekly_failed_reload[name] = (live, _pending_state(daemon, name))
+            daemon._weekly_failed_reload[name] = (live, _pending_state(daemon, name), ticket)
         except (ValueError, TypeError, RecursionError):
             daemon._weekly_failed_reload.pop(name, None)
     return report(daemon, reason)
