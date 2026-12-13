@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860
 validation: Partial, see #284
 ---
 
@@ -30,7 +30,9 @@ A failed save or dispatch produces a visible outcome and one useful operator rec
 
 For #457, an ordinary save must compare the last observed profile inside the write transaction. Keep both versions when edits conflict. Targeted saves must refuse the group. A general save must persist unrelated players and report the conflict. Check fresh-process reads, legacy vaults, interrupted writes and competing workers in tests/test_profile_writes.py.
 
-Bank actions save only the participant. A failed debit before delivery must never charge on a later save. Keep an uncertain deposit for review. Host replies lost after dispatch require separate reconciliation (#460).
+Bank actions save only the participant. A failed debit before delivery must never charge on a later save. Keep an uncertain deposit for review. Credit transfers (#465) record the original wallet, bank, proposed balance and operation ID before dispatch. On a supported host verify the matching receipt and current balance. On an older host require a positive reply and the observed wallet change. Never retry a missing payment or automatically refund an uncertain withdrawal.
+
+Keep an unresolved transfer pending across restart. Show review in the bank menu and prevent further credit transfers until reconciled. For an authoritative vault, save the corresponding character with the balance. Check tests/test_bank_credits.py. Two local clients on a76e0dd094 reopened a pre-disconnect backup with 3,850 credits in the wallet and 150 in the bank after two withheld replies. This covers one coordinator. Item recovery remains separate under #466.
 
 For #461, a standalone server using a plain shared lock must finish credit and item operations. Two workers cannot withdraw the same balance twice. Inside a transaction, refuse bank reads and writes on the same lock, including a sibling store. Check rollback and unrelated locks in a bounded subprocess. The coordinator retains its existing reentrant lock.
 
