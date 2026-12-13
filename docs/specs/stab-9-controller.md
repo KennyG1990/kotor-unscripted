@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: controller.py, timeline.py, persona.py, talk.py
-commits: 78d6c1e, 05fb3dd
+commits: 78d6c1e, 05fb3dd, b230ee7
 validation: Partial, see #288
 ---
 
@@ -31,6 +31,8 @@ Save, reload, personality and dialogue tests retain behaviour. The controller ow
 ## Negative & Edge-Case Checks
 
 Check two companions, late responses after reload, a failed recall and no live AI. Avoid circular imports and hidden duplicate state.
+
+On stop, cancel each companion's own queues, preserve borrowed health work and keep a completed reading from starting another prompt. Stop confirmed voice activity once under its original registration. Test a stalled game update and slow or failed disconnect. A running service call may finish after the 12-second join budget. See #542 and tests/test_companion_shutdown.py for offline proof and the outstanding independent check.
 
 ## Validation
 
