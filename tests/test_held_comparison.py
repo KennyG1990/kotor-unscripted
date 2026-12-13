@@ -324,3 +324,137 @@ def test_bank_review_reads_actual_interrupted_transfers(tmp_path, monkeypatch, k
     assert result['current'] == [dict(character='Character 1', kind=kind, direction=direction, amount=abs(delta))]
     assert result['paused'] == []
     assert fingerprint(root) == before
+
+
+def _market(root, *, stalls=None, shelves=None, listings=None):
+    db = sqlite3.connect(root / 'cluster.db')
+    try:
+        for key, data in [('player_vendors', stalls or {}), ('shelves', shelves or {})]:
+            db.execute('INSERT OR REPLACE INTO vendor_meta VALUES (?,?)',
+                       (key, data if isinstance(data, str) else json.dumps(data)))
+        for lid, data in (listings or {}).items():
+            db.execute('INSERT OR REPLACE INTO vendor_listings VALUES (?,?,123)',
+                       (lid, data if isinstance(data, str) else json.dumps(data)))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_private_market_report_never_settles_delivered_rows(world):
+    root, _ = world
+    ticket = dict(id='a'*32, buyer='Carth', price=300, fee=20)
+    stall = dict(owner='Aria', owner_lower='aria', accrued_credits=0,
+                 pending_payout=dict(id='b'*32, amount=400),
+                 claim_items=[dict(resref='PRIVATE', listing_id='L9')])
+    listing = dict(owner='Aria', owner_lower='aria', vendor_id='v1', resref='PRIVATE',
+                   store_kind='player_vendor')
+    listings = dict(
+        L1=dict(listing, listing_id='L1', status='delivered', purchase=dict(ticket, outcome='delivered')),
+        L2=dict(listing, listing_id='L2', status='listed', purchase=dict(ticket, outcome='rolled_back')),
+        L3=dict(listing, listing_id='L3', status='sold_player', purchase=ticket),
+        L4=dict(listing, listing_id='L4', status='purchase_pending', purchase=ticket),
+        L9=dict(listing, listing_id='L9', status='reclaimed'))
+    shelf = dict(owner='Carth', pending_payout=dict(id='d'*32, amount=20))
+    _market(root, listings=listings, stalls=dict(v1=stall), shelves=dict(hub=dict(carth=shelf)))
+    before = fingerprint(root)
+    run = subprocess.run([sys.executable, str(Path(report.__file__)), str(root), '--market'],
+                         text=True, capture_output=True, timeout=25)
+    assert run.returncode == 0
+    for secret in ['PRIVATE', 'Aria', 'Carth', 'a'*32, 'b'*32, 'L9', str(root)]:
+        assert secret not in run.stdout + run.stderr
+    entries = json.loads(run.stdout)['entries']
+    assert sorted(e['kind'] for e in entries) == sorted([
+        'seller credit pending', 'unconfirmed purchase', 'unconfirmed payout', 'unconfirmed payout', 'queued return'])
+    assert entries[-1]['listing'] == 'matched'
+    explicit = report.compare(root, market=True, names=True)
+    assert explicit['entries'][0]['character'] == 'Aria'
+    assert explicit['entries'][1]['character'] == 'Carth'
+    assert fingerprint(root) == before
+
+
+@pytest.mark.parametrize('link', ['duplicate', 'missing', 'sold', 'other'])
+def test_unresolved_returns_distinct_from_queue(world, link):
+    root, _ = world
+    item = dict(resref='medpac', listing_id='L1')
+    pending = dict(item=item, id='f'*32, bag=2)
+    stall = dict(owner='Aria', owner_lower='aria', pending_claim=pending)
+    listing = dict(item, owner='Aria', owner_lower='aria', vendor_id='v1', store_kind='player_vendor',
+                   status='sold_player' if link == 'sold' else 'reclaimed')
+    if link == 'other':
+        listing['vendor_id'] = 'v2'
+    if link == 'duplicate':
+        stall['claim_items'] = [item]
+    _market(root, stalls=dict(v1=stall), listings={} if link in ('missing', 'duplicate') else dict(L1=listing))
+    before = fingerprint(root)
+    rows = report.compare(root, market=True)['entries']
+    assert rows[0]['kind'] == 'unconfirmed return'
+    if link == 'duplicate':
+        assert rows[1]['kind'] == 'queued return'
+    assert all(row['listing'] == ('unverified' if link == 'missing' else 'conflict') for row in rows)
+    assert fingerprint(root) == before
+
+
+@pytest.mark.parametrize('bad', ['{"owner": "PRIVATE", "owner": 2}', 'not JSON', '[]', '{"v1":NaN}'])
+def test_market_damage_is_visible_without_raw_text(world, bad):
+    root, _ = world
+    _market(root, stalls=bad, listings={'L': bad})
+    before = fingerprint(root)
+    output = report.compare(root, market=True)
+    assert len(output['entries']) == 2 and 'PRIVATE' not in json.dumps(output)
+    assert all('unreadable' in e['kind'] for e in output['entries'])
+    assert fingerprint(root) == before
+
+
+def test_market_report_never_creates_tables_or_inspects_active_storage(tmp_path):
+    root = tmp_path / 'local' / 'sandbox-server'
+    with ClusterStore(root):
+        pass
+    assert not report.compare(root, market=True)['entries']
+    with server_guard.reserve(tmp_path):
+        assert report.main([str(root), '--market']) == 1
+    journal = root / 'cluster.db-journal'
+    journal.write_bytes(b'private')
+    assert report.main([str(root), '--market']) == 1
+    assert journal.read_bytes() == b'private'
+    journal.unlink()
+    db = sqlite3.connect(root / 'cluster.db')
+    try:
+        db.execute('DROP TABLE vendor_listings')
+        db.commit()
+    finally:
+        db.close()
+    before = fingerprint(root)
+    assert report.main([str(root), '--market']) == 1
+    with pytest.raises(report.Unavailable):
+        report.compare(root, bank=True, market=True)
+    assert fingerprint(root) == before
+
+
+def test_market_report_after_lost_grant(tmp_path, monkeypatch):
+    import test_vendor_claims as claims
+    from kotor_player2 import network_access
+
+    monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
+    _, d = claims.fixtures.EconomyAndComlinkTests()._make_daemon(tmp_path)
+    d.vendor_mgr.data['player_vendors']['v1'] = dict(owner='Revan', owner_lower='revan', vendor_id='v1',
+                                                    claim_items=[claims.ITEM], accrued_credits=0)
+    d.vendor_mgr._save_unlocked()
+    send = d.host.cmd
+
+    def interrupt(command):
+        reply = send(command)
+        if command.split()[1] == 'grant':
+            raise KeyboardInterrupt()
+        return reply
+
+    monkeypatch.setattr(d.host, 'cmd', interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            claims.collect(d)
+    finally:
+        d.cluster_store.close()
+    assert claims.stock(d) == 1
+    before = fingerprint(tmp_path)
+    assert report.compare(tmp_path, market=True)['entries'] == [
+        dict(kind='unconfirmed return', character='Character 1', listing='unverified')]
+    assert fingerprint(tmp_path) == before
