@@ -622,8 +622,9 @@ def open_world_combat_menu(daemon, cid: int, pname: str, guest_entry: dict) -> b
     )
 
 
+@travel_profiles.guarded
 def open_raid_attunement_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     cmgr = getattr(daemon, 'craft_mgr', None)
     held_keys = {}
     if cmgr is not None:
@@ -632,7 +633,7 @@ def open_raid_attunement_menu(daemon, cid: int, pname: str, guest_entry: dict) -
             held_keys = dict(cmgr._ensure_crafter_unlocked(pname)['transponder_keys'])
     lines = []
     for rk, rspec in raids_mod.RAID_ATTUNEMENT_SPECS.items():
-        ev = raids_mod.ensure_attunement_persisted(daemon, pname, rk)
+        ev = raids_mod.ensure_attunement_persisted(daemon, pname, rk, profile=prec)
         tag = '[OPEN]' if ev['unlocked'] else '[LOCK]'
         kcnt = int(held_keys.get(rk) or 0)
         kt = f' (Key x{kcnt})' if kcnt > 0 else ''

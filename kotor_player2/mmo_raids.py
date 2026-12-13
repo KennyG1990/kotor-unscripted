@@ -220,12 +220,12 @@ def _record_attunement(daemon, pname, spec, prec):
     return added
 
 
-def ensure_attunement_persisted(daemon, pname: str, raid_key: str) -> dict:
+def ensure_attunement_persisted(daemon, pname: str, raid_key: str, *, profile=None) -> dict:
     """Evaluate attunement and persist earned Faction/FP/Echo unlocks into `raid_attunements`."""
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname) if profile is None else profile
     ev = evaluate_attunement(prec, raid_key)
     if ev['unlocked'] and ev['source'] != 'persisted':
-        grant_attunement(daemon, pname, raid_key, source=ev['source'])
+        _record_attunement(daemon, pname, RAID_ATTUNEMENT_SPECS[raid_key.strip().lower()], prec)
     return ev
 
 
@@ -294,13 +294,20 @@ def check_raid_attunement_gate(daemon, dest_zone_id: str, speaker: str, actor_c,
 
 
 def format_attunement_status(daemon, pname: str, query: str = '') -> str:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    try:
+        return _format_attunement_status(daemon, pname, query)
+    except travel_profiles.Paused:
+        return '[ATTUNE] Tracker paused. Check character progress.'
+
+
+def _format_attunement_status(daemon, pname, query):
+    prec = travel_profiles.read(daemon, pname)
     rkey = resolve_raid_key(query) if query.strip() else None
     if query.strip() and rkey is None:
         return f"{pname}: unknown raid '{query}'. Options: {', '.join(RAID_ATTUNEMENT_SPECS)}."
     if rkey is not None:
         spec = RAID_ATTUNEMENT_SPECS[rkey]
-        ev = ensure_attunement_persisted(daemon, pname, rkey)
+        ev = ensure_attunement_persisted(daemon, pname, rkey, profile=prec)
         cmgr = getattr(daemon, 'craft_mgr', None)
         keys = 0
         if cmgr is not None:
@@ -312,7 +319,7 @@ def format_attunement_status(daemon, pname: str, query: str = '') -> str:
 
     bits = []
     for rk, spec in RAID_ATTUNEMENT_SPECS.items():
-        ev = ensure_attunement_persisted(daemon, pname, rk)
+        ev = ensure_attunement_persisted(daemon, pname, rk, profile=prec)
         bits.append(f"{rk}:{'OK' if ev['unlocked'] else 'LOCK'}")
     return f"[ATTUNE] {pname}: {' | '.join(bits)}"
 
