@@ -181,7 +181,8 @@ class WorldInitMixin:
             self.flashpoint = flashpoint_mod.create_encounter_manager(self)
             self.flashpoint.start()
             self.broadcast_world_clock(self.world_hour, enabled=True)
-            self.write_status()
+            if self.transfer_callback is None:
+                self.write_status()
             return dict(
                 zone=self.zone.zone_id,
                 flashpoint=(self.zone.kind == 'flashpoint'),
@@ -502,7 +503,8 @@ class WorldInitMixin:
             )
             self._spawn_world_boss()
         self.broadcast_world_clock(self.world_hour, enabled=True)
-        self.write_status()
+        if self.transfer_callback is None:
+            self.write_status()
         return dict(
             zone=self.zone.zone_id,
             containers_stripped=self.containers_stripped,

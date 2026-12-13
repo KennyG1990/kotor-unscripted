@@ -27,6 +27,7 @@ from ..mmo_director import strip_and_seed_containers
 
 from . import admission, alignment, group_chat, held_recovery, party_delivery, party_identity, party_restore, ship_delivery
 from .ai_router import SandboxAiRouter
+from .status_file import PUBLICATION_ERRORS, write_snapshot
 from .roster import standalone_row
 from .config import SandboxServerConfig
 from .constants import _SANDBOX_OP_NAME_RE
@@ -562,7 +563,12 @@ class DaemonCoreMixin:
         if now - self.last_status_write >= 2.0:
             self.last_status_write = now
             if self.transfer_callback is None:
-                self.write_status(net=raw)
+                try:
+                    self.write_status(net=raw)
+                except PUBLICATION_ERRORS:
+                    warning = '[SERVER] Status refresh delayed. Retrying on the next interval.'
+                    if not self.events or self.events[-1] != warning:
+                        self.events.append(warning)
         self._last_step_snapshot = (raw, dump)
         return (raw, dump)
 
@@ -717,5 +723,5 @@ class DaemonCoreMixin:
         recovery_warning = held_recovery.warning(self.cluster_store.state_dir)
         if recovery_warning:
             summary['storage_warning'] = recovery_warning
-        (self.server_dir / 'server-status.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        write_snapshot(self.server_dir, summary)
         return summary

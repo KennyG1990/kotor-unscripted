@@ -30,6 +30,7 @@ import time
 from . import vendor_expiry
 from .load_telemetry import read_load_telemetry
 from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, npc_status, restart, roster, transit, travel_profiles, weekly_claims, world_slots
+from .mmo_server.status_file import PUBLICATION_ERRORS, write_snapshot
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1599,7 +1600,7 @@ class SandboxClusterCoordinator:
         gw = self.boot_gateway()
         self.update_restarts += 1
         self._log_event(f"[CLUSTER] Gateway rebooted cleanly on UDP {self.config.port}; clients rejoining.")
-        self.write_cluster_status()
+        self._refresh_status()
         return dict(ok=True, gateway=gw, update_result=update_result, update_restarts=self.update_restarts)
 
     def _directory_status_snapshot(self) -> dict:
@@ -1622,7 +1623,7 @@ class SandboxClusterCoordinator:
             if chk.get('update_available') and not chk.get('blocked_reason'):
                 summary = chk.get('summary') or 'GitHub update detected'
                 self.perform_rolling_update_restart(reason=f"Updating server ({summary})...")
-                return self.write_cluster_status(now=now)
+                return self._refresh_status(now=now)
         def _poll(zid, shard):
             try:
                 return shard['daemon']._poll_tick()
@@ -1741,7 +1742,7 @@ class SandboxClusterCoordinator:
         if now - self._last_status_write >= 1.5:
             self._last_status_write = now
             self.directory_publisher.maybe_publish(now=now)
-            return self.write_cluster_status(now=now)
+            return self._refresh_status(now=now)
         self.directory_publisher.maybe_publish(now=now)
         return None
 
@@ -1829,6 +1830,14 @@ class SandboxClusterCoordinator:
                                 pass
                     elif ch in ('party', 'ops'):
                         group_chat.deliver(dst_shard, ch, group, colour, name_b64, text_b64)
+
+    def _refresh_status(self, *, now=None):
+        # A transient diagnostic failure must not undo a tick or a completed restart.
+        try:
+            return self.write_cluster_status(now=now)
+        except PUBLICATION_ERRORS as exc:
+            self._record_error('cluster', 'status.publish', type(exc).__name__)
+            return None
 
     def write_cluster_status(self, *, now=None):
         # Diagnostic reads must not initialize a new world if storage disappears.
@@ -1953,7 +1962,7 @@ class SandboxClusterCoordinator:
             ailive=self.ai_router.ai_telemetry_snapshot() if hasattr(self.ai_router, 'ai_telemetry_snapshot') else {},
             updated_at=time.time() if now is None else now,
         )
-        (self.state_dir / 'server-status.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        write_snapshot(self.state_dir, summary)
         return summary
 
     def _find_shard_for_target(self, zone_hint: str = ''):

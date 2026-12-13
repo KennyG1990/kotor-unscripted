@@ -30,6 +30,7 @@ import urllib.request
 import webbrowser
 
 from . import backend
+from .mmo_server.status_file import read_snapshot
 from . import budget as mod_budget
 from . import diagnostics as diag_mod
 from . import engine as engine_mod
@@ -907,13 +908,7 @@ class LauncherState:
         srv_running = srv_proc is not None and srv_proc.poll() is None
         exit_code = srv_proc.poll() if (srv_proc is not None and not srv_running) else None
         cfg = self._load_sandbox_cfg()
-        status_file = self.sandbox_server_dir / 'server-status.json'
-        live_status = {}
-        if srv_running and status_file.is_file():
-            try:
-                live_status = json.loads(status_file.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                live_status = {}
+        live_status = read_snapshot(self.sandbox_server_dir) if srv_running else {}
         log_tail = []
         srv_log = self.sandbox_server_dir / 'launcher-server.log'
         if srv_log.is_file():

@@ -26,6 +26,8 @@ Give each extracted responsibility an explicit input, result and owner. Keep the
 
 The launcher, client and server read LOAD-1 events through sandbox_cluster.read_load_telemetry. The reader in load_telemetry.py owns paging and startup status. Ignore unfinished lines, preserve fatal errors despite bad counters and clear the failure on a fresh log. See #533 and tests/test_load_telemetry.py.
 
+Only the coordinator publishes galaxy status. Managed area startup must leave it intact, including during a raid (#556). Both server modes use mmo_server/status_file.py to publish server-status.json (#555). Readers can keep the last complete snapshot until replacement succeeds. On Windows the launcher, diagnostics and publishers coordinate per path for up to 50 ms. A busy status file delays background refresh until the next interval. Explicit writes still raise. Report unavailable reads as empty and leave missing storage alone. This diagnostic file is separate from the character store.
+
 ## Acceptance Criteria
 
 A transfer can be tested without constructing a full galaxy. All remaining server and travel callers work.

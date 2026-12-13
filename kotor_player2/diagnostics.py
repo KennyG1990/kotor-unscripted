@@ -38,6 +38,7 @@ import urllib.request
 
 from . import join_code as join_code_mod
 from . import locker as locker_mod
+from .mmo_server.status_file import read_snapshot
 
 _DIAG_TOKEN_ENTROPY = b'kotor-diag-token-v1'
 
@@ -520,13 +521,7 @@ def collect_diagnostic_bundle(
         cfg_raw['password'] = '<SET>'
     sys_info = collect_system_info(root_path, sdir, hw_probe_fn=hw_probe_fn)
 
-    server_status = {}
-    status_file = sdir / 'server-status.json'
-    if status_file.is_file():
-        try:
-            server_status = json.loads(status_file.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            server_status = {}
+    server_status = read_snapshot(sdir)
 
     logs = {}
     srv_log_lines = _tail_lines(sdir / 'launcher-server.log', 65)
