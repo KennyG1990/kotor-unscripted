@@ -1,4 +1,5 @@
 """Companion conversation. Methods share the active Controller instance."""
+from concurrent.futures import CancelledError
 import json
 import time
 from . import bench
@@ -24,11 +25,17 @@ from .companion_rules import (
 
 def _think(self,client,profile,message,context,talk=None):
     """Off the game loop: gather what bears on the message from memory, then ask for the reply."""
+    def check_active():
+        if self.stop_event.is_set():
+            raise CancelledError()
+
+    check_active()
     memory=None
     # Which rules bear on the line, by meaning (focus.py): only those, and the ones the game's facts call for. A
     # stage direction ("[A fight has just ended.]") is routed by its own words too: unrouted, it carried every rule
     # (seen 2026-11-23 in the prompt trace: 6 of 10 replies, their rules about 11,500 characters each).
     meaning=focus.by_meaning(message.strip('[] '),getattr(client,'embed',None))
+    check_active()
     if meaning is not None:
         context=dict(context,_focus=sorted(meaning))
         self.last_focus=sorted(meaning)
@@ -53,9 +60,11 @@ def _think(self,client,profile,message,context,talk=None):
             # game has ruled on it. It is searched for by its own meaning and its rare words.
             reading,plan=None,dict(queries=[message],terms=telling_words(record,[message]),unknown=[])
         else:
+            check_active()
             held=self._held_beside(client,profile,message,record,now)
             early=self._answer_early(client,profile,message,context,talk,record,now)
             reading,plan,answer=self._read_and_answer(client,profile,message,context,talk,record,now)
+            check_active()
             if self._missed_claim(reading,held):
                 # Read as no claim, yet it goes against what they know: it is one, answered the careful way.
                 reading,answer,early=dict(reading,claim=True),None,None
@@ -93,6 +102,7 @@ def _think(self,client,profile,message,context,talk=None):
                     return answer
                 except Exception:
                     pass  # the early answer failed: answer the careful way below
+        check_active()
         if record.count() or reading or talk:
             try:
                 memory=remember_for(record,message,now,mode=mode,embed=client.embed if mode=='full' else None,
@@ -110,8 +120,10 @@ def _think(self,client,profile,message,context,talk=None):
             self.asked_meaning=reading['clear']=='vague'
             self.memory_executor.submit(self._log_reading,message,reading,plan,memory['ids'],mode,now)
     except Exception as error:
+        check_active()
         self._set(memory='Memory was unavailable for this reply: '+str(error)[:160])
         memory=None
+    check_active()
     if memory is None:
         return client.decide(profile,message,context,talk=True) if talk else client.decide(profile,message,context)
     self._add_known(memory,record,context,(memory.get('reading') or {}).get('people') or [],now)
@@ -122,6 +134,7 @@ def _think(self,client,profile,message,context,talk=None):
         self.life_recalled=(message,[key for key in came if key])
     except Exception:
         self.life_recalled=None
+    check_active()
     if talk:
         if talk.get('note'):
             memory['talk']=talk['note']
@@ -216,10 +229,14 @@ def _read_and_answer(self,client,profile,message,context,talk,record,now):
     try:
         first=dict(remember_for(record,message,now,mode='off',recent_events=4),unsearched=True)
         self._add_known(first,record,context,[],now)
+        if self.stop_event.is_set():
+            raise CancelledError()
         reading,answer=client.read_and_answer(profile,message,context,memory=first,talk=bool(talk),place=place,
                                               hours=now/3600.0,places=record.planets_visited())
         plan=plan_from_reading(record,reading,message,now)
     except Exception:
+        if self.stop_event.is_set():
+            raise CancelledError()
         # The one call could not be made or read: the line is read by itself, as before.
         return (*self._read(client,profile,message,record,now),None)
     self.last_read_seconds=round(time.monotonic()-began,2)
@@ -239,6 +256,8 @@ def _read(self,client,profile,message,record,now):
     place=' on '.join(x for x in (spot.get('areaName') or '',planet_of(spot.get('module') or '')) if x)
     began=time.monotonic()
     try:
+        if self.stop_event.is_set():
+            raise CancelledError()
         reading=client.read_line(profile['name'],message,recent=turns,place=place,hours=now/3600.0,
                                  places=record.planets_visited())
         plan=plan_from_reading(record,reading,message,now)

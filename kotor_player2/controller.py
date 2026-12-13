@@ -10,7 +10,7 @@ from .budget import day_budget
 from . import settings as mod_settings
 from .settings_page import SettingsPage
 from .engine import GameBridge, say
-from . import banter
+from . import banter, companion_shutdown
 from . import bench
 from . import conviction
 from . import epilogue
@@ -896,25 +896,22 @@ class Controller:
             self.peer_waiting=self.peer_waiting[-2:]
 
     def run(self):
-        while not self.stop_event.wait(0.15):
-            try:
-                self.tick()
-            except Exception as error:
-                self._set(error=str(error),autonomy=False)
-                # Failure must not be replaced by invented AI dialogue.
-        self.bridge.close()
-        self.executor.shutdown(wait=False,cancel_futures=True)
-        self.health_executor.shutdown(wait=False,cancel_futures=True)
-        self.memory_executor.shutdown(wait=False,cancel_futures=True)
-        self.early_executor.shutdown(wait=False,cancel_futures=True)
-        self.held_executor.shutdown(wait=False,cancel_futures=True)
-        self.table_executor.shutdown(wait=False,cancel_futures=True)
-        self.voice.close(self.profile.snapshot().get('game_client_id') or '')
-        self.close_memory()
+        try:
+            while not self.stop_event.wait(0.15):
+                try:
+                    self.tick()
+                except Exception as error:
+                    self._set(error=str(error),autonomy=False)
+                    # Failure must not be replaced by invented AI dialogue.
+        finally:
+            companion_shutdown.finish(self, close_bridge=True)
 
     def stop(self):
         self.stop_event.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=12)
+        if self.thread.ident is None:
+            # A caller stepping tick() directly owns the game connection.
+            companion_shutdown.finish(self, close_bridge=False)
+        else:
+            companion_shutdown.request_stop(self)
         if self.settings_page is not None and self.bridge.host:
             self.settings_page.close()   # the Companions button goes with the program

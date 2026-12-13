@@ -495,6 +495,10 @@ class VoiceRuntime:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='player2-voice')
         self._lock = threading.Lock()
         self._closed = False
+        # UI state changes when work is queued. Only the voice worker can
+        # confirm that a request actually started, under its original ID.
+        self._playing_id = ''
+        self._recording_id = ''
         self._voices = []
         self._voices_fetched = False
         self._voices_fetching = False
@@ -601,6 +605,9 @@ class VoiceRuntime:
             gender = (chosen or {}).get('gender') or ((profile.get('build') or {}).get('gender'))
             language = (chosen or {}).get('language') or preferred_language(profile)
             voice_id = (chosen or {}).get('id') or str(profile.get('voice_id') or '')
+            with self._lock:
+                if self._closed or seq != self._tts_seq:
+                    return
             try:
                 audio = self.client.speak(
                     game_id,
@@ -611,6 +618,12 @@ class VoiceRuntime:
                     instructions=instructions,
                     play_in_app=self.play_in_app,
                 )
+                with self._lock:
+                    self._playing_id = game_id
+                    closed = self._closed
+                if closed:
+                    self._end_playback()
+                    return
                 with self._lock:
                     self.last_spoken = dict(
                         text=clean,
@@ -630,6 +643,26 @@ class VoiceRuntime:
         except RuntimeError:
             return False
 
+    def _take_playback(self):
+        with self._lock:
+            game_id, self._playing_id = self._playing_id, ''
+            return game_id
+
+    def _take_recording(self):
+        with self._lock:
+            game_id, self._recording_id = self._recording_id, ''
+            return game_id
+
+    def _end_playback(self):
+        game_id = self._take_playback()
+        if game_id:
+            self._safe_stop_tts(game_id)
+
+    def _end_recording(self):
+        game_id = self._take_recording()
+        if game_id:
+            self._safe_cancel_stt(game_id)
+
     def stop_speaking(self, game_client_id=''):
         """Cancel queued TTS and immediately stop active playback in the Player2 app."""
         if not self.enabled:
@@ -642,7 +675,7 @@ class VoiceRuntime:
         if not was_active or closed or not game_client_id:
             return
         try:
-            self.executor.submit(self._safe_stop_tts, game_client_id)
+            self.executor.submit(self._end_playback)
         except RuntimeError:
             pass
 
@@ -664,7 +697,7 @@ class VoiceRuntime:
             return False
         terms = keyterms_for(profile, partner=partner, context=context)
         with self._lock:
-            if self._closed:
+            if self._closed or self._stt_state in ('starting', 'listening'):
                 return False
             self._tts_seq += 1
             was_tts = self._tts_active
@@ -676,7 +709,7 @@ class VoiceRuntime:
 
         def run():
             if was_tts:
-                self._safe_stop_tts(game_client_id)
+                self._end_playback()
             with self._lock:
                 if self._closed or seq != self._stt_seq:
                     return
@@ -685,15 +718,24 @@ class VoiceRuntime:
             except Exception as error:
                 msg = str(error)[:180]
                 with self._lock:
-                    if seq == self._stt_seq:
+                    if not self._closed and seq == self._stt_seq:
+                        finishing = self._stt_state == 'stopping'
                         self._stt_state = ''
                         self._stt_source = ''
-                self._stt_events.put(dict(kind='start_failed', seq=seq, source=source, error=msg))
+                        if finishing:
+                            self._stt_events.put(dict(kind='stopped', seq=seq, source=source,
+                                                      send=False, text='', error=msg))
+                        else:
+                            self._stt_events.put(dict(kind='start_failed', seq=seq, source=source, error=msg))
                 return
             with self._lock:
-                if seq == self._stt_seq:
+                self._recording_id = game_client_id
+                closed = self._closed
+                if not closed and seq == self._stt_seq and self._stt_state == 'starting':
                     self._stt_state = 'listening'
-            self._stt_events.put(dict(kind='started', seq=seq, source=source))
+                    self._stt_events.put(dict(kind='started', seq=seq, source=source))
+            if closed:
+                self._end_recording()
 
         try:
             self.executor.submit(run)
@@ -709,24 +751,27 @@ class VoiceRuntime:
         if not self.enabled or not game_client_id:
             return False
         with self._lock:
-            if self._closed or not self._stt_state:
+            if self._closed or self._stt_state not in ('starting', 'listening'):
                 return False
             seq = self._stt_seq
             source = self._stt_source or 'panel'
             self._stt_state = 'stopping'
 
         def run():
+            recording_id = self._take_recording()
+            if not recording_id:
+                return
             try:
-                text = self.client.stop_stt(game_client_id)
+                text = self.client.stop_stt(recording_id)
                 err = ''
             except Exception as error:
                 text = ''
                 err = str(error)[:180]
             with self._lock:
-                if seq == self._stt_seq:
+                if not self._closed and seq == self._stt_seq:
                     self._stt_state = ''
                     self._stt_source = ''
-            self._stt_events.put(dict(kind='stopped', seq=seq, source=source, send=bool(send), text=text, error=err))
+                    self._stt_events.put(dict(kind='stopped', seq=seq, source=source, send=bool(send), text=text, error=err))
 
         try:
             self.executor.submit(run)
@@ -749,7 +794,7 @@ class VoiceRuntime:
             closed = self._closed
         if was_listening and not closed and game_client_id:
             try:
-                self.executor.submit(self._safe_cancel_stt, game_client_id)
+                self.executor.submit(self._end_recording)
             except RuntimeError:
                 pass
 
@@ -768,28 +813,38 @@ class VoiceRuntime:
     def poll_events(self):
         """Drain completed STT lifecycle events for handling on `Controller.tick()`."""
         events = []
-        while True:
-            try:
-                events.append(self._stt_events.get_nowait())
-            except queue.Empty:
-                break
-        return events
+        with self._lock:
+            while True:
+                try:
+                    events.append(self._stt_events.get_nowait())
+                except queue.Empty:
+                    break
+            return [] if self._closed else events
 
-    def close(self, game_client_id=''):
+    def begin_close(self):
+        """Reject new work and late results before the game disconnects."""
         with self._lock:
             if self._closed:
                 return
-            was_tts = self._tts_active
-            was_stt = bool(self._stt_state)
             self._tts_seq += 1
             self._stt_seq += 1
             self._tts_active = False
             self._stt_state = ''
             self._stt_source = ''
             self._closed = True
-        if self.enabled and game_client_id:
-            if was_tts:
-                self._safe_stop_tts(game_client_id)
-            if was_stt:
-                self._safe_cancel_stt(game_client_id)
         self.executor.shutdown(wait=False, cancel_futures=True)
+
+    def close_active_async(self):
+        """Start confirmed stops even when the controller cannot leave tick()."""
+        self.begin_close()
+        with self._lock:
+            if not self._recording_id and not self._playing_id:
+                return None
+        worker = threading.Thread(target=self.close, name='companion-audio-stop', daemon=True)
+        worker.start()
+        return worker
+
+    def close(self, game_client_id=''):
+        self.begin_close()
+        self._end_recording()
+        self._end_playback()
