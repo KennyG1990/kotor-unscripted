@@ -102,7 +102,7 @@ def capability(packet):
 
 
 def _exact(area):
-    return getattr(area['daemon'], '_party_chat_ids', False)
+    return getattr(area['daemon'], '_party_chat_ids', None)
 
 
 def source_group(area, message, channel):

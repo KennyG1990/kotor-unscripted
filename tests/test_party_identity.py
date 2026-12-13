@@ -8,6 +8,7 @@ import pytest
 
 from kotor_player2 import network_access, sandbox_server
 from kotor_player2.sandbox_cluster import SandboxClusterCoordinator
+from kotor_player2.mmo_server import group_chat
 from test_mmo_economy_and_comlink import _EconomyFakeHost
 
 
@@ -25,6 +26,7 @@ def world(tmp_path, monkeypatch):
         daemons.append(d)
         d._say = host.say_log.append
         d._supports_poll_events = True
+        d._party_chat_ids = group_chat.capability({})  # Simulated legacy event poll.
         d.consume_relay_messages = lambda: []
         return d
 

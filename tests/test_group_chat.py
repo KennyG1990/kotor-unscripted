@@ -18,7 +18,7 @@ def shard(*clients):
     host.state.return_value = dict(clients=deepcopy(list(clients)))
     members = {'Aria', 'Kira'}
     daemon = SimpleNamespace(
-        _supports_poll_events=True, _held_profiles=set(), _held_senders=set(),
+        _supports_poll_events=True, _party_chat_ids=False, _held_profiles=set(), _held_senders=set(),
         _party_of=lambda name: dict(id=1, leader='Aria') if name in members else dict(id=4),
         ops_mgr=SimpleNamespace(ops_of=lambda name: dict(id=7 if name in members else 3)),
         consume_relay_messages=Mock(return_value=[]),
@@ -100,6 +100,18 @@ def test_unlabelled_old_event_requires_plain_connection_name(relay):
     msg.pop('sender')
     src['last_clients'][0]['name'] = msg['name']
     src['host'].state.return_value['clients'][0]['name'] = msg['name']
+    assert send() == []
+
+
+@pytest.mark.parametrize('side', ['source', 'destination'])
+@pytest.mark.parametrize('status', [None, 'missing'])
+def test_unknown_capability_cannot_select_the_legacy_path(relay, side, status):
+    src, dst, msg, send = relay
+    d = (src if side == 'source' else dst)['daemon']
+    if status is None:
+        d._party_chat_ids = None
+    else:
+        del d._party_chat_ids
     assert send() == []
 
 

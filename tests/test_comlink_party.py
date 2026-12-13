@@ -93,6 +93,7 @@ def relay(tmp_path, monkeypatch):
 
     from kotor_player2 import network_access, sandbox_server
     from kotor_player2.sandbox_cluster import SandboxClusterCoordinator
+    from kotor_player2.mmo_server import group_chat
     from test_mmo_economy_and_comlink import _EconomyFakeHost
 
     monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
@@ -109,6 +110,7 @@ def relay(tmp_path, monkeypatch):
             row.update(party_id=3, xp_granted=11)
             daemon._save_players(names=[name])
             daemon._supports_poll_events = True
+            daemon._party_chat_ids = group_chat.capability({})  # Simulated legacy event poll.
             daemon.consume_relay_messages = Mock(return_value=[])
         src, dst = [s['daemon'] for s in shards.values()]
 
