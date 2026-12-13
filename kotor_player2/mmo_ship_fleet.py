@@ -6,6 +6,7 @@ import threading
 import time
 
 from . import sandbox as sandbox_mod
+from .mmo_server import travel_profiles
 
 JUMP_BASE_COST = 500
 JUMP_COOLDOWN_SEC = 60.0
@@ -466,7 +467,10 @@ def shuttle_to_ship(
 
     if not daemon._may_prepare_travel(pname, guest_entry):
         return False, f"[SHUTTLE] {pname}: travel unavailable. Please retry."
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    try:
+        prec = travel_profiles.read(daemon, pname)
+    except travel_profiles.Paused:
+        return False, '[SHUTTLE] Travel paused. Check character progress.'
     ensure_fleet_fields(prec)
     q = str(hull_query or '').strip()
 
@@ -482,7 +486,7 @@ def shuttle_to_ship(
         return (ok, f"[SHUTTLE] {pname} docking with {hull.name}.") if ok else (False, f"[SHUTTLE] {pname}: unable to dock with {hull.name}.")
 
     # No query while on Ebon Hawk: pick active non-Ebon flagship, else first staged/owned capital hull
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     target_hull = active if active.key != 'ship_ebon_hawk' else None
     if target_hull is None:
         owned = owned_non_ebon_hulls(daemon, prec)
@@ -630,7 +634,10 @@ def process_crew_payroll(
     changed = False
     interval = max(1.0, _safe_float(payroll_interval_sec, PAYROLL_INTERVAL_SEC))
     with _fleet_lock(daemon):
-        prec = daemon._ensure_player(pname, refresh_from_disk=True)
+        try:
+            prec = travel_profiles.read(daemon, pname)
+        except travel_profiles.Paused:
+            return []
         if guest is not None:
             # A fresh escrow read also reloads the level from the last save.
             from .mmo_progression import effective_level
@@ -664,7 +671,10 @@ def process_crew_payroll(
                 notes.append(f"[CREW PAUSED] {pname}: {CREW_ROLES[role]['short']} R{rk} paused (fund the fuel escrow).")
         if changed:
             daemon._dirty_players.add(pname)
-            daemon._save_players(names=[pname])
+            try:
+                travel_profiles.save(daemon, [pname])
+            except travel_profiles.Paused:
+                return []
     return notes
 
 

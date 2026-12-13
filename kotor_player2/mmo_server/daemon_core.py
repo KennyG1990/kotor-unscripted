@@ -472,6 +472,8 @@ class DaemonCoreMixin:
         self._process_chat_and_clicks(net, by_id=by_id, chat_lines=polled_chat, chat_events=polled_chat_events)
         clients = net.get('clients') or []
         self._poll_interactions(clients, by_id, now, polled_events=polled_events)
+        if self._held_profiles:
+            clients = [c for c in clients if not admission.held(self, admission.character(c))]
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
             self.merc_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'event_mgr') and self.event_mgr is not None:

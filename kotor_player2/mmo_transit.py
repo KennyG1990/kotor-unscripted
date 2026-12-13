@@ -9,7 +9,7 @@ from . import (
     mmo_ship_fleet as fleet_mod,
     sandbox as sandbox_mod,
 )
-from .mmo_server import hud_delivery, transit
+from .mmo_server import admission, hud_delivery, transit, travel_profiles
 from .mmo_director import PRIMER_SPELL_LABELS
 from .mmo_progression import d20_level_from_xp
 
@@ -44,6 +44,9 @@ class TransitAndHudMixin:
 
     def _active_ship_hull_for(self, owner: str, *, refresh_owner: bool = False) -> sandbox_mod.ShipHullSpec:
         prec = self._ensure_player(owner, refresh_from_disk=refresh_owner)
+        return self._ship_hull_for_profile(prec)
+
+    def _ship_hull_for_profile(self, prec):
         unlocked = self._player_unlocked_ships(prec)
         avail = self._available_ship_hulls()
         avail_by_key = {h.key: h for h in avail}
@@ -59,7 +62,7 @@ class TransitAndHudMixin:
         sinfo = self._ship_instance_for(pname, refresh_owner=refresh_owner)
         return str(sinfo.get('ship_zone_id') or sandbox_mod.EBON_HAWK_ZONE_ID)
 
-    def _can_visit_ship(self, visitor: str, owner: str) -> tuple[bool, str]:
+    def _can_visit_ship(self, visitor: str, owner: str, *, passive=False) -> tuple[bool, str]:
         v_clean = str(visitor or '').strip()
         o_clean = str(owner or '').strip()
         if not v_clean or not o_clean:
@@ -76,7 +79,13 @@ class TransitAndHudMixin:
             og = gmgr.guild_of(o_clean)
             if vg and og and str(vg.get('tag') or '').upper() == str(og.get('tag') or '').upper():
                 return True, 'guild'
-        oprec = self._ensure_player(o_clean, refresh_from_disk=True)
+        try:
+            oprec = travel_profiles.read(self, o_clean)
+        except travel_profiles.Paused:
+            if not passive:
+                raise
+            # A temporary hold cannot revoke an existing visit during HUD/phase sync.
+            oprec = self.players.get(o_clean, {})
         invites = {str(x).strip().lower() for x in (oprec.get('ship_guest_invites') or ()) if str(x).strip()}
         if v_clean.lower() in invites:
             return True, 'invite'
@@ -84,7 +93,7 @@ class TransitAndHudMixin:
 
     def _effective_hull_unlock_cost(self, pname: str, hull: sandbox_mod.ShipHullSpec) -> tuple[int, str]:
         v_mult = econ._daemon_price_multiplier(self)
-        prec = self._ensure_player(pname, refresh_from_disk=True)
+        prec = self._ensure_player(pname)
         discounted = False
         reason = 'standard'
         if hull.faction_ids and hull.min_rep > 0:
@@ -124,13 +133,13 @@ class TransitAndHudMixin:
         mode = 'solo'
         if party:
             pid = int(party['id'])
-            prec = self._ensure_player(pname, refresh_from_disk=True) if refresh_owner else {}
+            prec = travel_profiles.read(self, pname) if refresh_owner else {}
             owner = self._party_ship_owner(party, pname, prec)
             if refresh_owner and owner != party.get('leader'):
                 party['leader'] = owner
             mode = 'party'
         else:
-            prec = self._ensure_player(pname, refresh_from_disk=refresh_owner)
+            prec = travel_profiles.read(self, pname) if refresh_owner else self._ensure_player(pname)
             saved_pid = int(prec.get('party_id') or 0)
             visit_owner = str(prec.get('visiting_ship_owner') or '').strip()
             if saved_pid > 0:
@@ -138,7 +147,7 @@ class TransitAndHudMixin:
                 owner = str(prec.get('party_leader') or '').strip() or pname
                 mode = 'party'
             elif visit_owner and visit_owner.lower() != str(pname or '').strip().lower():
-                allowed_v, _ = self._can_visit_ship(pname, visit_owner)
+                allowed_v, _ = self._can_visit_ship(pname, visit_owner, passive=not refresh_owner)
                 if allowed_v:
                     owner_party = self._party_of(visit_owner)
                     pid = int(owner_party['id']) if owner_party else 0
@@ -154,8 +163,14 @@ class TransitAndHudMixin:
                 owner = pname
         is_captain = (mode == 'solo') or (mode == 'party' and owner.lower() == str(pname or '').strip().lower())
         phase_id = sandbox_mod.ebon_hawk_phase_id(party_id=pid, player_name=owner)
-        owner_prec = self._ensure_player(owner, refresh_from_disk=refresh_owner)
-        hull = self._active_ship_hull_for(owner, refresh_owner=refresh_owner)
+        if refresh_owner:
+            owner_prec = travel_profiles.read(self, owner) if owner != pname else prec
+        elif admission.held(self, owner):
+            # Keep passive phase/HUD reads on the existing party, without resuming a held captain.
+            owner_prec = self.players.get(owner, {})
+        else:
+            owner_prec = self._ensure_player(owner)
+        hull = self._ship_hull_for_profile(owner_prec)
         ship_planet = str(owner_prec.get('ship_planet') or '').strip().lower()
         sp_spec = sandbox_mod.ZONE_BY_ID.get(ship_planet)
         if sp_spec is None or (
@@ -377,11 +392,12 @@ class TransitAndHudMixin:
             if guest and not self._may_prepare_travel(member, guest):
                 # Read the same leader as the ramp without replacing a dirty profile.
                 # A non-captain may still disembark alone.
-                profile = self.cluster_store.load_player(speaker) or self.players.get(speaker, {})
+                profile = travel_profiles.read(self, speaker)
                 owner = self._party_ship_owner(party, speaker, profile)
                 return owner.lower() != speaker.strip().lower()
         return True
 
+    @travel_profiles.guarded
     def _board_ship(self, speaker: str, guest_entry: dict | None, target_arg: str = '', clients=None) -> bool:
         if not self._may_prepare_travel(speaker, guest_entry):
             return False
@@ -394,14 +410,14 @@ class TransitAndHudMixin:
         arg = str(target_arg or '').strip()
         cur_z = str(getattr(getattr(self, 'zone', None), 'zone_id', '') or '').strip().lower()
         if not arg:
-            prec = self._ensure_player(speaker, refresh_from_disk=True)
+            prec = travel_profiles.read(self, speaker)
             if prec.get('visiting_ship_owner'):
                 prec['visiting_ship_owner'] = ''
                 self._dirty_players.add(speaker)
-                self._save_players(names=[speaker])
+                travel_profiles.save(self, [speaker])
             sinfo = self._ship_instance_for(speaker, refresh_owner=True)
             hull = sandbox_mod.SHIP_HULL_BY_KEY.get(sinfo['hull_key'], sandbox_mod.SHIP_HULL_BY_KEY['ship_ebon_hawk'])
-            owner_prec = self._ensure_player(sinfo['owner'], refresh_from_disk=True)
+            owner_prec = self._ensure_player(sinfo['owner'])
             ok_stage, stage_msg = fleet_mod.can_spaceport_board_hull(self, owner_prec, hull, cur_z)
             if not ok_stage:
                 self._say_to_player(speaker, guest_entry, stage_msg)
@@ -410,7 +426,7 @@ class TransitAndHudMixin:
 
         hull = sandbox_mod.resolve_ship_hull(arg)
         if hull is not None:
-            prec = self._ensure_player(speaker, refresh_from_disk=True)
+            prec = travel_profiles.read(self, speaker)
             if hull.key not in self._player_unlocked_ships(prec):
                 cost, disc_note = self._effective_hull_unlock_cost(speaker, hull)
                 self._say_to_player(
@@ -428,7 +444,7 @@ class TransitAndHudMixin:
             if orbit:
                 prec['ship_planet'] = orbit
             self._dirty_players.add(speaker)
-            self._save_players(names=[speaker])
+            travel_profiles.save(self, [speaker])
             return self._travel_to_zone(speaker, hull.zone_id, guest_entry=guest_entry)
 
         # Otherwise treat target_arg as another player's name to board their flagship
@@ -441,16 +457,16 @@ class TransitAndHudMixin:
                 f"[SHIP ACCESS DENIED] {speaker}: you do not have party, guild, or invited clearance for {owner_name}'s ship.",
             )
             return False
-        dest_hull = self._active_ship_hull_for(owner_name, refresh_owner=True)
-        owner_prec = self._ensure_player(owner_name, refresh_from_disk=True)
+        owner_prec = travel_profiles.read(self, owner_name)
+        dest_hull = self._active_ship_hull_for(owner_name)
         ok_stage, stage_msg = fleet_mod.can_spaceport_board_hull(self, owner_prec, dest_hull, cur_z)
         if not ok_stage:
             self._say_to_player(speaker, guest_entry, stage_msg)
             return False
-        prec = self._ensure_player(speaker, refresh_from_disk=True)
+        prec = travel_profiles.read(self, speaker)
         prec['visiting_ship_owner'] = owner_name
         self._dirty_players.add(speaker)
-        self._save_players(names=[speaker])
+        travel_profiles.save(self, [speaker])
         return self._travel_to_zone(speaker, dest_hull.zone_id, guest_entry=guest_entry)
 
     def _unstuck_to_hub(self, speaker: str, guest_entry: dict) -> bool:
@@ -502,6 +518,7 @@ class TransitAndHudMixin:
                 return moved
         return self._travel_to_zone(speaker, target_zone, guest_entry=guest_entry)
 
+    @travel_profiles.guarded
     def _disembark_ebon_hawk_crew(self, speaker, guest_entry, dest_id: str | None, clients):
         """Disembark from any phased starship: Party Leader moves all aboard party members together; others move solo."""
         try:
@@ -530,6 +547,8 @@ class TransitAndHudMixin:
                 if any(not self._may_prepare_travel(m, entry) for m, entry in to_move):
                     return False
                 crew_names = [m for m, _ in to_move]
+                for member in crew_names:
+                    travel_profiles.read(self, member)
                 if dest_id in ('raid_star_forge', 'raid_ravager', 'raid_trayus', 'raid_revan') and self._raid_level_block(dest_id, speaker, guest_entry, crew_names):
                     return False
                 if self._raid_attunement_block(dest_id, speaker, guest_entry, crew_names):
@@ -867,6 +886,7 @@ class TransitAndHudMixin:
         self._say(f"{speaker}: use '!ops [status|create|invite <p>|accept|leave|kick <p>]' or '!o <msg>'.")
         return None
 
+    @travel_profiles.guarded
     def _chart_ebon_hawk_course(self, speaker, dest_zone_id: str, clients=None) -> bool:
         dest_id = str(dest_zone_id or '').strip().lower()
         spec = sandbox_mod.ZONE_BY_ID.get(dest_id)
@@ -895,6 +915,8 @@ class TransitAndHudMixin:
         names = list(party.get('members') or ()) if party else [speaker]
         if speaker not in names:
             names.append(speaker)
+        for member in names:
+            travel_profiles.read(self, member)
         if dest_id in ('raid_star_forge', 'raid_ravager', 'raid_trayus', 'raid_revan') and self._raid_level_block(dest_id, speaker, actor_c, names):
             return False
         if self._raid_attunement_block(dest_id, speaker, actor_c, names):
@@ -902,7 +924,7 @@ class TransitAndHudMixin:
         for pname in names:
             prec = self._ensure_player(pname, mark_dirty=True)
             prec['ship_planet'] = dest_id
-        self._save_players()
+        travel_profiles.save(self, names)
         actor_gid = int((actor_c or {}).get('guest', {}).get('id') or 0)
         if actor_gid > 0:
             try:
@@ -912,6 +934,7 @@ class TransitAndHudMixin:
         self._say_to_ship(speaker, f"[EBON HAWK] Course plotted to {spec.label}! Walk down the Boarding Ramp to disembark.")
         return True
 
+    @travel_profiles.guarded
     def _open_galaxy_map_menu(self, cid: int, pname: str, guest, clients, *, page: int = 1):
         sinfo = self._ship_instance_for(pname, refresh_owner=True)
         cur_dest = sinfo['ship_planet']
@@ -1054,6 +1077,7 @@ class TransitAndHudMixin:
             ]
         self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
 
+    @travel_profiles.guarded
     def _travel_to_zone(self, speaker, target_zone, *, guest_entry=None, bypass_cross_planet_check=False):
         if not self._may_prepare_travel(speaker, guest_entry):
             return False
@@ -1109,6 +1133,8 @@ class TransitAndHudMixin:
                         f"{hint}, plot a course at the Galaxy Map, then take the Boarding Ramp."
                     )
             return False
+        travel_profiles.read(self, speaker)
+        participants = [speaker]
         if zid in ('raid_star_forge', 'raid_ravager', 'raid_trayus', 'raid_revan') and self._raid_level_block(zid, speaker, guest_entry, [speaker]):
             return False
         if self._raid_attunement_block(zid, speaker, guest_entry, [speaker]):
@@ -1119,7 +1145,7 @@ class TransitAndHudMixin:
             hull_label = sinfo.get('hull_name') or 'Ebon Hawk'
             target_hull = sandbox_mod.SHIP_HULL_BY_ZONE_ID.get(zid)
             staged_orbit = fleet_mod.staged_orbit_for(
-                self._ensure_player(sinfo['owner'], refresh_from_disk=True),
+                self._ensure_player(sinfo['owner']),
                 target_hull.key if target_hull is not None else '',
             )
             if sinfo['is_captain']:
@@ -1136,12 +1162,13 @@ class TransitAndHudMixin:
                 )
             else:
                 owner = sinfo['owner']
-                owner_prec = self._ensure_player(owner, refresh_from_disk=True)
+                owner_prec = self._ensure_player(owner)
                 existing_dest = staged_orbit or str(owner_prec.get('ship_planet') or '').strip().lower()
                 if not existing_dest or existing_dest not in sandbox_mod.ZONE_BY_ID:
                     dock_z = self.zone.zone_id if self.zone.zone_id in sandbox_mod.PLANET_SPACEPORT.values() else 'danm13'
                     owner_prec['ship_planet'] = dock_z
                     self._dirty_players.add(owner)
+                    participants.append(owner)
                     prec['ship_planet'] = dock_z
                 else:
                     prec['ship_planet'] = existing_dest
@@ -1160,14 +1187,14 @@ class TransitAndHudMixin:
         if self.transfer_callback is not None and guest_entry is not None:
             # Only redirect_guest and successful eviction may retire source encounters.
             self._dirty_players.add(speaker)
-            self._save_players()
+            travel_profiles.save(self, participants)
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 self._say_to_player(speaker, guest_entry, f"[TRAVEL] {speaker} {action_msg}...")
             else:
                 self._say(f"[TRAVEL] {speaker} {action_msg}...")
             ok = bool(self.transfer_callback(self, guest_entry, zid))
             return ok
-        self._save_players()
+        travel_profiles.save(self, participants)
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.cleanup(self)
         self._say(f"[TRAVEL] {speaker} departing to {sandbox_mod.ZONE_BY_ID[zid].label}...")

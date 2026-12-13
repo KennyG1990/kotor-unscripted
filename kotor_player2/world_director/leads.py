@@ -432,7 +432,10 @@ class LeadsMixin:
         st = self._lead_state()
         now = self._lead_clock()
         st['first_seen'][pname] = now
-        prec = self._ensure_player(pname, mark_dirty=True)
+        prec = self._ensure_player(pname)
+        # A read-only arrival must not create an empty book after the profile checkpoint.
+        if 'lead_book' not in prec:
+            return 0
         changed = 0
         for lead in leads_mod.open_leads(prec):
             t = lead.get('target') or {}

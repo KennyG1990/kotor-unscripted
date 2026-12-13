@@ -104,7 +104,7 @@ def prepare_character(source, destination, entry, *, check_destination=None):
 
     if check_destination:
         check_destination()
-    vaults.persist(source, {name: (key, token, payload)})
+    vaults.persist(source, {name: (key, token, payload)}, travelling=True)
     require_connected(source, entry)
     clients = check_destination() if check_destination else None
     if getattr(destination, '_vault_arrival', False) is True:

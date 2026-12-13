@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from . import admission, vaults
+from . import admission, travel_profiles, vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -89,7 +89,10 @@ class PlayerRecordsMixin:
         if check_transfer and vaults.roster(check_transfer()[0]) != before:
             return 0
         try:
-            vaults.persist(self, snapshots)
+            if check_transfer:
+                vaults.persist(self, snapshots, travelling=True)
+            else:
+                vaults.persist(self, snapshots)
         except vaults.OwnerConflict:
             self.events.append('[VAULT] Ambiguous character ownership. Previous snapshot retained.')
             return 0
@@ -204,7 +207,7 @@ class PlayerRecordsMixin:
             if lock is not None:
                 lock.release()
 
-    def _save_players(self, names=None, *, write_vaults: bool = False):
+    def _save_players(self, names=None, *, write_vaults: bool = False, transaction_versions=None):
         store = getattr(self, 'cluster_store', None)
         if store is not None:
             target_names = set(names) if names is not None else (set(self._dirty_players) | set(self._active_guest_names))
@@ -215,7 +218,10 @@ class PlayerRecordsMixin:
             # A conflict whose reload failed must not turn into a stale autosave.
             blocked = target_names & self._weekly_refresh_required
             subset = {pname: self.players[pname] for pname in target_names - blocked if pname in self.players}
-            if subset:
+            if subset and transaction_versions is not None:
+                # Caller owns the store transaction. A shared Lock need not be reentrant.
+                store.save_players_unlocked(subset, write_vaults=write_vaults, versions=transaction_versions)
+            elif subset:
                 self._call_store(
                     store.save_players_unlocked,
                     store.save_players,

@@ -8,7 +8,7 @@ from .. import mmo_crafting as craft_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
-from ..mmo_server import transit
+from ..mmo_server import admission, transit, travel_profiles
 from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import is_unique_item
@@ -60,6 +60,23 @@ class InteractionsMixin:
                 return None, None, None
         return pname, guest, q_self
 
+    @travel_profiles.guarded
+    def _ship_click(self, role, clients, ev):
+        entry = transit.traveller_for_click(clients, ev)
+        if not entry:
+            return None
+        name = entry['guest']['name']
+        if role == 'ebon_ramp':
+            if not self._may_prepare_ramp(name, entry, clients):
+                return None
+        elif not self._may_prepare_travel(name, entry):
+            return None
+        return entry
+
+    @travel_profiles.guarded
+    def _click_ship_info(self, name):
+        return self._ship_instance_for(name, refresh_owner=True)
+
     def _poll_interactions(self, clients, by_id, now, *, polled_events=None):
         if polled_events is None:
             try:
@@ -94,15 +111,10 @@ class InteractionsMixin:
                 continue
             target_id = int(ev.get('targetId') or 0)
             if role in ('ebon_board', 'ebon_ramp', 'galaxy_map', 'shuttle_term'):
-                guest = transit.traveller_for_click(clients, ev)
+                guest = self._ship_click(role, clients, ev)
                 if not guest:
                     continue
                 pname = guest['guest']['name']
-                if role == 'ebon_ramp':
-                    if not self._may_prepare_ramp(pname, guest, clients):
-                        continue
-                elif not self._may_prepare_travel(pname, guest):
-                    continue
             else:
                 guest = self._find_guest_by_name(clients, pname)
                 if guest is None:
@@ -116,7 +128,9 @@ class InteractionsMixin:
             if role in ('ebon_board', 'local_transit', 'shuttle_term'):
                 if role == 'shuttle_term':
                     if self.zone.kind in ('flashpoint', 'raid'):
-                        sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                        sinfo = self._click_ship_info(pname)
+                        if not sinfo:
+                            continue
                         hull_name = sinfo.get('hull_name') or 'Ebon Hawk'
                         hull_short = sinfo.get('hull_short') or 'Ebon Hawk'
                         row_lbl = (
@@ -143,7 +157,9 @@ class InteractionsMixin:
 
                 local_zones = sandbox_mod.same_planet_zones(self.zone.zone_id)
                 if role == 'ebon_board':
-                    sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                    sinfo = self._click_ship_info(pname)
+                    if not sinfo:
+                        continue
                     hull_name = sinfo.get('hull_name') or 'Ebon Hawk'
                     hull_short = sinfo.get('hull_short') or 'Ebon Hawk'
                     if sinfo['mode'] == 'party' and not sinfo['is_captain']:
@@ -208,7 +224,9 @@ class InteractionsMixin:
             elif role == 'galaxy_map':
                 self._open_galaxy_map_menu(int(cid), pname, guest, clients, page=1)
             elif role == 'ebon_ramp':
-                sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                sinfo = self._click_ship_info(pname)
+                if not sinfo:
+                    continue
                 hull_name = sinfo.get('hull_name') or 'Ebon Hawk'
                 hull_short = sinfo.get('hull_short') or 'Ebon Hawk'
                 dest_id = sinfo['ship_planet']
@@ -217,6 +235,7 @@ class InteractionsMixin:
                 if sinfo['mode'] == 'party' and sinfo['is_captain']:
                     aboard_n = sum(
                         1 for oc in clients
+                        if not admission.held(self, admission.character(oc))
                         if self._ship_instance_for((oc.get('guest') or {}).get('name') or oc.get('name') or '')['phase_id'] == sinfo['phase_id']
                     )
                     row1 = f'1. Disembark Crew ({max(1, aboard_n)}): {dest_lbl}'[:62]

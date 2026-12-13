@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import admission, capacity, checkpoint, held_recovery, restart, roster, transit, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, held_recovery, restart, roster, transit, travel_profiles, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1369,13 +1369,15 @@ class SandboxClusterCoordinator:
 
         try:
             check_destination()
+            if getattr(source_daemon, 'cluster_store', None) is not None:
+                travel_profiles.read(source_daemon, gname)
             if authoritative:
                 prepare_character(source_daemon, dest['daemon'], guest_entry, check_destination=check_destination)
             else:
                 # Optional seeding for hosts that allow client-owned characters.
                 try:
                     seed_optional(source_daemon, dest['daemon'], guest_entry, check_destination)
-                except HandoffRefused:
+                except (HandoffRefused, travel_profiles.Paused):
                     raise
                 except Exception as exc:
                     self._record_error(dest_key, 'optional_vault', type(exc).__name__)

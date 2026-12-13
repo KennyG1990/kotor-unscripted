@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from .mmo_server import item_receipt, rewards, transit, weekly_claims
+from .mmo_server import item_receipt, rewards, transit, travel_profiles, weekly_claims
 
 from . import (
     conquest as conquest_mod,
@@ -303,13 +303,14 @@ def open_character_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool
     )
 
 
+@travel_profiles.guarded
 def open_ship_hangar_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Open paginated Starship Hangar selector, Orbital Shuttle & Fleet Ops link (`SHIP-1`/`SHIP-2`)."""
     hulls = daemon._available_ship_hulls()
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
     unlocked = set(daemon._player_unlocked_ships(prec))
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
 
     chunk_size = 3
     total_pages = max(1, (len(hulls) + chunk_size - 1) // chunk_size)
@@ -370,11 +371,12 @@ def open_ship_hangar_menu(daemon, cid: int, pname: str, guest_entry: dict, page:
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
 def open_ship_fleet_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Fleet Staging, Crew Roster, Fuel Escrow, Deck Homestead Bays & Salvage Ops (`SHIP-2`)."""
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     orbit = fleet_mod.staged_orbit_for(prec, active.key)
     orbit_lbl = orbit or 'Docked Port'
     crew_cnt = sum(1 for e in prec['ship_crew'].values() if isinstance(e, dict) and int(e.get('rank') or 0) > 0)
@@ -433,10 +435,11 @@ def open_ship_fleet_menu(daemon, cid: int, pname: str, guest_entry: dict) -> boo
     )
 
 
+@travel_profiles.guarded
 def open_ship_staging_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     jump_cost, j_note = fleet_mod.effective_jump_cost(daemon, pname, active.key, prec=prec)
     gmode = str(getattr(getattr(daemon, 'config', None), 'galaxy_mode', 'k1') or 'k1').lower()
     ports = []
@@ -487,8 +490,9 @@ def open_ship_staging_menu(daemon, cid: int, pname: str, guest_entry: dict, page
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
 def open_ship_crew_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
     role_keys = tuple(fleet_mod.CREW_ROLES.keys())
     chunk_size = 2
@@ -541,10 +545,11 @@ def open_ship_crew_menu(daemon, cid: int, pname: str, guest_entry: dict, page: i
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
 def open_ship_upgrades_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     bay_keys = tuple(fleet_mod.DECK_BAYS.keys())
     chunk_size = 3
     total_pages = max(1, (len(bay_keys) + chunk_size - 1) // chunk_size)

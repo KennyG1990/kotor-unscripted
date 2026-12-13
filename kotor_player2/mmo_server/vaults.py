@@ -75,18 +75,24 @@ def capture(daemon, sessions, *, filtered=False):
     return snapshots
 
 
-def persist(daemon, snapshots):
+def persist(daemon, snapshots, *, travelling=False):
     if not snapshots:
         return
     if any(name.strip().casefold() in getattr(daemon, '_held_profiles', set()) for name in snapshots):
         raise OwnerConflict('Character ownership unresolved')
+    from contextlib import nullcontext
+    from . import travel_profiles
+
     previous = {}
+    players = {name: daemon._ensure_player(name, mark_dirty=True) for name in snapshots}
     try:
-        for name, (key, token, payload) in snapshots.items():
-            player = daemon._ensure_player(name, mark_dirty=True)
-            previous[name] = {k: player[k] for k in ('owner_token', 'vault_b64', 'vault_connection') if k in player}
-            player.update(owner_token=token, vault_b64=payload, vault_connection=key)
-        daemon._save_players(names=list(snapshots), write_vaults=True)
+        with (travel_profiles.writing(daemon, snapshots) if travelling else nullcontext()) as versions:
+            for name, (key, token, payload) in snapshots.items():
+                player = players[name]
+                previous[name] = {k: player[k] for k in ('owner_token', 'vault_b64', 'vault_connection') if k in player}
+                player.update(owner_token=token, vault_b64=payload, vault_connection=key)
+            kwargs = {'transaction_versions': versions} if versions is not None else {}
+            daemon._save_players(names=list(snapshots), write_vaults=True, **kwargs)
     except Exception:
         for name, original in previous.items():
             player = daemon.players[name]

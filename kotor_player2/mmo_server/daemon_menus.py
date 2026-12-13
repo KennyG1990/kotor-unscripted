@@ -6,7 +6,7 @@ import json
 import time
 from .. import sandbox, settings_page
 
-from . import transit
+from . import transit, travel_profiles
 from .menu_actions import _BoundMenuActions
 
 
@@ -219,7 +219,10 @@ class RemoteMenusMixin:
         ok = False
         try:
             if gname:
-                self._save_players(names=[gname])
+                if session is not None:
+                    travel_profiles.save(self, [gname])
+                else:
+                    self._save_players(names=[gname])
             if check_destination:
                 check_destination()
             if session is not None and not transit.connected(self, session):
@@ -232,7 +235,10 @@ class RemoteMenusMixin:
             if not ok and previous:
                 player.update(previous)
                 self._dirty_players.add(gname)
-                self._save_players(names=[gname])
+                if session is not None:
+                    travel_profiles.save(self, [gname])
+                else:
+                    self._save_players(names=[gname])
         if ok and gname:
             try:
                 self._evict_player(gname, transferring=True)

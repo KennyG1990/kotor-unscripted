@@ -72,14 +72,13 @@ def _resume(daemon, name, owners=None):
         if version != daemon._profile_versions.get(name) or name in daemon._weekly_refresh_required:
             return False
         player = daemon.players[name]
-        binding = db.execute('SELECT connection_name, owner_token FROM player_vaults WHERE name=?',
+        binding = db.execute('SELECT connection_name, owner_token, vault_b64 FROM player_vaults WHERE name=?',
                              (name,)).fetchone()
-        if player.get('vault_connection') and not (binding and binding[0]):
-            return False
-        if binding and binding[0] and (
-                binding[0] != (player.get('vault_connection') or name)
-                or vaults.token_id(binding[1]) != vaults.token_id(player.get('owner_token'))):
-            return False
+        if binding or player.get('vault_connection') or player.get('vault_b64'):
+            if (not binding or (binding[0] or '') != (player.get('vault_connection') or '')
+                    or vaults.token_id(binding[1]) != vaults.token_id(player.get('owner_token'))
+                    or binding[2] != player.get('vault_b64')):
+                return False
         store.save_players_unlocked({name: player}, versions=versions)
     daemon._profile_versions.update(versions)
     daemon._dirty_players.discard(name)

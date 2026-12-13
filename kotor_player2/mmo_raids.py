@@ -9,7 +9,7 @@ import random
 import threading
 import time
 
-from .mmo_server import item_receipt
+from .mmo_server import item_receipt, travel_profiles
 from . import boss_checks as checks_mod, cluster_store as store_mod, factions as factions_mod, mmo_crafting as craft_mod, mmo_economy as econ
 
 
@@ -205,6 +205,10 @@ def grant_attunement(daemon, pname: str, raid_key: str, *, source: str = 'key') 
     if spec is None or not pname:
         return False
     prec = daemon._ensure_player(pname, refresh_from_disk=True, mark_dirty=True)
+    return _record_attunement(daemon, pname, spec, prec)
+
+
+def _record_attunement(daemon, pname, spec, prec):
     att = list(prec.get('raid_attunements') or ())
     rkey = spec['key']
     added = rkey not in att
@@ -212,7 +216,7 @@ def grant_attunement(daemon, pname: str, raid_key: str, *, source: str = 'key') 
         att.append(rkey)
         prec['raid_attunements'] = sorted(set(att))
         daemon._dirty_players.add(pname)
-        daemon._save_players()
+        travel_profiles.save(daemon, [pname])
     return added
 
 
@@ -273,12 +277,16 @@ def check_raid_attunement_gate(daemon, dest_zone_id: str, speaker: str, actor_c,
     spec = RAID_ATTUNEMENT_SPECS[rkey]
     check_names = list(names or ()) or [speaker]
     missing: list[str] = []
-    for pname in check_names:
-        if not pname:
-            continue
-        ev = ensure_attunement_persisted(daemon, pname, rkey)
-        if not ev['unlocked']:
-            missing.append(f"{pname}: {ev['missing_summary']}")
+    try:
+        profiles = {name: travel_profiles.read(daemon, name) for name in check_names if name}
+        for pname, prec in profiles.items():
+            ev = evaluate_attunement(prec, rkey)
+            if not ev['unlocked']:
+                missing.append(f"{pname}: {ev['missing_summary']}")
+            elif ev['source'] != 'persisted':
+                _record_attunement(daemon, pname, spec, prec)
+    except travel_profiles.Paused:
+        return True, '[RAID ATTUNE] Travel paused. Check character progress.'
     if not missing:
         return False, ''
     msg = f"[RAID ATTUNE] {spec['title']} locked for {'; '.join(missing)}. Check the Comlink's raid attunement screen."
