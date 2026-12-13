@@ -184,6 +184,11 @@ def held(daemon, name):
     return folded(name) in getattr(daemon, '_held_profiles', set())
 
 
+def paused(daemon, name):
+    # A second hold would prevent reopening the weekly menu to recover.
+    return name in getattr(daemon, '_weekly_refresh_required', ()) or held(daemon, name)
+
+
 def gameplay_events(events, clients):
     by_id = {c.get('id'): c for c in clients}
     for event in events or ():

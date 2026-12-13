@@ -29,6 +29,8 @@ class InteractionsMixin:
         return bool(oparty is not None and cparty is not None and oparty['id'] == cparty['id'])
 
     def _resolve_dq_click_target(self, pname: str, guest, qid: str, clients):
+        if admission.paused(self, pname):
+            return None, None, None
         prec_self = self._ensure_player(pname, mark_dirty=False)
         q_self = next(
             (x for x in (prec_self.get('active_dynamic_quests') or [])
@@ -42,7 +44,7 @@ class InteractionsMixin:
             owner_name = str(sp.get('owner') or '').strip()
             same_party = self._same_dq_party(owner_name, pname)
             if same_party:
-                if admission.held(self, owner_name):
+                if admission.paused(self, owner_name):
                     return None, None, None
                 oprec = self._ensure_player(owner_name, mark_dirty=True)
                 oq = next(

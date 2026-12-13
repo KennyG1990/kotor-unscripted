@@ -25,7 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
-from . import admission, group_chat, held_recovery, party_delivery, party_identity, party_restore, ship_delivery
+from . import admission, alignment, group_chat, held_recovery, party_delivery, party_identity, party_restore, ship_delivery
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -118,6 +118,10 @@ class DaemonCoreMixin:
         self._party_pending = {}
         self._party_member_ids = False
         self._synced_align = {}
+        self._alignment_bindings = {}
+        self._alignment_unsaved = {}
+        self._alignment_unconfirmed = set()
+        self._alignment_poll = False
         self._synced_sanctuary = {}
         self._synced_ffa = {}
         self._synced_order = {}
@@ -439,10 +443,19 @@ class DaemonCoreMixin:
         return admission.Poll(net, dump, polled_chat, polled_chat_events, polled_events, bundled_guest_actions)
 
     def _advance_tick(self, poll, collisions=None, *, incomplete=False):
+        # Provisioning and combat consume the same detached host snapshot.
+        # An alignment we just sent must not be undone by the older sample.
+        self._alignment_poll = True
+        try:
+            return self._process_tick(poll, collisions, incomplete=incomplete)
+        finally:
+            self._alignment_poll = False
+
+    def _process_tick(self, poll, collisions, *, incomplete):
         now = time.monotonic()
         raw = poll.net
         clients = admission.select(self, raw.get('clients') or [], collisions, incomplete=incomplete)
-        net = dict(raw, clients=clients)
+        net = dict(raw, clients=alignment.observe_poll(self, clients))
         dump, bundled_guest_actions = poll.dump, poll.actions
         polled_chat, polled_chat_events, polled_events = poll.chat, poll.chat_events, poll.events
         if hasattr(self.ai_router, 'drain_completed'):

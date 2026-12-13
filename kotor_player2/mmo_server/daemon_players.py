@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from . import admission, party_delivery, profile_refresh, profile_writes, ship_delivery, travel_profiles, vaults
+from . import admission, alignment, party_delivery, profile_refresh, profile_writes, ship_delivery, travel_profiles, vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -48,7 +48,7 @@ class PlayerRecordsMixin:
         self.party_invites.pop(gname, None)
         self._medbay_grace_until.pop(gname, None)
         party_delivery.forget(self, gname)
-        self._synced_align.pop(gname, None)
+        alignment.forget(self, gname)
         self._synced_sanctuary.pop(gname, None)
         self._synced_ffa.pop(gname, None)
         self._synced_order.pop(gname, None)
@@ -238,6 +238,18 @@ class PlayerRecordsMixin:
         finally:
             if lock is not None:
                 lock.release()
+
+    def _save_combat_rewards(self, recipients):
+        if not self._weekly_refresh_required or self.cluster_store is None:
+            return self._save_players()
+        # An unrelated weekly hold must not interrupt a kill. Keep the ordinary
+        # flush's per-character conflict handling, even with several recipients.
+        names = {admission.character(c) for c in recipients}
+        ready = {n: self.players[n] for n in names if n in self.players and not admission.paused(self, n)}
+        conflicts = profile_writes.flush(self, ready, targeted=False)
+        self._dirty_players.difference_update(ready.keys() - conflicts)
+        if conflicts:
+            raise travel_profiles.Paused('Profile conflict. Save paused pending reconciliation.')
 
     def _save_players(self, names=None, *, write_vaults: bool = False, transaction_versions=None):
         store = getattr(self, 'cluster_store', None)

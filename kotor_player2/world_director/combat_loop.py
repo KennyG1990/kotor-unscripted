@@ -7,7 +7,7 @@ from .. import dynamic_quests as dq_mod
 from .. import factions as factions_mod
 from .. import mmo_crafting as craft_mod
 from .. import mmo_raids as raids_mod
-from ..mmo_server import item_receipt
+from ..mmo_server import admission, item_receipt
 from .. import world_news as news_mod
 
 from .catalog import MOB_LOOT_TABLE
@@ -43,6 +43,9 @@ class CombatLoopMixin:
                     continue
                 recipients.append(mc)
                 seen_names.add(mname)
+        recipients = [c for c in recipients if not admission.paused(self, admission.character(c))]
+        if not recipients:
+            return
         for c in recipients:
             cid = c.get('id')
             gname = (c.get('guest') or {}).get('name') or c.get('name')
@@ -92,7 +95,7 @@ class CombatLoopMixin:
                     prec['drops_received'] = int(prec.get('drops_received') or 0) + 1
                     self.mob_drops_granted += 1
                     self._say(f"[LOOT] {gname} recovered {label} from {camp['name']}!")
-        self._save_players()
+        self._save_combat_rewards(recipients)
         self._leads_on_kill(camp, recipients)
         if hasattr(self, 'conquest_mgr') and conquest_mod.is_contestable_zone(
             self.zone.zone_id, getattr(self.config, 'galaxy_mode', 'k1')
@@ -448,6 +451,8 @@ class CombatLoopMixin:
             tr = self.trials[gname]
             obj = by_id.get(tr['champion_id'])
             if obj is None or obj.get('dead'):
+                if admission.paused(self, gname):
+                    continue
                 del self.trials[gname]
                 guest = self._find_guest_by_name(clients, gname)
                 if guest:
@@ -499,8 +504,10 @@ class CombatLoopMixin:
                 continue
             obj = by_id.get(champ_id)
             if obj is None or obj.get('dead'):
-                self.dq_spawns.pop(qid, None)
                 owner = str(sp.get('owner') or '').strip()
+                if owner and admission.paused(self, owner):
+                    continue
+                self.dq_spawns.pop(qid, None)
                 ordered_clients = list(clients)
                 if owner:
                     ordered_clients.sort(
@@ -508,7 +515,7 @@ class CombatLoopMixin:
                     )
                 for c in ordered_clients:
                     gn = (c.get('guest') or {}).get('name') or c.get('name')
-                    if not gn:
+                    if not gn or admission.paused(self, gn):
                         continue
                     if owner and not self._same_dq_party(owner, gn):
                         continue
@@ -525,7 +532,8 @@ class CombatLoopMixin:
                         if was_completed and owner:
                             for ac in ordered_clients:
                                 aname = (ac.get('guest') or {}).get('name') or ac.get('name')
-                                if not aname or aname == target_owner or not self._same_dq_party(target_owner, aname):
+                                if (not aname or aname == target_owner or admission.paused(self, aname)
+                                        or not self._same_dq_party(target_owner, aname)):
                                     continue
                                 self._grant_xp_and_credits(ac, 150, 75)
                                 self._say_to_player(aname, ac, f"[CONTRACT ASSIST] Helped {target_owner} finish '{qm.get('title')}': +150 XP, +75 cr!")

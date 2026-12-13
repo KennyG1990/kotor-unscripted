@@ -21,7 +21,7 @@ from . import (
     story_director as story_mod,
 )
 from .mmo_director import is_unique_item
-from .mmo_server import item_receipt, rewards
+from .mmo_server import admission, alignment, item_receipt, rewards
 
 
 D20_LEVEL_THRESHOLDS = tuple(lvl * (lvl - 1) * 500 for lvl in range(1, 21))
@@ -369,6 +369,8 @@ class ProgressionAndQuestsMixin:
         cid = guest_entry.get('id')
         gname = g.get('name') or guest_entry.get('name')
         target_ref = str(int(cid)) if cid is not None else gname
+        if admission.paused(self, gname):
+            return
         side = trial['side']
         fid = 'jedi_order' if side == 'jedi' else 'sith_academy'
         spec = factions_mod.FACTION_BY_ID[fid]
@@ -393,8 +395,6 @@ class ProgressionAndQuestsMixin:
         else:
             prec['alignment'] = min(15, int(prec.get('alignment', 50)))
         try:
-            self._sandbox_op('set_alignment', target_ref, int(prec['alignment']))
-            self._synced_align[gname] = int(prec['alignment'])
             pvp_order = self._pvp_order_of(prec)
             self._sandbox_op('pvp', 'order', target_ref, pvp_order)
             self._synced_order[gname] = pvp_order
@@ -406,7 +406,7 @@ class ProgressionAndQuestsMixin:
         self._give_item_to_guest(target_ref, saber)
         self._give_item_to_guest(target_ref, robe)
         rank_title, _ = self._sync_faction_rank_and_perks(guest_entry, spec, prec)
-        self._save_players()
+        alignment.commit(self, gname, guest_entry, prec)
         self._say(f"[ASCENSION] {gname} passed the Trial and awakened as a {rank_title} ({spec.name})!")
 
     def _default_player_faction(self, prec: dict, raw_faction: str = ''):
@@ -494,6 +494,8 @@ class ProgressionAndQuestsMixin:
         cid = (guest_entry or {}).get('id')
         gname = g.get('name') or (guest_entry or {}).get('name')
         tref = str(int(cid)) if cid is not None else gname
+        if admission.paused(self, gname):
+            return
         fid = spec.faction_id
         affs = list(prec.get('affiliations') or [])
         if fid not in affs:
@@ -543,11 +545,6 @@ class ProgressionAndQuestsMixin:
             except RuntimeError:
                 pass
 
-        try:
-            self._sandbox_op('set_alignment', tref, int(prec['alignment']))
-            self._synced_align[gname] = int(prec['alignment'])
-        except RuntimeError:
-            pass
         rank_title, _ = self._sync_faction_rank_and_perks(guest_entry, spec, prec)
         cls_key = prec.get('advanced_class') or prec.get('class_key') or 'soldier'
         cls_spec = sandbox_mod.ADVANCED_CLASS_SPECS.get(cls_key) or sandbox_mod.CLASS_BY_KEY.get(cls_key)
@@ -565,7 +562,7 @@ class ProgressionAndQuestsMixin:
             rng=self.rng,
         )
         self._dirty_players.add(gname)
-        self._save_players()
+        alignment.commit(self, gname, guest_entry, prec)
         hq_lbl = factions_mod.hq_zone_for_mode(fid, self.config.galaxy_mode)
         tail = f' "{oath_line}"' if oath_line else ''
         self._say(f"[AFFILIATION] {gname} completed Lore Induction and swore into {spec.name} as {rank_title} ({composed_title}, {rep_map.get(fid, 100)} rep, HQ: {hq_lbl})!{tail}")
@@ -1489,6 +1486,8 @@ class ProgressionAndQuestsMixin:
         return made
 
     def _advance_dynamic_quest_stage(self, pname: str, guest_entry: dict, quest: dict, *, detail: str = '', amount: int = 1):
+        if admission.paused(self, pname):
+            return False, False
         changed, all_done = dq_mod.advance_stage(quest, detail=detail, amount=amount)
         self._dirty_players.add(pname)
         if all_done:
@@ -1505,6 +1504,8 @@ class ProgressionAndQuestsMixin:
         return changed, False
 
     def _handle_dynamic_quest_turnin(self, pname: str, guest_entry: dict, quest: dict, *, resolution: str = 'standard') -> tuple[bool, str]:
+        if admission.paused(self, pname):
+            return False, "Resolve the pending save before turning in this contract."
         if not isinstance(quest, dict) or quest.get('completed'):
             return False, f"{pname}: contract is already closed."
         st = dq_mod.current_stage(quest)
@@ -1535,6 +1536,8 @@ class ProgressionAndQuestsMixin:
         qid = str(quest.get('qid') or '')
 
         def _attack():
+            if admission.paused(self, pname):
+                return
             meta['thief_attacked'] = True
             quest['resolution_method'] = 'combat'
             sp = self.dq_spawns.get(qid)
@@ -1552,6 +1555,8 @@ class ProgressionAndQuestsMixin:
             )
 
         def _persuade():
+            if admission.paused(self, pname):
+                return
             prec = self._ensure_player(pname, mark_dirty=True)
             prec['alignment'] = min(100, int(prec.get('alignment', 50)) + 4)
             quest['resolution_method'] = 'persuaded'
@@ -1566,6 +1571,8 @@ class ProgressionAndQuestsMixin:
             self._advance_dynamic_quest_stage(pname, guest_entry, quest, detail=f"Persuaded {tname} to yield stolen gear.")
 
         def _buyoff():
+            if admission.paused(self, pname):
+                return
             tref = str(int(cid))
             prec = self._ensure_player(pname, mark_dirty=True)
             try:
@@ -1618,6 +1625,8 @@ class ProgressionAndQuestsMixin:
             actions = []
             for label, passes, feedback in choices[:4]:
                 def _pick(ok_pass=passes, fb=feedback):
+                    if admission.paused(self, pname):
+                        return
                     self._say(fb)
                     if ok_pass:
                         self._advance_dynamic_quest_stage(pname, guest_entry, quest, detail=fb)
@@ -1635,6 +1644,10 @@ class ProgressionAndQuestsMixin:
         if role == 'mediation_verdict':
             disps = list(quest.get('disputants') or ('Party A', 'Party B'))
             def _rule(mode, align_d, deed_k):
+                if admission.paused(self, pname):
+                    return
+                if mode == 'bribed':
+                    quest['credit_reward'] = int(quest.get('credit_reward', 200)) + 150
                 prec = self._ensure_player(pname, mark_dirty=True)
                 prec['alignment'] = max(0, min(100, int(prec.get('alignment', 50)) + align_d))
                 quest['alignment_delta'] = align_d
@@ -1658,12 +1671,14 @@ class ProgressionAndQuestsMixin:
             self.send_remote_menu(int(cid), menu_spec, [
                 lambda: _rule('peace_brokered', 8, 'peace_brokered'),
                 lambda: _rule('partisan_ruling', 0, 'meaningful_quest'),
-                lambda: (setattr(quest, '__setitem__', ('credit_reward', int(quest.get('credit_reward', 200)) + 150)) if False else quest.__setitem__('credit_reward', int(quest.get('credit_reward', 200)) + 150), _rule('bribed', -10, 'bribed'))[1],
+                lambda: _rule('bribed', -10, 'bribed'),
             ])
             return
 
         # Default: Dark Force Nexus purification vs siphon
         def _nexus_pick(cleanse: bool):
+            if admission.paused(self, pname):
+                return
             prec = self._ensure_player(pname, mark_dirty=True)
             ad = 10 if cleanse else -10
             dk = 'light_cleanse' if cleanse else 'dark_siphon'
@@ -1768,7 +1783,7 @@ class ProgressionAndQuestsMixin:
         return True
 
     def _complete_dynamic_quest(self, pname: str, guest_entry: dict, quest: dict, resolution: str = 'standard'):
-        if quest.get('completed'):
+        if quest.get('completed') or admission.paused(self, pname):
             return False
         prec = self._ensure_player(pname, mark_dirty=True)
         cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
@@ -1851,12 +1866,6 @@ class ProgressionAndQuestsMixin:
         cur_align = int(prec.get('alignment', 50))
         new_align = max(0, min(100, cur_align + align_d))
         prec['alignment'] = new_align
-        if guest_entry is not None and align_d != 0:
-            try:
-                self._sandbox_op('set_alignment', tref, new_align)
-                self._synced_align[pname] = new_align
-            except RuntimeError:
-                pass
 
         quest['completed'] = True
         prec['quests_completed'] = int(prec.get('quests_completed') or 0) + 1
@@ -1898,7 +1907,10 @@ class ProgressionAndQuestsMixin:
         self._dirty_players.add(pname)
         self._despawn_dynamic_quest_props(str(quest.get('qid') or quest.get('id') or ''))
         self._sync_player_dynamic_journals(pname, guest_entry=guest_entry, notify=True)
-        self._save_players()
+        if guest_entry is not None and align_d and not (ind_fid and ind_fid in factions_mod.FACTION_BY_ID):
+            alignment.commit(self, pname, guest_entry, prec)
+        else:
+            self._save_players()
         tag_lbl = '[BOTCHED ARBITRATION]' if resolution == 'false_accuse' else '[CONTRACT COMPLETE]'
         self._say(
             f"{tag_lbl} {pname} resolved '{quest.get('title')}': "
@@ -2243,6 +2255,8 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(cid, spec, actions)
 
     def _resolve_murder_verdict(self, pname: str, guest_entry: dict, quest: dict, suspect_idx: int, mode: str = 'accuse'):
+        if admission.paused(self, pname):
+            return False
         if quest.get('completed'):
             self._say(f"{pname}: case '{quest.get('title')}' is already closed.")
             return False

@@ -153,7 +153,12 @@ class FakeDedicatedHost:
                 else:
                     payload = dict(ok=True, party_id=0, player=target['name'])
                 return dict(ok=True, output=[json.dumps(payload)])
-            if op in ('set_alignment', 'party', 'pvp', 'npc_order'):
+            if op == 'set_alignment':
+                target = self._find_client(parts[2])
+                payload = (dict(ok=True, player=target['name'], good_evil=int(parts[3]))
+                           if target else dict(ok=False))
+                return dict(ok=True, output=[json.dumps(payload)])
+            if op in ('party', 'pvp', 'npc_order'):
                 return dict(ok=True, output=[json.dumps(dict(ok=True, op=op, args=parts[2:]))])
             if op == 'phase':
                 sub = parts[2].lower() if len(parts) >= 3 else 'status'

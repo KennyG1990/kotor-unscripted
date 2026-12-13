@@ -6,7 +6,7 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import sandbox as sandbox_mod
-from ..mmo_server import party_changes, party_delivery, party_identity, party_restore, ship_delivery
+from ..mmo_server import admission, alignment, party_changes, party_delivery, party_identity, party_restore, ship_delivery
 
 
 class PartyAndPvpMixin:
@@ -146,29 +146,9 @@ class PartyAndPvpMixin:
             prec = self._ensure_player(gname)
             do_force = force or (gname in force_set)
 
-            align = max(0, min(100, int(prec.get('alignment', 50))))
-            raw_live_align = g.get('alignment')
-            if (
-                gname in self._synced_align
-                and not do_force
-                and align == self._synced_align[gname]
-                and isinstance(raw_live_align, (int, float))
-                and not isinstance(raw_live_align, bool)
-            ):
-                live_align = max(0, min(100, int(raw_live_align)))
-                if live_align != self._synced_align[gname]:
-                    prec['alignment'] = live_align
-                    align = live_align
-                    self._synced_align[gname] = live_align
-                    self._dirty_players.add(gname)
-                    self._save_players(names=[gname])
-            if do_force or self._synced_align.get(gname) != align:
-                try:
-                    self._sandbox_op('set_alignment', tref, align)
-                    self._synced_align[gname] = align
-                except RuntimeError:
-                    pass
-
+            alignment.sync(self, gname, c, prec, force=do_force)
+            if admission.held(self, gname):
+                continue
             party_delivery.publish(self, gname, c, force=do_force)
 
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
@@ -531,9 +511,10 @@ class PartyAndPvpMixin:
         return healed
 
     def _handle_align_command(self, speaker, guest_entry, arg):
+        if admission.paused(self, speaker):
+            self._say_private(speaker, guest_entry, "Alignment unchanged. Resolve the pending save first.")
+            return None
         prec = self._ensure_player(speaker)
-        cid = guest_entry.get('id')
-        tref = str(int(cid)) if cid is not None else speaker
         raw = str(arg or '').strip().lower()
         if not raw:
             val = int(prec.get('alignment', 50))
@@ -556,12 +537,7 @@ class PartyAndPvpMixin:
         self._dirty_players.add(speaker)
         if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None:
             self.bounty_mgr.evaluate_title_unlocks(prec)
-        try:
-            self._sandbox_op('set_alignment', tref, val)
-            self._synced_align[speaker] = val
-        except RuntimeError:
-            pass
-        self._save_players()
+        alignment.commit(self, speaker, guest_entry, prec)
         band = self._alignment_band(val)
         order_now = self._pvp_order_of(prec)
         if order_now != 'none':
