@@ -1,6 +1,9 @@
 /* Copyright (c) 2026 The reone project contributors */
 
+#include <algorithm>
 #include <gtest/gtest.h>
+
+#include "reone/game/conditionfeedback.h"
 
 #include "reone/game/coopchat.h"
 #include "reone/game/coopchatui.h"
@@ -446,4 +449,33 @@ TEST(CoopChatPolicy, slash_whisper_commands_use_command_rate_limit_allowance) {
         EXPECT_EQ(ChatVerdict::Ok, policy.checkChat(2, "plain hi", i * 0.05, out)) << i;
     }
     EXPECT_EQ(ChatVerdict::RateLimited, policy.checkChat(2, "plain flood", 0.5, out));
+}
+
+TEST(ConditionFeedback, labels_round_trip_only_on_the_original_visit) {
+    using namespace conditionfeedback;
+    for (auto label : {Label::Diminished, Label::Immune}) {
+        Notice notice{NoticeKind::CreatureBark, conditionfeedback::encode(7, 4294967295u, label)};
+        Notice received;
+        ASSERT_TRUE(net::decode(net::encode(notice), received));
+        ASSERT_EQ(NoticeKind::CreatureBark, received.kind);
+        const auto cue = conditionfeedback::decode(received.text, 7);
+        ASSERT_TRUE(cue);
+        EXPECT_EQ(4294967295u, cue->target);
+        EXPECT_EQ(label, cue->label);
+        EXPECT_FALSE(conditionfeedback::decode(received.text, 8));
+        EXPECT_FALSE(conditionfeedback::decode(received.text, 0));
+        EXPECT_EQ(3, std::count(received.text.begin(), received.text.end(), '|'));
+    }
+    EXPECT_TRUE(conditionfeedback::encode(0, 7, Label::Immune).empty());
+    EXPECT_TRUE(conditionfeedback::encode(7, 0, Label::Immune).empty());
+    EXPECT_TRUE(conditionfeedback::encode(7, 8, Label::None).empty());
+}
+
+TEST(ConditionFeedback, rejects_invalid_targets_text_and_speech) {
+    for (const auto *payload : {"", "3|-1|2|4|Immune", "cc1|7|8|Immune", "cc1|7|8|D|I",
+                                "cc1|7|8|", "cc1|7|0|I", "cc1|07|8|I", "cc1|7|08|I",
+                                "cc1|7|+8|I", "cc1|7|-8|D", "cc1|7|8 |D", "cc1|7||D",
+                                "cc1|7|4294967296|D", "cc1|7|8|X", "cc1|7|8"}) {
+        EXPECT_FALSE(conditionfeedback::decode(payload, 7)) << payload;
+    }
 }

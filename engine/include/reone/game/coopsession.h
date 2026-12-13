@@ -45,6 +45,10 @@ class ModelSceneNode;
 
 namespace game {
 
+namespace conditionfeedback {
+enum class Label;
+}
+
 class Area;
 struct Character;
 struct ContextAction;
@@ -394,6 +398,8 @@ public:
     bool chatSayMmo(MmoChatChannel channel, const std::string &text);
     /** Host: route a real combat log event into MmoChatChannel::Combat for nearby / party players. */
     void hostSendCombatLog(const Creature *attacker, const Object *target, const std::string &text);
+    void hostSendCombatLog(const Creature *attacker, const Object *target, const std::string &text,
+                           conditionfeedback::Label label);
     struct OutboundClusterChat {
         uint64_t seq {0};
         uint32_t sender {0};

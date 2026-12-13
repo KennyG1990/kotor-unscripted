@@ -137,6 +137,10 @@ void FloatingText::addMessage(const Object &object, const std::string &text) {
     }
 }
 
+void FloatingText::addCondition(const Object &object, const std::string &text) {
+    add(object, text, Style::Condition, kExperienceTextDuration);
+}
+
 void FloatingText::addSpeech(const Object &object, std::string text, int styleCode, float duration) {
     if (text.empty()) {
         return;
@@ -220,6 +224,10 @@ bool FloatingText::hasText(uint32_t objectId, const std::string &text) const {
 
 void FloatingText::add(const Object &object, std::string text, Style style, float duration) {
     for (Entry &entry : _entries) {
+        if (style == Style::Condition && (entry.style == Style::HostileSpeech ||
+                                         entry.style == Style::BossSpeech || entry.style == Style::AllySpeech)) {
+            continue;
+        }
         if (entry.objectId == object.id()) {
             ++entry.stack;
         }
@@ -435,6 +443,7 @@ void FloatingText::render() {
                                         case Style::Miss:
                                             color = kMissColor;
                                             break;
+                                        case Style::Condition:
                                         case Style::Experience:
                                         default:
                                             color = kExperienceColor;

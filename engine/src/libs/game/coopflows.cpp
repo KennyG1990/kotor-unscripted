@@ -5,6 +5,7 @@
 // a client only shows what the host sends and asks.
 
 #include "reone/game/coopsession.h"
+#include "reone/game/conditionfeedback.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,7 @@
 #include "reone/game/coopreplication.h"
 #include "reone/game/di/services.h"
 #include "reone/game/game.h"
+#include "reone/game/floatingtext.h"
 #include "reone/game/modmenu.h"
 #include "reone/game/outsidedialog.h"
 #include "reone/game/gui/hud.h"
@@ -1677,6 +1679,20 @@ void CoopSession::clientHandleJournalQuest(const std::string &payload) {
 }
 
 void CoopSession::clientHandleCreatureBark(const std::string &payload) {
+    if (payload.rfind(conditionfeedback::prefix, 0) == 0) {
+        if (!freeMode() || !_moduleLoaded || _loadedGeneration != _module.generation) {
+            return;
+        }
+        auto cue = conditionfeedback::decode(payload, _loadedGeneration);
+        if (cue) {
+            auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(cue->target));
+            if (target && target->isRuntimeLive()) {
+                _game.floatingText().addCondition(*target,
+                    cue->label == conditionfeedback::Label::Immune ? "Immune" : "Diminished");
+            }
+        }
+        return;
+    }
     std::vector<std::string> parts;
     parts.reserve(5);
     size_t start = 0;

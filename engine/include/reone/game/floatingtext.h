@@ -55,6 +55,8 @@ public:
     void addExperience(const Object &victim, int amount);
     /** A line of script-supplied text floated over `object` (FloatingText*OnCreature). */
     void addMessage(const Object &object, const std::string &text);
+    /** A short combat status that never advances the separate speech bubble. */
+    void addCondition(const Object &object, const std::string &text);
     /** Styled situational overhead speech pill anchored dynamically above an NPC/speaker. */
     void addSpeech(const Object &object, std::string text, int styleCode = 0, float duration = 4.0f);
     /** Number of active overhead speech pills right now. */
@@ -74,6 +76,7 @@ private:
         Heal,
         Miss,
         Experience,
+        Condition,
         HostileSpeech,
         BossSpeech,
         AllySpeech,

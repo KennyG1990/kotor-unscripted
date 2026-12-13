@@ -34,6 +34,7 @@
 #include "reone/game/tacticalbrain.h"
 #include "reone/game/coopcontrol_policy.h"
 #include "reone/game/coopsession.h"
+#include "reone/game/conditionfeedback.h"
 
 #include "reone/game/d20/skills.h"
 #include "reone/game/darksidecorrupt.h"
@@ -920,16 +921,16 @@ float Creature::diminishCrowdControl(int category, float baseSec) {
     auto *coop = _game.coop();
     const bool log = coop && coop->isHost() && coop->freeMode();
     if (!(seconds > 0.0f)) {
-        _game.floatingText().addMessage(*this, "Immune");
+        _game.floatingText().addCondition(*this, "Immune");
         if (log) {
-            coop->hostSendCombatLog(nullptr, this, name() + " is immune to " + what + " for now");
+            coop->hostSendCombatLog(nullptr, this, name() + " is immune to " + what + " for now", conditionfeedback::Label::Immune);
         }
         return 0.0f;
     }
     if (recent > 0) {
-        _game.floatingText().addMessage(*this, "Diminished");
+        _game.floatingText().addCondition(*this, "Diminished");
         if (log) {
-            coop->hostSendCombatLog(nullptr, this, name() + "'s " + what + " is diminished");
+            coop->hostSendCombatLog(nullptr, this, name() + "'s " + what + " is diminished", conditionfeedback::Label::Diminished);
         }
     }
     ++_ccRecentCount[category];

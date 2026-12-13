@@ -6,6 +6,7 @@
 // coopchat.cpp; this file connects them to the session.
 
 #include "reone/game/coopsession.h"
+#include "reone/game/conditionfeedback.h"
 
 #include <algorithm>
 #include <cctype>
@@ -96,6 +97,11 @@ bool CoopSession::chatSayMmo(MmoChatChannel channel, const std::string &text) {
 }
 
 void CoopSession::hostSendCombatLog(const Creature *attacker, const Object *target, const std::string &text) {
+    hostSendCombatLog(attacker, target, text, conditionfeedback::Label::None);
+}
+
+void CoopSession::hostSendCombatLog(const Creature *attacker, const Object *target, const std::string &text,
+                                    conditionfeedback::Label label) {
     if (!isHost() || !freeMode() || text.empty()) {
         return;
     }
@@ -152,6 +158,16 @@ void CoopSession::hostSendCombatLog(const Creature *attacker, const Object *targ
     resolveCreatureMeta(attacker, attackerParty);
     resolveCreatureMeta(target, targetParty);
 
+    // Use only the recipients of this combat event. Never broadcast as speech.
+    std::vector<uint8_t> cue;
+    if (label != conditionfeedback::Label::None && isSandboxHost() && target &&
+        _game.services().game.reputes.phaseOf(target->id()) == subjectPhase) {
+        auto payload = conditionfeedback::encode(_generation, target->id(), label);
+        if (!payload.empty()) {
+            cue = encode(Notice{NoticeKind::CreatureBark, std::move(payload)});
+        }
+    }
+
     chatReceived(message);
     constexpr float kMaxRangeSq = kLocalChatRangeMeters * kLocalChatRangeMeters;
     for (const auto &[connection, client] : _clients) {
@@ -186,6 +202,10 @@ void CoopSession::hostSendCombatLog(const Creature *attacker, const Object *targ
         }
         if (deliver) {
             send(connection, bytes);
+            if (!cue.empty() && client.guestId && hostApproved(client) &&
+                client.moduleGeneration == _generation && client.loadedGeneration == _generation) {
+                send(connection, cue);
+            }
         }
     }
 }
