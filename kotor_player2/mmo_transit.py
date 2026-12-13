@@ -1,7 +1,4 @@
 """MMO Galaxy Transit, Phased Ebon Hawk, HUD Publishing, and Raid Gates (`V080-3`)."""
-import base64
-import hashlib
-import json
 import math
 import time
 
@@ -12,7 +9,7 @@ from . import (
     mmo_ship_fleet as fleet_mod,
     sandbox as sandbox_mod,
 )
-from .mmo_server import transit
+from .mmo_server import hud_delivery, transit
 from .mmo_director import PRIMER_SPELL_LABELS
 from .mmo_progression import d20_level_from_xp
 
@@ -742,67 +739,10 @@ class TransitAndHudMixin:
                 'fp': fp_arr_c[:8],
                 'pr': primers_arr[:6],
             }
-            raw_json = json.dumps(payload, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
-            b64 = base64.b64encode(raw_json).decode('ascii')
-            digest = hashlib.sha1(raw_json).hexdigest()
-            prev = self._last_hud_sent.get(int(cid))
-            if prev is None or prev[0] != digest or (now - prev[1]) >= 1.5:
-                dirty.append((int(cid), b64, digest))
-
-        if not dirty:
-            return
-        use_batch = (
-            getattr(self, '_supports_hud_batch', None) is not False
-            and (len(dirty) >= 2 or getattr(self, '_supports_hud_batch', None) is True)
-        )
-        if use_batch:
-            idx = 0
-            chunk = []
-            while idx < len(dirty):
-                item = dirty[idx]
-                candidate = chunk + [item]
-                cand_raw = json.dumps([[str(x[0]), x[1]] for x in candidate], separators=(',', ':'), ensure_ascii=True).encode('utf-8')
-                cand_b64 = base64.b64encode(cand_raw).decode('ascii')
-                if chunk and (len(candidate) > 32 or len(cand_b64) > 42000):
-                    flush_chunk = chunk
-                    chunk = []
-                elif idx + 1 == len(dirty):
-                    flush_chunk = candidate
-                    chunk = []
-                    idx += 1
-                else:
-                    chunk = candidate
-                    idx += 1
-                    continue
-                flush_raw = json.dumps([[str(x[0]), x[1]] for x in flush_chunk], separators=(',', ':'), ensure_ascii=True).encode('utf-8')
-                flush_b64 = base64.b64encode(flush_raw).decode('ascii')
-                try:
-                    res = self._sandbox_op('mmo_hud_batch', flush_b64)
-                    if not isinstance(res, dict) or 'sent' not in res:
-                        raise RuntimeError('unsupported op: mmo_hud_batch')
-                    self._supports_hud_batch = True
-                    for c_id, _b64, dg in flush_chunk:
-                        self._last_hud_sent[c_id] = (dg, now)
-                except RuntimeError as err:
-                    msg = str(err).lower()
-                    if 'unknown' in msg or 'usage:' in msg or 'unsupported' in msg:
-                        self._supports_hud_batch = False
-                        for c_id, b64_item, dg_item in flush_chunk + dirty[idx:]:
-                            try:
-                                self._sandbox_op('mmo_hud_to', c_id, b64_item)
-                                self._last_hud_sent[c_id] = (dg_item, now)
-                            except RuntimeError:
-                                pass
-                        return
-                    return
-            return
-
-        for cid, b64, digest in dirty:
-            try:
-                self._sandbox_op('mmo_hud_to', cid, b64)
-                self._last_hud_sent[cid] = (digest, now)
-            except RuntimeError:
-                pass
+            update = hud_delivery.pending(self._last_hud_sent, int(cid), payload, now)
+            if update is not None:
+                dirty.append(update)
+        hud_delivery.send(self, dirty, now)
 
     def _raid_level_block(self, dest_id: str, speaker: str, actor_c, names=None) -> bool:
         if not self.config.enforce_raid_level_gate:
