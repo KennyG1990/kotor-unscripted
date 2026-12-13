@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: docs/specs/cond-1*, docs/specs/house-2*, #190, #278, #151
-commits: cab929c
+commits: 23ddcbf
 validation: Partial, candidate review only. See #291.
 ---
 
@@ -36,18 +36,18 @@ A failed persistence scenario blocks dependent integration. No assumed housing c
 
 Review #279 evidence, existing release checks, independent verdicts and candidate hashes. Recheck any affected paths after integration.
 
-## Branch readiness at cab929c
+## Branch readiness at 23ddcbf
 
 Independently accepted milestones remain 0 of 12 under #279. The two STAB-4 sheets count once. There is no integrated candidate. Release stays blocked. The following 15 checks describe this branch only and do not replace the full release criteria.
 
 | Evidence | Count | Checks |
 | --- | ---: | --- |
-| Passed locally | 2 | Windows Python selection plus separate library fixture and Windows native suite with 13 skips on engine a76e0dd094 (#435) |
+| Passed locally | 5 | Windows Python selection plus separate library fixture (#457), Windows native suite with 13 skips, Free Mode on retry, Story Mode and friend seat on engine a76e0dd094 (#435) |
 | Failed | 1 | Legacy numeric HUD recipient conflict (#408) remains open. The failure was observed on the previous engine. No fresh verdict on this build. |
 | Missing | 5 | Direct two-title batch without fallback (#426), 32-player zone, 64-player galaxy, 128-player galaxy (#290), independent acceptance |
-| Stale | 7 | Free Mode, Story Mode, friend seat, corrected HUD recipient, cross-game soak and return on engine 166be6f035, [hosted CI](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49047617440) at 3f4592b and [release signoff](https://github.com/KennyG1990/kotor-unscripted/issues/151) on the earlier candidate |
+| Stale | 4 | Corrected HUD recipient and cross-game soak and return on engine 166be6f035, [hosted CI](https://github.com/KennyG1990/kotor-unscripted/actions/runs/49047617440) at 3f4592b and [release signoff](https://github.com/KennyG1990/kotor-unscripted/issues/151) on the earlier candidate |
 
-Codex owns the hidden reruns on a quiet machine. In addition to the checklist, repeat Ebon Hawk travel with guarded imports (#435) and inspect the stored owner after disconnect (#439). The current live export does not prove the stored owner survived. Check scale in a reserved environment. The designated verifier must independently replay all affected journeys on an integrated candidate.
+Free Mode timed out on guest movement once before passing unchanged. Keep #459 open. The separate Ebon Hawk check (#435) passed two round trips and a fresh-client reconnect on a76e0dd094 before the final bank error change. It does not cover the multizone soak or prove the stored owner survived a refused arrival (#439). Check scale in a reserved environment. The designated verifier must independently replay all affected journeys on an integrated candidate.
 
 The next combat check is the diminished and immune feedback in [COND-1](https://github.com/KennyG1990/kotor-unscripted/issues/190) using the current engine. The earlier 19 checks belong to #286. [HOUSE-2](https://github.com/KennyG1990/kotor-unscripted/issues/278) still needs Ken's decisions on price, collision, storage, placement and HOUSE-1. Neither feature is cleared for integration.
 

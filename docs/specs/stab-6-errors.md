@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf
 validation: Partial, see #284
 ---
 
@@ -27,6 +27,10 @@ Classify by player impact. Return explicit failures for state writes, preserve r
 ## Acceptance Criteria
 
 A failed save or dispatch produces a visible outcome and one useful operator record. Cosmetic faults remain isolated.
+
+For #457, an ordinary save must compare the last observed profile inside the write transaction. Keep both versions when edits conflict. Targeted saves must refuse the group. A general save must persist unrelated players and report the conflict. Check fresh-process reads, legacy vaults, interrupted writes and competing workers in tests/test_profile_writes.py.
+
+Bank actions save only the participant. A failed debit before delivery must never charge on a later save. Keep an uncertain deposit for review. Host replies lost after dispatch (#460) and standalone non-reentrant locking (#461) have separate checks.
 
 For #450, manual save and restart must refuse a checkpoint over newer stored progress. Check pending and active profiles in both vault modes, including two conflicting players and a concurrent save during export. Verify both copies after a later bulk flush with tests/test_checkpoint_progress.py. A manual checkpoint is distinct from periodic sync (#449).
 
