@@ -292,7 +292,13 @@ def publish(args) -> int:
         ]
         subprocess.run(pkg_cmd, cwd=str(repo_dir), check=True)
 
+    if __name__ == '__main__' and not __package__:
+        from package_pair import check_pair
+    else:
+        from tools.package_pair import check_pair
+
     assets = collect_release_assets(out_dir, tag)
+    check_pair(setup_exe, zip_file, tag, head_sha)
 
     if not args.skip_push:
         print(f"[2/3] Tagging {tag} on main and pushing to origin...")
