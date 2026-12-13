@@ -461,7 +461,7 @@ class ClusterStore:
             self.require_database()
             if self._world_id is None:
                 # A later cold start must be able to recognize the base without its WAL.
-                conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
+                world_identity.checkpoint_initial(conn, self.db_path, identity)
                 world_identity.verify_disk(self.db_path, identity, base_only=True)
             world_identity.publish(self.db_path, identity)
             self._world_id = identity

@@ -233,3 +233,157 @@ def test_foreign_base_or_journal_cannot_mask_the_other_identity(tmp_path, wrong)
     with pytest.raises(sqlite3.OperationalError, match='[Ww]orld'):
         ClusterStore(mixed)
     assert db.read_bytes() == before and wal.read_bytes() == log
+
+
+def test_first_open_waits_for_base_checkpoint_before_publishing(tmp_path, monkeypatch):
+    """An older read snapshot prevents the identity page reaching the base."""
+    import threading
+    from kotor_player2 import world_identity
+
+    path = tmp_path / 'cluster.db'
+    marker = tmp_path / 'cluster.db.world'
+    blocked = threading.Event()
+    real = sqlite3.connect
+
+    class Observed(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            cursor = super().execute(sql, *args, **kwargs)
+            if sql == 'PRAGMA wal_checkpoint(PASSIVE)':
+                blocked.set()
+            return cursor
+
+    def connect(*args, **kwargs):
+        return real(*args, **kwargs, factory=Observed)
+
+    with closing(real(path, isolation_level=None)) as reader:
+        reader.execute('PRAGMA journal_mode=WAL')
+        reader.execute('CREATE TABLE previous(id INTEGER)')
+        reader.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM previous').fetchall()
+        with monkeypatch.context() as scoped, ThreadPoolExecutor(1) as pool:
+            scoped.setattr(sqlite3, 'connect', connect)
+            first = pool.submit(create, tmp_path)
+            try:
+                assert blocked.wait(5)
+                assert not marker.exists()
+                assert not first.done()
+            finally:
+                reader.execute('ROLLBACK')
+            assert first.result(timeout=10) == path
+    world_identity.verify_disk(path, marker.read_text(), base_only=True)
+    verify(tmp_path)
+
+
+def test_two_processes_share_first_identity_and_both_profiles(tmp_path):
+    import time
+
+    script = """import sys, time
+from pathlib import Path
+from kotor_player2.cluster_store import ClusterStore
+root, name = Path(sys.argv[1]), sys.argv[2]
+(root / name).touch()
+end = time.monotonic() + 15
+while not (root / 'go').exists():
+    if time.monotonic() >= end:
+        raise TimeoutError
+    time.sleep(.01)
+with ClusterStore(root) as store:
+    store.save_players({name: dict(credits=77)})
+print((root / 'cluster.db.world').read_text())
+"""
+    names = ['Hero', 'Other']
+    workers = []
+    try:
+        for name in names:
+            workers.append(subprocess.Popen([sys.executable, '-c', script, str(tmp_path), name],
+                                            stdout=subprocess.PIPE, text=True))
+        end = time.monotonic() + 15
+        while not all((tmp_path / name).exists() for name in names):
+            assert time.monotonic() < end
+            time.sleep(.01)
+        (tmp_path / 'go').touch()
+        markers = [p.communicate(timeout=20)[0].strip() for p in workers]
+        assert all(p.returncode == 0 for p in workers)
+        assert markers[0] == markers[1] == (tmp_path / 'cluster.db.world').read_text()
+    finally:
+        for p in workers:
+            if p.poll() is None:
+                p.kill()
+            p.wait(timeout=5)
+    with ClusterStore(tmp_path) as reopened:
+        assert {k: v['credits'] for k, v in reopened.load_all_players().items()} == dict(Hero=77, Other=77)
+
+
+@pytest.mark.parametrize('row', [(1, -1, -1), (0, 8, 3), (0, 0, 0)])
+def test_checkpoint_completion_precedes_identity_read(tmp_path, row, monkeypatch):
+    from unittest.mock import Mock
+    from kotor_player2 import world_identity
+
+    conn = Mock()
+    conn.execute.return_value.fetchone.side_effect = [row, (0, 8, 8)]
+    clock = Mock(monotonic=Mock(return_value=0))
+    monkeypatch.setattr(world_identity, 'time', clock)
+    world_identity.checkpoint_initial(conn, tmp_path / 'cluster.db', '1' * 32)
+    assert conn.execute.call_count == (1 if row == (0, 0, 0) else 2)
+
+
+@pytest.mark.parametrize('row', [(1, -1, -1), (0, 9, 1), (0, -1, -1), None])
+def test_expired_or_unavailable_checkpoint_fails_closed(tmp_path, monkeypatch, row):
+    from unittest.mock import Mock
+    from kotor_player2 import world_identity
+
+    clock = Mock(monotonic=Mock(side_effect=[0, 6]))
+    monkeypatch.setattr(world_identity, 'time', clock)
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = row
+    with pytest.raises(sqlite3.OperationalError):
+        world_identity.checkpoint_initial(conn, tmp_path / 'cluster.db', '1' * 32)
+    conn.execute.assert_called_once_with('PRAGMA wal_checkpoint(PASSIVE)')
+    clock.sleep.assert_not_called()
+
+
+def test_peer_published_before_later_reader_pins_unrelated_writes(tmp_path, monkeypatch):
+    import threading
+    from kotor_player2 import world_identity
+
+    pending, resume = threading.Event(), threading.Event()
+    preflight = world_identity.preflight
+
+    def delayed(db):
+        result = preflight(db)
+        if not pending.is_set():
+            pending.set()
+            assert resume.wait(15)
+        return result
+
+    monkeypatch.setattr(world_identity, 'preflight', delayed)
+    with ThreadPoolExecutor(1) as pool:
+        slow = pool.submit(create, tmp_path)
+        try:
+            assert pending.wait(5)
+            with ClusterStore(tmp_path) as other, closing(sqlite3.connect(other.db_path)) as reader:
+                marker = (tmp_path / 'cluster.db.world').read_bytes()
+                reader.execute('BEGIN')
+                reader.execute('SELECT * FROM players').fetchall()
+                other.save_players({'Other': dict(credits=42)})
+                resume.set()
+                assert slow.result(timeout=10) == other.db_path
+                assert marker == (tmp_path / 'cluster.db.world').read_bytes()
+        finally:
+            resume.set()
+    with ClusterStore(tmp_path) as reopened:
+        assert reopened.load_player('Other')['credits'] == 42
+        assert reopened.load_player('Hero')['credits'] == 77
+
+
+def test_checkpoint_cannot_adopt_a_peer_with_another_identity(tmp_path):
+    from unittest.mock import Mock
+    from kotor_player2 import world_identity
+
+    db = create(tmp_path)
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = (0, 15, 1)
+    with pytest.raises(sqlite3.OperationalError, match='World identity'):
+        world_identity.checkpoint_initial(conn, db, '0' * 32)
+    verify(tmp_path)

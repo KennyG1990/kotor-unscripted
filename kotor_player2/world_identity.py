@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
 import uuid
 
 
@@ -43,6 +44,28 @@ def preflight(db: Path):
         verify_disk(db, expected, base_only=True)
         verify_disk(db, expected, base_only=False)
     return expected
+
+
+def checkpoint_initial(conn, db, identity):
+    """A passive checkpoint can return successfully with the identity still in WAL."""
+    deadline = time.monotonic() + 5.0
+    while True:
+        result = conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
+        if result is None:
+            raise sqlite3.OperationalError('World identity checkpoint unavailable')
+        busy, frames, copied = result
+        if not busy and frames == copied and frames >= 0:
+            return
+        # A peer can finish publishing while this opener is waiting. Readers
+        # may then pin later profile writes that startup need not checkpoint.
+        published = preflight(db)
+        if published is not None:
+            if published != identity:
+                raise _mismatch()
+            return
+        if (not busy and not 0 <= copied < frames) or time.monotonic() >= deadline:
+            raise sqlite3.OperationalError('World identity checkpoint incomplete')
+        time.sleep(0.025)
 
 
 def verify_disk(db, expected, *, base_only):
