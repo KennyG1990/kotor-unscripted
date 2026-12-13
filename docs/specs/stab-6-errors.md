@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint.py
-commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b, dae5c3b, 47c8c55, 73b086d, ce549a5, 80f8cf4
+commits: c3905aa, b0d47e8, 4c501e6, 9847f27, 6936051, 806a2bd, 2c1a597, 3caacbe, 66404a4, 6cc4303, 0cf79e2, 81fb701, 52f33ae, b817bd1, 294daac, 6034900, 23ddcbf, acaa6a0, 591e860, f8e0e4c, d08d619, 0066c1b, dae5c3b, 47c8c55, 73b086d, ce549a5, 80f8cf4, 691cb47
 validation: Partial, see #284
 ---
 
@@ -25,6 +25,8 @@ P1 · #279 · Codex · mmo_server/daemon_core.py, sandbox_cluster.py, flashpoint
 Classify by player impact. Return explicit failures for state writes, preserve recovery data, and record bounded operator diagnostics with no private values.
 
 ## Acceptance Criteria
+
+For #523, restore saved alignment before accepting dialogue changes from that guest. Consume the host sample only once per update. Check the guest and the returned value. Save explicit choices before sending them. Preserve a failed save for recovery without overwriting newer progress. Weekly recovery must remain available before a quest choice, item exchange or trial reward. Independent recipients must retain progress if another save conflicts. The native guest confirmation in #524 is a separate requirement.
 
 A failed save or dispatch produces a visible outcome and one useful operator record. Cosmetic faults remain isolated.
 
@@ -53,6 +55,8 @@ For #450, manual save and restart must refuse a checkpoint over newer stored pro
 Exercise repeated failures, unavailable logs, retries and stale input. Do not print player records or secrets.
 
 ## Validation
+
+Run `python -m pytest -q tests/test_alignment_delivery.py` for arrival, dialogue to zero, reconnect, save refusal, weekly recovery, party clicks and shutdown with a fresh process reading the save. At 691cb47 all 67 cases passed locally within 698 Windows checks. Keep simulated hosts separate from the hidden Ebon Hawk check and independent verification on #523.
 
 Inject faults into representative operations and assert player state, operator output and successful retry.
 
