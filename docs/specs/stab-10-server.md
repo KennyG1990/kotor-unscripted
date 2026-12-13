@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon.py, sandbox_cluster.py
-commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9, 8178f54
+commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9, 8178f54, bd20e0c
 validation: Partial, see #289
 ---
 
@@ -46,7 +46,7 @@ The first hidden run failed when a player tried to leave via retired chat. Use t
 
 Destination selection (#369) counts occupied seats and incoming travellers during startup, deferral, redirection and arrival. The coordinator reserves a seat while choosing the instance. The server checks the destination roster again before importing the character and before redirecting. A different connection with the same character name cannot take over an expected arrival. Concurrency and full-shard checks use simulated hosts. The hidden run covered one real guest over eight transfers and a fresh client. A native join after the final check can still race the redirect.
 
-The cluster and standalone writers share detached profile reads in mmo_server/roster.py (#397, #404). Check status, health, ordinary game ticks, payroll and save/reopen in tests/test_server_checkpoint.py (#406). HUD delivery now lives in mmo_server/hud_delivery.py (#413). A partial batch receipt leaves the whole affected chunk eligible for retry. Check tests/test_hud_delivery.py for lost updates, legacy hosts, packet limits and returning to a previous objective. The intended recipient for numeric names still needs a native check (#408).
+The cluster and standalone writers share detached profile reads in mmo_server/roster.py (#397, #404). Check status, health, ordinary game ticks, payroll and save/reopen in tests/test_server_checkpoint.py (#406). HUD delivery now lives in mmo_server/hud_delivery.py (#413). A partial batch receipt leaves the whole affected chunk eligible for retry. Check tests/test_hud_delivery.py for lost updates, legacy hosts, packet limits and returning to a previous objective. Two hidden clients confirmed that legacy ID targets can reach a different player with a numeric name (#408). Keep this failure open until #426 proves the corrected route.
 
 The admission module (#407) separates connected clients from guests eligible for gameplay. Simulated hosts cover duplicate names, explicit vault ownership, partial area reports, stale saves, disconnect and return in tests/test_vault_names.py. Legacy unbound saves keep their previous compatibility rules. Native multizone recovery and independent verification remain open.
 
@@ -54,6 +54,8 @@ Explicit shutdown (#419) keeps held active or dirty progress in separate local f
 
 With all hosts stopped, run `python tools/compare_held_progress.py "STATE_DIRECTORY"` (#420). For redirected launcher storage add `--install "INSTALL_DIRECTORY"`. Use `--names` only for a private local review. Each copy lists a record ID, capture time, changed field count, current and paused level and bank credits. A missing number is unknown. A matching base revision only identifies the starting point. The tool refuses mixed worlds, ambiguous names, unfinished writes and live markers. It never applies a copy. Do not remove journal files to bypass a refusal.
 
-The hidden benchmark dismisses a menu once and requires a fresh world observation (#400). With and without the cluster change, two clients reached different destinations. Both runs stopped on low memory before completing the soak. Full return and hibernation proof remains open under #405. These runs predate the standalone and payroll changes.
+Continuing guests with a bound vault (#425) now checkpoint a changed effective level with the native character before other gameplay writes. An incomplete roster, an export mismatch or a newer conflicting save pauses that player. Retry while connected. A failed export cannot guarantee recovery after departure. See tests/test_level_checkpoint.py for stop, disconnect, concurrent writes and retry.
+
+The hidden benchmark requires a fresh world observation after menu dismissal (#400). After two memory stops, #405 passed locally on bd20e0c with engine 5efb3bd01c. Two clients reached separate K1 and K2 areas, held their assigned rosters across 25 samples, returned and left only the gateway active. Independent replay remains open.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.
