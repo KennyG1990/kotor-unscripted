@@ -47,7 +47,7 @@ def _snapshot(daemon, name, store, *, saving=False):
             _pause(daemon, name)
         return
     if current is not None:
-        if (current.get('vault_connection') or current.get('vault_b64')) and (
+        if (current.get('vault_connection') or current.get('vault_b64') or disk.get('vault_b64')) and (
                 (current.get('vault_connection') or name) != (disk.get('vault_connection') or name)
                 or vaults.token_id(current.get('owner_token')) != vaults.token_id(disk.get('owner_token'))
                 or current.get('vault_b64') != disk.get('vault_b64')):

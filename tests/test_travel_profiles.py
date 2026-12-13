@@ -317,3 +317,43 @@ def test_shared_store_does_not_reenter_plain_lock(route, monkeypatch):
     travel_profiles.save(d, ['Aria'])
     assert d._board_ship('Aria', row, clients=[row])
     assert progress(c.cluster_store.load_player('Aria')) == 7
+
+
+@pytest.mark.parametrize('strict', [True, False])
+def test_vault_created_during_export_survives(route, monkeypatch, strict):
+    c, d, _, row = route
+    c.config.authoritative_vault = strict
+    p = quest(d)
+    original = d._sandbox_op
+
+    def reply(op, *args, **kwargs):
+        result = original(op, *args, **kwargs)
+        if op == 'vault_export':
+            c.cluster_store.save_player_vault('Aria', str(result['players'][0]['token']), 'TkVX')
+        return result
+
+    monkeypatch.setattr(d, '_sandbox_op', reply)
+    assert not c.request_player_transfer(d, row, 'ebo_m12aa')
+    assert not d.host.redirects
+    d.host.clients.clear()
+    admission.select(d, [])
+    d._save_players()
+    assert c.cluster_store.load_player_vault('Aria')[1] == 'TkVX'
+    assert progress(p) == 7 and progress(c.cluster_store.load_player('Aria')) == 1
+
+
+def test_passive_visitor_cannot_suspend_later_guests(route):
+    _, src, d, row = route
+    src.host.clients.clear()
+    captain = dict(id=8, name='Capt', guest=dict(id=201, name='Capt', level=3))
+    guest = dict(id=9, name='Bryn', guest=dict(id=202, name='Bryn', level=3))
+    d.host.clients = [row, captain, guest]
+    quest(d, visiting_ship_owner='Capt')
+    cap = quest(d, 'Capt', ship_guest_invites=['Aria'])
+    other_save(d, 'Capt')
+    d._sync_guest_party_and_pvp(d.host.clients, 100., force=True)
+    d._publish_mmo_hud(d.host.clients, {}, 100.)
+    assert 'Bryn' in d._synced_phase and progress(cap) == 7
+    assert not click(d, row, 'ebon_ramp')
+    assert admission.held(d, 'Capt')
+    assert progress(d.cluster_store.load_player('Capt')) == 12

@@ -79,13 +79,14 @@ class TransitAndHudMixin:
             og = gmgr.guild_of(o_clean)
             if vg and og and str(vg.get('tag') or '').upper() == str(og.get('tag') or '').upper():
                 return True, 'guild'
-        try:
+        if passive:
+            # A read-only HUD/phase pass cannot suspend the next guest mid-loop.
+            store = getattr(self, 'cluster_store', None)
+            oprec = store.load_player(o_clean) if store is not None else None
+            if oprec is None:
+                oprec = self.players.get(o_clean, {})
+        else:
             oprec = travel_profiles.read(self, o_clean)
-        except travel_profiles.Paused:
-            if not passive:
-                raise
-            # A temporary hold cannot revoke an existing visit during HUD/phase sync.
-            oprec = self.players.get(o_clean, {})
         invites = {str(x).strip().lower() for x in (oprec.get('ship_guest_invites') or ()) if str(x).strip()}
         if v_clean.lower() in invites:
             return True, 'invite'
@@ -147,7 +148,10 @@ class TransitAndHudMixin:
                 owner = str(prec.get('party_leader') or '').strip() or pname
                 mode = 'party'
             elif visit_owner and visit_owner.lower() != str(pname or '').strip().lower():
-                allowed_v, _ = self._can_visit_ship(pname, visit_owner, passive=not refresh_owner)
+                if refresh_owner:
+                    allowed_v, _ = self._can_visit_ship(pname, visit_owner)
+                else:
+                    allowed_v, _ = self._can_visit_ship(pname, visit_owner, passive=True)
                 if allowed_v:
                     owner_party = self._party_of(visit_owner)
                     pid = int(owner_party['id']) if owner_party else 0
