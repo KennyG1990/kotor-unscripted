@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from functools import wraps
 import json
 import math
 import threading
@@ -12,6 +13,7 @@ from . import (
     factions as factions_mod,
     origins as origins_mod,
 )
+from .mmo_server import travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -565,7 +567,10 @@ def max_bank_slots_for(prec: dict | None) -> int:
 
 
 def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
-    prec = daemon._ensure_player(speaker, refresh_from_disk=True)
+    try:
+        prec = travel_profiles.read(daemon, speaker)
+    except (travel_profiles.Paused, vaults.OwnerConflict):
+        return f"[BANK] {speaker}: balance unavailable pending review."
     credits = int(prec.get('bank_credits') or 0)
     bitems = _bank_items_list(prec)
     max_slots = max_bank_slots_for(prec)
@@ -676,9 +681,32 @@ def _parse_positive_qty(val, max_qty: int = MAX_TRADE_QTY) -> int | None:
     return n
 
 
+def _bank_save(daemon, speaker, *, undo_debit=None):
+    try:
+        daemon._save_players(names=[speaker])
+    except Exception as exc:
+        if undo_debit is not None:
+            # No grant was sent. A later flush must not charge for this attempt.
+            undo_debit()
+            raise travel_profiles.Paused from exc
+        # A deposit or a refund may already have affected the live inventory.
+        travel_profiles._pause(daemon, speaker)
+
+
+def _bank_action(action):
+    @wraps(action)
+    def guarded(daemon, guest_entry, speaker, target, count=1):
+        try:
+            return action(daemon, guest_entry, speaker, target, count)
+        except (travel_profiles.Paused, vaults.OwnerConflict):
+            return False, f"{speaker}: bank save conflict. Request review before retrying."
+    return guarded
+
+
+@_bank_action
 def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
-        prec = daemon._ensure_player(speaker, refresh_from_disk=True, mark_dirty=True)
+        prec = travel_profiles.read(daemon, speaker)
         tref = _target_ref(guest_entry, speaker)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
@@ -697,7 +725,7 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 return False, f"{speaker}: deposit failed ({err})."
             prec['bank_credits'] = int(prec.get('bank_credits') or 0) + amt
             daemon._dirty_players.add(speaker)
-            daemon._save_players()
+            _bank_save(daemon, speaker)
             return True, f"[BANK] {speaker} deposited {amt} cr (Vault balance: {prec['bank_credits']} cr)."
 
         # Item deposit (use #idx if numeric with # prefix or string name/resref/craftId)
@@ -744,7 +772,7 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 cmgr.clear_item_attunement(craft_id, reason='vaulted')
             bitems.append({'resref': resref, 'name': label, 'count': 1, 'metadata': meta})
             daemon._dirty_players.add(speaker)
-            daemon._save_players()
+            _bank_save(daemon, speaker)
             return True, f"[BANK] {speaker} vaulted 1x {label} ({craft_id})."
 
         available = sum(
@@ -783,13 +811,14 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
         else:
             bitems.append({'resref': resref, 'name': label, 'count': qty})
         daemon._dirty_players.add(speaker)
-        daemon._save_players()
+        _bank_save(daemon, speaker)
         return True, f"[BANK] {speaker} vaulted {qty}x {label}."
 
 
+@_bank_action
 def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
-        prec = daemon._ensure_player(speaker, refresh_from_disk=True, mark_dirty=True)
+        prec = travel_profiles.read(daemon, speaker)
         tref = _target_ref(guest_entry, speaker)
         bitems = _bank_items_list(prec)
         amt = _parse_int(target)
@@ -802,13 +831,13 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
             # Debit & save BEFORE issuing grant so concurrent threads/shards never double-spend.
             prec['bank_credits'] = bank_cr - amt
             daemon._dirty_players.add(speaker)
-            daemon._save_players()
+            _bank_save(daemon, speaker, undo_debit=lambda: prec.update(bank_credits=bank_cr))
             try:
                 daemon._sandbox_op('grant', tref, 0, amt, '-')
             except RuntimeError as err:
                 prec['bank_credits'] = bank_cr
                 daemon._dirty_players.add(speaker)
-                daemon._save_players()
+                _bank_save(daemon, speaker)
                 return False, f"{speaker}: withdrawal failed ({err})."
             return True, f"[BANK] {speaker} withdrew {amt} cr (Vault balance: {prec['bank_credits']} cr)."
 
@@ -849,15 +878,19 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         else:
             entry['count'] = have - qty
         daemon._dirty_players.add(speaker)
-        daemon._save_players()
 
-        def _restore_vault_item():
+        def _undo_item_debit():
             if removed_entry:
                 bitems.insert(min(entry_idx, len(bitems)), entry)
             else:
                 entry['count'] = have
+
+        _bank_save(daemon, speaker, undo_debit=_undo_item_debit)
+
+        def _restore_vault_item():
+            _undo_item_debit()
             daemon._dirty_players.add(speaker)
-            daemon._save_players()
+            _bank_save(daemon, speaker)
 
         if meta:
             from . import mmo_vendors as vendors_mod
@@ -879,6 +912,8 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
                         pass
                 _restore_vault_item()
                 return False, f"{speaker}: '{resref}' is unavailable in this game epoch — kept safely in your Vault."
+        except travel_profiles.Paused:
+            raise
         except RuntimeError as err:
             _restore_vault_item()
             return False, f"{speaker}: withdrawal failed ({err})."

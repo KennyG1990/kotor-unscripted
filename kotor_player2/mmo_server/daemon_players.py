@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from . import admission, travel_profiles, vaults
+from . import admission, profile_writes, travel_profiles, vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -243,10 +243,16 @@ class PlayerRecordsMixin:
             target_names -= held
             # A conflict whose reload failed must not turn into a stale autosave.
             blocked = target_names & self._weekly_refresh_required
+            if blocked and names is not None:
+                raise RuntimeError('Weekly reward conflict requires profile refresh before saving')
+            conflicts = set()
             subset = {pname: self.players[pname] for pname in target_names - blocked if pname in self.players}
             if subset and transaction_versions is not None:
                 # Caller owns the store transaction. A shared Lock need not be reentrant.
                 store.save_players_unlocked(subset, write_vaults=write_vaults, versions=transaction_versions)
+            elif subset and not write_vaults:
+                conflicts = profile_writes.flush(self, subset, targeted=names is not None)
+                target_names -= conflicts
             elif subset:
                 self._call_store(
                     store.save_players_unlocked,
@@ -259,6 +265,9 @@ class PlayerRecordsMixin:
                 raise RuntimeError('Weekly reward conflict requires profile refresh before saving')
             if names is None:
                 self._dirty_players.difference_update(target_names)
+            if conflicts:
+                # Bulk callers can issue an external grant after this returns.
+                raise travel_profiles.Paused('Profile conflict. Save paused pending reconciliation.')
             return
         p = self._players_path()
         bak = self._players_backup_path()

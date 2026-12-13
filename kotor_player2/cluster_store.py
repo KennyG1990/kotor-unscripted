@@ -274,6 +274,7 @@ class ClusterStore:
         self.keep_open = bool(keep_open)
         self._conn: sqlite3.Connection | None = None
         self._tx_conn: sqlite3.Connection | None = None
+        self._tx_owner: int | None = None
         self._tx_depth: int = 0
         self._schema_ready: bool = False
         self._wal_configured: bool = False
@@ -390,6 +391,7 @@ class ClusterStore:
         with self._use_conn_unlocked() as conn:
             conn.execute('BEGIN IMMEDIATE')
             self._tx_conn = conn
+            self._tx_owner = threading.get_ident()
             self._tx_depth = 0
             try:
                 yield conn
@@ -400,6 +402,7 @@ class ClusterStore:
                     conn.execute('ROLLBACK')
                 raise
             finally:
+                self._tx_owner = None
                 self._tx_conn = None
                 self._tx_depth = 0
 
