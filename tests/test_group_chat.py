@@ -109,3 +109,33 @@ def test_global_still_broadcasts_without_a_group_lookup(relay):
     assert send() == ['coopsandbox chat_inject global 0 QXJpYQ== SGk=']
     for area in src, dst:
         area['host'].state.assert_not_called()
+
+
+@pytest.mark.parametrize('side', ['source', 'destination'])
+def test_numeric_bystander_cannot_shadow_an_unrelated_named_connection(relay, side):
+    src, dst, msg, send = relay
+    area = src if side == 'source' else dst
+    bystander = client(8, str(area['last_clients'][0]['id']), 'Other')
+    area['last_clients'].append(bystander)
+    area['host'].state.return_value['clients'].append(deepcopy(bystander))
+    assert len(delivered := send()) == 1
+    assert delivered[0].endswith(' Pilot Two')
+
+
+@pytest.mark.parametrize('side', ['source', 'destination'])
+@pytest.mark.parametrize('change', ['character', 'connection', 'id', 'malformed'])
+def test_bad_cached_roster_never_targets_a_group(relay, side, change):
+    src, dst, msg, send = relay
+    area = src if side == 'source' else dst
+    row = area['last_clients'][0]
+    duplicate = client(8, 'Other', 'Someone')
+    if change == 'character':
+        duplicate['guest']['name'] = row['guest']['name'].swapcase()
+    elif change == 'connection':
+        duplicate['name'] = row['name'].swapcase()
+    elif change == 'id':
+        duplicate['id'] = row['id']
+    else:
+        duplicate = None
+    area['last_clients'].append(duplicate)
+    assert send() == []

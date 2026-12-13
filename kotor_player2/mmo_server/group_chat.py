@@ -22,6 +22,23 @@ def _sender(clients, message):
     return matches[0] if len(matches) == 1 else None
 
 
+def _roster(area):
+    try:
+        return admission.checked_roster({'clients': area.get('last_clients')})['clients']
+    except ValueError:
+        return []
+
+
+def _unique(row, clients):
+    # We never address by numeric ID. An unrelated connection named after
+    # this ID cannot shadow an exact name as it could in a travel command.
+    character, connection = transit.identity(row)
+    return (sum(c['id'] == row['id'] for c in clients) == 1
+            and sum(admission.folded(c.get('name')) == admission.folded(connection) for c in clients) == 1
+            and sum(admission.folded(admission.character(c)) == admission.folded(character) for c in clients) == 1
+            and any(transit.same_session(row, c) for c in clients))
+
+
 def _member(area, row):
     if not row:
         return None
@@ -33,7 +50,7 @@ def _member(area, row):
             or not row.get('name') or not name or admission.held(daemon, name)
             or cid in getattr(daemon, '_held_senders', ())
             or name in getattr(daemon, '_weekly_refresh_required', ())
-            or not transit.matches_roster(row, area['last_clients'])):
+            or not _unique(row, area['last_clients'])):
         return None
     return name, connection
 
@@ -52,13 +69,13 @@ def _group(daemon, name, channel):
 def _current(area, row):
     try:
         live = admission.checked_roster(area['host'].state('netstatus'))
-        return transit.matches_roster(row, live['clients'])
+        return _unique(row, live['clients'])
     except (AttributeError, OSError, RuntimeError, ValueError, TypeError):
         return False
 
 
 def source_group(area, message, channel):
-    row = _sender(area.get('last_clients') or (), message)
+    row = _sender(_roster(area), message)
     member = _member(area, row)
     if not member or not _current(area, row):
         return 0
@@ -66,7 +83,7 @@ def source_group(area, message, channel):
 
 
 def deliver(area, channel, group, colour, label, text):
-    for row in area.get('last_clients') or ():
+    for row in _roster(area):
         member = _member(area, row)
         if not member:
             continue
