@@ -1,5 +1,6 @@
 """Resolve a group message by character, then address each live connection by name."""
 import sqlite3
+from typing import NamedTuple
 
 from . import admission, party_relay, transit
 
@@ -55,10 +56,23 @@ def _member(area, row):
     return name, connection
 
 
-def _group(daemon, name, channel):
-    if channel == 'party':
-        return party_relay.party_id(daemon, name)
+class Group(NamedTuple):
+    number: int
+    exact: bool
+
+
+def _positive(value):
+    return type(value) is int and 0 < value <= 0x7fffffff
+
+
+def _group(daemon, name, channel, exact):
     try:
+        if channel == 'party':
+            pid = party_relay.party_id(daemon, name)
+            # In a raid the engine uses the Ops number for Team messages.
+            if exact:
+                return daemon.ops_mgr.effective_cpp_party_id(daemon, name, pid)
+            return pid
         info = daemon.ops_mgr.ops_of(name)
         gid = info.get('id') if info else None
         return gid if type(gid) is int and gid > 0 else 0
@@ -66,34 +80,68 @@ def _group(daemon, name, channel):
         return 0
 
 
-def _current(area, row):
+def _current(area, row, exact):
     try:
         live = admission.checked_roster(area['host'].state('netstatus'))
+        if exact:
+            gen = live.get('generation')
+            if not _positive(gen) or not _positive(row.get('generation')) or row['generation'] != gen:
+                return False
+            if not any(c['id'] == row['id'] and _positive(c.get('generation')) and c['generation'] == gen
+                       for c in live['clients']):
+                return False
         return _unique(row, live['clients'])
     except (AttributeError, OSError, RuntimeError, ValueError, TypeError):
         return False
 
 
+def _exact(area):
+    return getattr(area['daemon'], '_party_chat_ids', False) is True
+
+
 def source_group(area, message, channel):
     row = _sender(_roster(area), message)
     member = _member(area, row)
-    if not member or not _current(area, row):
-        return 0
-    return _group(area['daemon'], member[0], channel)
+    exact = _exact(area)
+    if not member or not _current(area, row, exact):
+        return None
+    pid = _group(area['daemon'], member[0], channel, exact)
+    if not _positive(pid):
+        return None
+    fields = ('senderGuest', 'senderGeneration', 'senderParty')
+    if exact:
+        if (channel != 'party' or 'sender' not in message
+                or not all(_positive(message.get(key)) for key in fields)
+                or message['senderGuest'] != row['guest']['id']
+                or message['senderGeneration'] != row['generation']
+                or message['senderParty'] != pid):
+            return None
+    elif any(key in message for key in fields):
+        return None
+    return Group(pid, exact)
 
 
 def deliver(area, channel, group, colour, label, text):
+    if group.exact != _exact(area):
+        return
     for row in _roster(area):
         member = _member(area, row)
         if not member:
             continue
         name, target = member
-        # The host joins whitespace-separated tokens and accepts numeric
-        # client IDs as a fallback. Require a lossless, unambiguous name.
-        if (target.isdecimal() or not target.isprintable() or target != ' '.join(target.split())
-                or _group(area['daemon'], name, channel) != group or not _current(area, row)):
+        pid = _group(area['daemon'], name, channel, group.exact)
+        if not _positive(pid) or pid != group.number or not _current(area, row, group.exact):
             continue
+        if group.exact:
+            command = (f"coopsandbox chat_party_to {row['id']} {row['guest']['id']} "
+                       f"{row['generation']} {pid} {colour} {label} {text}")
+        else:
+            # Legacy hosts join whitespace tokens and resolve names before IDs.
+            if target.isdecimal() or not target.isprintable() or target != ' '.join(target.split()):
+                continue
+            command = f'coopsandbox chat_inject party {colour} {label} {text} {target}'
         try:
-            area['host'].cmd(f'coopsandbox chat_inject party {colour} {label} {text} {target}')
+            area['host'].cmd(command)
         except (OSError, RuntimeError, ValueError):
+            # Never turn a lost reply or a refusal into a second delivery.
             continue

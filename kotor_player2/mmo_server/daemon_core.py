@@ -58,6 +58,7 @@ class DaemonCoreMixin:
             else store_mod.ClusterStore(self.server_dir, lock=self.shared_players_lock, keep_open=False)
         )
         self._hud_client_ids = False
+        self._party_chat_ids = False
         self._supports_poll_events = None
         self._last_relay_messages = []
         self._last_step_snapshot = None
@@ -394,6 +395,7 @@ class DaemonCoreMixin:
                     if 'chat_events' in sb:
                         polled_chat_events = sb.get('chat_events') or ()
                     polled_events = sb.get('events') or ()
+                    self._party_chat_ids = sb.get('partyChatIds') is True
                     self._last_relay_messages = list(sb.get('messages') or ())
                     raw_ga = sb.get('guest_actions')
                     bundled_guest_actions = raw_ga if isinstance(raw_ga, dict) else {}
@@ -419,6 +421,7 @@ class DaemonCoreMixin:
                         if 'chat_events' in pe:
                             polled_chat_events = pe.get('chat_events') or ()
                         polled_events = pe.get('events') or ()
+                        self._party_chat_ids = pe.get('partyChatIds') is True
                         self._last_relay_messages = list(pe.get('messages') or ())
                     elif getattr(self, '_supports_poll_events', None) is None:
                         self._supports_poll_events = False

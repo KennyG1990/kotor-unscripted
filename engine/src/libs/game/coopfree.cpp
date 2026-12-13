@@ -3028,6 +3028,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             obj["channel"] = mmoChannelId(item.channel);
             obj["text"] = item.text;
             obj["phase"] = item.phaseId;
+            if (isSandboxHost() && item.channel == MmoChatChannel::Party) {
+                obj["senderGuest"] = item.senderGuest;
+                obj["senderGeneration"] = item.senderGeneration;
+                obj["senderParty"] = item.senderParty;
+            }
             arr.push_back(std::move(obj));
         }
         return arr;
@@ -3050,6 +3055,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         target["chat"] = std::move(chatArr);
         target["chat_events"] = std::move(chatEventsArr);
         target["events"] = drainInteractionsJson();
+        target["partyChatIds"] = isSandboxHost();
         target["messages"] = drainClusterChatJson();
     };
 
@@ -6028,8 +6034,48 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
 
     if (op == "chat_poll") {
         out["ok"] = true;
+        out["partyChatIds"] = isSandboxHost();
         out["messages"] = drainClusterChatJson();
         return "";
+    }
+
+    if (op == "chat_party_to") {
+        // Dedicated relay only. Never fall through to the legacy name resolver.
+        if (!isSandboxHost() || args.size() != 8) {
+            return "Usage: coopsandbox chat_party_to <client> <guest> <generation> <party> <colour> <name_b64> <text_b64>";
+        }
+        int cid = 0, actor = 0, visit = 0, party = 0, colour = 0;
+        if (!parseInt(args[1], cid) || cid <= 0 || !parseInt(args[2], actor) || actor <= 0 ||
+            !parseInt(args[3], visit) || visit <= 0 || !parseInt(args[4], party) || party <= 0 ||
+            !parseInt(args[5], colour) || colour < 0 || colour >= static_cast<int>(net::kChatColours)) {
+            return "chat_party_to: invalid recipient or colour";
+        }
+        const auto id = static_cast<uint32_t>(cid);
+        for (const auto &entry : _clients) {
+            const auto &client = entry.second;
+            if (client.clientId != id) {
+                continue;
+            }
+            if (!client.welcomed || !hostApproved(client) || client.guestId != static_cast<uint32_t>(actor) ||
+                _generation != static_cast<uint32_t>(visit) || client.moduleGeneration != _generation ||
+                client.loadedGeneration != _generation ||
+                _game.services().game.reputes.customPartyOf(client.guestId) != static_cast<uint32_t>(party)) {
+                break;
+            }
+            try {
+                if (!injectChat(MmoChatChannel::Party, decodeBase64(args[6]), static_cast<uint8_t>(colour),
+                                decodeBase64(args[7]), {}, id)) {
+                    return "chat_party_to: no delivery";
+                }
+            } catch (const std::exception &) {
+                return "chat_party_to: invalid message";
+            }
+            out["ok"] = true;
+            out["clientId"] = id;
+            out["guestId"] = client.guestId;
+            return "";
+        }
+        return "chat_party_to: recipient changed";
     }
 
     if (op == "chat_inject") {

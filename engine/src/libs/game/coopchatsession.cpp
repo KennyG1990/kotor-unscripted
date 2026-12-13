@@ -222,19 +222,24 @@ std::vector<CoopSession::OutboundClusterChat> CoopSession::takeOutboundClusterCh
 
 void CoopSession::hostInjectMmoChat(MmoChatChannel channel, const std::string &name, uint8_t colour,
                                     const std::string &text, const std::string &targetPlayer) {
+    injectChat(channel, name, colour, text, targetPlayer, 0);
+}
+
+bool CoopSession::injectChat(MmoChatChannel channel, const std::string &name, uint8_t colour,
+                             const std::string &text, const std::string &targetPlayer, uint32_t exactClient) {
     if (!isHost()) {
-        return;
+        return false;
     }
     std::string cleaned = validUtf8(text) ? stripChatControls(text) : std::string();
     if (cleaned.empty()) {
-        return;
+        return false;
     }
     const char *prefix = mmoChannelTagPrefix(channel);
     std::string body = cutUtf8(cleaned, kMaxChatWireBytes > std::char_traits<char>::length(prefix)
                                             ? kMaxChatWireBytes - std::char_traits<char>::length(prefix)
                                             : 0);
     if (body.empty()) {
-        return;
+        return false;
     }
 
     ChatMessage message;
@@ -253,7 +258,7 @@ void CoopSession::hostInjectMmoChat(MmoChatChannel channel, const std::string &n
 
     chatReceived(message);
     for (const auto &[connection, client] : _clients) {
-        if (!client.welcomed) {
+        if (!client.welcomed || (exactClient && client.clientId != exactClient)) {
             continue;
         }
         if (!targetLow.empty()) {
@@ -264,7 +269,11 @@ void CoopSession::hostInjectMmoChat(MmoChatChannel channel, const std::string &n
             continue;
         }
         send(connection, bytes);
+        if (exactClient) {
+            return true;
+        }
     }
+    return !exactClient;
 }
 
 bool CoopSession::chatSay(const std::string &text, ChatChannel channel) {
@@ -420,12 +429,17 @@ void CoopSession::hostRelayChat(uint32_t sender, const std::string &name, ChatCh
     if (freeMode()) {
         uint32_t senderPhase = 0;
         uint32_t senderGuestId = 0;
+        uint32_t senderVisit = 0;
         std::shared_ptr<Object> senderObj;
         if (sender != 0) {
             for (const auto &[connection, client] : _clients) {
                 if (client.clientId == sender) {
                     senderPhase = client.phaseId;
                     senderGuestId = client.guestId;
+                    if (client.welcomed && hostApproved(client) && client.moduleGeneration == _generation &&
+                        client.loadedGeneration == _generation) {
+                        senderVisit = _generation;
+                    }
                     uint32_t bodyId = client.guestId != 0 ? client.guestId : client.standIn;
                     if (bodyId != 0) {
                         senderObj = _game.getObjectById(bodyId);
@@ -437,7 +451,7 @@ void CoopSession::hostRelayChat(uint32_t sender, const std::string &name, ChatCh
             senderObj = _game.party().getLeader();
         }
 
-        auto queueCrossShard = [&](MmoChatChannel ch) {
+        auto queueCrossShard = [&](MmoChatChannel ch, uint32_t partyId = 0) {
             if (sender == 0 && _config.dedicated) {
                 return;
             }
@@ -455,6 +469,11 @@ void CoopSession::hostRelayChat(uint32_t sender, const std::string &name, ChatCh
             out.channel = ch;
             out.text = cleanBody;
             out.phaseId = senderPhase;
+            if (ch == MmoChatChannel::Party && isSandboxHost()) {
+                out.senderGuest = senderGuestId;
+                out.senderGeneration = senderVisit;
+                out.senderParty = partyId;
+            }
             _outboundClusterChat.push_back(std::move(out));
         };
 
@@ -502,7 +521,7 @@ void CoopSession::hostRelayChat(uint32_t sender, const std::string &name, ChatCh
                     send(connection, bytes);
                 }
             }
-            queueCrossShard(MmoChatChannel::Party);
+            queueCrossShard(MmoChatChannel::Party, partyId);
             ++_chatsRelayed;
             return;
         }

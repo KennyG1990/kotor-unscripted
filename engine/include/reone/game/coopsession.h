@@ -408,6 +408,9 @@ public:
         MmoChatChannel channel {MmoChatChannel::Global};
         std::string text;
         uint32_t phaseId {0};
+        uint32_t senderGuest {0};
+        uint32_t senderGeneration {0};
+        uint32_t senderParty {0};
     };
     /** Host/sandbox: drain cross-shard outbound chat lines (Global, Planet, Party) for cluster relay. */
     std::vector<OutboundClusterChat> takeOutboundClusterChat();
@@ -1377,6 +1380,8 @@ private:
     void clientHandleBark(const net::Bark &bark);
     void hostHandleChat(HostClient &client, const net::ChatSend &chat);
     void hostHandlePing(HostClient &client, const net::PingSend &ping);
+    bool injectChat(MmoChatChannel channel, const std::string &name, uint8_t colour,
+                    const std::string &text, const std::string &targetPlayer, uint32_t exactClient);
     void hostRelayChat(uint32_t sender, const std::string &name, net::ChatChannel channel, const std::string &text);
     void hostRelayPing(uint32_t sender, const std::string &name, const glm::vec3 &point, uint32_t objectId);
     void chatReceived(const net::ChatMessage &message);

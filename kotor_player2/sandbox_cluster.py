@@ -1912,6 +1912,7 @@ class SandboxClusterCoordinator:
                     polled = sdaemon._sandbox_op('chat_poll')
                 except Exception:
                     continue
+                sdaemon._party_chat_ids = (polled or {}).get('partyChatIds') is True
                 msgs = list((polled or {}).get('messages') or ())
             if not msgs:
                 continue
@@ -1944,7 +1945,7 @@ class SandboxClusterCoordinator:
 
                 if ch in ('party', 'ops'):
                     group = group_chat.source_group(src_shard, m, ch)
-                    if group <= 0:
+                    if not group:
                         continue
 
                 for dst_zid, dst_shard in shards:

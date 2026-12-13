@@ -1468,6 +1468,17 @@ namespace game {
 // tests has no client game to replicate into (design note v15_vfx_leftovers).
 class TestCoopSession {
 public:
+    static uint32_t bindChatGuest(CoopSession &session, net::ConnectionId conn,
+                                  uint32_t guest, uint32_t generation, uint32_t loaded) {
+        session._sandboxHostActive = true;
+        session._generation = generation;
+        auto &client = session._clients.at(conn);
+        client.guestId = guest;
+        client.moduleGeneration = generation;
+        client.loadedGeneration = loaded;
+        return client.clientId;
+    }
+
     static void loadVisit(CoopSession &session, uint32_t visit, uint32_t loaded) {
         session._moduleLoaded = loaded != 0;
         session._module.generation = visit;
@@ -8327,6 +8338,80 @@ TEST_F(CoopFreeWhisperIsolationTest, slash_whispers_never_leak_to_other_clients_
         return m.text.find("hello public") != std::string::npos;
     });
     EXPECT_TRUE(sawPublic);
+}
+
+TEST_F(CoopFreeWhisperIsolationTest, party_relay_binds_the_guest_visit_and_team_without_name_fallback) {
+    ASSERT_NE(0u, join(1, "Pilot Two"));
+    ASSERT_NE(0u, join(2, "1"));
+    boost::json::object out;
+    std::vector<std::string> args {"chat_party_to", "1", "101", "7", "3", "0", "QXJpYQ==", "SGk="};
+    EXPECT_NE("", _session->hostSandboxOp(args, out)); // Ordinary host.
+    using Probe = reone::game::TestCoopSession;
+    auto cid = Probe::bindChatGuest(*_session, 1, 101, 7, 7);
+    args[1] = std::to_string(cid);
+    Probe::bindChatGuest(*_session, 2, 102, 7, 7);
+    Reputes real(_engine.services().resource.twoDas);
+    auto &rep = _engine.gameModule().reputes();
+    rep.pvpDelegate = &real;
+    real.setCustomParty(101, 3);
+    real.setCustomParty(102, 3);
+    _fake->forgetSent();
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    auto messages = [&](net::ConnectionId connection) {
+        return _fake->received<net::ChatMessage>(connection, net::MessageType::ChatMessage);
+    };
+    auto sent = messages(1);
+    EXPECT_EQ(1u, sent.size());
+    if (!sent.empty()) {
+        EXPECT_EQ(net::ChatChannel::Team, sent.front().channel);
+        EXPECT_EQ("Hi", sent.front().text);
+    }
+    EXPECT_TRUE(messages(2).empty());
+
+    _fake->forgetSent();
+    for (size_t field = 1; field <= 4; ++field) {
+        auto stale = args;
+        stale[field] = "9999";
+        EXPECT_NE("", _session->hostSandboxOp(stale, out));
+    }
+    Probe::bindChatGuest(*_session, 1, 101, 7, 6);
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    Probe::bindChatGuest(*_session, 1, 101, 7, 7);
+    real.setCustomParty(101, 4);
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    real.setCustomParty(103, 3);
+    Probe::bindChatGuest(*_session, 1, 103, 7, 7);
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    EXPECT_TRUE(messages(1).empty());
+    EXPECT_TRUE(messages(2).empty());
+    rep.pvpDelegate = nullptr;
+}
+
+TEST_F(CoopFreeWhisperIsolationTest, queued_party_chat_preserves_the_group_at_send_time) {
+    ASSERT_NE(0u, join(1, "Aria"));
+    reone::game::TestCoopSession::bindChatGuest(*_session, 1, 101, 4, 4);
+    Reputes real(_engine.services().resource.twoDas);
+    auto &rep = _engine.gameModule().reputes();
+    rep.pvpDelegate = &real;
+    real.setCustomParty(101, 10007);
+    (void)_session->takeOutboundClusterChat();
+    net::ChatSend pkt;
+    pkt.channel = net::ChatChannel::Team;
+    pkt.text = "Group up";
+    _fake->deliver(1, net::encode(pkt));
+    _session->pollNetwork();
+    real.setCustomParty(101, 3);
+    boost::json::object out;
+    auto error = _session->hostSandboxOp({"chat_poll"}, out);
+    rep.pvpDelegate = nullptr;
+    ASSERT_EQ("", error);
+    EXPECT_TRUE(out.at("partyChatIds").as_bool());
+    const auto &messages = out.at("messages").as_array();
+    ASSERT_EQ(1u, messages.size());
+    const auto &event = messages[0].as_object();
+    EXPECT_EQ(101u, event.at("senderGuest").to_number<uint32_t>());
+    EXPECT_EQ(4u, event.at("senderGeneration").to_number<uint32_t>());
+    EXPECT_EQ(10007u, event.at("senderParty").to_number<uint32_t>());
 }
 
 TEST_F(CoopDedicatedSessionTest, host_sandbox_forge_item_allowlist_durability_and_take_item) {

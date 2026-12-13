@@ -139,3 +139,87 @@ def test_bad_cached_roster_never_targets_a_group(relay, side, change):
         duplicate = None
     area['last_clients'].append(duplicate)
     assert send() == []
+
+
+def exact_hosts(relay):
+    src, dst, msg, send = relay
+    for area, generation in [(src, 4), (dst, 7)]:
+        area['daemon']._party_chat_ids = True
+        area['daemon'].ops_mgr.effective_cpp_party_id = lambda daemon, name, base: base
+        for row in area['last_clients']:
+            row['generation'] = generation
+        area['host'].state.return_value.update(generation=generation, clients=deepcopy(area['last_clients']))
+    msg.update(senderGuest=101, senderGeneration=4, senderParty=1)
+    return src, dst, msg, send
+
+
+def test_exact_delivery_checks_the_receiving_area_visit(relay):
+    src, dst, msg, send = exact_hosts(relay)
+    msg['name'] = 'Aria'
+    assert send() == ['coopsandbox chat_party_to 2 102 7 1 0 QXJpYQ== SGk=']
+
+
+@pytest.mark.parametrize('field, value', [
+    ('senderGuest', 100), ('senderGuest', None), ('senderGeneration', 7),
+    ('senderParty', 2), ('senderParty', 0), ('senderParty', True), ('senderParty', '1'),
+    ('sender', None), ('sender', 0),
+])
+def test_exact_message_rejects_a_different_sender_or_group(relay, field, value):
+    src, dst, msg, send = exact_hosts(relay)
+    if value is None:
+        msg.pop(field)
+    else:
+        msg[field] = value
+    assert send() == []
+
+
+@pytest.mark.parametrize('side', ['source', 'destination'])
+@pytest.mark.parametrize('change', ['disabled', 'new-visit', 'old-guest', 'missing', 'malformed'])
+def test_no_downgrade_or_stale_guest(relay, side, change):
+    src, dst, msg, send = exact_hosts(relay)
+    area = src if side == 'source' else dst
+    status = area['host'].state.return_value
+    if change == 'disabled':
+        area['daemon']._party_chat_ids = False
+    elif change == 'new-visit':
+        status['generation'] += 1
+    elif change == 'old-guest':
+        status['clients'][0]['generation'] -= 1
+    elif change == 'missing':
+        area['last_clients'][0].pop('generation')
+    else:
+        status['generation'] = float(status['generation'])
+    assert send() == []
+
+
+def test_refused_delivery_never_retries_by_name(relay):
+    src, dst, msg, send = exact_hosts(relay)
+    dst['host'].cmd.side_effect = RuntimeError('guest moved')
+    sent = send()
+    assert len(sent) == 1 and sent[0].startswith('coopsandbox chat_party_to 2 102 7 1 ')
+
+
+@pytest.mark.parametrize('match', [True, False])
+def test_native_raid_message_never_uses_the_strike_number(relay, match):
+    src, dst, msg, send = exact_hosts(relay)
+    msg['senderParty'] = 10007
+    src['daemon'].ops_mgr.effective_cpp_party_id = lambda d, n, pid: 10007
+    if match:
+        dst['daemon'].ops_mgr.effective_cpp_party_id = lambda d, n, pid: 10007 if n == 'Kira' else 10008
+    sent = send()
+    if match:
+        assert len(sent) == 1 and sent[0].startswith('coopsandbox chat_party_to 2 102 7 10007 ')
+    else:
+        assert sent == []
+
+
+@pytest.mark.parametrize('bundle', [True, False])
+def test_host_advertises_exact_delivery_in_either_poll(bundle):
+    from kotor_player2.mmo_server.daemon_core import DaemonCoreMixin
+
+    packet = dict(chat=[], events=[], net=dict(clients=[]), dump={}, partyChatIds=True)
+    d = SimpleNamespace(_supports_step_bundle=bundle, _sandbox_op=Mock(return_value=packet),
+                        host=Mock(), _supports_poll_events=None)
+    d.host.state.return_value = dict(clients=[])
+    DaemonCoreMixin._poll_tick(d)
+    assert d._party_chat_ids is True
