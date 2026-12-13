@@ -58,6 +58,9 @@ jobs:
           tests/test_held_comparison.py
           tests/test_smoke_movement.py
           tests/test_scale_outcomes.py
+          tests/test_load_telemetry.py
+          tests/test_npc_status.py
+          tests/test_checked_native_build.py
           tests/test_world_slots.py
           tests/test_companion_launch.py
           tests/test_companion_installation.py
