@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from copy import copy, deepcopy
 import math
+from uuid import uuid4
 
 from .cluster_store import profile_payload, profile_version, transaction_held
 from .mmo_server import admission, bank_state, vaults
@@ -87,7 +88,7 @@ def _stock(state, vid, stall, owner):
     claims = stall.get('claim_items', [])
     amount = stall.get('accrued_credits', 0)
     if (stall.get('vendor_id', vid) != vid or stall.get('owner_lower', owner.lower()) != owner.lower()
-            or 'pending_payout' in stall or type(amount) is not int or amount < 0
+            or 'pending_payout' in stall or 'pending_claim' in stall or type(amount) is not int or amount < 0
             or not isinstance(claims, list) or not all(bank_state.single_return(c) for c in claims)):
         return
     stock = []
@@ -132,7 +133,8 @@ def _pack(stall, stock, player, now):
     player['bank_credits'] = player.get('bank_credits', 0) + credits
     result = dict(vendor_name=stall.get('name'), owner=stall['owner'], zone_id=stall.get('zone_id', ''),
                   pad_index=stall.get('pad_index'), items_returned=len(stock), claims=claims, credits_returned=credits)
-    stall.update(deployment_type='packed', zone_id='', pad_index=None, phase_id=0, hook_index=0,
+    stall.update(return_revision=uuid4().hex, deployment_type='packed', zone_id='', pad_index=None,
+                 phase_id=0, hook_index=0,
                  lease_expires_at=0.0, accrued_credits=0)
     return result
 

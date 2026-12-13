@@ -23,7 +23,7 @@ import time
 from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
-from . import settings_page, vendor_expiry, vendor_purchase
+from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase
 from .mmo_server import bank_state
 
 SHELF_RENT_COST = 100
@@ -640,10 +640,9 @@ class VendorManager:
                 return self._load_unlocked(recover=False)
 
     def _save_unlocked(self) -> None:
-        if self.cluster_store.lock is self.lock:
+        with vendor_purchase._transaction(self):
+            vendor_claims.check_revisions(self.cluster_store, self.data)
             self.cluster_store.save_vendors_unlocked(self.data)
-        else:
-            self.cluster_store.save_vendors(self.data)
 
     def _alloc_listing_id(self) -> str:
         idx = int(self.data.get('next_listing_id') or 1)
@@ -1009,6 +1008,9 @@ class VendorManager:
 
         tref = econ._target_ref(guest_entry, speaker)
         low = speaker.lower()
+        if (store_mod.transaction_held(self.lock) or store_mod.transaction_held(self.cluster_store.lock)
+                or store_mod.transaction_held(getattr(daemon, 'shared_players_lock', None))):
+            return False, f'{speaker}: collect after the current save.'
 
         with self.lock:
             self._load_unlocked()
@@ -1040,7 +1042,7 @@ class VendorManager:
 
             accrued = int(holder.get('accrued_credits') or 0)
             claim_list = holder.get('claim_items', []) if target_kind == 'player_vendor' else []
-            if not isinstance(claim_list, list) or not all(bank_state.single_return(c) for c in claim_list):
+            if not vendor_claims.ready(holder, speaker):
                 return False, f'{speaker}: returned items need review on {display_vendor}.'
             if holder.get('pending_payout'):
                 return False, f'{speaker}: previous payout needs review on {display_vendor}.'
@@ -1055,32 +1057,19 @@ class VendorManager:
                 if target_kind == 'player_vendor':
                     holder = self.data['player_vendors'][vid]
                     claim_list = holder.get('claim_items', [])
-                    if not isinstance(claim_list, list) or not all(bank_state.single_return(c) for c in claim_list):
+                    if not vendor_claims.ready(holder, speaker):
                         return True, f'{speaker}: collected {paid} cr. Returned items need review.'
 
-            delivered_items = 0
-            kept_claims: list[dict] = []
-            for ci in claim_list:
-                rr = str(ci.get('resref') or '').strip().lower()
-                if not rr:
-                    continue
-                ok_c, _ = _deliver_listing_item(daemon, speaker, tref, rr, ci.get('metadata'))
-                if ok_c:
-                    delivered_items += 1
-                else:
-                    kept_claims.append(ci)
-            if target_kind == 'player_vendor':
-                holder['claim_items'] = kept_claims
-                self._save_unlocked()
+            delivered_items, warning = (0, '')
+            if claim_list:
+                delivered_items, warning = vendor_claims.collect(self, daemon, guest_entry, speaker, vid, claim_list)
+                if not paid and not delivered_items:
+                    return False, f'{speaker}: {warning}'
 
-        if accrued == 0 and claim_list and delivered_items == 0:
-            return False, (
-                f"{speaker}: could not deliver {len(kept_claims)} returned item(s) "
-                f"from {display_vendor} — kept safely for later."
-            )
         item_note = f' + {delivered_items} returned item(s)' if delivered_items else ''
         remaining = f' {accrued - paid} cr still waiting.' if accrued > paid else ''
-        return True, f'[VENDOR] {speaker} collected +{paid} cr{item_note} from {display_vendor}.{remaining}'
+        message = f'[VENDOR] {speaker} collected +{paid} cr{item_note} from {display_vendor}.{remaining}'
+        return True, f'{message} {warning}'.rstrip()
 
     # ------------------------------------------------------------------
     # MARKET-2: Player-Owned Vendor NPCs, Stronghold Shop Hooks & Bazaar Stalls
