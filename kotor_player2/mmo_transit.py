@@ -9,7 +9,7 @@ from . import (
     mmo_ship_fleet as fleet_mod,
     sandbox as sandbox_mod,
 )
-from .mmo_server import admission, hud_delivery, party_restore, transit, travel_profiles, vaults
+from .mmo_server import admission, hud_delivery, party_restore, ship_delivery, transit, travel_profiles, vaults
 from .mmo_director import PRIMER_SPELL_LABELS
 from .mmo_progression import d20_level_from_xp
 
@@ -348,16 +348,10 @@ class TransitAndHudMixin:
         dest_z = str(fallback_planet or 'manm26aa').strip().lower()
         if dest_z not in sandbox_mod.PLANET_SPACEPORT.values():
             dest_z = 'manm26aa'
-        cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
-        tref = str(int(cid)) if cid is not None else target_name
         if self.transfer_callback is not None and guest_entry is not None:
             self._travel_to_zone(target_name, dest_z, guest_entry=guest_entry)
             return
-        try:
-            self._sandbox_op('phase', 'set', tref, 0)
-            self._synced_phase[target_name] = 0
-        except RuntimeError:
-            pass
+        ship_delivery.publish(self, target_name, guest_entry, 0, force=True)
 
     def _enforce_ship_access_on_membership_change(self, target_name: str, guest_entry: dict | None, clients) -> None:
         tprec = self._ensure_player(target_name, refresh_from_disk=True)
@@ -377,13 +371,8 @@ class TransitAndHudMixin:
                 live_g = guest_entry or self._find_guest_by_name(clients or (), target_name)
                 self._eject_guest_from_ship(target_name, live_g, fallback_planet=sinfo['ship_planet'])
                 return
-        cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
-        tref = str(int(cid)) if cid is not None else target_name
-        try:
-            self._sandbox_op('phase', 'set', tref, int(sinfo['phase_id']))
-            self._synced_phase[target_name] = int(sinfo['phase_id'])
-        except RuntimeError:
-            pass
+        row = guest_entry or self._find_guest_by_name(clients or (), target_name)
+        ship_delivery.publish(self, target_name, row, int(sinfo['phase_id']), force=True)
 
     def _may_prepare_travel(self, speaker, entry):
         check = getattr(self, 'travel_preflight', None)
@@ -492,6 +481,7 @@ class TransitAndHudMixin:
         return True
 
     def expect_player_phase(self, player_name: str, phase_id: int) -> bool:
+        ship_delivery.invalidate_connection(self, str(player_name))
         try:
             reply = self._sandbox_op('phase', 'expect', str(player_name), int(phase_id))
             return (reply.get('ok') is True and reply.get('player') == player_name

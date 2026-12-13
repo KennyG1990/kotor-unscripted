@@ -1468,6 +1468,10 @@ namespace game {
 // tests has no client game to replicate into (design note v15_vfx_leftovers).
 class TestCoopSession {
 public:
+    static uint32_t expectedShip(CoopSession &session, net::ConnectionId conn) {
+        return session.hostResolveInitialPhase(session._clients.at(conn));
+    }
+
     static uint32_t bindChatGuest(CoopSession &session, net::ConnectionId conn,
                                   uint32_t guest, uint32_t generation, uint32_t loaded) {
         session._sandboxHostActive = true;
@@ -8338,6 +8342,47 @@ TEST_F(CoopFreeWhisperIsolationTest, slash_whispers_never_leak_to_other_clients_
         return m.text.find("hello public") != std::string::npos;
     });
     EXPECT_TRUE(sawPublic);
+}
+
+TEST_F(CoopFreeWhisperIsolationTest, phase_assignment_binds_connection_guest_and_loaded_visit) {
+    ASSERT_NE(0u, join(1, "Pilot Two"));
+    ASSERT_NE(0u, join(2, "1"));
+    boost::json::object out;
+    std::vector<std::string> args {"phase", "set_id", "1", "101", "7", "4294967295"};
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    using Probe = reone::game::TestCoopSession;
+    auto cid = Probe::bindChatGuest(*_session, 1, 101, 7, 6);
+    args[2] = std::to_string(cid);
+    Probe::bindChatGuest(*_session, 2, 102, 7, 7);
+    Reputes real(_engine.services().resource.twoDas);
+    auto &rep = _engine.gameModule().reputes();
+    rep.pvpDelegate = &real;
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    Probe::bindChatGuest(*_session, 1, 101, 7, 7);
+    for (size_t i = 2; i < args.size(); ++i) {
+        auto stale = args;
+        stale[i] = i == 5 ? "4294967296" : "999";
+        EXPECT_NE("", _session->hostSandboxOp(stale, out));
+    }
+    EXPECT_EQ(0u, real.phaseOf(101));
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    EXPECT_EQ(0xffffffffu, real.phaseOf(101));
+    EXPECT_EQ(0u, real.phaseOf(102));
+    EXPECT_EQ(0xffffffffu, Probe::expectedShip(*_session, 1));
+    args[5] = "0";
+    Probe::bindChatGuest(*_session, 1, 103, 7, 7);
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    EXPECT_EQ(0xffffffffu, Probe::expectedShip(*_session, 1));
+    Probe::bindChatGuest(*_session, 1, 101, 7, 7);
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    EXPECT_EQ(0u, real.phaseOf(101));
+    EXPECT_NE(0xffffffffu, Probe::expectedShip(*_session, 1));
+    rep.pvpDelegate = nullptr;
+    EXPECT_EQ(cid, out.at("clientId").to_number<uint32_t>());
+    EXPECT_EQ(101u, out.at("guestId").to_number<uint32_t>());
+    EXPECT_EQ(7u, out.at("generation").to_number<uint32_t>());
+    EXPECT_EQ(0u, out.at("phase_id").to_number<uint32_t>());
+    EXPECT_EQ("Pilot Two", out.at("player").as_string());
 }
 
 TEST_F(CoopFreeWhisperIsolationTest, membership_requires_the_loaded_guest_and_retries_preserve_new_hostility) {

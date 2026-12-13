@@ -6,7 +6,7 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import sandbox as sandbox_mod
-from ..mmo_server import party_changes, party_delivery, party_identity, party_restore
+from ..mmo_server import party_changes, party_delivery, party_identity, party_restore, ship_delivery
 
 
 class PartyAndPvpMixin:
@@ -173,12 +173,7 @@ class PartyAndPvpMixin:
 
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 phase_id = int(self._ship_instance_for(gname)['phase_id'])
-                if do_force or self._synced_phase.get(gname) != phase_id:
-                    try:
-                        self._sandbox_op('phase', 'set', tref, phase_id)
-                        self._synced_phase[gname] = phase_id
-                    except RuntimeError:
-                        pass
+                ship_delivery.publish(self, gname, c, phase_id, force=do_force)
 
             gpos = g.get('position') or self.districts.get('hub_plaza') or [0.0, 0.0, 0.0]
             sanc = self._is_in_sanctuary(gname, gpos, now)

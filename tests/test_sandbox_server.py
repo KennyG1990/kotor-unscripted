@@ -164,8 +164,11 @@ class FakeDedicatedHost:
                     self.expected_phases[parts[3]] = int(parts[4])
                     return dict(ok=True, output=[json.dumps(dict(ok=True, player=parts[3], phase_id=int(parts[4])))])
                 if sub == 'set' and len(parts) >= 5:
+                    target = self._find_client(parts[3])
+                    if not target:
+                        raise RuntimeError('no such player')
                     self.phases[parts[3]] = int(parts[4])
-                    return dict(ok=True, output=[json.dumps(dict(ok=True, player=parts[3], phase_id=int(parts[4])))])
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, player=target['name'], phase_id=int(parts[4])))])
                 if sub == 'clear_all':
                     self.phase_isolate = False
                     self.expected_phases.clear()

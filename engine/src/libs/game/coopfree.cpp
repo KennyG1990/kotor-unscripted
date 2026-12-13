@@ -3057,6 +3057,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         target["events"] = drainInteractionsJson();
         target["partyChatIds"] = isSandboxHost();
         target["partyMemberIds"] = isSandboxHost();
+        target["phaseClientIds"] = isSandboxHost();
         target["messages"] = drainClusterChatJson();
     };
 
@@ -5527,6 +5528,20 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    auto loadedGuest = [&](int id, int actor, int visit) -> HostClient * {
+        if (!isSandboxHost() || id <= 0 || actor <= 0 || visit <= 0 || _generation != static_cast<uint32_t>(visit)) {
+            return nullptr;
+        }
+        for (auto &[connection, client] : _clients) {
+            if (client.clientId == static_cast<uint32_t>(id) && client.welcomed && hostApproved(client) &&
+                client.guestId == static_cast<uint32_t>(actor) && client.moduleGeneration == _generation &&
+                client.loadedGeneration == _generation) {
+                return &client;
+            }
+        }
+        return nullptr;
+    };
+
     if (op == "phase") {
         if (args.size() < 2) {
             return "Usage: coopsandbox phase <isolate|expect|set|status|clear_all> ...";
@@ -5592,16 +5607,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             out["phase_id"] = pid;
             return "";
         }
-        if (sub == "set") {
+        if (sub == "set" || sub == "set_id") {
+            const bool exact = sub == "set_id";
+            int cid = 0, actor = 0, visit = 0;
+            if (exact && (args.size() != 6 || !parseInt(args[2], cid) ||
+                          !parseInt(args[3], actor) || !parseInt(args[4], visit))) {
+                return "Usage: coopsandbox phase set_id <client> <guest> <generation> <phase_id>";
+            }
             if (args.size() < 4) {
                 return "Usage: coopsandbox phase set <who> <phase_id>";
             }
-            auto *client = findClient(args[2]);
+            auto *client = exact ? loadedGuest(cid, actor, visit) : findClient(args[2]);
             if (!client) {
                 return "no such player";
             }
             uint32_t pid = 0;
-            if (!parseUint(args[3], pid)) {
+            if (!parseUint(args[exact ? 5 : 3], pid)) {
                 return "coopsandbox phase set: invalid phase_id";
             }
             std::string key = boost::to_lower_copy(client->name);
@@ -5613,7 +5634,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             hostSetClientPhase(*client, pid);
             out["ok"] = true;
             out["player"] = client->name;
-            out["phase_id"] = pid;
+            out["phase_id"] = client->phaseId;
+            if (exact) {
+                out["clientId"] = client->clientId;
+                out["guestId"] = client->guestId;
+                out["generation"] = _generation;
+            }
             return "";
         }
         if (sub == "clear_all") {
@@ -6040,20 +6066,6 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    auto partyGuest = [&](int id, int actor, int visit) -> HostClient * {
-        if (!isSandboxHost() || id <= 0 || actor <= 0 || visit <= 0 || _generation != static_cast<uint32_t>(visit)) {
-            return nullptr;
-        }
-        for (auto &[connection, client] : _clients) {
-            if (client.clientId == static_cast<uint32_t>(id) && client.welcomed && hostApproved(client) &&
-                client.guestId == static_cast<uint32_t>(actor) && client.moduleGeneration == _generation &&
-                client.loadedGeneration == _generation) {
-                return &client;
-            }
-        }
-        return nullptr;
-    };
-
     if (op == "party_member") {
         int cid = 0, actor = 0, visit = 0, pid = 0;
         if (args.size() != 6 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
@@ -6061,7 +6073,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             (args[5] != "0" && args[5] != "1")) {
             return "Usage: coopsandbox party_member <client> <guest> <generation> <party> <peace>";
         }
-        auto *client = partyGuest(cid, actor, visit);
+        auto *client = loadedGuest(cid, actor, visit);
         if (!client) {
             return "party_member: guest changed";
         }
@@ -6093,7 +6105,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             !parseInt(args[5], colour) || colour < 0 || colour >= static_cast<int>(net::kChatColours)) {
             return "chat_party_to: invalid recipient or colour";
         }
-        auto *client = partyGuest(cid, actor, visit);
+        auto *client = loadedGuest(cid, actor, visit);
         if (!client || _game.services().game.reputes.customPartyOf(client->guestId) != static_cast<uint32_t>(party)) {
             return "chat_party_to: recipient changed";
         }

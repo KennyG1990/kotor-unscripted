@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from . import admission, party_delivery, profile_refresh, profile_writes, travel_profiles, vaults
+from . import admission, party_delivery, profile_refresh, profile_writes, ship_delivery, travel_profiles, vaults
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
@@ -53,7 +53,7 @@ class PlayerRecordsMixin:
         self._synced_ffa.pop(gname, None)
         self._synced_order.pop(gname, None)
         self._synced_align_pvp.pop(gname, None)
-        self._synced_phase.pop(gname, None)
+        ship_delivery.forget(self, gname)
         self._synced_contestant.pop(gname, None)
         self._beacon_contestant_until.pop(gname, None)
         self._zone_entry_grace_sent.discard(gname)

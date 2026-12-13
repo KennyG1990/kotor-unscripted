@@ -118,6 +118,9 @@ class _EconomyFakeHost:
             else:
                 payload = dict(ok=True, party_id=0, player=target['name'])
             return payload
+        if op == 'phase' and parts[2] == 'set':
+            target = self._find_client(parts[3])
+            return dict(ok=True, player=target['name'], phase_id=int(parts[4])) if target else dict(ok=False)
         if op == 'chat_poll':
             msgs = list(self.chat_inbox)
             self.chat_inbox.clear()
