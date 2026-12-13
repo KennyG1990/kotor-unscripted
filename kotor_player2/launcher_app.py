@@ -48,6 +48,7 @@ from . import retire
 from . import sandbox as sandbox_mod
 from . import sandbox_server as sandbox_srv
 from . import server_guard
+from .mmo_server import held_recovery
 from . import settings as mod_settings
 from .locker import Locker, LockerError
 from .profile import ProfileStore
@@ -256,6 +257,7 @@ class LauncherState:
         self.sandbox_server_proc = None
         self._server_run = None
         self._stop_pending = None
+        self._stop_warning = ""
         self._sandbox_loopback_only = bool(sandbox_loopback_only)
         if sandbox_server_dir is not None:
             self._custom_sandbox_server_dir = Path(sandbox_server_dir).resolve()
@@ -894,6 +896,10 @@ class LauncherState:
         cfg_path.write_text(json.dumps(asdict(cleaned), indent=2, allow_nan=False) + '\n', encoding='utf-8')
         return cleaned, cfg_path
 
+    def _server_storage_warning(self, exit_code):
+        return (held_recovery.exit_warning(exit_code) or self._stop_warning
+                or held_recovery.warning(self.sandbox_server_dir))
+
     def sandbox_server_snapshot(self):
         from dataclasses import asdict
         with self._lock:
@@ -941,7 +947,7 @@ class LauncherState:
             cli_parts.append('--alignment-boons')
         if cfg.password:
             cli_parts.append('--password <REDACTED>')
-        if exit_code not in (None, 0):
+        if exit_code not in (None, 0, held_recovery.SAVED, held_recovery.FAILED):
             exit_key = (getattr(srv_proc, 'pid', 0), exit_code)
             if self._last_captured_exit != exit_key:
                 self._last_captured_exit = exit_key
@@ -982,7 +988,8 @@ class LauncherState:
             github_update=self._last_github_check,
             local_sha=local_sha,
             log_tail=[diag_mod.scrub_sensitive_text(ln, extra_secrets=(cfg.password,)) for ln in log_tail],
-            storage_warning=self.storage_redirect_note,
+            storage_warning=' '.join(filter(None, (self.storage_redirect_note,
+                                                     self._server_storage_warning(exit_code)))),
             diagnostics=dict(
                 has_crash_report=bool(latest_diag.get('md_path') or latest_diag.get('json_path')),
                 latest_report_path=diag_mod.scrub_sensitive_text(str(latest_diag.get('md_path') or '')),
@@ -1033,13 +1040,16 @@ class LauncherState:
     @_serialize_game_launch
     def start_sandbox_server(self, payload):
         with self._lock:
-            running = self.sandbox_server_proc is not None and self.sandbox_server_proc.poll() is None
-        if running:
+            previous = self.sandbox_server_proc
+            exit_code = previous.poll() if previous is not None else None
+        if previous is not None and exit_code is None:
             return dict(ok=True, already_running=True, server=self.sandbox_server_snapshot(),
                         message='Dedicated Sandbox Server is already running.')
         with server_guard.reserve(self.root) as guard:
             if self._stop_pending is not None:
-                self._finish_server_stop(self._stop_pending)
+                self._finish_server_stop(self._stop_pending, exit_code)
+            elif previous is not None and held_recovery.exit_warning(exit_code):
+                self._stop_warning = held_recovery.exit_warning(exit_code)
             # Recheck after acquiring across launchers. A prior repair may have crashed.
             for game_id in games.GAME_PROFILES:
                 install_repair.require_clear(self.root, game_id)
@@ -1126,15 +1136,17 @@ class LauncherState:
             proc = self.sandbox_server_proc
             run = self._server_run
             try:
-                if proc is not None and proc.poll() is None:
+                exit_code = proc.poll() if proc is not None else None
+                if proc is not None and exit_code is None:
                     if run is None:
                         raise server_guard.Unavailable('Cannot identify this server launch.')
                     run.request_stop(self.network_manager)
-                    proc.wait(timeout=15)
+                    exit_code = proc.wait(timeout=15)
                 with server_guard.reserve(self.root):
                     if proc is None:
                         return dict(ok=True, message='No server is running in this launcher.')
-                    self._finish_server_stop(proc)
+                    self._finish_server_stop(proc, exit_code)
+                    warning = self._stop_warning
             except (server_guard.Unavailable, OSError, subprocess.SubprocessError) as error:
                 if proc is not None and run is not None and self._stop_pending is None:
                     self._stop_pending = proc
@@ -1143,7 +1155,8 @@ class LauncherState:
                 message = ('Server shutdown is unconfirmed. Wait for all areas to close before '
                            'starting another server or repairing. Check local storage access.')
                 return dict(ok=False, message=message, error=str(error))
-        return dict(ok=True, server=self.sandbox_server_snapshot(), message='Dedicated Sandbox Server stopped.')
+        return dict(ok=not warning, server=self.sandbox_server_snapshot(),
+                    message=warning or 'Dedicated Sandbox Server stopped.')
 
     def _await_server_exit(self, proc):
         # The Stop button disappears when the coordinator exits. Finish late
@@ -1154,19 +1167,23 @@ class LauncherState:
                 if self._stop_pending is not proc:
                     return
                 try:
-                    if proc.poll() is None:
+                    exit_code = proc.poll()
+                    if exit_code is None:
                         continue
                     with server_guard.reserve(self.root):
-                        self._finish_server_stop(proc)
+                        self._finish_server_stop(proc, exit_code)
                     return
                 except (server_guard.Unavailable, OSError, subprocess.SubprocessError):
                     continue
 
-    def _finish_server_stop(self, proc):
+    def _finish_server_stop(self, proc, exit_code=None):
         if self.sandbox_server_proc is not proc:
             return
         run = self._server_run
         with self._lock:
+            self._stop_warning = held_recovery.exit_warning(exit_code)
+            if exit_code and not self._stop_warning:
+                self._stop_warning = 'Server exited with an error. Check the local server log.'
             self.sandbox_server_proc = None
             self._server_run = None
             self._stop_pending = None

@@ -25,7 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
-from . import admission
+from . import admission, held_recovery
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -96,6 +96,7 @@ class DaemonCoreMixin:
         self.players = self._load_players()
         self._guest_sessions = {}
         self._held_profiles = set()
+        self._shutdown = held_recovery.Shutdown()
         self._held_senders = set()
         self._active_guest_names = set()
         self._active_client_cids = {}
@@ -339,6 +340,10 @@ class DaemonCoreMixin:
 
     def step(self):
         """Advance server tick: real-time zero-pause enforcement, chests, spawns, boss, chat, GTA bots."""
+        with self._shutdown.tick():
+            return self._step()
+
+    def _step(self):
         try:
             poll = self._poll_tick()
         except Exception:
@@ -525,6 +530,9 @@ class DaemonCoreMixin:
         return (raw, dump)
 
     def shutdown(self):
+        return self._shutdown.finish(lambda: [(self.zone.zone_id, self)], self._shutdown_managers)
+
+    def _shutdown_managers(self):
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
             try:
                 self.merc_mgr.despawn_all(self)
@@ -669,5 +677,8 @@ class DaemonCoreMixin:
             events=self.events[-8:],
             updated_at=time.time(),
         )
+        recovery_warning = held_recovery.warning(self.cluster_store.state_dir)
+        if recovery_warning:
+            summary['storage_warning'] = recovery_warning
         (self.server_dir / 'server-status.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
         return summary

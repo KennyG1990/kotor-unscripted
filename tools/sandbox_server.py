@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from kotor_player2 import diagnostics as diag_mod  # noqa: E402
+from kotor_player2.mmo_server import held_recovery  # noqa: E402
 from kotor_player2.sandbox_cluster import (  # noqa: E402,F401
     SandboxClusterCoordinator,
     build_dedicated_args,
@@ -205,6 +206,10 @@ def main(argv=None):
         k2_game_dir=(Path(args.k2_dir).resolve() if args.k2_dir else None),
     )
 
+    warning = held_recovery.warning(server_dir)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
+    crashed = False
     stop_flag = {'stop': False}
 
     def _on_sig(signum, frame):
@@ -256,10 +261,16 @@ def main(argv=None):
                 print(f"[Diagnostics] GitHub Auto-Upload: {up.get('issue_url') or up.get('message')}", file=sys.stderr, flush=True)
         except Exception as diag_err:
             print(f'[Diagnostics] Failed writing crash bundle: {diag_err}', file=sys.stderr, flush=True)
-        return 1
+        crashed = True
     finally:
-        cluster.shutdown()
-    return 0
+        result = cluster.shutdown()
+        if isinstance(result, held_recovery.Result) and result.code:
+            print(result.message, file=sys.stderr, flush=True)
+    if crashed:
+        if isinstance(result, held_recovery.Result) and result.failed:
+            return held_recovery.CRASH_AND_FAILURE
+        return 1
+    return result.code if isinstance(result, held_recovery.Result) else 0
 
 
 if __name__ == '__main__':

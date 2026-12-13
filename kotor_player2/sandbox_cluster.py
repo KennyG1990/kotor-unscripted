@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 
-from .mmo_server import admission, capacity, checkpoint, restart, roster, transit, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, held_recovery, restart, roster, transit, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -842,6 +842,7 @@ class SandboxClusterCoordinator:
         self._expected_shard_expiry = self._transit.expires
         self._closing = False
         self._incomplete_roster = False
+        self._shutdown = held_recovery.Shutdown()
         self.last_step_ms = 0.0
         self.max_step_ms = 0.0
         self.cluster_events = []
@@ -1743,6 +1744,10 @@ class SandboxClusterCoordinator:
         return {'players': int(players), 'zone_id': self.gateway_zone}
 
     def step_all(self, *, now=None):
+        with self._shutdown.tick():
+            return self._step_all(now=now)
+
+    def _step_all(self, *, now=None):
         t0 = time.monotonic()
         now = t0 if now is None else float(now)
         self._drain_rcon_queue()
@@ -2065,6 +2070,9 @@ class SandboxClusterCoordinator:
                 if ev not in recent_events:
                     recent_events.append(ev)
 
+        recovery_warning = held_recovery.warning(self.state_dir)
+        if recovery_warning:
+            issues.append(recovery_warning)
         if weekly_issue:
             issues.append(weekly_issue)
         health_status = 'healthy'
@@ -2708,6 +2716,11 @@ class SandboxClusterCoordinator:
         return True
 
     def shutdown(self):
+        def areas():
+            return [(key, shard['daemon']) for key, shard in self.shards.items() if shard]
+        return self._shutdown.finish(areas, self._shutdown_hosts)
+
+    def _shutdown_hosts(self):
         with self._transit.redirect_gate, self._boot_lock:
             self._closing = True
             booting_items = self._transit.close()
