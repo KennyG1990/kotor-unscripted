@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from .mmo_server import item_receipt, rewards, transit, travel_profiles, weekly_claims
+from .mmo_server import bank_credits, item_receipt, rewards, transit, travel_profiles, weekly_claims
 
 from . import (
     conquest as conquest_mod,
@@ -50,12 +50,12 @@ def open_main_comlink(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     lvl = daemon._effective_level(guest_entry)
     party = daemon._party_of(pname)
     p_txt = f"Party #{party['id']} ({len(party['members'])}p)" if party else 'Solo'
-    bank_cr = int(prec.get('bank_credits') or 0)
+    bank_label = 'REVIEW' if 'bank_pending' in prec else f"{int(prec.get('bank_credits') or 0)} cr"
     spec = {
         'button': 'Galactic Comlink',
         'title': _clip(f'COMLINK // {daemon.zone.label}', 40),
         'text': _clip(
-            f'{pname} Lv{lvl} | {p_txt} | Bank: {bank_cr} cr\n'
+            f'{pname} Lv{lvl} | {p_txt} | Bank: {bank_label}\n'
             f'Select a system module below:',
             2000,
         ),
@@ -213,7 +213,13 @@ def open_sell_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 
 
 @travel_profiles.guarded
 def open_bank_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = travel_profiles.read(daemon, pname)
+    prec = bank_credits.read(daemon, pname)
+    if 'bank_pending' in prec:
+        spec = dict(button='Galactic Comlink', title='GALACTIC VAULT BANK',
+                    text='A credit transfer needs review. Do not repeat it. Contact the host.',
+                    rows=['1. < Back to Comlink Hub'], back='Close')
+        return daemon.send_remote_menu(int(cid), spec, [
+            lambda: open_main_comlink(daemon, cid, pname, guest_entry)])
     bank_cr = int(prec.get('bank_credits') or 0)
     bitems = list(prec.get('bank_items') or ())
     try:

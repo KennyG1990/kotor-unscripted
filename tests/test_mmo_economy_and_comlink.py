@@ -34,6 +34,7 @@ class _EconomyFakeHost:
         self.clients = list(clients or [])
         self.chat_inbox = []
         self.say_log = []
+        self.vendor_receipts = {}
         self.wallets = {}   # pname -> int
         self.bags = {}      # pname -> list[dict(resref, name, stack, equipped, slot)]
         self.levels = {}    # pname -> int
@@ -81,6 +82,15 @@ class _EconomyFakeHost:
             self.chat_inbox.clear()
             return {'output': lines}
         if s.startswith('coopsandbox '):
+            parts = s.split()
+            if parts[1] == 'vault_export':
+                name = parts[2]
+                data = json.dumps([self.wallets[name], self.bags[name]]).encode()
+                record = dict(name=name, token='123', b64=base64.b64encode(data).decode())
+                return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
+            if parts[1] == 'vendor_credits' or (parts[1] == 'inventory' and parts[3:] == ['vendor']):
+                from vendor_host import vendor_command
+                return vendor_command(self, parts)
             payload = self.json(s)
             return {'ok': True, 'output': [json.dumps(payload)]}
         return {'ok': True}

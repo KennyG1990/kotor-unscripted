@@ -108,19 +108,40 @@ def test_savepoint_release_cannot_clear_uncommitted_edits(route):
     assert profiles.progress(c.cluster_store.load_player('Aria')) == 7
 
 
+def _wallet_spy(grants, on_grant=None):
+    balance = 100
+
+    def command(*args):
+        nonlocal balance
+        if args[0] == 'vault_export':
+            import base64
+            payload = base64.b64encode(str(balance).encode()).decode()
+            return dict(ok=True, players=[dict(name='Aria', token='123', b64=payload)])
+        if args[0] == 'inventory':
+            return dict(ok=True, guest='Aria', credits=balance, items=[])
+        assert args[0] == 'grant'
+        grants.append(args)
+        balance += args[3]
+        if on_grant:
+            on_grant()
+        return dict(ok=True, guest='Aria', credits=balance)
+
+    return command
+
+
 def test_bank_cannot_grant_after_refused_debit(route, monkeypatch):
     from kotor_player2 import mmo_economy
     c, d, _, row = route
     profiles.quest(d, dirty=False, bank_credits=100)
     grants = []
-    save = d._save_players
+    host = _wallet_spy(grants)
 
-    def competing_write(*args, **kwargs):
-        profiles.other_save(d)
-        return save(*args, **kwargs)
+    def competing_write(*args):
+        if args[0] == 'vault_export':
+            profiles.other_save(d)
+        return host(*args)
 
-    monkeypatch.setattr(d, '_save_players', competing_write)
-    monkeypatch.setattr(d, '_sandbox_op', lambda *args: grants.append(args))
+    monkeypatch.setattr(d, '_sandbox_op', competing_write)
     result = mmo_economy.bank_withdraw(d, row, 'Aria', '30')
     assert 'review' in result[1].lower()
     assert not grants and not result[0]
@@ -175,7 +196,7 @@ def test_bank_saves_only_the_speaker_and_preserves_pending_quest(route, monkeypa
     profiles.quest(d, 'Bryn')
     profiles.other_save(d, 'Bryn')
     grants = []
-    monkeypatch.setattr(d, '_sandbox_op', lambda *args: grants.append(args))
+    monkeypatch.setattr(d, '_sandbox_op', _wallet_spy(grants))
     assert mmo_economy.bank_withdraw(d, row, 'Aria', '30')[0]
     assert grants == [('grant', '7', 0, 30, '-')]
     saved = c.cluster_store.load_player('Aria')
@@ -191,8 +212,7 @@ def test_interrupted_deposit_warns_and_cannot_repeat(route, monkeypatch, failure
     profiles.quest(d, dirty=False, bank_credits=100)
     grants = []
 
-    def competing_write(*args):
-        grants.append(args)
+    def competing_write():
         if failure == 'competing':
             profiles.other_save(d)
         else:
@@ -200,14 +220,14 @@ def test_interrupted_deposit_warns_and_cannot_repeat(route, monkeypatch, failure
                 raise OSError('write failed')
             monkeypatch.setattr(c.cluster_store, 'save_players_unlocked', unavailable)
 
-    monkeypatch.setattr(mmo_economy, 'inspect_inventory', lambda *args: (100, []))
-    monkeypatch.setattr(d, '_sandbox_op', competing_write)
+    monkeypatch.setattr(d, '_sandbox_op', _wallet_spy(grants, competing_write))
     for _ in range(2):
         ok, msg = mmo_economy.bank_deposit(d, row, 'Aria', '30')
         assert not ok and 'review' in msg.lower()
     assert grants == [('grant', '7', 0, -30, '-')]
     assert c.cluster_store.load_player('Aria')['bank_credits'] == 100
-    assert d.players['Aria']['bank_credits'] == 130 and admission.held(d, 'Aria')
+    assert d.players['Aria']['bank_pending']['proposed'] == 130
+    assert d.players['Aria']['bank_credits'] == 100 and admission.held(d, 'Aria')
 
 
 @pytest.mark.parametrize('target', ['30', '#1'])
@@ -228,7 +248,7 @@ def test_failed_debit_never_reappears_on_autosave(route, monkeypatch, target, ca
             player['invalid'] = float('nan')
         else:
             patch.setattr(c.cluster_store, 'save_players_unlocked', unavailable)
-        patch.setattr(d, '_sandbox_op', lambda *args: grants.append(args))
+        patch.setattr(d, '_sandbox_op', _wallet_spy(grants))
         ok, message = mmo_economy.bank_withdraw(d, row, 'Aria', target)
         assert not ok and not grants and 'private' not in message
     player.pop('invalid', None)

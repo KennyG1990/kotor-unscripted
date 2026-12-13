@@ -1,6 +1,7 @@
 """Regression & hardening tests for SandboxServerConfig NaN/spend-cap/bool parsing, add_material_lot & bank qty guards."""
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict
 import json
 import math
@@ -35,11 +36,17 @@ class _BankHost(FakeDedicatedHost):
 
     def cmd(self, line: str):
         parts = line.split()
+        if parts[:2] == ['coopsandbox', 'vault_export']:
+            client = next(c for c in self.clients if c['guest']['name'] == parts[2])
+            data = json.dumps(self.credits_by_cid[client['id']]).encode()
+            record = dict(name=parts[2], token='123', b64=base64.b64encode(data).decode())
+            return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
         if len(parts) >= 3 and parts[0] == 'coopsandbox' and parts[1] == 'inventory':
             cid = int(parts[2])
             items = [dict(x) for x in self.inv_by_cid.get(cid, [])]
             cr = int(self.credits_by_cid.get(cid, 5000))
-            return {'ok': True, 'output': [json.dumps({'ok': True, 'credits': cr, 'items': items})]}
+            name = next(c['guest']['name'] for c in self.clients if c['id'] == cid)
+            return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': name, 'credits': cr, 'items': items})]}
         if len(parts) >= 4 and parts[0] == 'coopsandbox' and parts[1] == 'take_item':
             cid = int(parts[2])
             resref = parts[3].lower()
@@ -68,7 +75,9 @@ class _BankHost(FakeDedicatedHost):
                     self.inv_by_cid.setdefault(cid, []).append(
                         {'resref': tpl, 'tag': tpl, 'name': 'Advanced Medpac', 'stack': 1, 'equipped': False}
                     )
-            return {'ok': True, 'output': [json.dumps({'ok': True, 'items': granted, 'skipped': []})]}
+            name = next(c['guest']['name'] for c in self.clients if c['id'] == cid)
+            receipt = dict(ok=True, guest=name, credits=self.credits_by_cid[cid], items=granted, skipped=[])
+            return {'ok': True, 'output': [json.dumps(receipt)]}
         return super().cmd(line)
 
 

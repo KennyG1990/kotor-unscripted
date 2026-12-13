@@ -16,7 +16,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
-from .mmo_server import travel_profiles, vaults
+from .mmo_server import bank_credits, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -579,9 +579,11 @@ def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
     if _bank_in_transaction(daemon):
         return f"[BANK] {speaker}: balance unavailable during a save."
     try:
-        prec = travel_profiles.read(daemon, speaker)
+        prec = bank_credits.read(daemon, speaker)
     except (travel_profiles.Paused, vaults.OwnerConflict):
         return f"[BANK] {speaker}: balance unavailable pending review."
+    if 'bank_pending' in prec:
+        return f"[BANK] {speaker}: pending credit transfer needs review."
     credits = int(prec.get('bank_credits') or 0)
     bitems = _bank_items_list(prec)
     max_slots = max_bank_slots_for(prec)
@@ -726,27 +728,14 @@ def _bank_action(action):
 @_bank_action
 def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
-        prec = travel_profiles.read(daemon, speaker)
+        prec = bank_credits.read(daemon, speaker)
         tref = _target_ref(guest_entry, speaker)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
             # Numeric input without '#' deposits credits!
             if amt <= 0:
                 return False, f"{speaker}: credit deposit must be positive."
-            try:
-                credits, _ = inspect_inventory(daemon, guest_entry, speaker)
-            except RuntimeError as err:
-                return False, f"{speaker}: cannot read wallet ({err})."
-            if credits < amt:
-                return False, f"{speaker}: wallet has only {credits} cr."
-            try:
-                daemon._sandbox_op('grant', tref, 0, -amt, '-')
-            except RuntimeError as err:
-                return False, f"{speaker}: deposit failed ({err})."
-            prec['bank_credits'] = int(prec.get('bank_credits') or 0) + amt
-            daemon._dirty_players.add(speaker)
-            _bank_save(daemon, speaker)
-            return True, f"[BANK] {speaker} deposited {amt} cr (Vault balance: {prec['bank_credits']} cr)."
+            return bank_credits.transfer(daemon, guest_entry, speaker, prec, -amt)
 
         # Item deposit (use #idx if numeric with # prefix or string name/resref/craftId)
         qty = _parse_positive_qty(count, MAX_TRADE_QTY)
@@ -838,28 +827,14 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
 @_bank_action
 def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
-        prec = travel_profiles.read(daemon, speaker)
+        prec = bank_credits.read(daemon, speaker)
         tref = _target_ref(guest_entry, speaker)
         bitems = _bank_items_list(prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
-            bank_cr = int(prec.get('bank_credits') or 0)
             if amt <= 0:
                 return False, f"{speaker}: withdrawal amount must be positive."
-            if amt > bank_cr:
-                return False, f"{speaker}: Vault holds only {bank_cr} cr."
-            # Debit & save BEFORE issuing grant so concurrent threads/shards never double-spend.
-            prec['bank_credits'] = bank_cr - amt
-            daemon._dirty_players.add(speaker)
-            _bank_save(daemon, speaker, undo_debit=lambda: prec.update(bank_credits=bank_cr))
-            try:
-                daemon._sandbox_op('grant', tref, 0, amt, '-')
-            except RuntimeError as err:
-                prec['bank_credits'] = bank_cr
-                daemon._dirty_players.add(speaker)
-                _bank_save(daemon, speaker)
-                return False, f"{speaker}: withdrawal failed ({err})."
-            return True, f"[BANK] {speaker} withdrew {amt} cr (Vault balance: {prec['bank_credits']} cr)."
+            return bank_credits.transfer(daemon, guest_entry, speaker, prec, amt)
 
         qty = _parse_positive_qty(count, MAX_TRADE_QTY)
         if qty is None:
