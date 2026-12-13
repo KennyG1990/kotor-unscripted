@@ -73,6 +73,18 @@ class TradeAndGuildMixin:
         _, msg = self.trade_mgr.open_trade(speaker, pname)
         self._say(msg)
 
+    def _confirm_guild_tag(self, speaker, guest_entry):
+        group = self.guild_mgr.guild_of(speaker)
+        if not group:
+            self._say_private(speaker, guest_entry,
+                              '[GUILD] Guild updated. Could not confirm membership for your profile.')
+            return False
+        prec = self._ensure_player(speaker, mark_dirty=True)
+        prec['guild_tag'] = group['tag']
+        self._dirty_players.add(speaker)
+        self._save_players()
+        return True
+
     def _handle_guild_command(self, speaker, guest_entry, arg, clients):
         parts = str(arg or '').strip().split()
         sub = parts[0].lower() if parts else 'info'
@@ -81,12 +93,8 @@ class TradeAndGuildMixin:
             return
         if sub == 'create' and len(parts) >= 3:
             ok, msg = self.guild_mgr.create(speaker, parts[1], ' '.join(parts[2:]))
-            if ok:
-                prec = self._ensure_player(speaker, mark_dirty=True)
-                g = self.guild_mgr.guild_of(speaker)
-                prec['guild_tag'] = (g or {}).get('tag', '')
-                self._dirty_players.add(speaker)
-                self._save_players()
+            if ok and not self._confirm_guild_tag(speaker, guest_entry):
+                return
             self._say(msg)
             return
         if sub == 'invite' and len(parts) >= 2:
@@ -97,12 +105,8 @@ class TradeAndGuildMixin:
             return
         if sub in ('accept', 'join'):
             ok, msg = self.guild_mgr.accept(speaker)
-            if ok:
-                prec = self._ensure_player(speaker, mark_dirty=True)
-                g = self.guild_mgr.guild_of(speaker)
-                prec['guild_tag'] = (g or {}).get('tag', '')
-                self._dirty_players.add(speaker)
-                self._save_players()
+            if ok and not self._confirm_guild_tag(speaker, guest_entry):
+                return
             self._say(msg)
             return
         if sub == 'leave':

@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 
-from . import crafting_storage, legacy_import, legacy_players, legacy_world, world_identity
+from . import crafting_storage, guild_storage, legacy_import, legacy_players, legacy_world, world_identity
 from .mmo_server import vaults
 
 
@@ -906,35 +906,26 @@ class ClusterStore:
                     (str(plower).lower(), str(tag).upper()),
                 )
 
-    def load_guilds_unlocked(self) -> tuple[dict[str, dict], dict[str, str]]:
+    def load_guilds_unlocked(self, *, with_revision=False):
         self._ensure_schema_unlocked()
-        guilds: dict[str, dict] = {}
-        invites: dict[str, str] = {}
         with self._use_conn_unlocked() as conn:
-            for tag, sjson in conn.execute('SELECT tag, state_json FROM guilds'):
-                try:
-                    grec = json.loads(sjson)
-                except ValueError:
-                    grec = None
-                if isinstance(grec, dict):
-                    guilds[tag] = grec
-            for plower, tag in conn.execute('SELECT player_lower, guild_tag FROM guild_invites'):
-                invites[str(plower).lower()] = str(tag).upper()
-        return guilds, invites
+            snapshot = guild_storage.read(conn)
+        return snapshot if with_revision else snapshot[:2]
 
-    def load_guilds(self) -> tuple[dict[str, dict], dict[str, str]]:
+    def load_guilds(self, *, with_revision=False):
         with self.lock:
-            return self.load_guilds_unlocked()
+            return self.load_guilds_unlocked(with_revision=with_revision)
 
-    def save_guilds_unlocked(self, guilds: dict[str, dict], invites: dict[str, str]) -> None:
-        now_ts = time.time()
+    def save_guilds_unlocked(self, guilds: dict, invites: dict, *, expected=None) -> bytes:
         with self.transaction_unlocked() as conn:
-            self._write_guilds_conn(conn, guilds, invites, now_ts)
+            revision = guild_storage.check_write(conn, guilds, invites, expected)
+            self._write_guilds_conn(conn, guilds, invites, time.time())
             self._set_meta_flag_unlocked(conn, 'legacy_guilds_migrated', '1')
+        return revision
 
-    def save_guilds(self, guilds: dict[str, dict], invites: dict[str, str]) -> None:
+    def save_guilds(self, guilds: dict, invites: dict, *, expected=None) -> bytes:
         with self.lock:
-            self.save_guilds_unlocked(guilds, invites)
+            return self.save_guilds_unlocked(guilds, invites, expected=expected)
 
     # ------------------------------------------------------------------
     # Crafting
