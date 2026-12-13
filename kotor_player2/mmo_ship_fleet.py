@@ -678,41 +678,36 @@ def process_crew_payroll(
     return notes
 
 
-def try_orbital_refuel_harvester(daemon, owner: str, planet: str) -> tuple[bool, int]:
-    """Use active Chief Engineer + ship_fuel_escrow to refuel dry CRAFT-7 harvesters on orbited planet."""
+def orbital_refuel_cost(daemon, prec: dict, planet: str) -> int:
+    """Quote the eligible price on a private profile copy. The crafting batch owns the debit."""
     from . import mmo_crafting as craft_mod
     from . import mmo_economy as econ
 
-    if daemon is None or not owner or not planet:
-        return False, 0
-    with _fleet_lock(daemon):
-        prec = daemon._ensure_player(owner, refresh_from_disk=True)
-        ensure_fleet_fields(prec)
-        eng_rk = crew_rank(prec, 'engineer', active_only=True)
-        if eng_rk <= 0:
-            return False, 0
-        # Require an owned capital hull staged above this exact planet
-        target_p = str(planet).strip().lower()
-        unlocked = set(daemon._player_unlocked_ships(prec))
-        has_orbit = any(
-            h_key in unlocked
-            and sp_id in sandbox_mod.ZONE_BY_ID
-            and sandbox_mod.ZONE_BY_ID[sp_id].planet.lower() == target_p
-            for h_key, sp_id in prec['ship_staging'].items()
-            if h_key != 'ship_ebon_hawk'
-        )
-        if not has_orbit:
-            return False, 0
-        v_mult = max(0.25, _safe_float(econ._daemon_price_multiplier(daemon), 1.0))
-        base_full = float(craft_mod.harvester_fuel_cost_for(v_mult, use_techparts=False))
-        disc = ENGINEER_FUEL_DISCOUNT.get(eng_rk, 0.0)
-        cost = max(120, int(round(base_full * (float(ENGINEER_REFUEL_CYCLES) / float(craft_mod.HARVESTER_FUEL_CYCLES)) * (1.0 - disc))))
-        if prec['ship_fuel_escrow'] < cost:
-            return False, 0
-        prec['ship_fuel_escrow'] -= cost
-        daemon._dirty_players.add(owner)
-        daemon._save_players(names=[owner])
-        return True, cost
+    if not planet:
+        return 0
+    ensure_fleet_fields(prec)
+    eng_rk = crew_rank(prec, 'engineer', active_only=True)
+    if eng_rk <= 0:
+        return 0
+    # Require an owned capital hull staged above this exact planet
+    target_p = str(planet).strip().lower()
+    unlocked = set(daemon._player_unlocked_ships(prec))
+    has_orbit = any(
+        h_key in unlocked
+        and sp_id in sandbox_mod.ZONE_BY_ID
+        and sandbox_mod.ZONE_BY_ID[sp_id].planet.lower() == target_p
+        for h_key, sp_id in prec['ship_staging'].items()
+        if h_key != 'ship_ebon_hawk'
+    )
+    if not has_orbit:
+        return 0
+    v_mult = max(0.25, _safe_float(econ._daemon_price_multiplier(daemon), 1.0))
+    base_full = float(craft_mod.harvester_fuel_cost_for(v_mult, use_techparts=False))
+    disc = ENGINEER_FUEL_DISCOUNT.get(eng_rk, 0.0)
+    cost = max(120, int(round(base_full * (float(ENGINEER_REFUEL_CYCLES) / float(craft_mod.HARVESTER_FUEL_CYCLES)) * (1.0 - disc))))
+    if prec['ship_fuel_escrow'] < cost:
+        return 0
+    return cost
 
 
 def shipboard_crafting_quality_bonus(daemon, pname: str) -> int:

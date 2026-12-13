@@ -48,6 +48,7 @@ jobs:
           tests/test_diagnostics_and_crash_reporter.py
           tests/test_mmo_crafting.py
           tests/test_crafting_storage.py
+          tests/test_orbital_refuel.py
           tests/test_mmo_vendors.py
           tests/test_vendor_purchase.py
           tests/test_vendor_recovery.py

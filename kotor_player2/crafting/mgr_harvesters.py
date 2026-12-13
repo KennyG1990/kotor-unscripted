@@ -9,6 +9,7 @@ from .. import factions as factions_mod
 from .. import mmo_economy as econ
 from ..mmo_server import travel_profiles, vaults
 
+from . import orbital_refuel
 from .catalog import (
     AXES,
     FRONTIER_HARVEST_ZONES,
@@ -352,6 +353,9 @@ class HarvestersMixin:
         now_ts: float | None = None,
         reap_grace_sec: float = HARVESTER_DRY_REAP_SEC,
     ) -> list[str]:
+        if orbital_refuel.nested(self, daemon):
+            return []
+        batch = orbital_refuel.RefuelBatch(self, daemon)
         ts = float(time.time() if now_ts is None else now_ts)
         zid = str(getattr(getattr(daemon, 'zone', None), 'zone_id', '') or '').strip().lower()
         cmgr = getattr(daemon, 'conquest_mgr', None)
@@ -365,8 +369,10 @@ class HarvestersMixin:
         reaped: list[dict] = []
         changed = False
 
-        with self.lock:
-            if not self._load_background_unlocked():
+        from .. import mmo_ship_fleet as fleet_mod
+        # Match payroll and fleet purchases: fleet lock before shared storage.
+        with fleet_mod._fleet_lock(daemon), self.lock:
+            if not batch.begin():
                 return []
             kept = []
             for h in self.data['harvesters']:
@@ -383,7 +389,7 @@ class HarvestersMixin:
                 yield_qty = HARVESTER_BASE_YIELD
                 if zone_owner and hasattr(daemon, '_ensure_player'):
                     try:
-                        prec_o = daemon._ensure_player(owner, refresh_from_disk=True)
+                        prec_o = batch.profile(owner)
                     except (travel_profiles.Paused, vaults.OwnerConflict):
                         kept.append(h)
                         continue
@@ -407,13 +413,12 @@ class HarvestersMixin:
                     changed = True
 
                 if cycles_left <= 0 and daemon is not None and hasattr(daemon, '_ensure_player'):
-                    from .. import mmo_ship_fleet as fleet_mod
                     try:
-                        refueled, fuel_spent = fleet_mod.try_orbital_refuel_harvester(daemon, owner, planet)
+                        fuel_spent = batch.quote(owner, planet)
                     except (travel_profiles.Paused, vaults.OwnerConflict):
                         kept.append(h)
                         continue
-                    if refueled:
+                    if fuel_spent:
                         cycles_left = int(fleet_mod.ENGINEER_REFUEL_CYCLES)
                         h['fuel_cycles_left'] = cycles_left
                         h['dry_since'] = 0.0
@@ -452,7 +457,7 @@ class HarvestersMixin:
 
             if changed:
                 self.data['harvesters'] = kept
-                if not self._save_background_unlocked():
+                if not batch.commit():
                     return []
 
         for rh in reaped:
