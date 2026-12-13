@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: .github/workflows/ci.yml, tests/test_diagnostics_and_crash_reporter.py
-commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee, bd99f45, 6196b10, 6232b1c
+commits: c9018cd, 8b51395, 58f875f, 9f0525e, 75de66a, 3a37e17, 1de7cc9, 3d3286e, 3f4592b, fd972e8, ef4f15e, 00b20c3, 362ac98, fcbc87b, 5d11f92, feca530, 40375ee, bd99f45, 6196b10, 6232b1c, f5dccb1
 validation: Partial, see #282
 ---
 
@@ -40,7 +40,7 @@ Compare the original five failures with fresh GitHub Actions results on the cand
 
 The first expanded matrix exposed a rendering dependency during inventory test collection. The offline comparison now imports without the rendering stack. Both Python jobs in [run 48988612064](https://github.com/KennyG1990/kotor-unscripted/actions/runs/48988612064) passed at 8b51395, including the five original failures.
 
-The 59-file selection (#491) adds vendor expiry, overflow and bank preservation. It also covers first-claim interruption and repeated recovery (#503). At 6232b1c the Windows checkout passed 1,479 checks. The staged engine check skipped. Preserve the separate fixture and hosted gates.
+The 62-file selection (#510) covers party allocation, legacy restoration and chat targeting alongside vendor expiry, overflow, bank preservation and first-claim recovery. At f5dccb1 the Windows checkout passed 1,559 checks. The staged engine check skipped. Preserve the separate fixture and hosted gates.
 
 The 56-file selection (#482) adds offline first-movement diagnosis on both platforms. Windows passed 1,247 checks. The separate library test skipped in this checkout. The f0fe20e4c4 development folder was rejected for its test-only DLL. The runtime fixture passed the library test and matched all 15 required binaries from either seat. The newer #480 and #481 engine still needs its own fixture. Hosted results remain pending.
 
