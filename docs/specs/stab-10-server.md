@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon.py, sandbox_cluster.py
-commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4
+commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9
 validation: Partial, see #289
 ---
 
@@ -48,7 +48,9 @@ Destination selection (#369) counts occupied seats and incoming travellers durin
 
 The cluster and standalone writers share detached profile reads in mmo_server/roster.py (#397, #404). Check status, health, ordinary game ticks, payroll and save/reopen in tests/test_server_checkpoint.py (#406). HUD delivery now lives in mmo_server/hud_delivery.py (#413). A partial batch receipt leaves the whole affected chunk eligible for retry. Check tests/test_hud_delivery.py for lost updates, legacy hosts, packet limits and returning to a previous objective. The intended recipient for numeric names still needs a native check (#408).
 
-The admission module (#407) separates connected clients from guests eligible for gameplay. Simulated hosts cover duplicate names, explicit vault ownership, partial area reports, stale saves, disconnect and return in tests/test_vault_names.py. Legacy unbound saves keep their previous compatibility rules. Conflicting progress can remain in memory and needs reconciliation before shutdown. Native multizone recovery and independent verification remain open.
+The admission module (#407) separates connected clients from guests eligible for gameplay. Simulated hosts cover duplicate names, explicit vault ownership, partial area reports, stale saves, disconnect and return in tests/test_vault_names.py. Legacy unbound saves keep their previous compatibility rules. Native multizone recovery and independent verification remain open.
+
+Explicit shutdown (#419) keeps held active or dirty progress in separate local files under the original world's held-progress folder. Nothing replays automatically. Review the copies alongside the current save before deciding how to reconcile them. The CLI reports exit 3 for a separate copy, 4 for unconfirmed preservation and 5 for a crash with unconfirmed preservation. An ordinary crash remains exit 1. The extra wait for a tick and recovery writer is limited to two seconds. Forced termination and failed storage can still lose progress. See tests/test_held_recovery.py and #420.
 
 The hidden benchmark dismisses a menu once and requires a fresh world observation (#400). With and without the cluster change, two clients reached different destinations. Both runs stopped on low memory before completing the soak. Full return and hibernation proof remains open under #405. These runs predate the standalone and payroll changes.
 
