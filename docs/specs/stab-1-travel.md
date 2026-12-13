@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: sandbox_cluster.py, mmo_server/daemon_players.py, mmo_transit.py
-commits: db96c28, d3c1a57, 55a02b3, b9122ee
+commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec
 validation: Partial, see #280
 ---
 
@@ -40,7 +40,9 @@ For #434, refuse a live or held character or connection at the destination, incl
 
 ## Candidate evidence
 
-The #434 coordinator checks passed on disposable hosts, including late arrivals and K1 to K2 travel. The native host can still accept a new connection after the roster read. See #435 for enforcement during import. The older hidden runs below predate these changes. Repeat the hidden round trip on the current candidate.
+The #434 coordinator checks passed on disposable hosts. In #435 a host advertising vaultArrival checks the destination roster, connection, character and active owner token inside vault_arrive. Both travel modes require a matching receipt for this operation. A roster change cancels the trip for retry. The optional path can still travel without a snapshot. Legacy hosts retain the interval between roster check and import. A join after import remains outside this guarantee.
+
+The #435 native fixture checked waiting and active guests, unchanged live export and retry. Verify stored ownership after disconnect separately under #439. The older hidden runs below predate the new engine. Repeat Free Mode, Story Mode, friend seat and the Ebon Hawk round trip before accepting it.
 
 The active Ebon Hawk menu path redirected after a refused import in the baseline fixture. No loss of a real player save was established. The new handoff requires a fresh named character and destination confirmation. The hidden test passed nine checks across two round trips and a client reconnect. The initial inventory comparison remains recorded in #292. Multi-client interruption and independent acceptance remain open.
 
