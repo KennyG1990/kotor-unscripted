@@ -56,12 +56,15 @@ def deliveries(peers, messages):
     """Return false while waiting. Reject a wrong recipient or duplicate immediately."""
     complete = True
     for name, peer in peers.items():
-        lines = history(peer)
-        hud = peer.state('coopchatui status') if name in NAMES else None
-        if hud is not None:
-            if hud['hidden'] or not hud['pinned'] or not isinstance(hud['visible'], list):
-                raise RuntimeError('HUD observation unavailable')
-            complete &= hud['totalLines'] == len(lines)
+        for _ in range(3):
+            lines = history(peer)
+            hud = peer.state('coopchatui status') if name in NAMES else None
+            if hud is None or hud['totalLines'] == len(lines):
+                break
+        else:
+            raise RuntimeError('Could not obtain a stable HUD observation')
+        if hud is not None and (hud['hidden'] or not hud['pinned'] or not isinstance(hud['visible'], list)):
+            raise RuntimeError('HUD observation unavailable')
         for sender, channel, token, recipients in messages:
             expected = int(name in recipients)
             found = [s for s in lines if token in s]

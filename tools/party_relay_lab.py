@@ -78,27 +78,36 @@ def gpu_free():
 
 def stop(cluster, channels, procs, logs):
     hosts = [s['proc'] for s in cluster.shards.values() if s and s.get('proc')]
-    for channel in channels:
+    problems = []
+
+    def attempt(operation, *args):
         try:
-            channel.cmd('quit')
-        except (RuntimeError, OSError):
-            pass
-    forced = False
-    try:
-        if cluster.shutdown().code:
-            raise RuntimeError('Unsettled progress during shutdown')
-    finally:
-        for proc in procs + hosts:
+            return operation(*args)
+        except Exception as exc:
+            problems.append(type(exc).__name__)
+
+    for channel in channels:
+        attempt(channel.cmd, 'quit')
+        attempt(channel.close)
+    outcome = attempt(cluster.shutdown)
+    if getattr(outcome, 'code', None) != 0:
+        problems.append('shutdown')
+    for proc in procs + hosts:
+        # Process handles belong to this run. Never look up another process by name or PID.
+        for action in (None, proc.terminate, proc.kill):
+            if action:
+                attempt(action)
             try:
-                proc.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                forced = True
-                proc.terminate()
-                proc.wait(timeout=5)
-        for log in logs:
-            log.close()
-    if forced or any(p.returncode for p in procs + hosts):
-        raise RuntimeError('Unclean process exit')
+                proc.wait(timeout=8 if action is None else 5)
+                break
+            except Exception as exc:
+                problems.append(type(exc).__name__)
+        if proc.returncode != 0:
+            problems.append('exit')
+    for log in logs:
+        attempt(log.close)
+    if problems:
+        raise RuntimeError('Unclean shutdown: ' + ', '.join(problems))
 
 
 def run(args, seats, scenario, names, upper):

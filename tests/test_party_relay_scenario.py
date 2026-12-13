@@ -165,3 +165,68 @@ def test_offline():
         lab.offline('socket.sendto', (None, ('192.0.2.1', 55000)))
     with pytest.raises(RuntimeError):
         lab.offline('http.client.connect', ())
+
+@pytest.mark.parametrize('fault', ['reply', 'stuck', 'shutdown', 'progress', 'exit', 'close', None])
+def test_cleanup_visits_every_process_and_channel(fault):
+    calls = []
+
+    class Child:
+        def __init__(self, name):
+            self.name = name
+            self.returncode = int(name == 'first' and fault == 'exit')
+
+        def cmd(self, command):
+            calls.append((self.name, command))
+            if self.name == 'first' and fault == 'reply':
+                raise ValueError('partial reply')
+
+        def close(self):
+            calls.append((self.name, 'close'))
+            if self.name == 'first' and fault == 'close':
+                raise OSError('close failed')
+
+        def wait(self, timeout):
+            calls.append((self.name, 'wait'))
+            if self.name == 'first' and fault == 'stuck':
+                raise lab.subprocess.TimeoutExpired('guest', timeout)
+
+        def terminate(self):
+            calls.append((self.name, 'terminate'))
+
+        def kill(self):
+            calls.append((self.name, 'kill'))
+
+    def shutdown():
+        calls.append(('cluster', 'shutdown'))
+        if fault == 'shutdown':
+            raise RuntimeError('host error')
+        return SimpleNamespace(code=int(fault == 'progress'))
+
+    cluster = SimpleNamespace(shards={UP: dict(proc=Child('host'))}, shutdown=shutdown)
+    guests = [Child('first'), Child('second')]
+    args = (cluster, guests, guests, [Child('log')])
+    if fault:
+        with pytest.raises(RuntimeError):
+            lab.stop(*args)
+    else:
+        lab.stop(*args)
+    for event in [('cluster', 'shutdown'), ('second', 'quit'), ('second', 'close'),
+                  ('second', 'wait'), ('host', 'wait'), ('log', 'close')]:
+        assert event in calls
+    if fault == 'stuck':
+        assert ('first', 'kill') in calls
+
+
+def test_unrelated_line_between_hud_and_history():
+    peer = World().peers[A]
+    peer.lines.append(dict(name=A, channel='party', text='marker'))
+    cmd = peer.cmd
+
+    def racing_read(command):
+        result = cmd(command)
+        if len(peer.lines) == 1:
+            peer.lines.append(dict(name='Server', channel='server', text='notice'))
+        return result
+
+    peer.cmd = racing_read
+    assert relay.deliveries({A: peer}, [(A, 'party', 'marker', {A})])
