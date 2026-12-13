@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: controller.py, timeline.py, persona.py, talk.py
-commits: 78d6c1e
+commits: 78d6c1e, 05fb3dd
 validation: Partial, see #288
 ---
 
@@ -38,6 +38,6 @@ Compare controller method signatures and run tests/test_timeline.py, tests/test_
 
 ## Candidate evidence
 
-The controller now spans 1,001 lines. Twelve modules own companion behavior, with a separate module for shared rules. The structural comparison covered all 205 methods. One controller still owns the runtime state. A source scan in the quest test now includes extracted modules. See #294 for the failed iteration and #283 for the subsequent save and reload checks. Further isolation of shared state remains open.
+At 05fb3dd the controller spans 920 lines. Fourteen behavior modules share one controller per companion. The notices module handles the talk hint, relationship changes, response delays and service outages. All 206 method signatures matched the previous controller. See #541 for the 489 offline checks. A source scan in the quest test now includes extracted modules. See #294 for the failed iteration and #283 for the subsequent save and reload checks. Further isolation of shared state remains open.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.
