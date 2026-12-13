@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon.py, sandbox_cluster.py
-commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9, 8178f54, bd20e0c, 83189d3, f0ec7a3
+commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9, 8178f54, bd20e0c, 83189d3, f0ec7a3, f7b572e
 validation: Partial, see #289
 ---
 
@@ -22,7 +22,9 @@ P2 · #279 · Codex · mmo_server/daemon.py, sandbox_cluster.py.
 
 ## Design & Contracts
 
-Start at the transfer boundary. Give each extracted responsibility an explicit input, result and owner. Keep the public daemon and coordinator interfaces stable.
+Give each extracted responsibility an explicit input, result and owner. Keep the public daemon and coordinator interfaces stable.
+
+The launcher, client and server read LOAD-1 events through sandbox_cluster.read_load_telemetry. The reader in load_telemetry.py owns paging and startup status. Ignore unfinished lines, preserve fatal errors despite bad counters and clear the failure on a fresh log. See #533 and tests/test_load_telemetry.py.
 
 ## Acceptance Criteria
 
