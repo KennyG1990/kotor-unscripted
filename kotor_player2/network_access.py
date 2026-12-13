@@ -5,7 +5,8 @@ Security invariants:
   (10/8, 172.16/12, 192.168/16), blocking loopback, link-local / cloud metadata (169.254.169.254), and public URLs.
 - XXE Protection: Reject XML bodies containing <!ENTITY or <!DOCTYPE before parsing.
 - UDP Game Port Only: UpnpPortMapper strictly allows UDP mappings in [1024, 65535] with a finite lease
-  (default 3600s) and automatic atexit/stop revocation. Launcher HTTP & RCON never leave 127.0.0.1.
+  (default 3600s) and best-effort cleanup. Launchers require a current local ownership claim.
+  Launcher HTTP & RCON never leave 127.0.0.1.
 """
 import atexit
 import ctypes
@@ -358,6 +359,7 @@ class NetworkAccessManager:
         self.mapper = mapper or UpnpPortMapper()
         self._firewall_runner = firewall_runner
         self._lan_ip_fn = lan_ip_fn or detect_lan_ipv4
+        self.launcher_lease = None
         self.upnp_active = False
         self.active_port = 0
         self.external_ip = ''
@@ -369,6 +371,8 @@ class NetworkAccessManager:
             atexit.register(self.cleanup)
 
     def cleanup(self):
+        if self.launcher_lease is not None:
+            return self.launcher_lease.cleanup(self)
         if self.upnp_active and self.active_port:
             try:
                 self.disable_access(self.active_port)

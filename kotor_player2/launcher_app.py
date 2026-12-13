@@ -7,6 +7,7 @@ Serves `launcher_ui.html`, the 16-slide convention hype deck (`/slides/*`), and 
 - Guided OpenRouter encrypted key-locker setup, Player2 one-click launch, and live Companion TTS voice test
 - Desktop shortcut creation and launching `tools/companion.py --play`
 """
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import date
 from functools import wraps
@@ -245,6 +246,9 @@ class LauncherState:
         self._coop_control_fn = coop_control_fn
         self.updater = updater if updater is not None else github_updater.GitHubUpdateManager(self.root)
         self.network_manager = network_manager if network_manager is not None else network_access.NetworkAccessManager()
+        self._access_lease = server_guard.AccessLease(self.root)
+        if isinstance(self.network_manager, network_access.NetworkAccessManager):
+            self.network_manager.launcher_lease = self._access_lease
         self._local_rcon_fn = local_rcon_fn
         self.csrf_token = secrets.token_hex(24)
         self._last_github_check = None
@@ -1081,6 +1085,7 @@ class LauncherState:
         bundled_py = self.root / 'python' / 'python.exe'
         py_exe = bundled_py if bundled_py.is_file() else Path(sys.executable)
         script = self.root / 'tools' / 'sandbox_server.py'
+        self._access_lease.starting(cfg.port)
         run = server_guard.ServerRun(self.sandbox_server_dir, cfg.port)
         cmd = [str(py_exe), str(script), '--config', str(cfg_path), '--launcher-guard', run.name]
         if self._custom_sandbox_server_dir is not None:
@@ -1143,7 +1148,7 @@ class LauncherState:
     def _await_server_exit(self, proc):
         # The Stop button disappears when the coordinator exits. Finish late
         # cleanup without relying on another click or blocking the HTTP server.
-        for _ in range(300):
+        while True:
             time.sleep(1)
             with self._game_launch_lock:
                 if self._stop_pending is not proc:
@@ -1328,11 +1333,13 @@ class LauncherState:
         if action == 'open':
             cfg.single_port_mux = True
             self._save_sandbox_cfg(cfg)
-            res = self.network_manager.enable_one_click_access(
-                cfg.port,
-                open_upnp=bool(body.get('open_upnp', True)),
-                open_firewall=bool(body.get('open_firewall', False)),
-            )
+            upnp = bool(body.get('open_upnp', True))
+            with self._access_lease.opening(cfg.port) if upnp else nullcontext():
+                res = self.network_manager.enable_one_click_access(
+                    cfg.port,
+                    open_upnp=upnp,
+                    open_firewall=bool(body.get('open_firewall', False)),
+                )
         elif action == 'close':
             res = self.network_manager.disable_access(
                 cfg.port,

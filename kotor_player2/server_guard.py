@@ -7,6 +7,7 @@ explicitly unlock it while descendants may still own the same open file.
 from contextlib import contextmanager
 import os
 import stat
+import time
 from uuid import uuid4
 
 from . import install_repair
@@ -42,10 +43,16 @@ def _open(path):
 
 @contextmanager
 def reserve(root):
+    with _reserve_file(root, 'dedicated-server.lock') as stream:
+        yield stream
+
+
+@contextmanager
+def _reserve_file(root, filename):
     try:
         folder = install_repair._directory(root, root / 'local')
         folder.mkdir(exist_ok=True)
-        path = folder / 'dedicated-server.lock'
+        path = folder / filename
         if install_repair._kind(path) not in (None, 'file'):
             raise Unavailable('Check the dedicated server lock file before continuing.')
         stream = _open(path)
@@ -58,6 +65,63 @@ def reserve(root):
         yield stream
 
 
+class AccessLease:
+    """Serialize automatic cleanup with a replacement launcher on this installation.
+
+    A new server or explicit renewal supersedes a previous launcher's claim.
+    Uncertain ownership leaves the existing finite lease to expire.
+    """
+
+    def __init__(self, root):
+        self.root = root
+        self.claim = None
+
+    def _marker(self, port):
+        return self.root / 'local' / f'launcher-access-{int(port)}'
+
+    def _owns(self, marker):
+        return (self.claim is not None and install_repair._kind(marker) == 'file'
+                and marker.stat().st_size == len(self.claim)
+                and marker.read_text(encoding='ascii') == self.claim)
+
+    def _lock(self, port):
+        return _reserve_file(self.root, f'launcher-access-{int(port)}.lock')
+
+    def starting(self, port):
+        with self._lock(port):
+            marker = self._marker(port)
+            if install_repair._kind(marker) == 'file' and not self._owns(marker):
+                marker.unlink()
+
+    @contextmanager
+    def opening(self, port):
+        with self._lock(port):
+            # Invalidate the prior owner before the call. If the call times out
+            # we cannot know whether the router installed a different mapping.
+            marker = self._marker(port)
+            name = uuid4().hex
+            tmp = marker.with_suffix('.' + name)
+            with tmp.open('x', encoding='ascii') as stream:
+                stream.write(name)
+            tmp.replace(marker)
+            self.claim = None
+            yield
+            self.claim = name
+
+    def cleanup(self, manager):
+        port = manager.active_port
+        if not manager.upnp_active or not port or self.claim is None:
+            return
+        try:
+            with self._lock(port):
+                marker = self._marker(port)
+                if self._owns(marker) and manager.lease_expires_at > time.monotonic():
+                    manager.disable_access(port)
+                    marker.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            return
+
+
 class ServerRun:
     """Scope stop and cleanup to one launch, even across launcher instances."""
 
@@ -67,15 +131,21 @@ class ServerRun:
         self.owner = directory / 'launcher-session'
         self.port = port
         self.lease = None
+        self.lease_claim = None
         marker = directory / (self.name + '.tmp')
         with marker.open('x', encoding='ascii') as output:
             output.write(self.name)
         marker.replace(self.owner)
 
+    @staticmethod
+    def _claim(manager):
+        return getattr(getattr(manager, 'launcher_lease', None), 'claim', None)
+
     def request_stop(self, manager):
         self.signal.touch(exist_ok=True)
         if self.lease is None:
             self.lease = getattr(manager, 'lease_expires_at', 0)
+            self.lease_claim = self._claim(manager)
 
     def finish(self, manager):
         # Caller holds the installation guard. A replacement could already have
@@ -90,8 +160,9 @@ class ServerRun:
         except (OSError, ValueError):
             return
         if (self.lease is not None and getattr(manager, 'upnp_active', False) and manager.active_port == self.port
-                and self.lease == manager.lease_expires_at):
+                and self.lease_claim == self._claim(manager)
+                and self.lease == manager.lease_expires_at and self.lease > time.monotonic()):
             try:
-                manager.disable_access(self.port)
+                manager.cleanup()
             except Exception:
                 pass  # Retain the manager's own exit cleanup for the original lease.
