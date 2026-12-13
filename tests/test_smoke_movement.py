@@ -56,3 +56,45 @@ def test_missing_or_unrelated_receipt_is_inconclusive(tmp_path, change):
 
 def test_absent_run_is_inconclusive(tmp_path):
     assert inspect_run(tmp_path) == {'decision': 'inconclusive'}
+
+
+def host_evidence(folder, change=None):
+    row = dict(id=5, generation=3, welcomed=True, guest=dict(id=7))
+    host = dict(role='host', mode='free', module='end_m01aa', generation=3, tick=150, clients=[row])
+    end = dict(normal=True, dialog='end_trask01', entry=45, tick=107)
+    state = dict(module='end_m01aa', tick=140, coop=dict(role='host'), conversationEnds=[end])
+    (folder/'host').mkdir()
+    if change:
+        change(host, state)
+    (folder/'host/failure-net.json').write_text(json.dumps(host))
+    (folder/'host/failure-state.json').write_text(json.dumps(state))
+    return run(folder, change=lambda s, e: s.update(role='client', module='end_m01aa', clientId=5))
+
+
+@pytest.mark.parametrize('delta', [-10, 0, 2, 13])
+def test_tutorial_end_is_relative_to_reported_host_tick(tmp_path, delta):
+    result = host_evidence(tmp_path, lambda h, s: s['conversationEnds'][0].update(tick=105+delta))
+    assert result['tutorial_end_minus_receipt_ticks'] == delta
+    assert result['decision'] == 'busy' and not result['moved']
+
+
+@pytest.mark.parametrize('change', [
+    lambda h, s: h.update(generation=4),
+    lambda h, s: h.update(module='unrelated'),
+    lambda h, s: h.update(tick=139),
+    lambda h, s: h['clients'][0].update(id=9),
+    lambda h, s: h['clients'][0]['guest'].update(id=8),
+    lambda h, s: h['clients'].append(h['clients'][0]),
+    lambda h, s: s.update(tick=103),
+    lambda h, s: s['conversationEnds'].append(s['conversationEnds'][0]),
+    lambda h, s: s['conversationEnds'][0].update(entry=73),
+    lambda h, s: s['conversationEnds'][0].update(normal=False),
+    lambda h, s: s['conversationEnds'][0].update(tick=True),
+    lambda h, s: s['conversationEnds'][0].update(tick=141),
+    lambda h, s: s['conversationEnds'][0].update(dialog='private'),
+    lambda h, s: s.update(conversationEnds=None),
+])
+def test_unrelated_tutorial_evidence_never_changes_movement_result(tmp_path, change):
+    result = host_evidence(tmp_path, change)
+    assert result['decision'] == 'busy' and 'tutorial_end_minus_receipt_ticks' not in result
+    assert 'private' not in str(result)

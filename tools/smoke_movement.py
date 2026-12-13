@@ -72,6 +72,32 @@ def diagnose(events, status):
     return dict(decision=decision, moved=moved, sequence=seq, host_tick=verdict['hostTick'])
 
 
+def _tutorial_offset(folder, failed, guest, receipt_tick):
+    """The host reports its next tick. Proximity to a conversation is not a cause."""
+    try:
+        network = 'host/failure-net.json' if failed else 'host-net.json'
+        dump = 'host/failure-state.json' if failed else 'host-state.json'
+        host = json.loads((folder / network).read_text(encoding='utf-8'))
+        state = json.loads((folder / dump).read_text(encoding='utf-8'))
+        row, = host['clients']  # the two-seat smoke has exactly one guest
+        if (host['role'] != 'host' or state['coop']['role'] != 'host' or guest['role'] != 'client'
+                or host['mode'] != 'free' or row['welcomed'] is not True
+                or not host['module'] == state['module'] == guest['module'] == 'end_m01aa'):
+            return None
+        for values in ((host['generation'], row['generation'], guest['generation']),
+                       (row['id'], guest['clientId']), (row['guest']['id'], guest['slot']['id'])):
+            if any(type(v) is not int or v <= 0 or v != values[0] for v in values):
+                return None
+        end, = (r for r in state['conversationEnds'] if r['dialog'] == 'end_trask01' and r['entry'] == 45)
+        if (end['normal'] is True and type(end['entry']) is int
+                and all(type(n) is int for n in (end['tick'], state['tick'], host['tick']))
+                and 0 < receipt_tick <= state['tick'] <= host['tick'] and 0 < end['tick'] <= state['tick']):
+            return end['tick'] - receipt_tick
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
 def inspect_run(folder):
     try:
         summary = json.loads((folder / 'result.json').read_text(encoding='utf-8'))
@@ -81,6 +107,10 @@ def inspect_run(folder):
         status = json.loads((folder / source).read_text(encoding='utf-8'))
         with (folder / 'transcript.jsonl').open(encoding='utf-8') as stream:
             result = diagnose((json.loads(line) for line in stream), status)
+        if 'host_tick' in result:
+            offset = _tutorial_offset(folder, summary['failed'], status, result['host_tick'])
+            if offset is not None:
+                result['tutorial_end_minus_receipt_ticks'] = offset
         return dict(result, engine=summary['engine_sha256'], run_failed=bool(summary['failed']))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         return {'decision': 'inconclusive'}
