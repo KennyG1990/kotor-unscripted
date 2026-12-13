@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: sandbox_cluster.py, mmo_server/daemon_players.py, mmo_transit.py
-commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec, 56915fa
+commits: db96c28, d3c1a57, 55a02b3, b9122ee, 1a8c9ec, 56915fa, d586013, 86782fa, 7fe07ad, 11dd14c
 validation: Partial, see #280
 ---
 
@@ -38,7 +38,9 @@ tests/test_travel_identity.py, tests/test_combined_k1_k2_galaxy.py, tests/test_v
 
 For #434, refuse a live or held character or connection at the destination, including during loading. Recheck both ends around save, import, ship phase and redirect. Check quest rollback and retry. Optional travel may skip a failed save but must never seed from an earlier connection or reset another player's autosave clock.
 
-For #442, reserve both the character and the connection across areas until confirmed arrival or timeout. Check overlapping requests, party travel, rejected clicks and retry. The ramp needs the native actor ID (#444). Check that even uncontested travel preserves unsaved quest progress and refuses conflicting saves under #443.
+For #442, reserve both the character and the connection across areas until confirmed arrival or timeout. Check overlapping requests, party travel, rejected clicks and retry. The ramp needs the native actor ID (#444). For #443, a menu or payroll read must preserve pending progress and follow newer storage when the local profile is clean. Refuse conflicting saves through export, phase assignment, departure and recovery. A passive ship display must leave later guests active.
+
+Apply the same read checks to the raid tracker (#447) and seven other Comlink screens (#448). Exercise a fresh process reopening the quest and earned unlock. Separately check the five-second vault save before the next click (#449). A newer save for the captain must survive while uncontested guests can still save.
 
 ## Candidate evidence
 
