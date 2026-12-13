@@ -84,3 +84,111 @@ def test_old_input_batch_cannot_activate_the_new_leave_row():
     daemon._pending_menus[7].created_at -= .01
     daemon._process_chat_and_clicks(net, chat_events=first + [dict(sender=7, text='!_menu 1', time=3)])
     leave.assert_called_once()
+
+
+@pytest.fixture
+def relay(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from types import SimpleNamespace
+
+    from kotor_player2 import network_access, sandbox_server
+    from kotor_player2.sandbox_cluster import SandboxClusterCoordinator
+    from test_mmo_economy_and_comlink import _EconomyFakeHost
+
+    monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
+    shards = {}
+    cluster = SimpleNamespace(shards=shards, _incomplete_roster=False, _chat_seen_seqs=OrderedDict())
+    try:
+        for zone, name in [('tar_m02aa', 'Aria'), ('manm26aa', 'Kira')]:
+            host = _EconomyFakeHost()
+            host.register_player(name, 7, credits=20)
+            cfg = sandbox_server.SandboxServerConfig(zone_id=zone, bot_count=0).clean()
+            daemon = sandbox_server.SandboxServerDaemon(tmp_path, host, tmp_path/'world', cfg)
+            shards[zone] = dict(daemon=daemon, host=host, last_clients=host.clients)
+            row = daemon._ensure_player(name)
+            row.update(party_id=3, xp_granted=11)
+            daemon._save_players(names=[name])
+            daemon._supports_poll_events = True
+            daemon.consume_relay_messages = Mock(return_value=[])
+        src, dst = [s['daemon'] for s in shards.values()]
+
+        def send():
+            src.consume_relay_messages.return_value = [dict(seq=1, channel='party', name='Aria', text='Hi')]
+            SandboxClusterCoordinator._relay_cross_shard_chat(cluster)
+            return [cmd for cmd in host.commands if cmd.startswith('coopsandbox chat_inject')]
+
+        yield cluster, src, dst, send
+    finally:
+        for shard in shards.values():
+            shard['daemon'].cluster_store.close()
+
+
+def test_party_message_keeps_both_live_profiles_through_checkpoint(relay):
+    _, src, dst, send = relay
+    pair = [(src, 'Aria'), (dst, 'Kira')]
+    rows = []
+    for daemon, name in pair:
+        row = daemon.players[name]
+        row.update(xp_granted=85, party_id=9)
+        daemon._dirty_players.add(name)
+        rows.append(row)
+    assert send() == ['coopsandbox chat_inject party 0 QXJpYQ== SGk= Kira']
+    for (daemon, name), row in zip(pair, rows):
+        assert daemon.players[name] is row and row['xp_granted'] == 85 and row['party_id'] == 9
+        assert name in daemon._dirty_players
+        assert daemon.cluster_store.load_player(name)['xp_granted'] == 11
+        daemon._save_players()
+    for daemon, _ in pair:
+        daemon.cluster_store.close()
+    for _, name in pair:
+        saved = src.cluster_store.load_player(name)
+        assert saved['xp_granted'] == 85 and saved['party_id'] == 9
+
+
+@pytest.mark.parametrize('side', ['sender', 'receiver'])
+@pytest.mark.parametrize('change', [
+    'bad-name', 'bad-id', 'corrupt', 'offline', 'new-leave',
+    'left', 'missing', 'deleted', 'conflict', 'held', 'incomplete', 'refresh', 'uncached', 'clean', 'live',
+])
+def test_party_lookup_never_enrolls_or_refreshes_a_character(relay, side, change):
+    cluster, src, dst, send = relay
+    d, name = (src, 'Aria') if side == 'sender' else (dst, 'Kira')
+    row = d.players[name]
+    if change == 'left':
+        row['party_id'] = 0
+    elif change == 'bad-name':
+        d.cluster_store.save_players({name: dict(row, name='Other')})
+    elif change == 'bad-id':
+        row['party_id'] = 3.5
+    elif change == 'corrupt':
+        with d.cluster_store.transaction() as db:
+            db.execute("UPDATE players SET profile_json='?' WHERE name=?", (name,))
+    elif change == 'offline':
+        d.cluster_store.load_player = Mock(side_effect=OSError)
+    elif change == 'new-leave':
+        d.cluster_store.save_players({name: dict(row, party_id=0)})
+    elif change in ('deleted', 'missing'):
+        with d.cluster_store.transaction() as db:
+            db.execute('DELETE FROM players WHERE name=?', (name,))
+    elif change in ('conflict', 'clean'):
+        d.cluster_store.save_players({name: dict(row, xp_granted=60)})
+        if change == 'conflict':
+            row['xp_granted'] = 85
+    elif change == 'held':
+        d._held_profiles.add(name.casefold())
+    elif change == 'incomplete':
+        cluster._incomplete_roster = True
+    elif change == 'refresh':
+        d._weekly_refresh_required.add(name)
+    elif change == 'live':
+        row['party_id'] = 0
+        d.parties[3] = dict(id=3, members=[name])
+    if change in ('missing', 'uncached'):
+        d.players.pop(name)
+        d._profile_versions.pop(name)
+        d._dirty_players.discard(name)
+    state = (d.players, d._profile_versions, d._dirty_players, d._weekly_refresh_required, d._held_profiles)
+    before = deepcopy(state)
+    delivered = send()
+    assert state == before
+    assert bool(delivered) == (change in ('uncached', 'clean', 'live'))

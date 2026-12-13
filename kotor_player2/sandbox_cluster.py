@@ -28,7 +28,7 @@ import threading
 import time
 
 from . import vendor_expiry
-from .mmo_server import admission, capacity, checkpoint, held_recovery, restart, roster, transit, travel_profiles, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, held_recovery, party_relay, restart, roster, transit, travel_profiles, weekly_claims, world_slots
 from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
@@ -1943,14 +1943,7 @@ class SandboxClusterCoordinator:
                 party_id = 0
                 ops_id = 0
                 if ch == 'party':
-                    try:
-                        pinfo = src_shard['daemon']._party_of(sender_name)
-                        if pinfo and pinfo.get('id'):
-                            party_id = int(pinfo['id'])
-                        else:
-                            party_id = int((src_shard['daemon']._ensure_player(sender_name, refresh_from_disk=True) or {}).get('party_id') or 0)
-                    except Exception:
-                        party_id = 0
+                    party_id = party_relay.party_id(sdaemon, sender_name)
                     if party_id <= 0:
                         continue
                 elif ch == 'ops':
@@ -1984,18 +1977,9 @@ class SandboxClusterCoordinator:
                     elif ch == 'party':
                         for c in (dst_shard.get('last_clients') or ()):
                             cname = str((c.get('guest') or {}).get('name') or c.get('name') or '').strip()
-                            if admission.held(dst_shard['daemon'], cname):
-                                continue
                             if not cname or any(ch_bad in cname for ch_bad in ('\r', '\n', '\x00')):
                                 continue
-                            try:
-                                cp = dst_shard['daemon']._party_of(cname)
-                                if cp and cp.get('id'):
-                                    c_pid = int(cp['id'])
-                                else:
-                                    c_pid = int((dst_shard['daemon']._ensure_player(cname, refresh_from_disk=True) or {}).get('party_id') or 0)
-                            except Exception:
-                                c_pid = 0
+                            c_pid = party_relay.party_id(dst_shard['daemon'], cname)
                             if c_pid == party_id:
                                 try:
                                     dst_shard['host'].cmd(f'coopsandbox chat_inject party {colour} {name_b64} {text_b64} {cname}')
