@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_server/daemon.py, sandbox_cluster.py
-commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9, 8178f54, bd20e0c, 83189d3, f0ec7a3, f7b572e
+commits: db96c28, c3905aa, c2d3017, 1d7b595, a7d3887, 4b8be49, 20d9e3b, a3dde8d, 0021694, d7de592, e0a2e7c, 11e15c4, 45815c9, 8178f54, bd20e0c, 83189d3, f0ec7a3, f7b572e, bdbc359
 validation: Partial, see #289
 ---
 
@@ -29,6 +29,8 @@ The launcher, client and server read LOAD-1 events through sandbox_cluster.read_
 ## Acceptance Criteria
 
 A transfer can be tested without constructing a full galaxy. All remaining server and travel callers work.
+
+The coordinator owns the status cache. The NPC list in mmo_server/npc_status.py combines nearby creatures, legends, bosses, camps and patrols by ID. Exclude player characters from every source and copy positions before returning them (#535).
 
 Server status may display a connected client before a character loads. Reading the roster must never enroll a character or update progression. During play, record the effective level when processing an active guest. A payroll refresh must retain that level and use the latest escrow balance. Withhold HUD and payroll selection for ambiguous character names.
 
