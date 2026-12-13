@@ -107,6 +107,17 @@ class _EconomyFakeHost:
         if parts[:1] != ['coopsandbox'] or len(parts) < 2:
             return {}
         op = parts[1]
+        if op == 'party' and parts[2] in ('set', 'clear') or op == 'pvp' and parts[2] == 'peace':
+            target = self._find_client(parts[-1])
+            if not target:
+                payload = dict(ok=False)
+            elif op == 'pvp':
+                payload = dict(ok=True, cleared=target['name'])
+            elif parts[2] == 'set':
+                payload = dict(ok=True, party_id=int(parts[3]), members=[target['name']])
+            else:
+                payload = dict(ok=True, party_id=0, player=target['name'])
+            return payload
         if op == 'chat_poll':
             msgs = list(self.chat_inbox)
             self.chat_inbox.clear()

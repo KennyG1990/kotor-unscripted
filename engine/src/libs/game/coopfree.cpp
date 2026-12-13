@@ -3056,6 +3056,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         target["chat_events"] = std::move(chatEventsArr);
         target["events"] = drainInteractionsJson();
         target["partyChatIds"] = isSandboxHost();
+        target["partyMemberIds"] = isSandboxHost();
         target["messages"] = drainClusterChatJson();
     };
 
@@ -6039,43 +6040,75 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "chat_party_to") {
-        // Dedicated relay only. Never fall through to the legacy name resolver.
-        if (!isSandboxHost() || args.size() != 8) {
-            return "Usage: coopsandbox chat_party_to <client> <guest> <generation> <party> <colour> <name_b64> <text_b64>";
+    auto partyGuest = [&](int id, int actor, int visit) -> HostClient * {
+        if (!isSandboxHost() || id <= 0 || actor <= 0 || visit <= 0 || _generation != static_cast<uint32_t>(visit)) {
+            return nullptr;
         }
+        for (auto &[connection, client] : _clients) {
+            if (client.clientId == static_cast<uint32_t>(id) && client.welcomed && hostApproved(client) &&
+                client.guestId == static_cast<uint32_t>(actor) && client.moduleGeneration == _generation &&
+                client.loadedGeneration == _generation) {
+                return &client;
+            }
+        }
+        return nullptr;
+    };
+
+    if (op == "party_member") {
+        int cid = 0, actor = 0, visit = 0, pid = 0;
+        if (args.size() != 6 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
+            !parseInt(args[3], visit) || !parseInt(args[4], pid) || pid < 0 ||
+            (args[5] != "0" && args[5] != "1")) {
+            return "Usage: coopsandbox party_member <client> <guest> <generation> <party> <peace>";
+        }
+        auto *client = partyGuest(cid, actor, visit);
+        if (!client) {
+            return "party_member: guest changed";
+        }
+        auto &reputes = _game.services().game.reputes;
+        const auto guest = client->guestId;
+        const auto party = static_cast<uint32_t>(pid);
+        if (party != reputes.customPartyOf(guest)) {
+            if (party) {
+                reputes.setPvpGuest(guest, true);
+            }
+            reputes.setCustomParty(guest, party);
+            // A repeated request after a lost reply must preserve later hostility.
+            if (!party || args[5] == "1") {
+                reputes.clearPvpHostilityFor(guest);
+            }
+        }
+        out["ok"] = true;
+        out["clientId"] = client->clientId;
+        out["guestId"] = guest;
+        out["generation"] = _generation;
+        out["party_id"] = reputes.customPartyOf(guest);
+        return "";
+    }
+
+    if (op == "chat_party_to") {
         int cid = 0, actor = 0, visit = 0, party = 0, colour = 0;
-        if (!parseInt(args[1], cid) || cid <= 0 || !parseInt(args[2], actor) || actor <= 0 ||
-            !parseInt(args[3], visit) || visit <= 0 || !parseInt(args[4], party) || party <= 0 ||
+        if (args.size() != 8 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
+            !parseInt(args[3], visit) || !parseInt(args[4], party) || party <= 0 ||
             !parseInt(args[5], colour) || colour < 0 || colour >= static_cast<int>(net::kChatColours)) {
             return "chat_party_to: invalid recipient or colour";
         }
-        const auto id = static_cast<uint32_t>(cid);
-        for (const auto &entry : _clients) {
-            const auto &client = entry.second;
-            if (client.clientId != id) {
-                continue;
-            }
-            if (!client.welcomed || !hostApproved(client) || client.guestId != static_cast<uint32_t>(actor) ||
-                _generation != static_cast<uint32_t>(visit) || client.moduleGeneration != _generation ||
-                client.loadedGeneration != _generation ||
-                _game.services().game.reputes.customPartyOf(client.guestId) != static_cast<uint32_t>(party)) {
-                break;
-            }
-            try {
-                if (!injectChat(MmoChatChannel::Party, decodeBase64(args[6]), static_cast<uint8_t>(colour),
-                                decodeBase64(args[7]), {}, id)) {
-                    return "chat_party_to: no delivery";
-                }
-            } catch (const std::exception &) {
-                return "chat_party_to: invalid message";
-            }
-            out["ok"] = true;
-            out["clientId"] = id;
-            out["guestId"] = client.guestId;
-            return "";
+        auto *client = partyGuest(cid, actor, visit);
+        if (!client || _game.services().game.reputes.customPartyOf(client->guestId) != static_cast<uint32_t>(party)) {
+            return "chat_party_to: recipient changed";
         }
-        return "chat_party_to: recipient changed";
+        try {
+            if (!injectChat(MmoChatChannel::Party, decodeBase64(args[6]), static_cast<uint8_t>(colour),
+                            decodeBase64(args[7]), {}, client->clientId)) {
+                return "chat_party_to: no delivery";
+            }
+        } catch (const std::exception &) {
+            return "chat_party_to: invalid message";
+        }
+        out["ok"] = true;
+        out["clientId"] = client->clientId;
+        out["guestId"] = client->guestId;
+        return "";
     }
 
     if (op == "chat_inject") {

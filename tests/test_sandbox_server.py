@@ -142,6 +142,17 @@ class FakeDedicatedHost:
                         except ValueError:
                             pass
                 return dict(ok=True, output=[json.dumps(dict(ok=True, id=(c['guest']['id'] if c else 0)))])
+            if op == 'party' and parts[2] in ('set', 'clear') or op == 'pvp' and parts[2] == 'peace':
+                target = self._find_client(parts[-1])
+                if not target:
+                    payload = dict(ok=False)
+                elif op == 'pvp':
+                    payload = dict(ok=True, cleared=target['name'])
+                elif parts[2] == 'set':
+                    payload = dict(ok=True, party_id=int(parts[3]), members=[target['name']])
+                else:
+                    payload = dict(ok=True, party_id=0, player=target['name'])
+                return dict(ok=True, output=[json.dumps(payload)])
             if op in ('set_alignment', 'party', 'pvp', 'npc_order'):
                 return dict(ok=True, output=[json.dumps(dict(ok=True, op=op, args=parts[2:]))])
             if op == 'phase':

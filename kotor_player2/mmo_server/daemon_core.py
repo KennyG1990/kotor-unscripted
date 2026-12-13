@@ -25,7 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
-from . import admission, group_chat, held_recovery, party_identity, party_restore
+from . import admission, group_chat, held_recovery, party_delivery, party_identity, party_restore
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -114,6 +114,9 @@ class DaemonCoreMixin:
         self.party_invites = {}    # invitee_name -> party_id
         self._medbay_grace_until = {}
         self._synced_party = {}
+        self._party_bindings = {}
+        self._party_pending = {}
+        self._party_member_ids = False
         self._synced_align = {}
         self._synced_sanctuary = {}
         self._synced_ffa = {}
@@ -397,6 +400,7 @@ class DaemonCoreMixin:
                         polled_chat_events = sb.get('chat_events') or ()
                     polled_events = sb.get('events') or ()
                     self._party_chat_ids = group_chat.capability(sb)
+                    party_delivery.discover(self, sb)
                     self._last_relay_messages = list(sb.get('messages') or ())
                     raw_ga = sb.get('guest_actions')
                     bundled_guest_actions = raw_ga if isinstance(raw_ga, dict) else {}
@@ -423,6 +427,7 @@ class DaemonCoreMixin:
                             polled_chat_events = pe.get('chat_events') or ()
                         polled_events = pe.get('events') or ()
                         self._party_chat_ids = group_chat.capability(pe)
+                        party_delivery.discover(self, pe)
                         self._last_relay_messages = list(pe.get('messages') or ())
                     elif getattr(self, '_supports_poll_events', None) is None:
                         self._supports_poll_events = False

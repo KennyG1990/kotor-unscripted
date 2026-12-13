@@ -8340,6 +8340,55 @@ TEST_F(CoopFreeWhisperIsolationTest, slash_whispers_never_leak_to_other_clients_
     EXPECT_TRUE(sawPublic);
 }
 
+TEST_F(CoopFreeWhisperIsolationTest, membership_requires_the_loaded_guest_and_retries_preserve_new_hostility) {
+    ASSERT_NE(0u, join(1, "Pilot Two"));
+    ASSERT_NE(0u, join(2, "1"));
+    boost::json::object out;
+    std::vector<std::string> args {"party_member", "1", "101", "7", "3", "1"};
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    using Probe = reone::game::TestCoopSession;
+    auto cid = Probe::bindChatGuest(*_session, 1, 101, 7, 6);
+    args[1] = std::to_string(cid);
+    Probe::bindChatGuest(*_session, 2, 102, 7, 7);
+    Reputes real(_engine.services().resource.twoDas);
+    auto &rep = _engine.gameModule().reputes();
+    rep.pvpDelegate = &real;
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    Probe::bindChatGuest(*_session, 1, 101, 7, 7);
+    for (size_t i = 1; i < args.size(); ++i) {
+        auto stale = args;
+        stale[i] = i == 5 ? "2" : "-1";
+        EXPECT_NE("", _session->hostSandboxOp(stale, out));
+    }
+    EXPECT_EQ(0u, real.customPartyOf(101));
+    real.triggerPartyPvp(101, 102);
+    EXPECT_TRUE(real.inPvpHostile(101, 102));
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    EXPECT_FALSE(real.inPvpHostile(101, 102));
+    EXPECT_EQ(3u, real.customPartyOf(101));
+    EXPECT_EQ(0u, real.customPartyOf(102));
+    real.triggerPartyPvp(101, 102);
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    EXPECT_TRUE(real.inPvpHostile(101, 102));
+    args[4] = "0";
+    args[5] = "0";
+    Probe::bindChatGuest(*_session, 1, 103, 7, 7);
+    EXPECT_NE("", _session->hostSandboxOp(args, out));
+    EXPECT_EQ(3u, real.customPartyOf(101));
+    Probe::bindChatGuest(*_session, 1, 101, 7, 7);
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    EXPECT_EQ(0u, real.customPartyOf(101));
+    EXPECT_FALSE(real.inPvpHostile(101, 102));
+    real.triggerPartyPvp(101, 102);
+    EXPECT_EQ("", _session->hostSandboxOp(args, out));
+    EXPECT_TRUE(real.inPvpHostile(101, 102));
+    rep.pvpDelegate = nullptr;
+    EXPECT_EQ(cid, out.at("clientId").to_number<uint32_t>());
+    EXPECT_EQ(101u, out.at("guestId").to_number<uint32_t>());
+    EXPECT_EQ(7u, out.at("generation").to_number<uint32_t>());
+    EXPECT_EQ(0u, out.at("party_id").to_number<uint32_t>());
+}
+
 TEST_F(CoopFreeWhisperIsolationTest, party_relay_binds_the_guest_visit_and_team_without_name_fallback) {
     ASSERT_NE(0u, join(1, "Pilot Two"));
     ASSERT_NE(0u, join(2, "1"));
