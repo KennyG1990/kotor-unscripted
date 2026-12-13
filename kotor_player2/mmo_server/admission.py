@@ -151,7 +151,7 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
             accepted.append(row)
     # Never evict unsaved work on a failed poll or while another area still
     # sees the name. A complete departure can release the original cache.
-    for name in daemon._active_guest_names | daemon._dirty_players:
+    for name in daemon._active_guest_names | daemon._dirty_players | daemon._weekly_refresh_required:
         key = folded(name)
         # A disconnected character cannot use the menu to retry a failed
         # weekly read. Keep their working copy until it can be reconciled.

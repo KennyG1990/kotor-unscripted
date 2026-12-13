@@ -10,7 +10,9 @@ import pytest
 
 from kotor_player2 import mmo_comlink, sandbox_server
 from test_weekly_bounties_and_titles import _BountyFakeHost
+import test_travel_handoff
 
+route = test_travel_handoff.route
 NAME = 'Vader'
 
 
@@ -508,3 +510,22 @@ def test_immediate_shutdown_after_concurrent_local_change(tmp_path, monkeypatch,
     with server(tmp_path, host) as d:
         assert d.players[NAME]['xp_granted'] == (99 if change == 'edit' else 85)
         assert not claim(d)[0] and grants(host) == 1
+
+
+def test_weekly_hold_keeps_an_idle_area_until_shutdown(route, monkeypatch):
+    import time
+    from kotor_player2 import network_access
+
+    monkeypatch.setattr(network_access, 'detect_lan_ipv4', lambda: '127.0.0.1')
+    cluster, _, ship, _ = route
+    p = pending(ship)
+    ship._dirty_players.discard(NAME)
+    ship.cluster_store.save_players({NAME: dict(ship.cluster_store.load_player(NAME), district='other')})
+    assert not claim(ship, offline=True)[0] and NAME in ship._weekly_refresh_required
+    cluster.config.idle_shard_ttl_sec = 30
+    now = time.monotonic()
+    cluster.shards['ebo_m12aa'].update(last_occupied_at=now-70, booted_at=now-80)
+    cluster.step_all(now=now+31)
+    assert 'ebo_m12aa' in cluster.shards
+    assert ship.players[NAME] is p and p['xp_granted'] == 85
+    assert cluster.shutdown().saved == 1
