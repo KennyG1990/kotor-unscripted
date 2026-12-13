@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 
-from . import world_identity
+from . import legacy_players, world_identity
 from .mmo_server import vaults
 
 
@@ -532,34 +532,33 @@ class ClusterStore:
         with self.transaction_unlocked() as conn:
             # 1. players.json / players.json.bak
             if self._meta_flag_unlocked(conn, 'legacy_players_migrated') != '1':
-                count_existing = int(conn.execute('SELECT COUNT(*) FROM players').fetchone()[0])
-                p_path = self.state_dir / 'players.json'
-                p_bak = self.state_dir / 'players.json.bak'
-                p_data = _read_json_file(p_path)
-                if p_data is None:
-                    p_data = _read_json_file(p_bak)
-                if count_existing == 0 and isinstance(p_data, dict):
-                    valid_items = [(str(k), v) for k, v in p_data.items() if str(k).strip() and isinstance(v, dict)]
-                    for pname, prec in valid_items:
+                p_data = legacy_players.read_players(self.state_dir)
+                if p_data is not None:
+                    occupied = conn.execute(
+                        'SELECT EXISTS(SELECT 1 FROM players) OR EXISTS(SELECT 1 FROM player_vaults)'
+                    ).fetchone()[0]
+                    if occupied:
+                        raise legacy_players.ImportRefused(
+                            'Unconfirmed legacy import alongside existing characters. Preserve both stores for review.'
+                        )
+                    for pname, prec in p_data.items():
                         tok = str(prec.get('owner_token') or '').strip()
                         b64 = str(prec.get('vault_b64') or '').strip()
                         key = prec.get('vault_connection') or ''
                         profile = {k: v for k, v in prec.items() if k not in ('vault_b64', 'vault_connection')}
                         conn.execute(
-                            'INSERT OR REPLACE INTO players (name, profile_json, updated_at) VALUES (?, ?, ?)',
+                            'INSERT INTO players (name, profile_json, updated_at) VALUES (?, ?, ?)',
                             (pname, _json_dumps_compact(profile), now_ts),
                         )
                         if b64 or (tok and tok != '0'):
                             conn.execute(
-                                'INSERT OR REPLACE INTO player_vaults '
+                                'INSERT INTO player_vaults '
                                 '(name, owner_token, vault_b64, updated_at, connection_name) VALUES (?, ?, ?, ?, ?)',
                                 (pname, tok, b64, now_ts, key),
                             )
                             self._vault_hashes[pname] = _vault_digest(tok, b64)
-                    self._set_meta_flag_unlocked(conn, 'legacy_players_migrated', '1')
                     migrated_now.append('players')
-                elif not p_path.is_file() and not p_bak.is_file():
-                    self._set_meta_flag_unlocked(conn, 'legacy_players_migrated', '1')
+                self._set_meta_flag_unlocked(conn, 'legacy_players_migrated', '1')
 
             # 2. conquest.json / conquest.json.bak
             if self._meta_flag_unlocked(conn, 'legacy_conquest_migrated') != '1':
