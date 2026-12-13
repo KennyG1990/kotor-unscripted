@@ -41,6 +41,8 @@ jobs:
         run: >
           python -m pytest
           tests/test_package.py
+          tests/test_package_outputs.py
+          tests/test_package_pair.py
           tests/test_publish_release.py
           tests/test_server_rcon_and_security.py
           tests/test_diagnostics_and_crash_reporter.py
@@ -52,6 +54,7 @@ jobs:
           tests/test_vendor_claims.py
           tests/test_savepoints.py
           tests/test_server_checkpoint.py
+          tests/test_status_snapshot.py
           tests/test_hud_delivery.py
           tests/test_held_recovery.py
           tests/test_level_checkpoint.py

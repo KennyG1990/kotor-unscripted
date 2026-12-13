@@ -24,6 +24,8 @@ P1 · #279 · Codex · .github/workflows/ci.yml, tests/test_diagnostics_and_cras
 
 Distinguish platform-specific fixtures from common rules. Run common checks on both supported platforms, including undefined names and critical handoffs. Preserve diagnostic privacy assertions.
 
+The shared Windows and Ubuntu selection includes all three extracted groups in #559. Removing a file from an explicit pytest list can silently drop tests even when local discovery still finds them. Compare selected test identities before and after each split.
+
 ## Acceptance Criteria
 
 Both platforms exercise relevant paths and publish individual results. A broken launch, bad transfer or synthetic redaction regression fails the corresponding check.

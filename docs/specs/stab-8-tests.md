@@ -24,6 +24,8 @@ P1 · #279 · Codex · tests/, tools/, tools/package.py.
 
 Inventory test callers, imports, CI, board references, package contents and supported workflows. Keep reusable tests and headless harnesses. Consolidate duplicates only with equivalent outcome coverage and a recovery commit.
 
+The package tests keep registration and license checks in test_package.py. Run test_package_outputs.py for portable folder preservation and test_package_pair.py for installer consistency and checkout matching. Server status and contention checks live in test_status_snapshot.py. Keep test_server_checkpoint.py available to its fixture consumers (#559).
+
 ## Acceptance Criteria
 
 A clean checkout runs the documented checks. The player package includes the required runtime and excludes development-only probes.
