@@ -6,7 +6,7 @@ milestone: v0.9.0-stabilization
 status: In Progress
 labels: spec-sheet, repo:kotor-unscripted
 source_ref: mmo_vendors.py, cluster_store.py
-commits: 33e8d34, 4aecbcb, 314d115, debb7c0, b6a0b68, a90f85b, 4faa2d7, c9035cc
+commits: 33e8d34, 4aecbcb, 314d115, debb7c0, b6a0b68, a90f85b, 4faa2d7, c9035cc, d865c96, 3800825
 validation: Partial, see #281, #297, #316, #318 and #319
 ---
 
@@ -46,7 +46,9 @@ At 4aecbcb the same check also accepts `--interrupt` with `reserve`, `debit`, `g
 
 ## Expired stalls
 
-Under #486, after the grace period the market must stop selling the stock. Pack the stall, close listings, credit the owner and preserve overflow for collection in a single transaction. A conflicting owner, pending settlement or unreadable market must keep the affected return on hold. Use tests/test_vendor_expiry.py and stop a disposable process before commit. After two restarts the owner must receive exactly one return. Separate withdrawal of overflow remains outside this guarantee.
+Under #486, after the grace period the market must stop selling the stock. Pack the stall, close listings, credit the owner and preserve overflow for collection in a single transaction. A conflicting owner, pending settlement or unreadable market must keep the affected return on hold. Use tests/test_vendor_expiry.py and stop a disposable process before commit. After two restarts the owner must receive exactly one return.
+
+Under #489, reserve one overflow item before sending it to the pack. A confirmed refusal restores the queue. An uncertain reply or failed final save leaves that item on hold. Keep its linked listing until resolution. Crafting goods and the locker change share one database commit. Run tests/test_vendor_claims.py and stop a disposable child after the grant. Reopening must never grant the same item again.
 
 ## Recovery contract
 
