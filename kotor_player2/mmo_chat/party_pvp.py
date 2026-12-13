@@ -6,7 +6,7 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import sandbox as sandbox_mod
-from ..mmo_server import party_identity
+from ..mmo_server import party_changes, party_identity, party_restore
 
 
 class PartyAndPvpMixin:
@@ -245,6 +245,8 @@ class PartyAndPvpMixin:
 
     def _leave_party_by_name(self, gname, *, clients=None, silent=False, evicting=False):
         party = self._party_of(gname)
+        if not evicting and party_restore.paused(self, self.players.get(gname, {})):
+            return None
         if not party:
             if not evicting:
                 prec = self.players.get(gname)
@@ -253,6 +255,9 @@ class PartyAndPvpMixin:
                     prec['party_leader'] = ''
                     self._dirty_players.add(gname)
                     self._save_players()
+            return None
+        if not evicting and not party_changes.commit(self, party, gname):
+            self._say('[PARTY] Change paused. Gather the party in one area and check saved progress.')
             return None
         pid = party['id']
         members = party['members']
@@ -275,16 +280,6 @@ class PartyAndPvpMixin:
                     self.party_invites.pop(target)
         elif (not evicting) and party['leader'] == gname:
             party['leader'] = members[0]
-        if not evicting:
-            prec = self._ensure_player(gname, mark_dirty=True)
-            prec['party_id'] = 0
-            prec['party_leader'] = ''
-            for mname in members:
-                mp = self.players.get(mname)
-                if isinstance(mp, dict):
-                    mp['party_leader'] = party['leader']
-                    self._dirty_players.add(mname)
-            self._save_players()
         if not silent:
             if members:
                 self._say(f"[PARTY] {gname} left Party #{pid} (Leader: {party['leader']}).")
@@ -352,6 +347,9 @@ class PartyAndPvpMixin:
         cid = guest_entry.get('id')
         tref = str(int(cid)) if cid is not None else speaker
 
+        if party_restore.paused(self, self.players.get(speaker, {})):
+            self._say('[PARTY] Saved party needs operator review.')
+            return None
         if sub in ('status', 'info'):
             party = self._party_of(speaker)
             if not party:
@@ -401,7 +399,7 @@ class PartyAndPvpMixin:
             if tname == speaker:
                 self._say(f"{speaker}: you cannot invite yourself.")
                 return None
-            if self._party_of(tname):
+            if self._party_of(tname) or party_restore.paused(self, self.players.get(tname, {})):
                 self._say(f"{speaker}: {tname} is already in a custom party.")
                 return None
             if not party:
@@ -432,17 +430,14 @@ class PartyAndPvpMixin:
                 self.party_invites.pop(speaker, None)
                 self._say(f"{speaker}: Party #{pid} is now full (4/4).")
                 return None
-            self.party_invites.pop(speaker, None)
             prev_dest = None
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 prev_dest = self._ship_instance_for(party['leader'])['ship_planet']
+            if not party_changes.commit(self, party, speaker, joining=True, destination=prev_dest):
+                self._say('[PARTY] Join paused. Check the full roster and saved progress.')
+                return None
+            self.party_invites.pop(speaker, None)
             party['members'].append(speaker)
-            prec = self._ensure_player(speaker, mark_dirty=True)
-            prec['party_id'] = pid
-            prec['party_leader'] = party['leader']
-            if prev_dest:
-                prec['ship_planet'] = prev_dest
-            self._save_players()
             try:
                 self._sandbox_op('party', 'set', pid, tref)
                 self._sandbox_op('pvp', 'peace', tref)
@@ -466,7 +461,8 @@ class PartyAndPvpMixin:
             )
             pid = self._leave_party_by_name(speaker, clients=clients, silent=False)
             if pid is None:
-                self._say(f"{speaker}: you are not in a custom party.")
+                if not prev_party:
+                    self._say(f"{speaker}: you are not in a custom party.")
             else:
                 if prev_dest:
                     prec = self._ensure_player(speaker, mark_dirty=True)
@@ -498,7 +494,8 @@ class PartyAndPvpMixin:
                 if sandbox_mod.is_ship_zone(self.zone.zone_id)
                 else ''
             )
-            self._leave_party_by_name(target_member, clients=clients, silent=True)
+            if self._leave_party_by_name(target_member, clients=clients, silent=True) is None:
+                return None
             if prev_dest:
                 mp = self._ensure_player(target_member, mark_dirty=True)
                 mp['ship_planet'] = prev_dest

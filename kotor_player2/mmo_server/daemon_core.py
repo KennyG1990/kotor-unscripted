@@ -25,7 +25,7 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
-from . import admission, held_recovery, party_identity
+from . import admission, held_recovery, party_identity, party_restore
 from .ai_router import SandboxAiRouter
 from .roster import standalone_row
 from .config import SandboxServerConfig
@@ -203,6 +203,7 @@ class DaemonCoreMixin:
         self.menus_opened = 0
         self.interactions_handled = 0
         self.events = []
+        party_restore.initialize(self)
 
     def _sandbox_op(self, op, *args, require_receipt=False):
         op_s = str(op or '')

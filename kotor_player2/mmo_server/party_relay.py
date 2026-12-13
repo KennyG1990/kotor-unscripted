@@ -12,6 +12,11 @@ def _valid_id(value):
 
 
 def party_id(daemon, name):
+    pid = _membership(daemon, name)
+    return 0 if pid in getattr(daemon, '_paused_parties', ()) else pid
+
+
+def _membership(daemon, name):
     """Prefer an active group, otherwise compare detached storage with local progress."""
     if not name or admission.held(daemon, name) or name in getattr(daemon, '_weekly_refresh_required', ()):
         return 0

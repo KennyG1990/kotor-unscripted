@@ -6,7 +6,7 @@ import time
 from ..mmo_director import ZONE_HUB_SPAWN_OVERRIDES
 from ..mmo_progression import effective_level
 
-from . import admission
+from . import admission, party_restore
 from .constants import (
     CLASS_ID_TO_KEY,
     DISTRICT_ORDER,
@@ -158,15 +158,8 @@ class ArrivalsMixin:
             # Status writers must never be responsible for advancing a profile.
             prec['last_level'] = effective_level(g, prec, self.config.galaxy_mode)
             self._active_guest_names.add(gname)
-            pid_saved = int(prec.get('party_id') or 0)
-            if pid_saved > 0 and self._party_of(gname) is None:
-                p_obj = self.parties.get(pid_saved)
-                if p_obj is None:
-                    leader_saved = str(prec.get('party_leader') or '').strip() or gname
-                    p_obj = dict(id=pid_saved, leader=leader_saved, members=[])
-                    self.parties[pid_saved] = p_obj
-                if gname not in p_obj['members'] and len(p_obj['members']) < 4:
-                    p_obj['members'].append(gname)
+            if arriving:
+                party_restore.restore(self, gname, prec)
             wanted_cls = prec.get('class_key') or self._guest_class_key(c, prec)
             epoch_tag = f'{self._current_epoch_tag()}:{wanted_cls}'
             granted_kits = prec.get('granted_kits') or ()

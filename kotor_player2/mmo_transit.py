@@ -9,7 +9,7 @@ from . import (
     mmo_ship_fleet as fleet_mod,
     sandbox as sandbox_mod,
 )
-from .mmo_server import admission, hud_delivery, transit, travel_profiles, vaults
+from .mmo_server import admission, hud_delivery, party_restore, transit, travel_profiles, vaults
 from .mmo_director import PRIMER_SPELL_LABELS
 from .mmo_progression import d20_level_from_xp
 
@@ -141,9 +141,12 @@ class TransitAndHudMixin:
             mode = 'party'
         else:
             prec = travel_profiles.read(self, pname) if refresh_owner else self._ensure_player(pname)
-            saved_pid = int(prec.get('party_id') or 0)
+            saved_pid = party_restore.number(prec)
             visit_owner = str(prec.get('visiting_ship_owner') or '').strip()
-            if saved_pid > 0:
+            if party_restore.paused(self, prec):
+                pid = 0
+                owner = pname
+            elif saved_pid > 0:
                 pid = saved_pid
                 owner = str(prec.get('party_leader') or '').strip() or pname
                 mode = 'party'
