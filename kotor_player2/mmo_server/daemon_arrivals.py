@@ -100,7 +100,7 @@ class ArrivalsMixin:
                     self.last_give_error = f'{tref} starting_level: {err}'
             prec['starter_stipend_granted'] = True
             self._dirty_players.add(gname)
-        self._save_players()
+        self._save_players(names=[gname])
         if announce and newly:
             self._say(f"[ARRIVAL] {gname} outfitted with {cls_key.title()} starter gear ({newly} items equipped/in bag).")
         return newly
@@ -152,7 +152,8 @@ class ArrivalsMixin:
             arriving = gname not in self._active_guest_names
             if arriving:
                 arriving_names.append(gname)
-            prec = self._ensure_player(gname, refresh_from_disk=arriving)
+            # Restore native bytes alongside the profile before the first automatic export.
+            prec = self._ensure_player(gname, refresh_from_disk=arriving, include_vault=arriving)
             # Remember the level before title checks and normal active-player saves.
             # Status writers must never be responsible for advancing a profile.
             prec['last_level'] = effective_level(g, prec, self.config.galaxy_mode)
@@ -187,7 +188,7 @@ class ArrivalsMixin:
                     prec['district'] = dname
                     if dname != 'hub_plaza':
                         moved_district = self._move_guest(tref, self.districts[dname])
-                self._save_players()
+                self._save_players(names=[gname])
             if (
                 arriving
                 and not moved_district
@@ -217,6 +218,8 @@ class ArrivalsMixin:
             self.sync_vault_snapshots(clients=clients)
             self.broadcast_world_clock()
             for aname in arriving_names:
+                if admission.held(self, aname):
+                    continue
                 ag = self._find_guest_by_name(clients, aname)
                 if ag is not None:
                     self._materialize_player_quests_for_zone(aname, guest_entry=ag)

@@ -75,7 +75,7 @@ def capture(daemon, sessions, *, filtered=False):
     return snapshots
 
 
-def persist(daemon, snapshots, *, travelling=False):
+def persist(daemon, snapshots, *, check_revision=False):
     if not snapshots:
         return
     if any(name.strip().casefold() in getattr(daemon, '_held_profiles', set()) for name in snapshots):
@@ -86,7 +86,7 @@ def persist(daemon, snapshots, *, travelling=False):
     previous = {}
     players = {name: daemon._ensure_player(name, mark_dirty=True) for name in snapshots}
     try:
-        with (travel_profiles.writing(daemon, snapshots) if travelling else nullcontext()) as versions:
+        with (travel_profiles.writing(daemon, snapshots) if check_revision else nullcontext()) as versions:
             for name, (key, token, payload) in snapshots.items():
                 player = players[name]
                 previous[name] = {k: player[k] for k in ('owner_token', 'vault_b64', 'vault_connection') if k in player}

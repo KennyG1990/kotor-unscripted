@@ -81,18 +81,44 @@ class PlayerRecordsMixin:
                         and self._recently_evicted.get(name, 0) <= now}
             if not selected:
                 return 0
+            # Adopt newer clean profiles before export. Never refresh past a
+            # concurrent change once the native host has supplied its snapshot.
+            for name in list(selected):
+                try:
+                    travel_profiles.read(self, name)
+                except travel_profiles.Paused:
+                    if check_transfer:
+                        raise
+                    del selected[name]
+            if not selected:
+                return 0
             snapshots = vaults.capture(self, selected, filtered=bool(filter_name))
             if not check_transfer and vaults.active(self.host) != before:
                 return 0
+        except travel_profiles.Paused:
+            if check_transfer:
+                raise
+            return 0
         except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
             return 0
         if check_transfer and vaults.roster(check_transfer()[0]) != before:
             return 0
         try:
+            vaults.persist(self, snapshots, check_revision=True)
+        except travel_profiles.Paused:
             if check_transfer:
-                vaults.persist(self, snapshots, travelling=True)
-            else:
-                vaults.persist(self, snapshots)
+                raise
+            # The entire batch was rolled back. Revalidate the remaining live
+            # sessions individually, without ever retrying the conflicted row.
+            if filter_name or not (self._held_profiles or self._weekly_refresh_required):
+                return 0
+            try:
+                live = self.host.state('netstatus')['clients']
+                if vaults.roster(live) != before:
+                    return 0
+            except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
+                return 0
+            return admission.save_uncontested(self, live)
         except vaults.OwnerConflict:
             self.events.append('[VAULT] Ambiguous character ownership. Previous snapshot retained.')
             return 0
@@ -292,7 +318,7 @@ class PlayerRecordsMixin:
             if lock is not None:
                 lock.release()
 
-    def _ensure_player(self, name, *, refresh_from_disk=False, mark_dirty=False):
+    def _ensure_player(self, name, *, refresh_from_disk=False, mark_dirty=False, include_vault=False):
         if admission.held(self, name):
             raise vaults.OwnerConflict('Character ownership unresolved')
         cur = self.players.get(name)
@@ -305,7 +331,7 @@ class PlayerRecordsMixin:
                     store.load_player_unlocked,
                     store.load_player,
                     name,
-                    include_vault=False,
+                    include_vault=include_vault,
                     versions=self._profile_versions,
                 )
             else:
@@ -320,7 +346,7 @@ class PlayerRecordsMixin:
                     prev_key = cur.get('vault_connection') or name
                     cur.clear()
                     cur.update(disk_row)
-                    if prev_vault and not cur.get('vault_b64'):
+                    if not include_vault and prev_vault and not cur.get('vault_b64'):
                         cur.update(owner_token=prev_tok, vault_b64=prev_vault, vault_connection=prev_key)
                     rec = cur
                 else:

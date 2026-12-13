@@ -431,15 +431,6 @@ class DaemonCoreMixin:
         net = dict(raw, clients=clients)
         dump, bundled_guest_actions = poll.dump, poll.actions
         polled_chat, polled_chat_events, polled_events = poll.chat, poll.chat_events, poll.events
-        if self._held_profiles:
-            # Consume even rejected clicks so they cannot execute on release.
-            # Keep rolling chat history intact. Dispatch matches only admitted rows.
-            if polled_events is None:
-                try:
-                    polled_events = (self._sandbox_op('interact_poll') or {}).get('events')
-                except RuntimeError:
-                    polled_events = ()
-            polled_events = list(admission.gameplay_events(polled_events, clients))
         if hasattr(self.ai_router, 'drain_completed'):
             self.ai_router.drain_completed(now=now)
         self._clear_story_blockers(dump)
@@ -466,6 +457,16 @@ class DaemonCoreMixin:
             self._last_container_scan_at = now
 
         self._provision_new_guests(clients_pre)
+        if self._held_profiles:
+            net['clients'] = [c for c in clients_pre if not admission.held(self, admission.character(c))]
+            # Consume even rejected clicks so they cannot execute on release.
+            # Keep rolling chat history intact. Dispatch matches only admitted rows.
+            if polled_events is None:
+                try:
+                    polled_events = (self._sandbox_op('interact_poll') or {}).get('events')
+                except RuntimeError:
+                    polled_events = ()
+            polled_events = list(admission.gameplay_events(polled_events, net['clients']))
         self._prune_expired_menus(now)
         by_id = {x.get('id'): x for x in (dump.get('nearby') or []) if isinstance(x, dict) and x.get('id')}
         self._update_combat_and_spawns(net, dump, now, guest_actions=bundled_guest_actions)

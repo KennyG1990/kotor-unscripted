@@ -190,19 +190,23 @@ def gameplay_events(events, clients):
 
 
 def save_uncontested(daemon, clients):
+    from . import travel_profiles
+
     # A duplicate prevents a bulk export. A separate verified guest can still save.
     total = 0
     for client in clients:
         name = character(client)
-        if not name or held(daemon, name) or not (client.get('guest') or {}).get('id'):
+        if (not name or held(daemon, name) or name in daemon._weekly_refresh_required
+                or not (client.get('guest') or {}).get('id')):
             continue
         try:
             if daemon._recently_evicted.get(name, 0) > time.monotonic():
                 continue
             session = vaults.roster([client])
+            travel_profiles.read(daemon, name)
             snapshot = level_checkpoint.capture(daemon, session)
             if transit.connected(daemon, client):
-                vaults.persist(daemon, snapshot)
+                vaults.persist(daemon, snapshot, check_revision=True)
                 total += 1
         except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
             continue
