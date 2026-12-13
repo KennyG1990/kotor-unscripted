@@ -147,10 +147,10 @@ def test_party_message_keeps_both_live_profiles_through_checkpoint(relay):
 
 @pytest.mark.parametrize('side', ['sender', 'receiver'])
 @pytest.mark.parametrize('change', [
-    'bad-name', 'bad-id', 'corrupt', 'offline', 'new-leave',
+    'no-store', 'bad-name', 'bad-id', 'corrupt', 'offline', 'new-leave',
     'left', 'missing', 'deleted', 'conflict', 'held', 'incomplete', 'refresh', 'uncached', 'clean', 'live',
 ])
-def test_party_lookup_never_enrolls_or_refreshes_a_character(relay, side, change):
+def test_party_lookup_never_enrolls_or_refreshes_a_character(relay, side, change, monkeypatch):
     cluster, src, dst, send = relay
     d, name = (src, 'Aria') if side == 'sender' else (dst, 'Kira')
     row = d.players[name]
@@ -164,7 +164,9 @@ def test_party_lookup_never_enrolls_or_refreshes_a_character(relay, side, change
         with d.cluster_store.transaction() as db:
             db.execute("UPDATE players SET profile_json='?' WHERE name=?", (name,))
     elif change == 'offline':
-        d.cluster_store.load_player = Mock(side_effect=OSError)
+        monkeypatch.setattr(d.cluster_store, 'load_player', Mock(side_effect=OSError))
+    elif change == 'no-store':
+        monkeypatch.setattr(d, 'cluster_store', None)
     elif change == 'new-leave':
         d.cluster_store.save_players({name: dict(row, party_id=0)})
     elif change in ('deleted', 'missing'):
@@ -190,5 +192,7 @@ def test_party_lookup_never_enrolls_or_refreshes_a_character(relay, side, change
     state = (d.players, d._profile_versions, d._dirty_players, d._weekly_refresh_required, d._held_profiles)
     before = deepcopy(state)
     delivered = send()
+    if change == 'no-store':
+        monkeypatch.undo()
     assert state == before
     assert bool(delivered) == (change in ('uncached', 'clean', 'live'))

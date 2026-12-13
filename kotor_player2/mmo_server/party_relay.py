@@ -23,7 +23,7 @@ def party_id(daemon, name):
         current = daemon.players.get(name)
         store = getattr(daemon, 'cluster_store', None)
         if store is None:
-            return _valid_id(current.get('party_id')) if current else 0
+            return 0
 
         observed = {}
         disk = store.load_player(name, include_vault=False, versions=observed)
