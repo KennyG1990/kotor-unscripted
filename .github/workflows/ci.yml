@@ -74,6 +74,9 @@ jobs:
           tests/test_transit_capacity.py
           tests/test_mmo_ops_groups.py
           tests/test_comlink_party.py
+          tests/test_party_identity.py
+          tests/test_party_restore.py
+          tests/test_group_chat.py
           tests/test_travel_handoff.py
           tests/test_travel_identity.py
           tests/test_travel_profiles.py
