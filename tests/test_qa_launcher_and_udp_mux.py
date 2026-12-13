@@ -110,6 +110,7 @@ class TestClusterUdpMuxAndLauncherQA(unittest.TestCase):
                     return None
 
                 def wait(self, timeout=None):
+                    captured['signalled'] = (isolated_dir / captured['signal']).is_file()
                     return 0
 
                 def terminate(self):
@@ -124,7 +125,7 @@ class TestClusterUdpMuxAndLauncherQA(unittest.TestCase):
                 return FakeProc()
 
             state = launcher_app.LauncherState(
-                ROOT,
+                Path(td),
                 server_spawner=fake_spawner,
                 sandbox_server_dir=isolated_dir,
                 sandbox_loopback_only=True,
@@ -136,9 +137,11 @@ class TestClusterUdpMuxAndLauncherQA(unittest.TestCase):
             self.assertIn('--state-dir', captured['cmd'])
             self.assertIn(str(isolated_dir.resolve()), captured['cmd'])
             self.assertIn('--loopback-only', captured['cmd'])
+            captured['signal'] = captured['cmd'][captured['cmd'].index('--launcher-guard') + 1]
             stop_res = state.stop_sandbox_server()
             self.assertTrue(stop_res['ok'])
-            self.assertTrue((isolated_dir / 'stop-server').exists())
+            self.assertTrue(captured['signalled'])
+            self.assertFalse((isolated_dir / 'stop-server').exists())
 
         args = sandbox_client.build_client_args(
             'engine.exe',

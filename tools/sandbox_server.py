@@ -82,8 +82,13 @@ def main(argv=None):
     parser.add_argument('--max-llm-calls', type=int, default=-1, help='Hourly server-wide LLM call cap for NPC dialogue.')
     parser.add_argument('--ping-ai', action='store_true', help='Ping configured OpenRouter/Player2 endpoint and exit.')
     parser.add_argument('--max-seconds', type=float, default=0.0, help='Optional clean stop duration for tests.')
+    parser.add_argument('--launcher-guard', default='', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    if args.launcher_guard:
+        import re
+        if not re.fullmatch(r'stop-[a-f0-9]{32}', args.launcher_guard):
+            parser.error('Invalid launcher stop signal.')
     cfg = load_server_config(ROOT)
     if args.config and Path(args.config).is_file():
         raw = json.loads(Path(args.config).read_text(encoding='utf-8'))
@@ -195,6 +200,7 @@ def main(argv=None):
         cfg,
         loopback_only=bool(args.loopback_only),
         isolated_runtime=bool(args.state_dir),
+        launcher_guard=0 if args.launcher_guard else None,
         game_dir=(Path(args.k1_dir).resolve() if args.k1_dir else None),
         k2_game_dir=(Path(args.k2_dir).resolve() if args.k2_dir else None),
     )
@@ -216,9 +222,11 @@ def main(argv=None):
         print(json.dumps(dict(ready=True, port=cfg.port, rcon_port=rcon_info['port'], zone=cfg.zone_id, max_players=cfg.max_players, max_galaxy_players=cfg.max_galaxy_players, boot=gw['boot']), ensure_ascii=False), flush=True)
         began = time.monotonic()
         stop_file = server_dir / 'stop-server'
-        if stop_file.exists():
+        if not args.launcher_guard and stop_file.exists():
             stop_file.unlink()
-        while cluster.all_procs_alive() and not stop_flag['stop'] and not stop_file.exists():
+        launch_stop = server_dir / args.launcher_guard if args.launcher_guard else None
+        while (cluster.all_procs_alive() and not stop_flag['stop'] and not stop_file.exists()
+               and not (launch_stop and launch_stop.exists())):
             cluster.step_all()
             if args.max_seconds and (time.monotonic() - began) >= args.max_seconds:
                 break

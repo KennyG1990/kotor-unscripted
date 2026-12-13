@@ -46,6 +46,7 @@ from . import preflight
 from . import retire
 from . import sandbox as sandbox_mod
 from . import sandbox_server as sandbox_srv
+from . import server_guard
 from . import settings as mod_settings
 from .locker import Locker, LockerError
 from .profile import ProfileStore
@@ -249,6 +250,8 @@ class LauncherState:
         self._last_github_check = None
         self._last_github_check_ts = 0.0
         self.sandbox_server_proc = None
+        self._server_run = None
+        self._stop_pending = None
         self._sandbox_loopback_only = bool(sandbox_loopback_only)
         if sandbox_server_dir is not None:
             self._custom_sandbox_server_dir = Path(sandbox_server_dir).resolve()
@@ -543,6 +546,8 @@ class LauncherState:
                 if self.copy_job['state'] == 'running':
                     return dict(started=False, message='Game data copy is already in progress.')
                 raise ValueError('Close the game and server before starting a copy or repair.')
+            with server_guard.reserve(self.root):
+                pass  # Immediate rejection. The worker acquires again for the entire switch.
             return self._start_copy(source_folder, game_id=game_id, repair=repair)
 
     def _start_copy(self, source_folder, *, game_id='k1', repair=False):
@@ -598,7 +603,8 @@ class LauncherState:
                             mb_per_sec=round(mb_s, 1),
                         )
 
-                install_repair.copy_verified(self.root, game_id, src, dest, log_line, on_prog)
+                with server_guard.reserve(self.root):
+                    install_repair.copy_verified(self.root, game_id, src, dest, log_line, on_prog)
                 with self._lock:
                     self.copy_job['phase'] = 'verifying'
                     self.copy_job['logs'].append('Running 5-point post-install & AI verification...')
@@ -962,6 +968,15 @@ class LauncherState:
         if running:
             return dict(ok=True, already_running=True, server=self.sandbox_server_snapshot(),
                         message='Dedicated Sandbox Server is already running.')
+        with server_guard.reserve(self.root) as guard:
+            if self._stop_pending is not None:
+                self._finish_server_stop(self._stop_pending)
+            # Recheck after acquiring across launchers. A prior repair may have crashed.
+            for game_id in games.GAME_PROFILES:
+                install_repair.require_clear(self.root, game_id)
+            return self._start_guarded_server(payload, guard)
+
+    def _start_guarded_server(self, payload, guard):
         cfg = self._load_sandbox_cfg()
         next_mode = sandbox_mod.normalize_galaxy_mode((payload or {}).get('galaxy_mode', cfg.galaxy_mode) if isinstance(payload, dict) else cfg.galaxy_mode)
         self._require_core_install(galaxy_mode=next_mode)
@@ -990,6 +1005,7 @@ class LauncherState:
             cfg.zone_id = '301nar' if next_mode == 'k2' else sandbox_mod.DEFAULT_HUB_ZONE_ID
         cfg, cfg_path = self._save_sandbox_cfg(cfg)
 
+        (self.sandbox_server_dir / 'stop-server').unlink(missing_ok=True)
         stale_rcon = self.sandbox_server_dir / 'rcon.json'
         if stale_rcon.exists():
             try:
@@ -1000,7 +1016,8 @@ class LauncherState:
         bundled_py = self.root / 'python' / 'python.exe'
         py_exe = bundled_py if bundled_py.is_file() else Path(sys.executable)
         script = self.root / 'tools' / 'sandbox_server.py'
-        cmd = [str(py_exe), str(script), '--config', str(cfg_path)]
+        run = server_guard.ServerRun(self.sandbox_server_dir, cfg.port)
+        cmd = [str(py_exe), str(script), '--config', str(cfg_path), '--launcher-guard', run.name]
         if self._custom_sandbox_server_dir is not None:
             cmd += ['--state-dir', str(self.sandbox_server_dir)]
         if self._sandbox_loopback_only:
@@ -1015,6 +1032,7 @@ class LauncherState:
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(self.root),
+                    stdin=guard,
                     stdout=out_handle,
                     stderr=subprocess.STDOUT,
                     close_fds=True,
@@ -1024,6 +1042,7 @@ class LauncherState:
                 out_handle.close()
         with self._lock:
             self.sandbox_server_proc = proc
+            self._server_run = run
         return dict(
             ok=True,
             pid=getattr(proc, 'pid', 0),
@@ -1033,63 +1052,56 @@ class LauncherState:
         )
 
     def stop_sandbox_server(self):
-        with self._lock:
+        with self._game_launch_lock:
             proc = self.sandbox_server_proc
-            if proc is not None:
-                self._closing_children.append(proc)
-            self.sandbox_server_proc = None
-        shard_pids = []
-        status_file = self.sandbox_server_dir / 'server-status.json'
-        if status_file.is_file():
+            run = self._server_run
             try:
-                snap = json.loads(status_file.read_text(encoding='utf-8'))
-                for sh in (snap.get('active_shards') or ()):
-                    pid = int((sh or {}).get('pid') or 0)
-                    if pid > 0:
-                        shard_pids.append(pid)
-            except (OSError, ValueError, TypeError):
-                pass
-        stop_file = self.sandbox_server_dir / 'stop-server'
-        self.sandbox_server_dir.mkdir(parents=True, exist_ok=True)
-        stop_file.touch(exist_ok=True)
-        forced_kill = False
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.wait(timeout=15)
-            except Exception:
-                forced_kill = True
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=5)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except Exception:
-                        pass
-        if forced_kill and os.name == 'nt' and shard_pids:
-            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-            for spid in shard_pids:
-                try:
-                    subprocess.run(
-                        ['taskkill', '/F', '/PID', str(int(spid))],
-                        capture_output=True, timeout=5, creationflags=flags,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    pass
-        rcon_file = self.sandbox_server_dir / 'rcon.json'
-        if rcon_file.exists():
-            try:
-                rcon_file.unlink()
-            except OSError:
-                pass
-        cfg = self._load_sandbox_cfg()
-        if getattr(self.network_manager, 'upnp_active', False):
-            try:
-                self.network_manager.disable_access(cfg.port)
-            except Exception:
-                pass
+                if proc is not None and proc.poll() is None:
+                    if run is None:
+                        raise server_guard.Unavailable('Cannot identify this server launch.')
+                    run.request_stop(self.network_manager)
+                    proc.wait(timeout=15)
+                with server_guard.reserve(self.root):
+                    if proc is None:
+                        return dict(ok=True, message='No server is running in this launcher.')
+                    self._finish_server_stop(proc)
+            except (server_guard.Unavailable, OSError, subprocess.SubprocessError) as error:
+                if proc is not None and run is not None and self._stop_pending is None:
+                    self._stop_pending = proc
+                    threading.Thread(target=self._await_server_exit, args=(proc,),
+                                     name='launcher-stop-cleanup', daemon=True).start()
+                message = ('Server shutdown is unconfirmed. Wait for all areas to close before '
+                           'starting another server or repairing. Check local storage access.')
+                return dict(ok=False, message=message, error=str(error))
         return dict(ok=True, server=self.sandbox_server_snapshot(), message='Dedicated Sandbox Server stopped.')
+
+    def _await_server_exit(self, proc):
+        # The Stop button disappears when the coordinator exits. Finish late
+        # cleanup without relying on another click or blocking the HTTP server.
+        for _ in range(300):
+            time.sleep(1)
+            with self._game_launch_lock:
+                if self._stop_pending is not proc:
+                    return
+                try:
+                    if proc.poll() is None:
+                        continue
+                    with server_guard.reserve(self.root):
+                        self._finish_server_stop(proc)
+                    return
+                except (server_guard.Unavailable, OSError, subprocess.SubprocessError):
+                    continue
+
+    def _finish_server_stop(self, proc):
+        if self.sandbox_server_proc is not proc:
+            return
+        run = self._server_run
+        with self._lock:
+            self.sandbox_server_proc = None
+            self._server_run = None
+            self._stop_pending = None
+        if run is not None:
+            run.finish(self.network_manager)
 
     def send_sandbox_rcon(self, command: str):
         cmd_line = str(command or '').strip()
@@ -1241,6 +1253,10 @@ class LauncherState:
         )
 
     def configure_network_access(self, payload: dict):
+        with self._game_launch_lock:
+            return self._configure_network_access(payload)
+
+    def _configure_network_access(self, payload):
         body = payload if isinstance(payload, dict) else {}
         action = str(body.get('action') or 'status').strip().lower()
         cfg = self._load_sandbox_cfg()

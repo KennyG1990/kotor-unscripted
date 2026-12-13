@@ -787,6 +787,7 @@ class SandboxClusterCoordinator:
         k2_game_dir: Path | None = None,
         async_shard_boot: bool | None = None,
         keep_store_open: bool | None = None,
+        launcher_guard: int | None = None,
     ):
         self.root = Path(root)
         self.state_dir = Path(state_dir)
@@ -799,6 +800,7 @@ class SandboxClusterCoordinator:
         self.ai_router = ai_router if ai_router is not None else sbx_srv.SandboxAiRouter(self.root, self.config)
         self.loopback_only = bool(loopback_only)
         self.isolated_runtime = bool(isolated_runtime)
+        self.launcher_guard = launcher_guard
         self.shard_spawner = shard_spawner
         self.async_shard_boot = (shard_spawner is None) if async_shard_boot is None else bool(async_shard_boot)
         self._keep_store_open_pref = keep_store_open
@@ -988,6 +990,7 @@ class SandboxClusterCoordinator:
             cmd,
             cwd=str(runtime_dir),
             stdout=out_log,
+            **({"stdin": self.launcher_guard} if self.launcher_guard is not None else {}),
             stderr=subprocess.STDOUT,
             env=env,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
