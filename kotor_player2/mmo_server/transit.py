@@ -49,14 +49,24 @@ def ship_actions(source, entry, actions):
     return [bind(action) for action in actions]
 
 
+def live_roster(source, entry):
+    from . import admission
+
+    try:
+        clients = admission.checked_roster(source.host.state('netstatus'))['clients']
+    except ValueError:
+        return None
+    return clients if matches_roster(entry, clients) else None
+
+
 def connected(source, entry):
-    return matches_roster(entry, source.host.state('netstatus').get('clients') or ())
+    return live_roster(source, entry) is not None
 
 
 def matches_roster(entry, clients):
     character = (entry.get('guest') or {}).get('name')
     key = entry.get('name') or character
-    if not key or not character:
+    if not key or not character or not key.strip() or not character.strip():
         return False
     # Legacy native redirect resolves a name before a numeric connection ID.
     for client in clients:
@@ -64,8 +74,8 @@ def matches_roster(entry, clients):
         if same_session(entry, client):
             continue
         if (str(name) == str(entry.get('id')) or client.get('id') == entry.get('id')
-                or (name or '').casefold() == key.casefold()
-                or ((client.get('guest') or {}).get('name') or '').casefold() == character.casefold()):
+                or (name or '').strip().casefold() == key.strip().casefold()
+                or ((client.get('guest') or {}).get('name') or '').strip().casefold() == character.strip().casefold()):
             return False
     return sum(bool(same_session(entry, client)) for client in clients) == 1
 

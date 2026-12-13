@@ -1888,7 +1888,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
             def spawner(shard_cfg, shard_dir):
                 h = FakeDedicatedHost(module=sbx_clu._module_for_zone(shard_cfg.zone_id))
-                if shard_cfg.zone_id not in ('manm26aa', 'ebo_m12aa'):
+                if shard_cfg.zone_id != 'manm26aa':
                     h.clients = []  # The prewarmed destination has no guest before travel.
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
@@ -1925,6 +1925,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(hud_json['sn'])
 
             # Pick row 0 (Board the Ebon Hawk) via !_menu 0 -> vault exported & imported BEFORE redirect
+            traveller = _entry(hub_host, 'Kael')
             hub_host.chat_lines.append('Kael: !_menu 0')
             cluster.step_all()
             self.assertIn('ebo_m12aa', cluster.shards)
@@ -1934,6 +1935,9 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(len(hub_host.redirects) == 1)
             self.assertIn(f':{ebo["port"]}', hub_host.redirects[0][1])
 
+            self.assertNotIn(traveller, hub_host.clients)
+            self.assertFalse(ebo_host.clients)
+            ebo_host.clients.append(traveller)
             # Inside Ebon Hawk: Galaxy Map + Boarding Ramp + Kolto Locker spawned; chart Flashpoint & disembark!
             self.assertEqual({p['role'] for p in ebo_host.placeables}, {'galaxy_map', 'ebon_ramp', 'kolto_tank', 'holodeck_term', 'ship_vault', 'craft_bench'})
             gmap = next(p for p in ebo_host.placeables if p['role'] == 'galaxy_map')

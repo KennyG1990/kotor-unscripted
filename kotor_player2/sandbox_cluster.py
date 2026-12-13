@@ -28,7 +28,7 @@ import threading
 import time
 
 from .mmo_server import admission, capacity, checkpoint, held_recovery, restart, roster, transit, weekly_claims, world_slots
-from .mmo_server.handoff import HandoffRefused, prepare_character, require_connected
+from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
     ailive_councils as ailive_councils_mod,
@@ -1266,10 +1266,9 @@ class SandboxClusterCoordinator:
                                self.config.max_players, self.config.shard_port_span,
                                parse_shard_key, format_shard_key)
 
-    def _require_seat(self, key, dest, name):
-        clients = dest['daemon'].host.state('netstatus')['clients']
-        if not isinstance(clients, list):
-            raise HandoffRefused('Could not confirm destination capacity')
+    def _require_seat(self, key, dest, entry):
+        name = entry['guest']['name'].lower()
+        clients = destination_roster(dest['daemon'], entry)
         with self._boot_lock:
             if (self.shards.get(key) is not dest or dest.get('restart_uncertain')
                     or self._transit.active.get(name) != key or self._transit.paused
@@ -1360,7 +1359,7 @@ class SandboxClusterCoordinator:
         authoritative = self.config.authoritative_vault
 
         def check_destination():
-            self._require_seat(dest_key, dest, gname.lower())
+            self._require_seat(dest_key, dest, guest_entry)
 
         try:
             check_destination()
@@ -1369,18 +1368,16 @@ class SandboxClusterCoordinator:
             else:
                 # Optional seeding for hosts that allow client-owned characters.
                 try:
-                    source_daemon.sync_vault_snapshots()
+                    seed_optional(source_daemon, dest['daemon'], guest_entry, check_destination)
+                except HandoffRefused:
+                    raise
                 except Exception as exc:
                     self._record_error(dest_key, 'optional_vault', type(exc).__name__)
-                else:
-                    check_destination()
-                    try:
-                        dest['daemon'].import_player_vault(gname)
-                    except Exception as exc:
-                        self._record_error(dest_key, 'optional_vault', type(exc).__name__)
             if sandbox_mod.is_ship_zone(zid):
                 require_connected(source_daemon, guest_entry)
                 sinfo = source_daemon._ship_instance_for(gname, refresh_owner=True)
+                require_connected(source_daemon, guest_entry)
+                check_destination()
                 if not dest['daemon'].expect_player_phase(guest_entry.get('name') or gname, int(sinfo['phase_id'])):
                     raise HandoffRefused('Ship phase not confirmed')
         except Exception as exc:
@@ -1412,7 +1409,7 @@ class SandboxClusterCoordinator:
                     raise HandoffRefused('Transfer session changed')
                 check_destination()
                 ok = source_daemon.redirect_guest(
-                    tref, redirect_target, prepared_name=gname if authoritative else None, session=guest_entry,
+                    tref, redirect_target, prepared_name=gname, session=guest_entry,
                     check_destination=check_destination,
                 )
                 if ok:

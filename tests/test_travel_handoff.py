@@ -2,7 +2,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 import threading
 import time
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -146,7 +146,7 @@ def test_client_owned_travel_still_uses_optional_import(route, monkeypatch):
     seed = Mock(return_value=False)
     monkeypatch.setattr(ship, 'import_player_vault', seed)
     assert src._board_ship('Aria', guest, clients=[guest])
-    seed.assert_called_once_with('Aria')
+    seed.assert_called_once_with('Aria', expected=('Aria', '1007'), check_transfer=ANY)
     assert len(src.host.redirects) == 1
 
 
@@ -329,7 +329,7 @@ def test_replacement_during_destination_import_never_redirects(route, monkeypatc
 
     monkeypatch.setattr(ship, '_sandbox_op', command)
     if not strict:
-        monkeypatch.setattr(ship, 'import_player_vault', lambda _: replace())
+        monkeypatch.setattr(ship, 'import_player_vault', lambda _, **kwargs: replace())
     assert not cluster.request_player_transfer(source, guest, 'ebo_m12aa')
     assert not source.host.redirects
     assert 'aria' not in cluster._expected_shard_for_player
@@ -477,6 +477,8 @@ def test_ship_click_resolves_character_by_live_actor_not_connection_text(route, 
     guest['name'] = 'Connection'
     bystander = dict(id=8, name='Separate', guest=dict(id=300, name='Connection', level=4))
     daemon = source if role == 'ebon_board' else ship
+    if role == 'ebon_ramp':
+        source.host.clients = []
     daemon.host.clients = [bystander, guest]
     daemon.host.vault_store['Connection'] = dict(name='Connection', token='700', b64='TElWRQ==')
     daemon._ensure_player('Aria', mark_dirty=True)['ship_planet'] = 'danm13'

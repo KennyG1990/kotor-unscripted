@@ -65,12 +65,14 @@ class PlayerRecordsMixin:
         self._profile_versions.pop(gname, None)
         self._downed_players.pop(gname, None)
 
-    def sync_vault_snapshots(self, filter_name: str = '', *, clients=None) -> int:
+    def sync_vault_snapshots(self, filter_name: str = '', *, clients=None, check_transfer=None) -> int:
         """Save only active native snapshots whose clients stayed connected through export."""
         if self._held_profiles:
             if clients is None or filter_name:
                 return 0
             return admission.save_uncontested(self, clients)
+        if check_transfer:
+            clients = check_transfer()
         try:
             before = vaults.roster(clients) if clients is not None else vaults.active(self.host)
             now = time.monotonic()
@@ -80,21 +82,26 @@ class PlayerRecordsMixin:
             if not selected:
                 return 0
             snapshots = vaults.capture(self, selected, filtered=bool(filter_name))
-            if vaults.active(self.host) != before:
+            if not check_transfer and vaults.active(self.host) != before:
                 return 0
         except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
+            return 0
+        if check_transfer and vaults.roster(check_transfer()) != before:
             return 0
         try:
             vaults.persist(self, snapshots)
         except vaults.OwnerConflict:
             self.events.append('[VAULT] Ambiguous character ownership. Previous snapshot retained.')
             return 0
-        self._last_vault_sync = time.monotonic()
+        if not filter_name:
+            self._last_vault_sync = time.monotonic()
         return len(snapshots)
 
-    def import_player_vault(self, name: str, *, require_ack=False, expected=None) -> bool:
+    def import_player_vault(self, name: str, *, require_ack=False, expected=None, check_transfer=None) -> bool:
         """Seed exactly one stored native record. Never fill in missing fields from a cache."""
         store = getattr(self, 'cluster_store', None)
+        if check_transfer and store is None:
+            return False
         if store is not None:
             key, tok, b64 = self._call_store(store.load_vault_record_unlocked, store.load_vault_record, name)
         else:
@@ -103,7 +110,9 @@ class PlayerRecordsMixin:
             tok, b64 = str(prec.get('owner_token') or ''), prec.get('vault_b64')
         if not vaults.valid(key, tok, b64) or (expected is not None and expected != (key, tok)):
             return False
-        if store is not None:
+        if check_transfer:
+            check_transfer()
+        elif store is not None:
             prec = self._ensure_player(name, refresh_from_disk=True)
         try:
             res = self._sandbox_op('vault_import', key, tok, b64)
@@ -111,12 +120,17 @@ class PlayerRecordsMixin:
                 accepted = res.get('ok') is True and res.get('name') == key and res.get('token') == tok
             else:
                 accepted = bool((res or {}).get('ok', True))
-            if accepted:
-                prec.update(owner_token=tok, vault_b64=b64, vault_connection=key)
-            return accepted
         except Exception as exc:
             self._log_vault_refusal(name, exc)
             return False
+        if accepted:
+            if check_transfer:
+                check_transfer()
+                # A traveller must not refresh an existing destination profile from disk.
+                prec = self.players.get(name)
+            if prec is not None:
+                prec.update(owner_token=tok, vault_b64=b64, vault_connection=key)
+        return accepted
 
     def _log_vault_refusal(self, name: str, exc: Exception) -> None:
         """#275: the world refused the saved character, so the player arrives with a fresh one. Admins hear why."""

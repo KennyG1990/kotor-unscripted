@@ -215,10 +215,15 @@ class CombinedGalaxyUnitTests(unittest.TestCase):
             comb_clu.shards['301nar'] = {'daemon': dst_k2, 'port': 27201, 'last_occupied_at': 0.0}
             guest = {'id': 2, 'guest': {'name': 'Hero'}, 'address': '127.0.0.1:50000'}
 
+            self.assertFalse(comb_clu.request_player_transfer(src_k1, guest, '301nar'))
+            self.assertFalse(src_k1.redirects or dst_k2.vault_imports)
+            dst_k2.host.state.return_value = dict(clients=[])
             self.assertTrue(comb_clu.request_player_transfer(src_k1, guest, '301nar'))
             self.assertEqual([('2', ':27201|game=k2')], src_k1.redirects)
             self.assertIn('Hero', dst_k2.vault_imports)
 
+            src_k1.host.state.return_value = dict(clients=[])
+            dst_k2.host.state.return_value = dict(clients=[guest])
             self.assertTrue(comb_clu.request_player_transfer(dst_k2, guest, 'tar_m02aa'))
             self.assertEqual([('2', ':27200|game=k1')], dst_k2.redirects)
 
