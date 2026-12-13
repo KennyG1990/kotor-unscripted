@@ -25,8 +25,11 @@ import sqlite3
 import threading
 import time
 
-from . import crafting_storage, guild_storage, legacy_import, legacy_players, legacy_world, raid_storage, world_identity
+from . import crafting_storage, guild_storage, legacy_import, legacy_players, legacy_world, raid_storage, territory_storage, world_identity
 from .mmo_server import vaults
+
+
+_UNSET = object()
 
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -848,41 +851,30 @@ class ClusterStore:
             except (ValueError, TypeError):
                 return 0
 
-    def load_conquest_unlocked(self) -> dict | None:
+    def load_conquest_unlocked(self, *, with_revision: bool = False):
         self._ensure_schema_unlocked()
         with self._use_conn_unlocked() as conn:
-            terr_rows = conn.execute('SELECT zone_id, state_json FROM conquest_territories').fetchall()
-            meta_rows = conn.execute('SELECT key, value_json FROM conquest_meta').fetchall()
-            if not terr_rows and not meta_rows:
-                return None
-            out: dict = {'territories': {}}
-            for zid, sjson in terr_rows:
-                try:
-                    trec = json.loads(sjson)
-                except ValueError:
-                    trec = None
-                if isinstance(trec, dict):
-                    out['territories'][zid] = trec
-            for k, vjson in meta_rows:
-                try:
-                    out[k] = json.loads(vjson)
-                except ValueError:
-                    pass
-            return out
+            snapshot = territory_storage.read(conn)
+        return snapshot if with_revision else snapshot[0]
 
-    def load_conquest(self) -> dict | None:
+    def load_conquest(self, *, with_revision: bool = False):
         with self.lock:
-            return self.load_conquest_unlocked()
+            return self.load_conquest_unlocked(with_revision=with_revision)
 
-    def save_conquest_unlocked(self, state: dict) -> None:
+    def save_conquest_unlocked(self, state: dict, *, expected=_UNSET) -> bytes:
         now_ts = time.time()
         with self.transaction_unlocked() as conn:
+            if expected is _UNSET:
+                digest = territory_storage.revision(state)
+            else:
+                digest = territory_storage.check_write(conn, state, expected)
             self._write_conquest_conn(conn, state, now_ts)
             self._set_meta_flag_unlocked(conn, 'legacy_conquest_migrated', '1')
+        return digest
 
-    def save_conquest(self, state: dict) -> None:
+    def save_conquest(self, state: dict, *, expected=_UNSET) -> bytes:
         with self.lock:
-            self.save_conquest_unlocked(state)
+            return self.save_conquest_unlocked(state, expected=expected)
 
     # ------------------------------------------------------------------
     # Guilds & Invites
