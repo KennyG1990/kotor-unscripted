@@ -1190,6 +1190,7 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
     bmgr = getattr(daemon, 'bounty_mgr', None)
     if bmgr is None:
         return False
+    weekly_claims.retry_menu_reload(daemon, pname)
     prec = travel_profiles.read(daemon, pname)
     now = time.time()
     wb = bmgr.ensure_state(prec, ts=now)

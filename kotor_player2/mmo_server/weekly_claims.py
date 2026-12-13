@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 import sqlite3
 
-from ..cluster_store import profile_version
+from ..cluster_store import profile_payload, profile_version
 
 
 class StaleProfile(Exception):
@@ -128,6 +128,26 @@ def reserve(daemon, name, week, candidates, claimed):
     return ticket
 
 
+def _pending_state(daemon, name):
+    row = daemon.players.get(name) or {}
+    return (profile_version(profile_payload(row)), row.get('vault_connection'), row.get('vault_b64'))
+
+
+def retry_menu_reload(daemon, name):
+    """Only retry a failed weekly reload if nothing has changed locally since failure."""
+    pending = getattr(daemon, '_weekly_failed_reload', {})
+    if name not in pending or name not in daemon._weekly_refresh_required:
+        return
+    if pending[name] != _pending_state(daemon, name):
+        return
+    try:
+        daemon._ensure_player(name, refresh_from_disk=True)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return
+    if name not in daemon._weekly_refresh_required:
+        pending.pop(name, None)
+
+
 def recover(daemon, name, reason):
     # Even a failure in an earlier leg (e.g. crafting) can coincide with a
     # concurrent profile update. Do not flush speculative state on autosave.
@@ -143,6 +163,10 @@ def recover(daemon, name, reason):
                     daemon._weekly_refresh_required.discard(name)
     except Exception:
         reason = 'Weekly profile could not be reloaded. Operator review required.'
+    if name in daemon._weekly_refresh_required:
+        if not hasattr(daemon, '_weekly_failed_reload'):
+            daemon._weekly_failed_reload = {}
+        daemon._weekly_failed_reload[name] = _pending_state(daemon, name)
     return report(daemon, reason)
 
 

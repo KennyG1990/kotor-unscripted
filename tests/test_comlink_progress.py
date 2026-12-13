@@ -42,3 +42,22 @@ def test_comlink_keeps_pending_progress(route, menu, state):
         assert profiles.progress(store.load_player('Bryn')) == 1
         d._save_players(names=['Aria'])
         assert profiles.progress(store.load_player('Aria')) == expected
+
+
+def test_weekly_reload_cannot_discard_progress_earned_after_read_error(route, monkeypatch):
+    from kotor_player2.mmo_server import weekly_claims
+
+    _, d, _, row = route
+    p = profiles.quest(d, dirty=False)
+
+    def unavailable(*args, **kwargs):
+        raise OSError('simulated read error')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(d.cluster_store, 'load_player_unlocked', unavailable)
+        weekly_claims.recover(d, 'Aria', 'review')
+    p['active_faction_quest']['progress'] = 9
+    assert not mmo_comlink.open_bounties_and_titles_menu(d, 7, 'Aria', row)
+    assert profiles.progress(p) == 9
+    assert 'Aria' in d._weekly_refresh_required
+    assert profiles.progress(d.cluster_store.load_player('Aria')) == 1
