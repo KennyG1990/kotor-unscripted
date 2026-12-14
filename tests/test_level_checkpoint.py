@@ -240,3 +240,69 @@ def test_new_session_after_missed_export(standalone, same_owner, clock):
     assert bool(d._held_profiles) != same_owner
     assert d.cluster_store.load_player('Hero')['last_level'] == (9 if same_owner else 7)
     assert d.cluster_store.load_player_vault('Hero')[1] == ('UkVKT0lO' if same_owner else 'T0xE')
+
+
+def test_split_name_guest_admitted_and_checkpointed_beside_numeric_bystander(standalone):
+    from kotor_player2 import sandbox_server
+    from kotor_player2.mmo_server import transit
+
+    d = standalone
+    d.initialize_world()
+    dax = joined(1, 'Dax', 7, '2')
+    bryn = joined(2, 'Bryn', 7, 'PilotB')
+    d.host.clients = [dax, bryn]
+    d.host.vault_store = {
+        '2': dict(name='2', token='101', b64='REFY'),
+        'PilotB': dict(name='PilotB', token='202', b64='QlJZTg=='),
+    }
+    d.step()
+    assert not d._held_profiles
+    assert transit.matches_roster(bryn, d.host.clients) is False
+    assert transit.matches_roster(bryn, d.host.clients, numeric_guard=False) is True
+
+    bryn['guest']['level'] = 8
+    d.host.vault_store['PilotB']['b64'] = 'TElWRQ=='
+    d.step()
+    assert not d._held_profiles
+    assert d.cluster_store.load_player('Bryn')['last_level'] == 8
+    assert d.cluster_store.load_vault_record('Bryn') == ('PilotB', '202', 'TElWRQ==')
+
+    dest = sandbox_server.SandboxServerDaemon(
+        d.root,
+        test_server_checkpoint.FakeDedicatedHost(module='tar_m03aa'),
+        d.server_dir,
+        sandbox_server.SandboxServerConfig(zone_id='tar_m03aa', port=d.config.port + 1, bot_count=0),
+        cluster_store=d.cluster_store,
+        shared_players_lock=d.cluster_store.lock,
+    )
+    dest.initialize_world()
+    dest.host.clients = [dict(id=1, name='2', guest=dict(id=101, name='Dax', level=7))]
+    dest.host.vault_store = {'2': dict(name='2', token='101', b64='REFY')}
+    dest.step()
+    dest.host.clients.append(dict(id=2, name='PilotB', guest=dict(id=202, name='Bryn', level=8)))
+    dest.host.vault_store['PilotB'] = dict(name='PilotB', token='202', b64='TElWRQ==')
+    dest.step()
+    assert not dest._held_profiles
+    assert 'Bryn' in dest._active_guest_names
+
+
+@pytest.mark.parametrize('fault', ['dup_id', 'dup_conn', 'padded_conn', 'dup_char', 'padded_char'])
+def test_duplicate_or_padded_bystander_still_blocks_admission_and_checkpoint(standalone, fault):
+    from kotor_player2.mmo_server import admission
+
+    d = standalone
+    row = start(d, 'PilotB')
+    d.cluster_store.save_players({'Other': {'name': 'Other', 'credits': 1}})
+    extra = {
+        'dup_id': joined(1, 'Dax', 7, 'Other'),
+        'dup_conn': joined(3, 'Dax', 7, 'pilotb'),
+        'padded_conn': joined(3, 'Dax', 7, ' PilotB '),
+        'dup_char': joined(3, 'hero', 7, 'Other'),
+        'padded_char': joined(3, ' Hero ', 7, 'Other'),
+    }[fault]
+    row['guest']['level'] = 8
+    d.host.clients = [row, extra]
+    accepted = admission.select(d, d.host.clients)
+    assert row not in accepted
+    assert 'hero' in d._held_profiles
+    assert d.cluster_store.load_player('Hero')['last_level'] == 7

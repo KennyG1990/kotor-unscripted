@@ -45,7 +45,7 @@ def _save(daemon, name, identity, level, player):
     rows = admission.checked_roster(daemon.host.state('netstatus'))['clients']
     names, keys, _ = admission.conflicts([rows])
     if (admission.folded(name) in names or admission.folded(key) in keys
-            or not transit.matches_roster(identity, rows)):
+            or not transit.matches_roster(identity, rows, numeric_guard=False)):
         return False
     live = next(row['guest'] for row in rows if transit.same_session(identity, row))
     if not present(live) or effective_level(live, base, daemon.config.galaxy_mode) != level:

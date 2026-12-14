@@ -108,7 +108,7 @@ def _confirmed(daemon, row, name, previous):
             return False
         if any(other != name and vaults.token_id(old) == token for other, (_, old) in owners.items()):
             return False
-        if not transit.matches_roster(row, daemon.host.state('netstatus')['clients']):
+        if not transit.matches_roster(row, daemon.host.state('netstatus')['clients'], numeric_guard=False):
             return False
     return _resume(daemon, name, owners)
 

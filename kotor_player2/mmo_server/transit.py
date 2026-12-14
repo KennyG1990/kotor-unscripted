@@ -64,7 +64,7 @@ def connected(source, entry):
     return live_roster(source, entry) is not None
 
 
-def matches_roster(entry, clients):
+def matches_roster(entry, clients, *, numeric_guard=True):
     character = (entry.get('guest') or {}).get('name')
     key = entry.get('name') or character
     if not key or not character or not key.strip() or not character.strip():
@@ -74,7 +74,7 @@ def matches_roster(entry, clients):
         name = client.get('name') or (client.get('guest') or {}).get('name')
         if same_session(entry, client):
             continue
-        if (str(name) == str(entry.get('id')) or client.get('id') == entry.get('id')
+        if ((numeric_guard and str(name) == str(entry.get('id'))) or client.get('id') == entry.get('id')
                 or (name or '').strip().casefold() == key.strip().casefold()
                 or ((client.get('guest') or {}).get('name') or '').strip().casefold() == character.strip().casefold()):
             return False
