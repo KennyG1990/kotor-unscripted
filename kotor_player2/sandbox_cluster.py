@@ -540,8 +540,8 @@ def build_dedicated_args(exe_path, game_dir, cfg: sbx_srv.SandboxServerConfig, c
     mode = sandbox_mod.normalize_galaxy_mode(getattr(cfg, 'galaxy_mode', 'k1'))
     zspec = sandbox_mod.ZONE_BY_ID.get(str(cfg.zone_id or '').strip().lower())
     shard_game = zspec.game_id if zspec is not None else 'k1'
-    has_k2_overlay = (mode == 'combined') or games_mod.is_valid_k2_install(k2_dir)
-    hud_profile = 'k2' if (mode in ('k2', 'combined') or shard_game == 'k2' or has_k2_overlay) else 'k1'
+    has_k2_overlay = (mode == 'combined')
+    hud_profile = 'k2' if (mode in ('k2', 'combined') or shard_game == 'k2') else 'k1'
     args = [
         str(exe_path),
         '--game', str(game_dir),

@@ -117,6 +117,7 @@ jobs:
           tests/test_legacy_characters.py
           tests/test_legacy_ledgers.py
           tests/test_legacy_world.py
+          tests/test_arrivals_and_k1_mode.py
           tests/test_guild_storage.py
           tests/test_raid_storage.py
           tests/test_territory_storage.py

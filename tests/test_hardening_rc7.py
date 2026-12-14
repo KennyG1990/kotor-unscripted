@@ -287,14 +287,23 @@ class TestHardeningRC7(unittest.TestCase):
                     (gpath / fname).write_bytes(b'k' * 2048)
             k2_real = root / 'games' / 'k2'
 
-            # K1 MMO client with real K2 install runs full K2 overlay (--hud k2 + --k2game + --k2merge 1)
+            # Pure k1 mode stays pure K1 even when a valid K2 install exists on disk
             args_k1 = sandbox_client.build_client_args(
                 Path('engine.exe'), root / 'test-install', 'SoloK1', '127.0.0.1:27016',
                 galaxy_mode='k1', k1_dir=root / 'test-install', k2_dir=k2_real,
             )
-            self.assertIn('--k2game', args_k1)
-            self.assertEqual(args_k1[args_k1.index('--k2merge') + 1], '1')
-            self.assertEqual(args_k1[args_k1.index('--hud') + 1], 'k2')
+            self.assertNotIn('--k2game', args_k1)
+            self.assertNotIn('--k2merge', args_k1)
+            self.assertEqual(args_k1[args_k1.index('--hud') + 1], 'k1')
+
+            # Combined mode with valid K2 install activates the full K2 overlay
+            args_comb = sandbox_client.build_client_args(
+                Path('engine.exe'), root / 'test-install', 'SoloComb', '127.0.0.1:27016',
+                galaxy_mode='combined', k1_dir=root / 'test-install', k2_dir=k2_real,
+            )
+            self.assertIn('--k2game', args_comb)
+            self.assertEqual(args_comb[args_comb.index('--k2merge') + 1], '1')
+            self.assertEqual(args_comb[args_comb.index('--hud') + 1], 'k2')
 
             # Without a valid K2 install, --k2game/--k2merge are omitted and HUD falls back to k1
             k2_missing = root / 'games' / 'missing'

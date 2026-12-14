@@ -1,7 +1,9 @@
 """New arrivals: class key, epoch, starter kits and first provisioning."""
 from __future__ import annotations
 
+import base64
 import math
+import struct
 import time
 from ..mmo_director import ZONE_HUB_SPAWN_OVERRIDES
 from ..mmo_progression import effective_level
@@ -17,22 +19,139 @@ from .constants import (
 from .menu_actions import _BoundMenuActions
 
 
+def decode_guest_primary_class_id(vault_b64: str) -> int | None:
+    """Decode the primary creature class ID from a base64 `net::GuestCharacter` wire payload."""
+    s = str(vault_b64 or '').strip()
+    if not s:
+        return None
+    try:
+        raw = base64.b64decode(s, validate=True)
+    except Exception:
+        return None
+    if len(raw) < 3 or raw[0] != 23:
+        return None
+    name_len = struct.unpack_from('<H', raw, 1)[0]
+    pos = 3 + name_len + 9  # appearance (i32) + gender (u8) + portrait (i32)
+    if len(raw) < pos + 1:
+        return None
+    class_count = raw[pos]
+    pos += 1
+    if class_count < 1 or len(raw) < pos + 4:
+        return None
+    return int(struct.unpack_from('<hh', raw, pos)[0])
+
+
+def _valid_pos(raw) -> tuple[float, float, float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        return None
+    try:
+        x = float(raw[0])
+        y = float(raw[1])
+        z = float(raw[2]) if len(raw) >= 3 and raw[2] is not None else 0.0
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        return None
+    return (x, y, z)
+
+
 class ArrivalsMixin:
     """New arrivals: class key, epoch, starter kits and first provisioning."""
 
-    def _guest_class_key(self, guest_entry, prec):
+    ARRIVAL_MIN_SEPARATION = 1.6
+    ARRIVAL_ACCEPT_SEPARATION = 1.35
+
+    @staticmethod
+    def _class_key_from_raw(raw_val) -> str | None:
+        if raw_val is None or isinstance(raw_val, bool):
+            return None
+        if isinstance(raw_val, int):
+            return CLASS_ID_TO_KEY.get(raw_val)
+        s = str(raw_val).strip()
+        if not s:
+            return None
+        try:
+            cid = int(s)
+        except ValueError:
+            low = s.lower()
+            return low if low in STARTER_KITS else None
+        return CLASS_ID_TO_KEY.get(cid)
+
+    def _guest_class_key(self, guest_entry, prec, *, allow_vault_export: bool = False):
         if prec.get('class_key') in STARTER_KITS:
             return prec['class_key']
         g = (guest_entry or {}).get('guest') or {}
         classes = g.get('classes') or []
         if classes and isinstance(classes[0], dict):
-            cid = classes[0].get('clazz') if 'clazz' in classes[0] else classes[0].get('id')
-            if cid is not None and int(cid) in CLASS_ID_TO_KEY:
-                return CLASS_ID_TO_KEY[int(cid)]
-        raw_cls = str(g.get('class') or '').strip().lower()
-        if raw_cls in STARTER_KITS:
-            return raw_cls
+            for field in ('clazz', 'id', 'class'):
+                if field in classes[0]:
+                    mapped = self._class_key_from_raw(classes[0].get(field))
+                    if mapped is not None:
+                        return mapped
+        mapped_cls = self._class_key_from_raw(g.get('class'))
+        if mapped_cls is not None:
+            return mapped_cls
+        b64 = str(prec.get('vault_b64') or '').strip()
+        if not b64 and allow_vault_export and hasattr(self, '_sandbox_op'):
+            gname = str(g.get('name') or (guest_entry or {}).get('name') or '').strip()
+            vault_args = (
+                ('vault_export', gname)
+                if (gname and not any(ch.isspace() for ch in gname))
+                else ('vault_export',)
+            )
+            try:
+                res = self._sandbox_op(*vault_args)
+                rows = res.get('players') if isinstance(res, dict) else None
+                if isinstance(rows, list):
+                    match = next(
+                        (
+                            r for r in rows
+                            if isinstance(r, dict)
+                            and gname
+                            and str(r.get('name') or '').strip().lower() == gname.lower()
+                        ),
+                        None,
+                    )
+                    if match is None and len(rows) == 1 and isinstance(rows[0], dict):
+                        match = rows[0]
+                    if match is not None:
+                        b64 = str(match.get('b64') or '').strip()
+            except RuntimeError:
+                pass
+        if b64:
+            decoded_cid = decode_guest_primary_class_id(b64)
+            if decoded_cid in CLASS_ID_TO_KEY:
+                return CLASS_ID_TO_KEY[decoded_cid]
         return 'soldier'
+
+    def _arrival_slot_pos(self, base_pos, occupied, *, slot_hint: int = 0) -> tuple[float, float, float]:
+        base = _valid_pos(base_pos)
+        if base is None:
+            return (0.0, 0.0, 0.0)
+        bx, by, bz = base
+        others = [p for p in (_valid_pos(o) for o in (occupied or ())) if p is not None]
+        if not others:
+            return base
+        min_here = min(math.hypot(bx - ox, by - oy) for ox, oy, _ in others)
+        if min_here >= self.ARRIVAL_MIN_SEPARATION:
+            return base
+        best_pt = base
+        best_clr = min_here
+        start_step = int(slot_hint or 0) % 8
+        for radius in (1.8, 2.8):
+            for k in range(8):
+                ang = math.radians(((start_step + k) % 8) * 45.0)
+                cand = (bx + radius * math.cos(ang), by + radius * math.sin(ang), bz)
+                safe = _valid_pos(self._safe_point(cand, clearance=0.75))
+                if safe is None or math.hypot(safe[0] - bx, safe[1] - by) > 4.5:
+                    continue
+                clr = min(math.hypot(safe[0] - ox, safe[1] - oy) for ox, oy, _ in others)
+                if clr >= self.ARRIVAL_ACCEPT_SEPARATION:
+                    return safe
+                if clr > best_clr:
+                    best_clr = clr
+                    best_pt = safe
+        return best_pt
 
     def _current_epoch_tag(self) -> str:
         return 'k2' if (self.zone.game_id == 'k2' or self.config.galaxy_mode == 'k2') else 'k1'
@@ -121,6 +240,16 @@ class ArrivalsMixin:
             self._recently_evicted.pop(ename, None)
         arriving_names = []
         connected_now = {name for name in prev_active if admission.held(self, name)}
+        guest_positions: dict[str, tuple[float, float, float]] = {}
+        for c in (clients or ()):
+            cg = c.get('guest') or {}
+            cgid = cg.get('id')
+            cgname = cg.get('name') or c.get('name')
+            if not cgid or not cgname:
+                continue
+            p = _valid_pos(cg.get('position') or cg.get('pos') or c.get('pos'))
+            if p is not None:
+                guest_positions[cgname] = p
         for idx, c in enumerate(clients or ()):
             g = c.get('guest') or {}
             gid = g.get('id')
@@ -173,34 +302,48 @@ class ArrivalsMixin:
             )
             moved_district = False
             if needs_kit:
-                cls_key = self._guest_class_key(c, prec)
+                cls_key = self._guest_class_key(c, prec, allow_vault_export=True)
                 self._grant_starter_kit(c, cls_key, announce=True)
                 if not prec.get('district') and self.districts:
                     dname = DISTRICT_ORDER[idx % len(DISTRICT_ORDER)]
                     prec['district'] = dname
                     if dname != 'hub_plaza':
-                        moved_district = self._move_guest(tref, self.districts[dname])
+                        occupied = [pos for pname, pos in guest_positions.items() if pname != gname]
+                        dest = self._arrival_slot_pos(self.districts[dname], occupied, slot_hint=idx)
+                        moved_district = self._move_guest(tref, dest)
+                        if moved_district:
+                            guest_positions[gname] = dest
                 self._save_players(names=[gname])
+            gpos_vec = _valid_pos(g.get('position') or g.get('pos') or c.get('pos'))
+            moved_hub = False
             if (
                 arriving
                 and not moved_district
                 and self.zone.zone_id in ZONE_HUB_SPAWN_OVERRIDES
                 and self.districts.get('hub_plaza')
             ):
-                gpos = g.get('pos') or c.get('pos')
                 near_vanilla = (
-                    not isinstance(gpos, (list, tuple))
-                    or len(gpos) < 2
+                    gpos_vec is None
                     or (
                         self._vanilla_entry_pos is not None
                         and math.hypot(
-                            float(gpos[0]) - self._vanilla_entry_pos[0],
-                            float(gpos[1]) - self._vanilla_entry_pos[1],
+                            gpos_vec[0] - self._vanilla_entry_pos[0],
+                            gpos_vec[1] - self._vanilla_entry_pos[1],
                         ) <= 12.0
                     )
                 )
                 if near_vanilla or needs_kit:
-                    self._move_guest(tref, self.districts['hub_plaza'])
+                    occupied = [pos for pname, pos in guest_positions.items() if pname != gname]
+                    dest = self._arrival_slot_pos(self.districts['hub_plaza'], occupied, slot_hint=idx)
+                    moved_hub = self._move_guest(tref, dest)
+                    if moved_hub:
+                        guest_positions[gname] = dest
+            if arriving and not moved_district and not moved_hub and gpos_vec is not None:
+                occupied = [pos for pname, pos in guest_positions.items() if pname != gname]
+                if any(math.hypot(gpos_vec[0] - ox, gpos_vec[1] - oy) < self.ARRIVAL_ACCEPT_SEPARATION for ox, oy, _ in occupied):
+                    dest = self._arrival_slot_pos(gpos_vec, occupied, slot_hint=idx)
+                    if dest != gpos_vec and self._move_guest(tref, dest):
+                        guest_positions[gname] = dest
         for dname in sorted(prev_active - connected_now):
             if now_prov >= float(self._recently_evicted.get(dname, 0.0)):
                 self._evict_player(dname, transferring=True)

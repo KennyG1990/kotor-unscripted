@@ -38,8 +38,7 @@ def build_client_args(
 ):
     mode = sandbox_mod.normalize_galaxy_mode(galaxy_mode)
     boot_k2 = (mode == 'k2')
-    k2_valid = games_mod.is_valid_k2_install(k2_dir)
-    use_k2_overlay = (mode == 'combined' and bool(k2_dir)) or (mode == 'k1' and k2_valid)
+    use_k2_overlay = (mode == 'combined' and bool(k2_dir))
     hud_profile = 'k2' if (mode in ('k2', 'combined') or use_k2_overlay) else 'k1'
     args = [
         str(exe_path),
