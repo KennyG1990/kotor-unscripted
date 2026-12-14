@@ -23,10 +23,10 @@ dramatic and engaging.
 
 ## Pillars, in priority order
 
-1. **The companion as its own person.** This is the main intent of the project (Ken, 2026-11-11). When pillars
-   compete for time, this one wins.
-2. **The Persistent Galaxy.** A self-hosted persistent world for a server of players (Ken, 2026-12-10: second,
-   ahead of friend co-op).
+1. **The Persistent Galaxy.** A self-hosted persistent world for a server of players — the primary active focus
+   (Ken, 2026-12-13).
+2. **The companion as its own person.** Complete and in maintenance (Ken, 2026-12-13); the original founding intent of
+   the project (Ken, 2026-11-11).
 3. **Friends at your side.** Story Co-op (friends take over your party, up to 3) and Free Co-op (everyone brings a
    hero, up to 8).
 4. **One Old Republic.** KotOR I and KotOR II as one game.
@@ -40,7 +40,9 @@ dramatic and engaging.
    they are in a game, and they do not know the story ahead.
 2. **Bound by the game's rules.** Whatever applies to a vanilla companion applies to them: class, level, feats,
    equipment limits, the party of three, falling in combat, staying quiet in cutscenes. They get no power the game
-   would not give Carth.
+   would not give Carth. This vanilla parity rule applies to the single-player companion; Persistent Galaxy hired
+   companions are not bound by single-player lore parity and may gain group-scaled combat power (such as Force-Bond
+   Tiers 5–10; Ken, 2026-12-13).
 3. **Words have weight.** Anything they say they will do, they do through a real game action, or they don't say it.
    What you say to them is remembered and can move them.
 4. **Changeable, but not cheap.** Beliefs shift through persuasion and through what they watch you do. Change is
@@ -89,6 +91,10 @@ dramatic and engaging.
 - **Part of the game.** The companion launches with the game and is used entirely from inside it. The browser
   panel is a developer's tool, never something a player needs.
 - **Cheap to run.** By default the companion stays under 200 Player2 joules a day.
+- **Private sheet.** The hidden parts of the companion's sheet (their secret, personal story, and underlying numbers)
+  stay hidden from the player (Ken, 2026-12-13).
+- **Mind tricks carry a price.** Mind tricks can work on the companion now, at a heavy trust and reactance cost later
+  (Ken, 2026-12-13).
 
 ### What the companion must never do
 
@@ -136,6 +142,7 @@ These are Ken's decisions. Reopen one only by asking him on the board.
 - Not a remaster and not a theme-park MMO.
 - No swoop mounts (retired by MOUNT-2, 2026-12-10).
 - No Trakata or Aqinos lightsaber forms (FORMS-4).
+- No 6-DoF space flight or starfighter dogfighting (Ken, 2026-12-13).
 - No game files shipped or downloaded. It needs the player's own copy and never touches their original install or
   saves.
 - Free and open source.
@@ -168,7 +175,5 @@ Each of these is a scene we can run and watch.
 
 ## Open calls
 
-Still undecided. Neither one blocks current work.
-
-1. Does the player see the hidden parts of the companion's sheet (their secret, their personal story, the numbers)?
-2. Do mind tricks work on the companion (succeeding now, at a cost later), or are they disallowed?
+None currently open (Ken settled both companion calls on 2026-12-13: hidden sheet stays private; mind tricks work at a
+heavy trust and reactance cost later).
