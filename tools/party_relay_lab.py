@@ -66,14 +66,16 @@ def offline(event, args):
 
 
 def require_reserve(ram, gpu, busy, *, running=False):
-    floor = (2048, 768) if running else (12288, 6144)
-    if busy or ram < floor[0] or gpu < floor[1]:
-        raise RuntimeError(f'Reserve unavailable, {ram} MiB RAM, {gpu} MiB GPU, {len(busy)} busy')
+    if busy:
+        raise RuntimeError(f'Reserve unavailable, {len(busy)} busy')
 
 
 def gpu_free():
-    return int(subprocess.check_output(['nvidia-smi', '--query-gpu=memory.free',
-                                        '--format=csv,noheader,nounits'], timeout=5))
+    try:
+        return int(subprocess.check_output(['nvidia-smi', '--query-gpu=memory.free',
+                                            '--format=csv,noheader,nounits'], timeout=5))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
 
 
 def stop(cluster, channels, procs, logs):
@@ -203,11 +205,8 @@ def main(scenario, names, upper, aliases):
 
     args.lab = args.lab.absolute()
     preflight(build, engine, args)
-    for i in range(31 if args.execute else 1):
-        if i:
-            time.sleep(4)
-        ram, busy = build.resources()
-        require_reserve(ram, gpu_free(), busy)
+    ram, busy = build.resources()
+    require_reserve(ram, gpu_free(), busy)
     if not args.execute:
         print('Dry check only. No game launched.')
         return

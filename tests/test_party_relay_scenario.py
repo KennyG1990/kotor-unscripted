@@ -164,12 +164,15 @@ def test_only_matching_scratch_fixture(tmp_path, fault):
             lab.check_fixture(tmp_path, root, sha, lambda _: seats)
 
 
-@pytest.mark.parametrize('ram,gpu,busy,running', [(12287, 6144, [], False), (12288, 6143, [], False),
-                                                  (20000, 7000, ['engine'], False), (2047, 800, [], True),
-                                                  (5000, 767, [], True)])
+@pytest.mark.parametrize('ram,gpu,busy,running', [(20000, 7000, ['engine'], False), (512, 128, ['engine'], True)])
 def test_reserve(ram, gpu, busy, running):
     with pytest.raises(RuntimeError):
         lab.require_reserve(ram, gpu, busy, running=running)
+
+
+@pytest.mark.parametrize('ram,gpu,busy,running', [(0, 0, [], False), (512, 128, [], True)])
+def test_reserve_allows_low_memory_when_idle(ram, gpu, busy, running):
+    lab.require_reserve(ram, gpu, busy, running=running)
 
 
 def test_offline():

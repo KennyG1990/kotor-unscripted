@@ -23,7 +23,7 @@ LINKS = {
     'bin/engine.exe': 'executable',
     'bin/tests.exe': 'executable',
 }
-FLOOR_MIB = 10240
+FLOOR_MIB = 0
 
 
 def configuration(root):

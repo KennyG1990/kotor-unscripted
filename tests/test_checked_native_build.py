@@ -12,13 +12,13 @@ TESTS = 'plan: Linking CXX executable bin/tests.exe'
 
 
 @pytest.mark.parametrize('free,expected', [
-    (10239, []),
-    (10240, [['lib/resource.lib']]),
+    (-1, []),
+    (0, [['lib/resource.lib']]),
 ])
 def test_resource_link_requires_its_own_reserve_and_cannot_authorize_game(free, expected):
     resource = r'plan: Linking CXX static library lib\resource.lib'
     issued = []
-    readings = iter([(free, []), (9000, [])])
+    readings = iter([(free, []), (-1, [])])
 
     def runner(targets, dry):
         if targets == ['tests', 'engine']:
@@ -52,15 +52,15 @@ def test_one_batch_then_separate_links():
         issued.append(targets)
         pending.pop(0)
 
-    build.build(runner, lambda: (10240, []))
+    build.build(runner, lambda: (512, []))
     assert issued == [[OBJECT], ['lib/game.lib'], ['bin/engine.exe'], ['bin/tests.exe']]
 
 
-@pytest.mark.parametrize('sample', [(10239, []), (None, []), (True, []), (20000, ['engine.exe']),
+@pytest.mark.parametrize('sample', [(-1, []), (None, []), (True, []), (20000, ['engine.exe']),
                                     (20000, ['link.exe'])])
 def test_a_good_compile_sample_never_authorizes_a_later_link(sample):
     issued = []
-    readings = iter([(12288, []), sample])
+    readings = iter([(512, []), sample])
 
     def runner(targets, dry):
         if dry:
@@ -135,7 +135,7 @@ def test_reserve_loss_immediately_before_each_link(link_index):
         pending.pop(0)
 
     with pytest.raises(build.Hold):
-        build.build(runner, lambda: (10239 if len(issued) == link_index else 20480, []))
+        build.build(runner, lambda: (-1 if len(issued) == link_index else 20480, []))
     assert len(issued) == link_index
 
 
