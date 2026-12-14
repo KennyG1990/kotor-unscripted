@@ -120,6 +120,7 @@ jobs:
           tests/test_guild_storage.py
           tests/test_raid_storage.py
           tests/test_territory_storage.py
+          tests/test_vendor_storage.py
           tests/test_cluster_storage_identity.py
           tests/test_cold_world_identity.py
           tests/test_vault_names.py

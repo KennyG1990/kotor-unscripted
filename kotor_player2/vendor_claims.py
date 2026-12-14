@@ -111,9 +111,11 @@ def _locker(manager, daemon, row, name, vid, queue):
                 return False
             holder['claim_items'].pop(0)
             store.write_locker_unlocked(key, record)
-            store.save_vendors_unlocked(state)
+            rev = store.save_vendors_unlocked(state)
         cache[key] = record
         manager.data = state
+        manager._revision = rev
+        manager._paused = False
     return True
 
 
@@ -168,11 +170,13 @@ def _commit(manager, daemon, vid, name, expected, before, snapshot, ticket, appl
                     raise ValueError('Changed owner')
                 changes = dict(vault_connection=key, owner_token=token, vault_b64=payload)
                 store.save_players_unlocked({name: dict(player, **changes)}, write_vaults=True, versions=versions)
-            store.save_vendors_unlocked(state)
+            rev = store.save_vendors_unlocked(state)
         if snapshot and name in daemon.players:
             player.update(changes)
             daemon._profile_versions.update(versions)
         manager.data = state
+        manager._revision = rev
+        manager._paused = False
 
 
 def _physical(manager, daemon, row, name, vid, queue):

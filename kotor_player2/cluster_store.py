@@ -25,7 +25,17 @@ import sqlite3
 import threading
 import time
 
-from . import crafting_storage, guild_storage, legacy_import, legacy_players, legacy_world, raid_storage, territory_storage, world_identity
+from . import (
+    crafting_storage,
+    guild_storage,
+    legacy_import,
+    legacy_players,
+    legacy_world,
+    raid_storage,
+    territory_storage,
+    vendor_storage,
+    world_identity,
+)
 from .mmo_server import vaults
 
 
@@ -271,8 +281,7 @@ def transaction_held(lock):
     return any(lock is held for held in getattr(_transactions, 'locks', ()))
 
 
-class UnreadableMarket(ValueError):
-    """A partial market snapshot must never replace the authoritative ledger."""
+UnreadableMarket = vendor_storage.UnreadableMarket
 
 
 class ClusterStore:
@@ -1028,45 +1037,15 @@ class ClusterStore:
                 )
         return row_ops
 
-    def load_vendors_unlocked(self, *, strict=False) -> dict | None:
+    def load_vendors_unlocked(self, *, strict=False, with_revision: bool = False):
         self._ensure_schema_unlocked()
         with self._use_conn_unlocked() as conn:
-            lrows = conn.execute('SELECT listing_id, state_json FROM vendor_listings').fetchall()
-            mrows = conn.execute('SELECT key, value_json FROM vendor_meta').fetchall()
-            if not lrows and not mrows:
-                return None
-            out: dict = {'listings': {}}
-            for lid, sjson in lrows:
-                try:
-                    rec = json.loads(sjson)
-                except ValueError:
-                    rec = None
-                if isinstance(rec, dict):
-                    out['listings'][lid] = rec
-                elif strict:
-                    raise UnreadableMarket('Unreadable vendor listing')
-            for k, vjson in mrows:
-                if strict and k == 'listings':
-                    raise UnreadableMarket('Conflicting vendor listing storage')
-                try:
-                    out[k] = json.loads(vjson)
-                except ValueError:
-                    if strict:
-                        raise UnreadableMarket('Unreadable vendor metadata') from None
-            if strict:
-                for key in ('shelves', 'player_vendors', 'npc_quota'):
-                    if not isinstance(out.get(key, {}), dict):
-                        raise UnreadableMarket('Invalid vendor ledger')
-                if not isinstance(out.get('payout_history', []), list):
-                    raise UnreadableMarket('Invalid payout history')
-                for key in ('version', 'next_listing_id', 'next_vendor_id'):
-                    if type(out.get(key, 1)) is not int or out.get(key, 1) < 1:
-                        raise UnreadableMarket('Invalid vendor sequence')
-            return out
+            snapshot = vendor_storage.read(conn, strict=strict)
+        return snapshot if with_revision else snapshot[0]
 
-    def load_vendors(self, *, strict=False) -> dict | None:
+    def load_vendors(self, *, strict=False, with_revision: bool = False):
         with self.lock:
-            return self.load_vendors_unlocked(strict=strict)
+            return self.load_vendors_unlocked(strict=strict, with_revision=with_revision)
 
     def save_vendor_recovery_unlocked(self, state: dict, kind: str, reference: str) -> None:
         """Only change the proven reservation. Never prune other rows during recovery."""
@@ -1083,18 +1062,27 @@ class ClusterStore:
             if result.rowcount != 1:
                 raise ValueError('Missing vendor recovery record')
 
-    def save_vendors_unlocked(self, state: dict) -> None:
+    def save_vendors_unlocked(self, state: dict, *, expected=_UNSET) -> bytes:
         now_ts = time.time()
         with self.transaction_unlocked() as conn:
             # Full replacements also run during startup delivery recovery.
             # The targeted receipt repair deliberately has its own write path.
-            self.load_vendors_unlocked(strict=True)
+            if expected is _UNSET:
+                old, _ = vendor_storage.read(conn, strict=True)
+                digest = vendor_storage.revision(state)
+                if old is not None:
+                    for key in ('next_listing_id', 'next_vendor_id'):
+                        if state.get(key, 1) < old.get(key, 1):
+                            raise UnreadableMarket('Vendor sequence regressed.')
+            else:
+                digest = vendor_storage.check_write(conn, state, expected)
             self._write_vendors_conn(conn, state, now_ts)
             self._set_meta_flag_unlocked(conn, 'legacy_vendors_migrated', '1')
+        return digest
 
-    def save_vendors(self, state: dict) -> None:
+    def save_vendors(self, state: dict, *, expected=_UNSET) -> bytes:
         with self.lock:
-            self.save_vendors_unlocked(state)
+            return self.save_vendors_unlocked(state, expected=expected)
 
     # ------------------------------------------------------------------
     # Ops Raid Groups

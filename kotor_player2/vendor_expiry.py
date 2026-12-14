@@ -175,8 +175,9 @@ def reap(manager, area, now):
     records, versions, evict = {}, {}, set()
     with manager.lock, (store.lock if store.lock is not manager.lock else nullcontext()):
         with store.transaction_unlocked() as db:
+            loaded, rev = store.load_vendors_unlocked(strict=True, with_revision=True)
             state = manager._empty_state()
-            state.update(store.load_vendors_unlocked(strict=True) or {})
+            state.update(loaded or {})
             # Do not invoke delivery recovery or publish a speculative manager cache.
             pending = copy(manager)
             pending.data = state
@@ -185,8 +186,10 @@ def reap(manager, area, now):
             if records:
                 store.save_players_unlocked(records, versions=versions)
             if results or pruned:
-                store.save_vendors_unlocked(state)
+                rev = store.save_vendors_unlocked(state)
         manager.data = state
+        manager._revision = rev
+        manager._paused = False
         for name, player in records.items():
             if name in evict:
                 area.players.pop(name, None)
