@@ -1500,7 +1500,7 @@ class ProgressionAndQuestsMixin:
             st_now = dq_mod.current_stage(quest) or {}
             self._say(f"[QUEST STEP] {pname} — '{quest['title']}': {st_now.get('label') or 'Next stage'}")
         self._sync_player_dynamic_journals(pname, guest_entry=guest_entry, notify=changed)
-        self._save_players()
+        self._schedule_tick_player_save(pname)
         return changed, False
 
     def _handle_dynamic_quest_turnin(self, pname: str, guest_entry: dict, quest: dict, *, resolution: str = 'standard') -> tuple[bool, str]:

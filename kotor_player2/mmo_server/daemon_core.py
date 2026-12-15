@@ -1,6 +1,7 @@
 """Daemon start-up, engine ops, the per-tick step, shutdown and the status file."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import random
@@ -39,7 +40,7 @@ class DaemonCoreMixin:
     def __init__(self, root, host, server_dir, config: SandboxServerConfig, *,
                  ai_router=None, seed=None, transfer_callback=None, broadcast_callback=None,
                  shared_players_lock=None, game_dir=None, conquest_mgr=None, cluster_store=None,
-                 npc_cards=None, council_mgr=None):
+                 npc_cards=None, council_mgr=None, keep_store_open: bool | None = None):
         self.root = Path(root)
         self.game_dir = Path(game_dir) if game_dir is not None else (self.root / 'test-install')
         self.host = host
@@ -56,8 +57,14 @@ class DaemonCoreMixin:
         self.cluster_store = (
             cluster_store
             if cluster_store is not None
-            else store_mod.ClusterStore(self.server_dir, lock=self.shared_players_lock, keep_open=False)
+            else store_mod.ClusterStore(
+                self.server_dir,
+                lock=self.shared_players_lock,
+                keep_open=bool(keep_store_open) if keep_store_open is not None else False,
+            )
         )
+        self._in_tick = False
+        self._tick_save_pending = False
         self._hud_client_ids = False
         self._party_chat_ids = None
         self._supports_poll_events = None
@@ -446,13 +453,38 @@ class DaemonCoreMixin:
         admission.checked_roster(net)
         return admission.Poll(net, dump, polled_chat, polled_chat_events, polled_events, bundled_guest_actions)
 
+    def _schedule_tick_player_save(self, pname: str | None = None) -> None:
+        if pname:
+            self._dirty_players.add(pname)
+        if getattr(self, '_in_tick', False):
+            self._tick_save_pending = True
+            return
+        self._save_players()
+
+    def _flush_tick_player_saves(self) -> None:
+        pending = bool(getattr(self, '_tick_save_pending', False))
+        self._tick_save_pending = False
+        if pending and self._dirty_players:
+            self._save_players()
+
     def _advance_tick(self, poll, collisions=None, *, incomplete=False):
         # Provisioning and combat consume the same detached host snapshot.
         # An alignment we just sent must not be undone by the older sample.
         self._alignment_poll = True
+        store = getattr(self, 'cluster_store', None)
+        pool_ctx = (
+            store.pooled_connection()
+            if (store is not None and hasattr(store, 'pooled_connection'))
+            else nullcontext()
+        )
+        self._in_tick = True
+        self._tick_save_pending = False
         try:
-            return self._process_tick(poll, collisions, incomplete=incomplete)
+            with pool_ctx:
+                return self._process_tick(poll, collisions, incomplete=incomplete)
         finally:
+            self._in_tick = False
+            self._tick_save_pending = False
             self._alignment_poll = False
 
     def _process_tick(self, poll, collisions, *, incomplete):
@@ -542,6 +574,7 @@ class DaemonCoreMixin:
                 t_now = self.conquest_mgr.get_territory(self.zone.zone_id) or {}
                 if str(t_now.get('owner') or '') != str((getattr(self, 'zone_garrison', None) or {}).get('owner') or ''):
                     conquest_mod.sync_zone_conquest_garrison(self)
+        self._flush_tick_player_saves()
         if clients and (now - self._last_vault_sync) >= 5.0:
             self.sync_vault_snapshots(clients=clients)
 
@@ -571,6 +604,13 @@ class DaemonCoreMixin:
                         self.events.append(warning)
         self._last_step_snapshot = (raw, dump)
         return (raw, dump)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.shutdown()
+        return False
 
     def shutdown(self):
         return self._shutdown.finish(lambda: [(self.zone.zone_id, self)], self._shutdown_managers)

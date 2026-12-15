@@ -298,6 +298,7 @@ class ClusterStore:
         self._conn: sqlite3.Connection | None = None
         self._tx_conn: sqlite3.Connection | None = None
         self._tx_depth: int = 0
+        self._pool_depth: int = 0
         self._schema_ready: bool = False
         # Sticky for this coordinator lifetime. Never resume a conflicting
         # group on another area while an operator is reviewing its records.
@@ -365,7 +366,7 @@ class ClusterStore:
         if self._tx_conn is not None:
             yield self._tx_conn
             return
-        if self.keep_open:
+        if self.keep_open or self._pool_depth > 0:
             if self._conn is None:
                 self._conn = self._open_new_connection(init_wal=not self._wal_configured)
             yield self._conn
@@ -469,10 +470,30 @@ class ClusterStore:
             self._world_id = identity
         self._schema_ready = True
 
+    @contextlib.contextmanager
+    def pooled_connection(self):
+        """Reuse one SQLite connection across a multi-step tick without holding store locks."""
+        if transaction_held(self.lock):
+            yield self
+            return
+        with self.lock:
+            self._pool_depth += 1
+        try:
+            yield self
+        finally:
+            with self.lock:
+                self._pool_depth = max(0, self._pool_depth - 1)
+                if self._pool_depth == 0 and not self.keep_open and self._conn is not None and self._tx_conn is None:
+                    try:
+                        self._conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+
     def set_keep_open(self, keep_open: bool) -> None:
         with self.lock:
             self.keep_open = bool(keep_open)
-            if not self.keep_open and self._conn is not None and self._tx_conn is None:
+            if not self.keep_open and self._pool_depth == 0 and self._conn is not None and self._tx_conn is None:
                 try:
                     self._conn.close()
                 except Exception:

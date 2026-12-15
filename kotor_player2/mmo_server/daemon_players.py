@@ -283,6 +283,8 @@ class PlayerRecordsMixin:
                 raise RuntimeError('Weekly reward conflict requires profile refresh before saving')
             if names is None:
                 self._dirty_players.difference_update(target_names)
+                if not self._dirty_players:
+                    self._tick_save_pending = False
             if conflicts:
                 # Bulk callers can issue an external grant after this returns.
                 raise travel_profiles.Paused('Profile conflict. Save paused pending reconciliation.')
