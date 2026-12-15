@@ -4,8 +4,8 @@ Nothing here matches words or phrases to guess a meaning. The model is asked for
 the line; code only checks the shape of the answer and turns it into a plan for the memory search.
 Design source: the owner's AiLive INTENT-1 ("the listener reads what you are attempting").
 
-TEST BED: this module is not yet used by the running companion. tools/reader_test_bed.py runs it
-beside the word rules in recall.plan_from_words on the same lines.
+ACTIVE MODULE: `HOT_GATE_FIELDS`, `READING_SCHEMA`, `post_turn_schema`, and helpers are used by `player2.py`
+(`read_line`, `read_and_answer`, `post_turn`) as well as `tools/reader_test_bed.py`.
 """
 from .profile import ASKS, LANDED, TRUST_WORDS, clean_inner
 from .recall import first_half_hour, hours_ago_window

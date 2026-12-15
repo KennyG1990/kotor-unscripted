@@ -813,6 +813,8 @@ class MercenaryManager:
                     lambda v: ' '.join(str(v['reply']).split())[:180],
                     max_tokens=110,
                     wait=8,
+                    cap_kind=None,
+                    budgeted=False,
                 )
                 clean = str(out or '').strip()
                 if clean:

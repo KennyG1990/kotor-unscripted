@@ -779,12 +779,16 @@ class ProgressionAndQuestsMixin:
             and hasattr(router, 'submit_async')
             and hasattr(router, 'run_grounded_npc_turn')
         ):
+            def _run_live(d=dossier, s=speech, fb=fallback):
+                story_mod.enrich_dossier_with_live_ai(d, router, s)
+                return router.run_grounded_npc_turn(
+                    d, s, fallback=fb, compiled_prompt=str(d.get('compiled_prompt') or ''),
+                )
+
             queued, status = router.submit_async(
                 gname,
                 f"npc:{npc_rec.get('name') or 'npc'}",
-                lambda d=dossier, s=speech, fb=fallback: router.run_grounded_npc_turn(
-                    d, s, fallback=fb, compiled_prompt=str(d.get('compiled_prompt') or ''),
-                ),
+                _run_live,
                 lambda res, nr=npc_rec, pn=gname, ge=guest_entry, d=dossier: story_mod.validate_and_apply_pdva(
                     self, nr, pn, ge, res, d,
                 ),
@@ -941,7 +945,7 @@ class ProgressionAndQuestsMixin:
         full_step = max(ask_v, int(session.get('fair_value') or ask_v))
         tref = str(int(cid)) if cid is not None else pname
 
-        def _submit(amt: int, speech_txt: str = ''):
+        def _submit(amt: int, tone_kind: str = 'transactional'):
             fresh = guest_entry
             try:
                 net_res = self.host.state('netstatus') or {}
@@ -952,8 +956,13 @@ class ProgressionAndQuestsMixin:
                 credits_held, _ = econ.inspect_inventory(self, fresh, pname)
             except RuntimeError:
                 credits_held = int(((fresh or {}).get('guest') or {}).get('credits') or 0)
+            explicit = ailive_dec_mod.explicit_tone(
+                tone_kind,
+                bribe=1 if tone_kind == 'transactional' else 0,
+                respect=1 if tone_kind == 'respectful' else 0,
+            )
             res = ailive_neg_mod.step_negotiation_round(
-                session, card, offer_credits=amt, speech=speech_txt, player_credits=credits_held,
+                session, card, offer_credits=amt, tone=explicit, player_credits=credits_held,
             )
             if res.get('status') == 'agreed':
                 try:
@@ -975,7 +984,7 @@ class ProgressionAndQuestsMixin:
                 self._open_npc_negotiation_menu(cid, pname, fresh, npc_rec, spec)
 
         def _press():
-            tone = ailive_dec_mod.read_player_tone('With respect, show honor on these terms!')
+            tone = ailive_dec_mod.explicit_tone('respectful', respect=2)
             band = ailive_dec_mod.compute_dnd_band(card, pname, tone, player_level=self._effective_level(guest_entry))
             if band['outcome'] in ('favorable', 'pass'):
                 session['min_tolerance'] = max(20, int(round(session['min_tolerance'] * 0.90)))
@@ -1001,9 +1010,9 @@ class ProgressionAndQuestsMixin:
             int(cid),
             menu_spec,
             [
-                lambda a=low_step: _submit(a, 'Take this offer.'),
-                lambda a=fair_step: _submit(a, 'Let us strike a fair deal.'),
-                lambda a=full_step: _submit(a, 'Agreed in full.'),
+                lambda a=low_step: _submit(a, 'transactional'),
+                lambda a=fair_step: _submit(a, 'transactional'),
+                lambda a=full_step: _submit(a, 'respectful'),
                 _press,
                 _walk,
             ],

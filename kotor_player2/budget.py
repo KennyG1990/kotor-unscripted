@@ -241,7 +241,9 @@ class CallBudget:
         """Let one call through, or raise OverBudget. name: the call's kind (companion_decision and so on). Returns
         the call's stamp, for give_back."""
         background = name in BACKGROUND
-        patience = WAITS.get(name, WAIT_SECONDS)
+        cname = str(name or '')
+        default_wait = 0 if (cname.startswith('sandbox_') or cname == 'signature_lieutenant') else WAIT_SECONDS
+        patience = WAITS.get(name, default_wait)
         waited_from = self.clock()
         waiting = False
         try:

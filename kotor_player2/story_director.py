@@ -735,7 +735,7 @@ def _contract_where(daemon, q: dict) -> str:
 
 
 def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entry: dict, speech: str,
-                                   *, check_inventory_fn=None) -> dict:
+                                   *, check_inventory_fn=None, embed_fn=None, tone_override=None) -> dict:
     """Compile exact, canonical server ground truth for LLM + PDVA validation."""
     prec = daemon._ensure_player(pname)
     ch = ensure_chronicle(prec)
@@ -838,7 +838,7 @@ def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entr
     card = area_mod.build_area_card(daemon, from_pos=listener or npc_rec.get('pos'))
     dossier['area_card'] = card
     dossier['area_text'] = area_mod.format_area_card(card)
-    tone = dec_mod.read_player_tone(speech)
+    tone = dict(tone_override) if isinstance(tone_override, dict) else dec_mod.read_player_tone(speech)
     dossier['tone'] = tone
     npc_cards = getattr(daemon, 'npc_cards', None)
     if npc_cards is not None:
@@ -850,19 +850,54 @@ def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entr
             faction_id=fid,
             zone_id=dossier['zone_id'],
         )
-        recalled = cards_mod.NpcRoleRag().retrieve(card, speech, top_k=3)
+        rag = cards_mod.NpcRoleRag(embed_fn=embed_fn)
+        recalled = rag.retrieve(card, speech, top_k=3)
         dnd_band = dec_mod.compute_dnd_band(card, pname, tone, player_level=lvl)
         cmgr = getattr(daemon, 'conquest_mgr', None)
         terr_snap = cmgr.get_territory(dossier['zone_id']) if cmgr is not None else None
         dossier['npc_key'] = npc_key
         dossier['npc_card'] = card
         dossier['recalled_memories'] = recalled
+        dossier['rag_embed_calls'] = rag.embed_calls
         dossier['dnd_band'] = dnd_band
         dossier['can_adjust_tariff'] = npc_role in ('quartermaster', 'leader', 'commander')
         dossier['is_contestable_zone'] = bool(terr_snap)
         dossier['zone_owner'] = str((terr_snap or {}).get('owner') or '')
         dossier['zone_challenger'] = str((terr_snap or {}).get('challenger') or '')
         dossier['capture_progress'] = _safe_float((terr_snap or {}).get('progress'), 0.0, minimum=0.0)
+        compiled = compiler_mod.compile_npc_prompt(dossier, max_chars=2200)
+        dossier['compiled_prompt'] = compiled['system_prompt']
+        dossier['prompt_telemetry'] = {
+            'included_blocks': compiled['included_blocks'],
+            'skipped_reasons': compiled['skipped_reasons'],
+            'char_count': compiled['char_count'],
+            'est_tokens': compiled['est_tokens'],
+        }
+    return dossier
+
+
+def enrich_dossier_with_live_ai(dossier: dict, router, speech: str, *, read_tone: bool = False) -> dict:
+    """Refresh semantic memory recall (`NpcRoleRag` + embedder) and optional pre-turn ToneRead on worker thread."""
+    if not isinstance(dossier, dict) or router is None:
+        return dossier
+    has_live = callable(getattr(router, 'has_live_backend', None)) and router.has_live_backend()
+    if not has_live:
+        return dossier
+    text = str(speech or '').strip()
+    if read_tone and text and callable(getattr(router, 'classify_player_tone', None)):
+        dossier['tone'] = router.classify_player_tone(text, fallback=dossier.get('tone'))
+    card = dossier.get('npc_card')
+    if isinstance(card, dict):
+        has_mem = bool(card.get('mem_prose') or card.get('world_memories') or card.get('ledger'))
+        embed_fn = getattr(router, 'embed', None)
+        if text and has_mem and callable(embed_fn):
+            rag = cards_mod.NpcRoleRag(embed_fn=embed_fn)
+            dossier['recalled_memories'] = rag.retrieve(card, text, top_k=3)
+            dossier['rag_embed_calls'] = int(rag.embed_calls)
+        pl = dossier.get('player') or {}
+        pname = str(pl.get('name') or 'Traveller')
+        lvl = _safe_int(pl.get('level'), 1, minimum=1)
+        dossier['dnd_band'] = dec_mod.compute_dnd_band(card, pname, dossier.get('tone') or {}, player_level=lvl)
         compiled = compiler_mod.compile_npc_prompt(dossier, max_chars=2200)
         dossier['compiled_prompt'] = compiled['system_prompt']
         dossier['prompt_telemetry'] = {
@@ -1097,7 +1132,15 @@ def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict
     npc_key = str(dossier.get('npc_key') or '')
     if npc_cards is not None and npc_key:
         card = npc_cards.load_or_mint(npc_key, name=npc_name, role=role, faction_id=fid, zone_id=str(dossier.get('zone_id') or ''))
-        tone = dossier.get('tone') or dec_mod.read_player_tone(dossier.get('speech') or '')
+        pt = str(res.get('player_tone') or '').strip().lower()
+        if pt in dec_mod.TONE_VALUES:
+            tone = dec_mod.explicit_tone(pt, source='model')
+            tone['prompt_version'] = dec_mod.TONE_READ_PROMPT_V
+            dossier['tone'] = tone
+            pl_lvl = _safe_int((dossier.get('player') or {}).get('level'), 1, minimum=1)
+            dossier['dnd_band'] = dec_mod.compute_dnd_band(card, pname, tone, player_level=pl_lvl)
+        else:
+            tone = dossier.get('tone') or dec_mod.read_player_tone(dossier.get('speech') or '')
         if rejected_reason:
             cards_mod.record_rejection_receipt(card, rejected_reason, action=action)
         trust_delta = 3 if applied not in ('none', '') else (-10 if tone.get('hostility', 0) >= 35 else (2 if tone.get('respect') else 0))

@@ -37,14 +37,124 @@ VALID_NPC_ACTIONS: frozenset[str] = frozenset((
     'reveal_lore_lead',
 ))
 
+TONE_VALUES = ('threatening', 'hostile', 'transactional', 'respectful', 'neutral')
+TONE_READ_PROMPT_V = 'mmo_tone_v1'
+TONE_READ_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'properties': {
+        'tone': {'type': 'string', 'enum': list(TONE_VALUES)},
+        'threat': {'type': 'boolean'},
+        'insult': {'type': 'boolean'},
+        'respect': {'type': 'boolean'},
+        'bribe': {'type': 'boolean'},
+    },
+    'required': ['tone', 'threat', 'insult', 'respect', 'bribe'],
+}
+
 _THREAT_WORDS = ('kill', 'die', 'burn', 'destroy', 'crush', 'threat', 'blaster', 'saber', 'execute', 'regret')
 _INSULT_WORDS = ('coward', 'fool', 'idiot', 'scum', 'pathetic', 'worthless', 'corrupt', 'traitor', 'lapdog', 'liar')
 _RESPECT_WORDS = ('please', 'honor', 'honour', 'respect', 'master', 'commander', 'serve', 'alliance', 'thank', 'greetings')
 _BRIBE_WORDS = ('credit', 'credits', 'bribe', 'pay', 'credits', 'offer', 'deal', 'price', 'fee', 'buy')
 
 
-def read_player_tone(speech: str) -> dict:
-    """Deterministic lexical ToneRead classifier (`$0` LLM calls)."""
+def explicit_tone(
+    tone: str = 'neutral',
+    *,
+    respect: int = 0,
+    threat: int = 0,
+    insult: int = 0,
+    bribe: int = 0,
+    source: str = 'explicit',
+) -> dict:
+    """Construct a validated canonical tone dict for fixed UI choices or structured answers."""
+    clean_tone = str(tone or 'neutral').strip().lower()
+    if clean_tone not in TONE_VALUES:
+        clean_tone = 'neutral'
+    t_cnt = max(0, min(5, int(threat or 0)))
+    i_cnt = max(0, min(5, int(insult or 0)))
+    r_cnt = max(0, min(5, int(respect or 0)))
+    b_cnt = max(0, min(5, int(bribe or 0)))
+    if clean_tone == 'threatening' and t_cnt == 0:
+        t_cnt = 1
+    elif clean_tone == 'hostile' and i_cnt == 0 and t_cnt == 0:
+        i_cnt = 1
+    elif clean_tone == 'respectful' and r_cnt == 0:
+        r_cnt = 1
+    elif clean_tone == 'transactional' and b_cnt == 0:
+        b_cnt = 1
+    hostility = min(100, (t_cnt * 45) + (i_cnt * 35))
+    return {
+        'tone': clean_tone,
+        'hostility': int(hostility),
+        'respect': int(r_cnt),
+        'threat': int(t_cnt),
+        'insult': int(i_cnt),
+        'bribe': int(b_cnt),
+        'keywords': [],
+        'source': str(source or 'explicit'),
+    }
+
+
+def tone_read_messages(speech: str) -> list[dict]:
+    """Closed-choice Jev-style ToneRead prompt (`mmo_tone_v1`) defining each tone and yes/no check."""
+    sys_msg = (
+        "Read the player's latest spoken line to a Star Wars KotOR NPC and classify ONLY its tone.\n"
+        "Definitions for `tone`:\n"
+        "- \"threatening\": coerces, intimidates, warns of harm/arson/retaliation, or issues an ultimatum (even veiled or polite).\n"
+        "- \"hostile\": mocks, insults, belittles, or shows open contempt without a direct threat of harm.\n"
+        "- \"transactional\": bargains, names a price, asks for terms, or offers credits/items without warmth or menace.\n"
+        "- \"respectful\": shows courtesy, deference, honor, thanks, or cooperative goodwill.\n"
+        "- \"neutral\": plain question, greeting, or statement with none of the above.\n"
+        "Separate yes/no booleans (`threat`, `insult`, `respect`, `bribe`): true ONLY when clearly present in the line."
+    )
+    user_msg = str(speech or '').strip()[:240] or '...'
+    return [
+        {'role': 'system', 'content': sys_msg},
+        {'role': 'user', 'content': user_msg},
+    ]
+
+
+def tone_from_model_choice(choice: dict) -> dict:
+    """Strictly validate closed-choice model ToneRead output into canonical server tone bands."""
+    if not isinstance(choice, dict):
+        raise ValueError('tone output must be a JSON object')
+    tone = str(choice.get('tone') or '').strip().lower()
+    if tone not in TONE_VALUES:
+        raise ValueError(f'invalid tone {tone!r}')
+    flags: dict[str, bool] = {}
+    for key in ('threat', 'insult', 'respect', 'bribe'):
+        val = choice.get(key)
+        if not isinstance(val, bool):
+            raise ValueError(f'{key} must be a boolean')
+        flags[key] = val
+    # Enforce structural consistency with closed definitions
+    if tone == 'threatening':
+        flags['threat'] = True
+    elif tone == 'hostile' and not flags['threat']:
+        flags['insult'] = True
+    elif tone == 'respectful':
+        flags['respect'] = True
+    elif tone == 'transactional':
+        flags['bribe'] = True
+    hostility = min(100, (45 if flags['threat'] else 0) + (35 if flags['insult'] else 0))
+    if tone in ('threatening', 'hostile') and hostility < 35:
+        hostility = 45 if tone == 'threatening' else 35
+    return {
+        'tone': tone,
+        'hostility': int(hostility),
+        'respect': 1 if flags['respect'] else 0,
+        'threat': 1 if flags['threat'] else 0,
+        'insult': 1 if flags['insult'] else 0,
+        'bribe': 1 if flags['bribe'] else 0,
+        'keywords': [],
+        'source': 'model',
+        'prompt_version': TONE_READ_PROMPT_V,
+    }
+
+
+def read_player_tone_lexical(speech: str) -> dict:
+    """Deterministic lexical ToneRead fallback (last-resort offline / capped fallback only)."""
     txt = str(speech or '').lower()
     words = [w.strip('.,!?;:\'"()[]') for w in txt.split() if w.strip()]
     threat = sum(1 for w in words if w in _THREAT_WORDS)
@@ -75,7 +185,20 @@ def read_player_tone(speech: str) -> dict:
         'insult': int(min(5, insult)),
         'bribe': int(min(5, bribe)),
         'keywords': matched,
+        'source': 'lexical_fallback',
     }
+
+
+def read_player_tone(speech: str, *, classifier=None) -> dict:
+    """Classify player tone via live closed-choice classifier when supplied, falling back to lexical."""
+    if callable(classifier) and str(speech or '').strip():
+        try:
+            got = classifier(speech)
+            if isinstance(got, dict) and str(got.get('tone') or '').strip().lower() in TONE_VALUES:
+                return got
+        except Exception:
+            pass
+    return read_player_tone_lexical(speech)
 
 
 def compute_dnd_band(

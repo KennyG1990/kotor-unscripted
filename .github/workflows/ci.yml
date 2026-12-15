@@ -119,6 +119,7 @@ jobs:
           tests/test_legacy_world.py
           tests/test_arrivals_and_k1_mode.py
           tests/test_daemon_tick_performance.py
+          tests/test_llm1_persistent_galaxy.py
           tests/test_guild_storage.py
           tests/test_raid_storage.py
           tests/test_territory_storage.py

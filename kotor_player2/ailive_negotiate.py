@@ -182,6 +182,7 @@ def step_negotiation_round(
     offer_credits: int,
     offer_items: list[str] | tuple[str, ...] = (),
     speech: str = '',
+    tone: dict | None = None,
     llm_choice: dict | None = None,
     player_credits: int = 0,
     player_inventory: set[str] | list[str] | tuple[str, ...] | None = None,
@@ -195,7 +196,7 @@ def step_negotiation_round(
         return {'ok': False, 'status': str(session.get('status') or 'closed'), 'reason': 'Negotiation session already closed.'}
 
     pname = str(session.get('player_name') or 'Traveller')
-    tone = dec_mod.read_player_tone(speech)
+    tone = dict(tone) if isinstance(tone, dict) else dec_mod.read_player_tone(speech)
 
     offer_amt = _parse_nonneg_int(offer_credits)
     if offer_amt is None:
