@@ -337,8 +337,21 @@ void CoopSession::pollNetwork() {
         if (!picks.empty()) {
             chatSay("!_menu " + std::to_string(picks.back()), ChatChannel::All);
             _remoteModMenuActive = false;
+            _game.modMenu().clear();
+            if (_game._inGame && _game._inGame->optionsMenu()) {
+                _game._inGame->optionsMenu()->closeModMenu(true);
+            }
             if (_game.currentScreen() == Game::Screen::InGameMenu) {
-                _game.changeScreen(Game::Screen::InGame);
+                _game.openInGame();
+            }
+        } else if (!_game._inGame || !_game._inGame->optionsMenu() ||
+                   !_game._inGame->optionsMenu()->modMenuOpen() ||
+                   _game.currentScreen() != Game::Screen::InGameMenu) {
+            chatSay("!_menu close", ChatChannel::All);
+            _remoteModMenuActive = false;
+            _game.modMenu().clear();
+            if (_game._inGame && _game._inGame->optionsMenu()) {
+                _game._inGame->optionsMenu()->closeModMenu(false);
             }
         }
     }
@@ -3718,7 +3731,23 @@ void CoopSession::clientApplyEntity(const EntityRecord &record) {
     }
     auto *ownCreature = id == controlledHostId() ? dynamic_cast<Creature *>(object.get()) : nullptr;
     bool wasStealthed = ownCreature && ownCreature->isStealthed();
-    CoopReplication::apply(_game, *object, replica.state, record.fields, animRestarted);
+    if (!(record.fields & kFieldAnim) && (record.fields & (kFieldWeapons | kFieldLook)) &&
+        object->type() == ObjectType::Creature && !replica.state.anim.empty()) {
+        EntityState applyState = replica.state;
+        if (_applyingTick > replica.animTick) {
+            applyState.animTime += static_cast<float>(_applyingTick - replica.animTick) *
+                                   _game.tickSeconds() * applyState.animSpeed;
+        }
+        CoopReplication::apply(_game, *object, applyState, record.fields, animRestarted);
+        std::string playing;
+        float playingTime = 0.0f;
+        if (!CoopReplication::playingAnimation(*object, playing, playingTime)) {
+            replica.animShown = false;
+            replica.animTried = 0;
+        }
+    } else {
+        CoopReplication::apply(_game, *object, replica.state, record.fields, animRestarted);
+    }
     if (ownCreature && ownCreature->isStealthed() != wasStealthed) {
         // The host turned this player's Stealth Mode on or off: its feedback line.
         _game.stealthFeedback(*ownCreature, ownCreature->isStealthed());

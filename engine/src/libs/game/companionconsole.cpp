@@ -70,10 +70,16 @@ bool Game::openModMenuScreen() {
     if (!_modMenu.active() || !_module || !_inGame || !_inGame->optionsMenu()) {
         return false;
     }
-    if (_screen != Screen::InGameMenu || _inGame->activeTab() != InGameMenuTab::Options) {
+    const bool wasInOptions = (_screen == Screen::InGameMenu && _inGame->activeTab() == InGameMenuTab::Options);
+    if (!wasInOptions) {
         openInGameMenu(InGameMenuTab::Options);
     }
-    _inGame->optionsMenu()->openModMenu();
+    if (!_inGame->optionsMenu()->openModMenu()) {
+        if (!wasInOptions && _screen == Screen::InGameMenu) {
+            openInGame();
+        }
+        return false;
+    }
     return true;
 }
 

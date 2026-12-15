@@ -264,6 +264,41 @@ class ArrivalsMixin:
             self._say(f"[ARRIVAL] {gname} outfitted with {cls_key.title()} starter gear ({newly} items equipped/in bag).")
         return newly
 
+    def _occupied_arrival_positions(
+        self,
+        guest_positions: dict[str, tuple[float, float, float]],
+        exclude_name: str = '',
+    ) -> list[tuple[float, float, float]]:
+        occupied: list[tuple[float, float, float]] = [
+            pos for pname, pos in guest_positions.items() if pname != exclude_name
+        ]
+        for rec in (getattr(self, 'hub_legends', None) or {}).values():
+            if isinstance(rec, dict):
+                npos = _valid_pos(rec.get('pos') or rec.get('position'))
+                if npos is not None:
+                    occupied.append(npos)
+        qb = getattr(self, 'quest_broker', None)
+        if isinstance(qb, dict):
+            qpos = _valid_pos(qb.get('pos') or qb.get('position'))
+            if qpos is not None:
+                occupied.append(qpos)
+        cons = getattr(self, 'zone_consignment_vendor', None)
+        if isinstance(cons, dict):
+            cpos = _valid_pos(cons.get('pos') or cons.get('position'))
+            if cpos is not None:
+                occupied.append(cpos)
+        for vrec in (getattr(self, 'zone_player_vendors', None) or {}).values():
+            if isinstance(vrec, dict):
+                vpos = _valid_pos(vrec.get('pos') or vrec.get('position'))
+                if vpos is not None:
+                    occupied.append(vpos)
+        for trec in (getattr(self, 'terminals', None) or {}).values():
+            if isinstance(trec, dict):
+                tpos = _valid_pos(trec.get('pos') or trec.get('position'))
+                if tpos is not None:
+                    occupied.append(tpos)
+        return occupied
+
     def _place_arrived_guest(
         self,
         guest_entry: dict,
@@ -294,13 +329,13 @@ class ArrivalsMixin:
                 )
             )
             if near_vanilla or needs_kit:
-                occupied = [pos for pname, pos in guest_positions.items() if pname != gname]
+                occupied = self._occupied_arrival_positions(guest_positions, gname)
                 dest = self._arrival_slot_pos(self.districts['hub_plaza'], occupied, slot_hint=idx)
                 moved_hub = self._move_guest(tref, dest)
                 if moved_hub:
                     guest_positions[gname] = dest
         if not moved_district and not moved_hub and gpos_vec is not None:
-            occupied = [pos for pname, pos in guest_positions.items() if pname != gname]
+            occupied = self._occupied_arrival_positions(guest_positions, gname)
             if any(
                 math.hypot(gpos_vec[0] - ox, gpos_vec[1] - oy) < self.ARRIVAL_ACCEPT_SEPARATION
                 for ox, oy, _ in occupied
@@ -654,7 +689,7 @@ class ArrivalsMixin:
                     dname = DISTRICT_ORDER[idx % len(DISTRICT_ORDER)]
                     prec['district'] = dname
                     if dname != 'hub_plaza':
-                        occupied = [pos for pname, pos in guest_positions.items() if pname != gname]
+                        occupied = self._occupied_arrival_positions(guest_positions, gname)
                         dest = self._arrival_slot_pos(self.districts[dname], occupied, slot_hint=idx)
                         moved_district = self._move_guest(tref, dest)
                         if moved_district:

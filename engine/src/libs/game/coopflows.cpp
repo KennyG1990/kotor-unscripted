@@ -1505,8 +1505,11 @@ void CoopSession::clientHandleRemoteModMenu(const std::string &payload) {
     if (payload == "close") {
         _remoteModMenuActive = false;
         _game.modMenu().clear();
+        if (_game._inGame && _game._inGame->optionsMenu()) {
+            _game._inGame->optionsMenu()->closeModMenu(true);
+        }
         if (_game.currentScreen() == Game::Screen::InGameMenu) {
-            _game.changeScreen(Game::Screen::InGame);
+            _game.openInGame();
         }
         return;
     }
@@ -1514,8 +1517,14 @@ void CoopSession::clientHandleRemoteModMenu(const std::string &payload) {
         auto spec = ModMenuModel::parse(decodeBase64(payload));
         _game.modMenu().takePicks();
         _game.modMenu().set(std::move(spec));
-        _remoteModMenuActive = true;
-        _game.openModMenuScreen();
+        if (_game.openModMenuScreen()) {
+            if (_game._inGame && _game._inGame->optionsMenu()) {
+                _game._inGame->optionsMenu()->setModMenuReturnToInGame(true);
+            }
+            _remoteModMenuActive = true;
+        } else {
+            _remoteModMenuActive = false;
+        }
     } catch (const std::exception &e) {
         warn(std::string("Co-op: invalid remote menu payload: ") + e.what());
     }

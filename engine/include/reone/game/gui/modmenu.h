@@ -27,9 +27,11 @@ public:
 
     void init() override;
 
-    void open();
-    void close();
+    void open(bool returnToInGame = false);
+    void close(bool allowReturnToInGame = true);
     bool isOpen() const { return _open; }
+    void setReturnToInGame(bool value) { _returnToInGame = value; }
+    bool returnToInGame() const { return _returnToInGame; }
 
     bool handle(const input::Event &event) override;
     void update(float dt) override;
@@ -49,6 +51,7 @@ private:
     ModMenuModel &_model;
     Controls _controls;
     bool _open {false};
+    bool _returnToInGame {false};
     unsigned _shownVersion {0};
     bool _shownAny {false};
     std::string _shownText;

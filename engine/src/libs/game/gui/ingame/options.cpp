@@ -208,7 +208,7 @@ void OptionsMenu::addModButton() {
         }
     }
     _modButton->setOnClick([this]() {
-        openModMenu();
+        openModMenu(false);
     });
     refreshModButton();
 }
@@ -237,9 +237,9 @@ void OptionsMenu::refreshMultiplayerButtons() {
     }
 }
 
-void OptionsMenu::openModMenu() {
+bool OptionsMenu::openModMenu(bool returnToInGame) {
     if (!_game.modMenu().active()) {
-        return;
+        return false;
     }
     if (!_modScreen) {
         auto screen = std::make_unique<ModMenuScreen>(_game, _services, _game.modMenu());
@@ -247,11 +247,26 @@ void OptionsMenu::openModMenu() {
             screen->init();
         } catch (const std::exception &e) {
             warn(std::string("Companion settings page did not load: ") + e.what());
-            return;
+            return false;
         }
         _modScreen = std::move(screen);
     }
-    _modScreen->open();
+    _panels.closeAll();
+    closeCoop();
+    _modScreen->open(returnToInGame);
+    return true;
+}
+
+void OptionsMenu::closeModMenu(bool allowReturnToInGame) {
+    if (_modScreen) {
+        _modScreen->close(allowReturnToInGame);
+    }
+}
+
+void OptionsMenu::setModMenuReturnToInGame(bool value) {
+    if (_modScreen) {
+        _modScreen->setReturnToInGame(value);
+    }
 }
 
 void OptionsMenu::openCoop() {

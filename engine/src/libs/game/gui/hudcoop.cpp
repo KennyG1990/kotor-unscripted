@@ -6,6 +6,7 @@
 // the K1 and K2 layouts share it and it adds nothing to the party table.
 
 #include "reone/game/gui/hud.h"
+#include "reone/game/gui/coopnametag.h"
 
 #include "reone/game/coopsession.h"
 #include "reone/game/d20/forms.h"
@@ -268,14 +269,24 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             if (!obj.visible() || (isDead && !isRevivable)) {
                 continue;
             }
-            glm::vec3 position = obj.position() + glm::vec3(0.0f, 0.0f, isRevivable ? 1.35f : 1.9f);
-            if (glm::dot(graphicsCamera->forward(), position - graphicsCamera->position()) <= 0.0f ||
-                glm::distance(graphicsCamera->position(), position) > 40.0f) {
+            bool isLeader = (leader && leader.get() == &obj);
+            auto proj = projectCoopNameTag(
+                obj.position(),
+                isRevivable ? 1.35f : 1.9f,
+                isRevivable ? 0.45f : 1.0f,
+                !isLeader,
+                graphicsCamera->position(),
+                graphicsCamera->forward(),
+                graphicsCamera->view(),
+                graphicsCamera->projection(),
+                static_cast<float>(options.width),
+                static_cast<float>(options.height),
+                40.0f);
+            if (!proj.visible) {
                 continue;
             }
-            glm::vec3 p = glm::project(position, graphicsCamera->view(), graphicsCamera->projection(), viewport);
-            float x = p.x * options.width;
-            float y = (1.0f - p.y) * options.height;
+            float x = proj.screenX;
+            float y = proj.screenY;
             bool isParty = partyLocalIds.count(cid) > 0;
             bool isCarrier = (carrierLocalId != 0 && cid == carrierLocalId);
             std::string displayName = presence.name;
@@ -361,14 +372,23 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             if (!creature || !creature->visible() || creature->isDead()) {
                 continue;
             }
-            glm::vec3 position = creature->position() + glm::vec3(0.0f, 0.0f, 2.38f);
-            if (glm::dot(graphicsCamera->forward(), position - graphicsCamera->position()) <= 0.0f ||
-                glm::distance(graphicsCamera->position(), position) > 45.0f) {
+            auto proj = projectCoopNameTag(
+                creature->position(),
+                2.38f,
+                1.0f,
+                false,
+                graphicsCamera->position(),
+                graphicsCamera->forward(),
+                graphicsCamera->view(),
+                graphicsCamera->projection(),
+                static_cast<float>(options.width),
+                static_cast<float>(options.height),
+                45.0f);
+            if (!proj.visible) {
                 continue;
             }
-            glm::vec3 p = glm::project(position, graphicsCamera->view(), graphicsCamera->projection(), viewport);
-            float x = p.x * options.width;
-            float y = (1.0f - p.y) * options.height;
+            float x = proj.screenX;
+            float y = proj.screenY;
             std::string tag = "[PRIMER: " + primer.label + " - DETONATE!]";
             float pw = std::max(150.0f * scale, font.measure(tag, scale * 0.88f) + 2.0f * pad);
             float barH = 4.0f * scale;

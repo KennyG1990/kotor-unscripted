@@ -61,6 +61,11 @@
 #include "reone/game/object/store.h"
 #include "reone/game/party.h"
 #include "reone/game/partyseats.h"
+#include "reone/game/pathfinder.h"
+#include "reone/scene/collision.h"
+#include "reone/scene/graph.h"
+#include "reone/scene/graphs.h"
+#include "reone/scene/types.h"
 #include "reone/game/species.h"
 #include "reone/game/storesession.h"
 #include "reone/game/tacticalbrain.h"
@@ -696,15 +701,130 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         return nullptr;
     }
     // Back after a scene or a save: where it stood, while that spot still
-    // joins the leader; else beside the leader.
+    // joins the leader; else beside the leader without overlapping NPCs or guests.
+    auto minCreatureClearance = [&](const glm::vec3 &pos) -> float {
+        float best = std::numeric_limits<float>::infinity();
+        for (const auto &obj : area.objects()) {
+            if (!obj || obj.get() == creature.get() || obj->type() != ObjectType::Creature || obj->isDead() ||
+                !obj->visible() || isDedicatedHostDummy(*obj)) {
+                continue;
+            }
+            float d = glm::distance(glm::vec2(pos.x, pos.y), glm::vec2(obj->position().x, obj->position().y));
+            best = std::min(best, d);
+        }
+        return best;
+    };
+    auto isReachableFrom = [&](const glm::vec3 &from, const glm::vec3 &to) -> bool {
+        auto &pathfinder = area.pathfinder();
+        if (pathfinder.uni.regions.empty()) {
+            return true;
+        }
+        if (!pathExists(pathfinder, from, to)) {
+            return false;
+        }
+        area.refreshPathBarriers();
+        bool slot = std::any_of(pathfinder.paths.begin(), pathfinder.paths.end(), [](const AStarPath &path) { return !path.active; });
+        if (!slot) {
+            return true;
+        }
+        if (auto path = createPath(pathfinder, from, to)) {
+            releasePath(pathfinder, *path);
+            return true;
+        }
+        return false;
+    };
+    auto trySnapClearSpot = [&](const glm::vec3 &anchor, const glm::vec3 &cand, float radiusLimit, glm::vec3 &outPos, float &outClearance) -> bool {
+        creature->setPosition(cand);
+        if (!area.snapObjectToWalkmeshSafe(*creature, 0.75f, radiusLimit)) {
+            return false;
+        }
+        glm::vec3 snapped = creature->position();
+        if (glm::distance(glm::vec2(snapped.x, snapped.y), glm::vec2(cand.x, cand.y)) > radiusLimit + 0.5f) {
+            return false;
+        }
+        if (std::abs(snapped.z - anchor.z) > 0.65f) {
+            return false;
+        }
+        auto &sceneGraph = _game.services().scene.graphs.get(kSceneMain);
+        scene::Collision walkCol;
+        if (sceneGraph.testWalk(
+                glm::vec3(anchor.x, anchor.y, anchor.z + 0.5f),
+                glm::vec3(snapped.x, snapped.y, snapped.z + 0.5f),
+                creature.get(), walkCol)) {
+            return false;
+        }
+        if (!isReachableFrom(snapped, leader.position())) {
+            return false;
+        }
+        outPos = snapped;
+        outClearance = minCreatureClearance(snapped);
+        return true;
+    };
+
     bool returned = hostPlaceAtAwaySpot(client, *creature, leader);
     bool placed = returned;
-    for (const auto &offset : coopStandInOffsets(leader.getFacing(), index)) {
-        if (placed) {
-            break;
+    if (returned && minCreatureClearance(creature->position()) < 1.15f) {
+        glm::vec3 basePos = creature->position();
+        glm::vec3 bestPos = basePos;
+        float bestClearance = minCreatureClearance(basePos);
+        bool adjusted = false;
+        for (float ring : {1.6f, 2.4f}) {
+            for (int k = 0; k < 8 && !adjusted; ++k) {
+                float ang = static_cast<float>((k + index) % 8) * (glm::two_pi<float>() / 8.0f);
+                glm::vec3 cand(basePos.x + ring * std::cos(ang), basePos.y + ring * std::sin(ang), basePos.z);
+                glm::vec3 snapped;
+                float clr = 0.0f;
+                if (trySnapClearSpot(basePos, cand, 2.5f, snapped, clr) && clr > bestClearance) {
+                    bestClearance = clr;
+                    bestPos = snapped;
+                    if (clr >= 1.25f) {
+                        adjusted = true;
+                    }
+                }
+            }
+            if (adjusted) {
+                break;
+            }
         }
-        creature->setPosition(leader.position() + glm::vec3(offset, 0.0f));
-        if (area.snapObjectToWalkmeshSafe(*creature, 0.75f, 14.0f)) {
+        creature->setPosition(bestPos);
+    }
+    if (!placed) {
+        std::vector<glm::vec2> candidates = coopStandInOffsets(leader.getFacing(), index);
+        for (float ring : {1.8f, 2.8f}) {
+            for (int k = 0; k < 8; ++k) {
+                float ang = static_cast<float>((k + index) % 8) * (glm::two_pi<float>() / 8.0f);
+                candidates.emplace_back(ring * std::cos(ang), ring * std::sin(ang));
+            }
+        }
+        bool haveBest = false;
+        bool bestClearOk = false;
+        float bestClearance = -1.0f;
+        float bestLeaderDist = std::numeric_limits<float>::infinity();
+        glm::vec3 bestPos = leader.position();
+        for (const auto &offset : candidates) {
+            glm::vec3 cand = leader.position() + glm::vec3(offset, 0.0f);
+            glm::vec3 snapped;
+            float clr = 0.0f;
+            if (!trySnapClearSpot(leader.position(), cand, 2.5f, snapped, clr)) {
+                continue;
+            }
+            bool clearOk = clr >= 1.35f;
+            float ldist = glm::distance(glm::vec2(snapped.x, snapped.y), glm::vec2(leader.position().x, leader.position().y));
+            bool better = !haveBest ||
+                          (clearOk != bestClearOk ? clearOk : (clearOk ? ldist < bestLeaderDist : clr > bestClearance));
+            if (better) {
+                haveBest = true;
+                bestClearOk = clearOk;
+                bestClearance = clr;
+                bestLeaderDist = ldist;
+                bestPos = snapped;
+                if (clearOk && ldist <= 3.5f) {
+                    break;
+                }
+            }
+        }
+        if (haveBest) {
+            creature->setPosition(bestPos);
             placed = true;
         }
     }

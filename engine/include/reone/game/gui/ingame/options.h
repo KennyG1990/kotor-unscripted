@@ -58,7 +58,10 @@ public:
     CoopMenu *coopMenu() { return _coop.get(); }
 
     /** A companion program's settings screen (modmenu): its button shows only while one is set. */
-    void openModMenu();
+    bool openModMenu(bool returnToInGame = false);
+    void closeModMenu(bool allowReturnToInGame = false);
+    void setModMenuReturnToInGame(bool value);
+    bool modMenuReturnToInGame() const { return _modScreen && _modScreen->returnToInGame(); }
     bool modMenuOpen() const { return _modScreen && _modScreen->isOpen(); }
     PresentationGUI *inputPage() override {
         if (_coop && _coop->isOpen()) {

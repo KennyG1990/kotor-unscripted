@@ -62,6 +62,8 @@
 #include "reone/game/savewidesnapshot.h"
 #include "reone/game/traps.h"
 #include "reone/game/gui/conversation.h"
+#include "reone/game/gui/coopnametag.h"
+#include "reone/game/gui/modmenu.h"
 #include "reone/game/guestbenchscreen.h"
 #include "reone/resource/dialog.h"
 #include "reone/game/coopprogress.h"
@@ -1602,6 +1604,19 @@ public:
 
     static void chatReceived(CoopSession &session, const net::ChatMessage &message) {
         session.chatReceived(message);
+    }
+
+    static void setRemoteModMenu(CoopSession &session, bool active) {
+        session._remoteModMenuActive = active;
+        session._clientState = CoopSession::ClientState::Joined;
+    }
+
+    static bool remoteModMenuActive(const CoopSession &session) {
+        return session._remoteModMenuActive;
+    }
+
+    static void setApplyingTick(CoopSession &session, uint32_t tick) {
+        session._applyingTick = tick;
     }
 };
 
@@ -5956,6 +5971,213 @@ TEST_F(CoopNetTest, anim_apply_negative_same_serial_within_threshold_does_not_sn
     float time = 0.0f;
     ASSERT_TRUE(CoopReplication::playingAnimation(creature, clip, time));
     EXPECT_NEAR(0.30f, time, 0.01f);
+}
+
+TEST_F(CoopNetTest, anim_apply_restores_animation_cleared_by_weapons_or_look_rebuild) {
+    graphics::GraphicsOptions graphicsOptions;
+    scene::SceneGraph graph(
+        "anim_restore_test",
+        _engine.sceneModule().renderPipelineFactory(),
+        graphicsOptions,
+        _engine.services().graphics,
+        _engine.services().audio,
+        _engine.services().resource);
+    auto model = makeAnimSyncTestModel();
+    auto bodyNode = graph.newModel(*model, scene::ModelUsage::Creature);
+    AnimSyncTestCreature creature(9004, "anim_restore_test", *_game, _engine.services());
+    creature.setSceneNode(bodyNode);
+
+    net::EntityState s;
+    s.type = static_cast<uint8_t>(ObjectType::Creature);
+    s.anim = "pause1";
+    s.animTime = 0.45f;
+    s.animSpeed = 1.0f;
+    s.animFlags = scene::AnimationFlags::loopBlend | scene::AnimationFlags::propagate;
+    CoopReplication::apply(*_game, creature, s, net::kFieldAnim, false);
+    ASSERT_FALSE(bodyNode->animationChannels().empty());
+
+    // Simulate Creature::updateModel() -> ModelSceneNode::setModel() clearing channels
+    // when starter armor/weapons or replica body look rebuilds arrive without kFieldAnim.
+    bodyNode->setModel(*model);
+    ASSERT_TRUE(bodyNode->animationChannels().empty());
+
+    s.armor = "";
+    s.rightWeapon = "";
+    CoopReplication::apply(*_game, creature, s, net::kFieldWeapons | net::kFieldLook, false);
+
+    std::string clip;
+    float time = 0.0f;
+    ASSERT_TRUE(CoopReplication::playingAnimation(creature, clip, time));
+    EXPECT_EQ("pause1", clip);
+    EXPECT_NEAR(0.45f, time, 0.01f);
+}
+
+TEST_F(CoopClientSessionTest, client_apply_entity_overshoot_near_loop_end_preserves_animation_on_weapon_rebuild) {
+    graphics::GraphicsOptions graphicsOptions;
+    scene::SceneGraph graph(
+        "anim_overshoot_test",
+        _engine.sceneModule().renderPipelineFactory(),
+        graphicsOptions,
+        _engine.services().graphics,
+        _engine.services().audio,
+        _engine.services().resource);
+    auto model = makeAnimSyncTestModel(); // clip lengths = 1.0s
+    auto bodyNode = graph.newModel(*model, scene::ModelUsage::Creature);
+    auto creature = _game->newObject<AnimSyncTestCreature>("anim_overshoot_test", *_game, _engine.services());
+    creature->setSceneNode(bodyNode);
+    _area->add(creature);
+
+    constexpr uint32_t kHostGuest = 9005;
+    TestCoopSession::bindReplica(*_session, kHostGuest, creature->id());
+
+    net::EntityState state;
+    state.id = kHostGuest;
+    state.type = static_cast<uint8_t>(ObjectType::Creature);
+    state.anim = "pause1";
+    state.animTime = 0.96f;
+    state.animSpeed = 1.0f;
+    state.animFlags = scene::AnimationFlags::loopBlend | scene::AnimationFlags::propagate;
+    state.animSerial = 1;
+
+    // Frame 1 (tick 10): apply initial loopBlend clip near end of loop (0.96s of 1.0s).
+    net::EntityRecord initRec;
+    initRec.fields = net::kFieldAnim;
+    initRec.state = state;
+    TestCoopSession::setApplyingTick(*_session, 10);
+    TestCoopSession::applyEntity(*_session, initRec);
+    bodyNode->update(0.016f);
+
+    // Frame 2 (tick 16): +6 ticks (~0.20s) advances applyState.animTime to ~1.16s >= 1.0s!
+    // Simulate weapon/look model rebuild wiping _animChannels right before kFieldWeapons|kFieldLook arrives.
+    bodyNode->setModel(*model);
+    ASSERT_TRUE(bodyNode->animationChannels().empty());
+    net::EntityRecord lookRec;
+    lookRec.fields = net::kFieldWeapons | net::kFieldLook;
+    lookRec.state = state;
+    TestCoopSession::setApplyingTick(*_session, 16);
+    TestCoopSession::applyEntity(*_session, lookRec);
+    // Run update on the same tick (where unfinished wrap would erase to "default"!).
+    bodyNode->update(0.016f);
+
+    std::string clip;
+    float time = 0.0f;
+    ASSERT_TRUE(CoopReplication::playingAnimation(*creature, clip, time));
+    EXPECT_EQ("pause1", clip);
+    EXPECT_LT(time, 1.0f);
+}
+
+TEST_F(CoopClientSessionTest, remote_modmenu_poll_sends_close_on_dismiss_and_picks_on_row) {
+    // Establish the loopback connection first so `_hostConnection != 0`.
+    _session->pollNetwork();
+
+    auto drainChatTexts = [&]() {
+        std::vector<std::string> texts;
+        std::vector<net::TransportEvent> evs;
+        _host->poll(evs);
+        for (const auto &ev : evs) {
+            net::ChatSend msg;
+            if (ev.type == net::TransportEventType::Message && net::decode(ev.data, msg)) {
+                texts.push_back(msg.text);
+            }
+        }
+        return texts;
+    };
+    drainChatTexts();
+
+    // 1. When a remote menu was active and the screen returned to InGame without a pick (BTN_BACK/Escape),
+    // pollNetwork() sends `!_menu close` and clears the local ModMenuModel & flag.
+    _game->modMenu().set(ModMenuModel::parse(R"({"button":"Terminal","title":"Ebon Hawk","rows":["Board"],"back":"Close"})"));
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    TestCoopSession::setRemoteModMenu(*_session, true);
+    _session->pollNetwork();
+
+    auto dismissChats = drainChatTexts();
+    EXPECT_FALSE(TestCoopSession::remoteModMenuActive(*_session));
+    EXPECT_FALSE(_game->modMenu().active());
+    EXPECT_THAT(dismissChats, Contains(std::string("!_menu close")));
+
+    // 2. When a row pick is queued, pollNetwork() sends `!_menu <idx>` and clears _remoteModMenuActive + model.
+    _game->modMenu().set(ModMenuModel::parse(R"({"button":"Terminal","title":"Ebon Hawk","rows":["A","B","C"],"back":"Close"})"));
+    _game->modMenu().pick(2);
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGameMenu));
+    TestCoopSession::setRemoteModMenu(*_session, true);
+    _session->pollNetwork();
+
+    auto pickChats = drainChatTexts();
+    EXPECT_FALSE(TestCoopSession::remoteModMenuActive(*_session));
+    EXPECT_FALSE(_game->modMenu().active());
+    EXPECT_THAT(pickChats, Contains(std::string("!_menu 2")));
+    EXPECT_THAT(pickChats, Not(Contains(std::string("!_menu close"))));
+}
+
+TEST_F(CoopNetTest, modmenu_screen_returns_to_ingame_only_when_opened_remotely) {
+    ModMenuModel model;
+    model.set(ModMenuModel::parse(R"({"button":"Terminal","title":"Ebon Hawk","rows":["Board"],"back":"Close"})"));
+    ModMenuScreen screen(*_game, _engine.services(), model);
+
+    // Manual Options -> BTN_MODMENU opens with returnToInGame=false: closing stays on InGameMenu.
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGameMenu));
+    screen.open(false);
+    EXPECT_TRUE(screen.isOpen());
+    EXPECT_FALSE(screen.returnToInGame());
+    screen.close();
+    EXPECT_FALSE(screen.isOpen());
+    EXPECT_EQ(Game::Screen::InGameMenu, _game->currentScreen());
+
+    // Server-pushed terminal ModMenu sets returnToInGame=true: closing returns directly to InGame.
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGameMenu));
+    screen.open(true);
+    EXPECT_TRUE(screen.isOpen());
+    EXPECT_TRUE(screen.returnToInGame());
+    screen.close();
+    EXPECT_FALSE(screen.isOpen());
+    EXPECT_FALSE(screen.returnToInGame());
+    EXPECT_EQ(Game::Screen::InGame, _game->currentScreen());
+
+    // Internal tab reset (close(false)) resets flag without leaving InGameMenu.
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGameMenu));
+    screen.open(false);
+    screen.setReturnToInGame(true);
+    screen.close(false);
+    EXPECT_FALSE(screen.isOpen());
+    EXPECT_FALSE(screen.returnToInGame());
+    EXPECT_EQ(Game::Screen::InGameMenu, _game->currentScreen());
+}
+
+TEST(CoopNameTag, projects_visible_remote_player_and_hides_under_camera_or_out_of_frustum) {
+    const glm::vec3 camPos(0.0f, -2.5f, 1.8f);
+    const glm::vec3 lookTarget(0.0f, 1.0f, 1.3f);
+    const glm::vec3 camFwd = glm::normalize(lookTarget - camPos);
+    const glm::mat4 view = glm::lookAt(camPos, lookTarget, glm::vec3(0.0f, 0.0f, 1.0f));
+    const glm::mat4 proj = glm::perspective(glm::radians(55.0f), 1280.0f / 720.0f, 0.1f, 250.0f);
+
+    // Remote teammate standing ahead in corridor -> projected onto screen.
+    auto front = projectCoopNameTag(
+        glm::vec3(0.0f, 2.5f, 0.0f), 1.9f, 1.0f, true,
+        camPos, camFwd, view, proj, 1280.0f, 720.0f);
+    EXPECT_TRUE(front.visible);
+    EXPECT_GT(front.screenX, 0.0f);
+    EXPECT_LT(front.screenX, 1280.0f);
+    EXPECT_GT(front.screenY, 0.0f);
+    EXPECT_LT(front.screenY, 720.0f);
+
+    // #256 geometry: remote teammate standing directly under/near the 3rd-person camera so
+    // their body (z=1.0) falls below the bottom frustum edge even though z=1.9 is in front -> hidden.
+    auto underCam = projectCoopNameTag(
+        glm::vec3(0.0f, -1.6f, 0.0f), 1.9f, 1.0f, true,
+        camPos, camFwd, view, proj, 1280.0f, 720.0f);
+    EXPECT_FALSE(underCam.visible);
+
+    // Behind camera or beyond 40m -> hidden.
+    auto behind = projectCoopNameTag(
+        glm::vec3(0.0f, -6.0f, 0.0f), 1.9f, 1.0f, true,
+        camPos, camFwd, view, proj, 1280.0f, 720.0f);
+    EXPECT_FALSE(behind.visible);
+
+    auto tooFar = projectCoopNameTag(
+        glm::vec3(0.0f, 50.0f, 0.0f), 1.9f, 1.0f, true,
+        camPos, camFwd, view, proj, 1280.0f, 720.0f);
+    EXPECT_FALSE(tooFar.visible);
 }
 
 // Better stand-ins (design note companion_standins): a copy of a companion

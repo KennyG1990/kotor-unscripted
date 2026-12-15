@@ -334,12 +334,37 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
             door.applyRestingState();
         }
     }
-    if (fields & kFieldAnim) {
+    bool restoreClearedAnim = false;
+    if (!(fields & kFieldAnim) && (fields & (kFieldWeapons | kFieldLook)) &&
+        object.type() == ObjectType::Creature && !state.anim.empty()) {
+        if (auto model = modelOf(object); model && !replicatedChannel(*model)) {
+            restoreClearedAnim = true;
+        }
+    }
+    if ((fields & kFieldAnim) || restoreClearedAnim) {
         auto model = modelOf(object);
         if (model && !state.anim.empty()) {
             scene::AnimationProperties properties;
             properties.flags = state.animFlags;
             properties.speed = state.animSpeed;
+            float targetTime = std::max(0.0f, state.animTime);
+            if (auto animPtr = model->model().getAnimation(state.anim)) {
+                float len = animPtr->length();
+                if (len > 0.0f) {
+                    const bool isLoop = (properties.flags & scene::AnimationFlags::loop) != 0;
+                    const bool isBlend = (properties.flags & scene::AnimationFlags::blend) != 0;
+                    if (isLoop) {
+                        targetTime = std::fmod(targetTime, len);
+                        if (targetTime >= len) {
+                            targetTime = 0.0f;
+                        }
+                    } else if (isBlend || restoreClearedAnim) {
+                        targetTime = std::clamp(targetTime, 0.0f, std::max(0.0f, len - 0.001f));
+                    }
+                } else {
+                    targetTime = 0.0f;
+                }
+            }
             const auto *cur = replicatedChannel(*model);
             bool same = !forceAnimRestart && cur && cur->anim &&
                         cur->anim->name() == state.anim &&
@@ -347,9 +372,9 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
                         std::fabs(cur->properties.speed - properties.speed) <= 0.01f;
             if (!same) {
                 model->playAnimation(state.anim, nullptr, properties);
-                model->setAnimationTime(state.animTime);
-            } else if (std::abs(cur->time - state.animTime) > 0.18f) {
-                model->setAnimationTime(state.animTime);
+                model->setAnimationTime(targetTime);
+            } else if (std::abs(cur->time - targetTime) > 0.18f) {
+                model->setAnimationTime(targetTime);
             }
         }
     }
