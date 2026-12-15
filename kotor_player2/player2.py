@@ -611,7 +611,13 @@ def shape_note(schema):
             return 'one of ' + ', '.join(json.dumps(v) for v in spec['enum'])
         t = spec.get('type')
         if isinstance(t, list):
-            return ' or '.join(t)
+            base = ' or '.join(t)
+            bounds = ''
+            if 'string' in t:
+                bounds = _range_note(spec.get('minLength'), spec.get('maxLength'), ' chars')
+            elif 'integer' in t or 'number' in t:
+                bounds = _range_note(spec.get('minimum'), spec.get('maximum'))
+            return f'{base} ({bounds})' if bounds else base
         if t == 'array':
             elem = kind(spec.get('items', {}))
             bounds = _range_note(spec.get('minItems'), spec.get('maxItems'), ' items')
@@ -658,6 +664,26 @@ def shape_note(schema):
             'It has exactly these fields: ' + fields + '.' + suffix)
 
 
+_STRICT_UNSUPPORTED_KEYS = frozenset(('minLength', 'maxLength', 'minItems', 'maxItems', 'minimum', 'maximum'))
+_SINGLE_TRY_CALLS = frozenset(('sandbox_bot_reply', 'launcher_preflight_smoke'))
+_JSON_SCHEMA_REFUSED = set()
+_JSON_SCHEMA_REFUSED_LOCK = threading.Lock()
+
+
+def _strict_wire_schema(node):
+    """Return a strict `json_schema` copy stripping constraint keys rejected by OpenRouter/OpenAI validators."""
+    if isinstance(node, list):
+        return [_strict_wire_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if k in _STRICT_UNSUPPORTED_KEYS:
+            continue
+        out[k] = _strict_wire_schema(v)
+    return out
+
+
 def _is_strict_json_schema(node):
     """True when `node` meets OpenAI/OpenRouter strict `json_schema` rules on every object node."""
     if not isinstance(node, dict):
@@ -683,12 +709,20 @@ def _is_strict_json_schema(node):
     return True
 
 
-def _response_format_for(route, name, schema, info=None):
+def _response_format_for(route, name, schema, info=None, active_model=''):
     """Use strict `json_schema` on OpenRouter models advertising `structured_outputs`; keep `json_object` otherwise.
 
     Live Player2 v0.10.97 probe (2026-12-15): Player2 accepts `json_schema` HTTP 200, but adds +63..+200
     prompt tokens and +0.08..+0.68s latency over `json_object`, so Player2 stays on `json_object`.
+    Single-try UI calls (`launcher_preflight_smoke`, `sandbox_bot_reply`) and models that refused
+    `json_schema` stay on `json_object`.
     """
+    if name in _SINGLE_TRY_CALLS:
+        return dict(type='json_object')
+    if active_model:
+        with _JSON_SCHEMA_REFUSED_LOCK:
+            if active_model in _JSON_SCHEMA_REFUSED:
+                return dict(type='json_object')
     if (
         getattr(route, 'provider', '') == 'openrouter'
         and isinstance(info, dict)
@@ -696,7 +730,7 @@ def _response_format_for(route, name, schema, info=None):
         and _is_strict_json_schema(schema)
     ):
         safe_name = re.sub(r'[^A-Za-z0-9_-]', '_', str(name or 'structured_output')).strip('_')[:64] or 'structured_output'
-        return dict(type='json_schema', json_schema=dict(name=safe_name, strict=True, schema=schema))
+        return dict(type='json_schema', json_schema=dict(name=safe_name, strict=True, schema=_strict_wire_schema(schema)))
     return dict(type='json_object')
 
 
@@ -881,7 +915,7 @@ class Player2Client:
             from .openrouter_catalog import THINK_ROOM, model_info, model_thinks
             extras['usage'] = dict(include=True)
             info = model_info(active_model)
-            extras['response_format'] = _response_format_for(self.route, name, schema, info=info)
+            extras['response_format'] = _response_format_for(self.route, name, schema, info=info, active_model=active_model)
             thinks = model_thinks(active_model, info)
             eff = effort if effort in ('low', 'medium', 'high') else None
             if eff is None and thinks and int(max_tokens) <= 1000:
@@ -947,7 +981,9 @@ class Player2Client:
                 except Exception:
                     reason=''
                 upstream=error.code>=500 or any(mark in reason for mark in UPSTREAM_MARKS)
-                if (upstream or error.code in (400,422)) and refusals < retry_limit:
+                schema_downgrade = (not upstream and error.code in (400, 422)
+                                    and (extras.get('response_format') or {}).get('type') == 'json_schema')
+                if ((upstream or error.code in (400,422)) and refusals < retry_limit) or (schema_downgrade and refusals == 0):
                     # Two different things answer 400. A model that refuses a schema or a temperature: asked again
                     # without them (the plain-words note still says what is wanted). And a fault on the provider's
                     # side that comes and goes at random, which the owner's AiLive mod measured on a third to two
@@ -955,6 +991,9 @@ class Player2Client:
                     refusals+=1
                     if error.code in (400,422) and extras and not upstream:
                         if (extras.get('response_format') or {}).get('type') == 'json_schema':
+                            if active_model:
+                                with _JSON_SCHEMA_REFUSED_LOCK:
+                                    _JSON_SCHEMA_REFUSED.add(active_model)
                             extras = dict(extras, response_format=dict(type='json_object'))
                         else:
                             extras = {}

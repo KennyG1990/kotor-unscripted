@@ -34,6 +34,7 @@ from kotor_player2 import (  # noqa: E402
     dynamic_quests as dq_mod,
     openrouter_catalog as or_cat,
     player2 as p2_mod,
+    preflight,
     sandbox as sbx_mod,
     sandbox_server as sbx_srv,
     story_director as story_mod,
@@ -81,6 +82,7 @@ class TestR6ShapeNoteAndStrictJsonSchema(unittest.TestCase):
             'properties': {
                 'reply': {'type': 'string', 'minLength': 6, 'maxLength': 220},
                 'offer_index': {'type': 'integer', 'minimum': -1, 'maximum': 4},
+                'task': {'type': ['string', 'null'], 'maxLength': 160},
                 'tags': {'type': 'array', 'minItems': 1, 'maxItems': 3, 'items': {'type': 'string', 'maxLength': 24}},
                 'note': {'type': 'string', 'maxLength': 80},
                 'meta': {
@@ -92,15 +94,16 @@ class TestR6ShapeNoteAndStrictJsonSchema(unittest.TestCase):
                     'required': ['kind'],
                 },
             },
-            'required': ['reply', 'offer_index', 'tags', 'meta'],
+            'required': ['reply', 'offer_index', 'task', 'tags', 'meta'],
         }
         note = p2_mod.shape_note(schema)
         self.assertIn('"reply": string (6..220 chars)', note)
         self.assertIn('"offer_index": integer (-1..4)', note)
+        self.assertIn('"task": string or null (<=160 chars)', note)
         self.assertIn('"tags": list of string (<=24 chars) (1..3 items)', note)
         self.assertIn('"note": string (<=80 chars) (optional)', note)
         self.assertIn('"hint": string (<=40 chars) (optional)', note)
-        self.assertIn('Required: "reply", "offer_index", "tags", "meta"; optional: "note".', note)
+        self.assertIn('Required: "reply", "offer_index", "task", "tags", "meta"; optional: "note".', note)
 
         all_req_note = p2_mod.shape_note(dec_mod.TONE_READ_SCHEMA)
         self.assertIn('All fields are required.', all_req_note)
@@ -138,8 +141,8 @@ class TestR6ShapeNoteAndStrictJsonSchema(unittest.TestCase):
                 'top_provider': {'max_completion_tokens': 4096},
             },
         ]})
-        with mock.patch.object(or_cat, 'current_models', return_value=models):
-            # 1. Strict OpenRouter model + strict schema -> response_format='json_schema'
+        with mock.patch.object(p2_mod, '_JSON_SCHEMA_REFUSED', set()), mock.patch.object(or_cat, 'current_models', return_value=models):
+            # 1. Strict OpenRouter model + strict schema -> response_format='json_schema' with constraint keywords stripped on wire
             line1 = Line(reply(json.dumps({'tone': 'neutral', 'reason': 'ok'})))
             c1 = p2_mod.Player2Client(GAME_ID, opener=line1, route=backend.openrouter_route('sk-or-v1-testkey1234', 'strict/capable-model'))
             c1._structured_call([{'role': 'user', 'content': 'hi'}], 'sandbox_tone_read', strict_schema, 'sandbox', lambda v: v, temperature=0.2, max_tokens=120, failed='fail')
@@ -147,7 +150,15 @@ class TestR6ShapeNoteAndStrictJsonSchema(unittest.TestCase):
             self.assertEqual(rf1['type'], 'json_schema')
             self.assertTrue(rf1['json_schema']['strict'])
             self.assertEqual(rf1['json_schema']['name'], 'sandbox_tone_read')
-            self.assertEqual(rf1['json_schema']['schema'], strict_schema)
+            self.assertNotIn('maxLength', rf1['json_schema']['schema']['properties']['reason'])
+            self.assertEqual(rf1['json_schema']['schema']['required'], ['tone', 'reason'])
+            self.assertIn('(<=60 chars)', line1.sent[0]['payload']['messages'][0]['content'])
+
+            # 1b. Single-try preflight (`launcher_preflight_smoke`) stays on `json_object` even on strict models
+            smoke_line = Line(reply(json.dumps({'ready': True, 'line': 'Ready.'})))
+            c_smoke = p2_mod.Player2Client(GAME_ID, opener=smoke_line, route=backend.openrouter_route('sk-or-v1-testkey1234', 'strict/capable-model'))
+            c_smoke._structured_call([{'role': 'user', 'content': 'hi'}], 'launcher_preflight_smoke', preflight.SMOKE_SCHEMA, 'smoke', lambda v: v, temperature=0.2, max_tokens=120, failed='fail')
+            self.assertEqual(smoke_line.sent[0]['payload']['response_format'], {'type': 'json_object'})
 
             # 2. Same strict model + non-strict schema (optional key) -> json_object
             line2 = Line(reply(json.dumps({'tone': 'neutral'})))
@@ -168,7 +179,7 @@ class TestR6ShapeNoteAndStrictJsonSchema(unittest.TestCase):
             self.assertEqual(line4.sent[0]['payload']['response_format'], {'type': 'json_object'})
 
             # 5. Recovery: 400 rejecting json_schema downgrades FIRST to json_object (keeping usage/reasoning),
-            #    then 400 rejecting json_object drops extras cleanly on retry 3.
+            #    then 400 rejecting json_object drops extras cleanly on retry 3, AND caches model refusal so next call skips json_schema!
             line5 = Line(
                 _http_err(400, '{"error":{"message":"json_schema unsupported"}}'),
                 _http_err(400, '{"error":{"message":"response_format unsupported"}}'),
@@ -181,6 +192,13 @@ class TestR6ShapeNoteAndStrictJsonSchema(unittest.TestCase):
             self.assertEqual(line5.sent[1]['payload']['response_format'], {'type': 'json_object'})
             self.assertEqual(line5.sent[1]['payload']['usage'], {'include': True})
             self.assertNotIn('response_format', line5.sent[2]['payload'])
+
+            # Subsequent call on same model skips json_schema immediately with 1 HTTP request
+            line6 = Line(reply(json.dumps({'tone': 'neutral', 'reason': 'cached'})))
+            c6 = p2_mod.Player2Client(GAME_ID, opener=line6, route=backend.openrouter_route('sk-or-v1-testkey1234', 'strict/capable-model'))
+            c6._structured_call([{'role': 'user', 'content': 'hi'}], 'sandbox_tone_read', strict_schema, 'sandbox', lambda v: v, temperature=0.2, max_tokens=120, failed='fail')
+            self.assertEqual(len(line6.sent), 1)
+            self.assertEqual(line6.sent[0]['payload']['response_format'], {'type': 'json_object'})
 
 
 class TestR7UnifiedMmoTraceBudgetAndCaps(unittest.TestCase):
@@ -246,8 +264,122 @@ class TestR7UnifiedMmoTraceBudgetAndCaps(unittest.TestCase):
                         lambda v: v,
                     )
                 self.assertLess(time.monotonic() - t0, 0.2)
+
+                # Re-guarding the same client is idempotent (no stacked wrappers) & lieutenant_* uses zero wait
+                shared_client = live_flag_client(GAME_ID)
+                g1 = cb.guard(shared_client, 'sandbox')
+                g2 = cb.guard(g1, 'sandbox')
+                self.assertIs(g1, g2)
+                t0_lt = time.monotonic()
+                with self.assertRaises(budget_mod.OverBudget):
+                    cb.take('lieutenant_talk', 'sandbox')
+                self.assertLess(time.monotonic() - t0_lt, 0.2)
             finally:
                 router.shutdown()
+
+    def test_hourly_cap_refunds_on_overbudget_or_no_key_and_openrouter_skips_player2_joule_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_mod_root(Path(tmp) / 'mod')
+            # 1. Local CallBudget OverBudget refunds hourly slot so minute 1 burst does not exhaust hourly cap
+            cb = budget_mod.CallBudget(per_minute=1, clock=lambda: 100.0, sleep=lambda s: None)
+            line = Line(reply(json.dumps({'reply': 'Watch the docks.', 'quest_kind': 'none', 'quest_title': '', 'target_count': 0})))
+            cfg = sbx_srv.SandboxServerConfig(zone_id='tar_m02aa', ai_provider='player2', max_llm_calls_per_hour=5).clean()
+            router = sbx_srv.SandboxAiRouter(
+                root, cfg, explicit_key='',
+                client_factory=lambda gid, **kw: p2_mod.Player2Client(gid, opener=line, **kw),
+                call_budget=cb,
+            )
+            try:
+                router.generate_npc_interaction('officer', 'Aria', 4, 'Spacer', 'Any work?', 'Upper City')
+                self.assertEqual(router.ai_telemetry_snapshot()['executed'], 1)
+                # 2nd call hits OverBudget -> generate_npc_interaction returns fallback AND refunds hourly slot!
+                fb = router.generate_npc_interaction('officer', 'Aria', 4, 'Spacer', 'More?', 'Upper City')
+                self.assertIn('faction recruiters', fb['reply'].lower())
+                snap = router.ai_telemetry_snapshot()
+                self.assertEqual(snap['executed'], 1)
+                self.assertEqual(snap['npc_calls_last_hour'], 1)
+            finally:
+                router.shutdown()
+
+            # 2. Missing OpenRouter key refunds hourly slot
+            cfg_or = sbx_srv.SandboxServerConfig(zone_id='tar_m02aa', ai_provider='openrouter', max_llm_calls_per_hour=5).clean()
+            r_nokey = sbx_srv.SandboxAiRouter(root, cfg_or, explicit_key='')
+            try:
+                with mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': ''}, clear=False):
+                    r_nokey.generate_npc_interaction('officer', 'Aria', 4, 'Spacer', 'Work?', 'Upper City')
+                    snap2 = r_nokey.ai_telemetry_snapshot()
+                    self.assertEqual(snap2['executed'], 0)
+                    self.assertEqual(snap2['npc_calls_last_hour'], 0)
+            finally:
+                r_nokey.shutdown()
+
+            # 3. OpenRouter live server calls never pull Player2's day_budget / joule_floor
+            line_or = Line(reply(json.dumps({'reply': 'Clear path ahead.', 'quest_kind': 'none', 'quest_title': '', 'target_count': 0})))
+
+            class LiveFlagOpenRouterClient(p2_mod.Player2Client):
+                def __init__(self, gid, *, route=None, root=None, **kw):
+                    super().__init__(gid, opener=line_or, route=route, root=root)
+                    self.live = True
+
+            r_or = sbx_srv.SandboxAiRouter(
+                root, cfg_or, explicit_key='sk-or-v1-testkey1234',
+                client_factory=LiveFlagOpenRouterClient,
+            )
+            try:
+                with mock.patch.object(budget_mod, 'day_budget', side_effect=AssertionError('Must not touch Player2 day_budget for OpenRouter')):
+                    res = r_or.generate_npc_interaction('officer', 'Aria', 4, 'Spacer', 'Work?', 'Upper City')
+                    self.assertEqual(res['reply'], 'Clear path ahead.')
+            finally:
+                r_or.shutdown()
+
+    def test_trace_preserves_actual_cap_kind_and_lexical_tone_omitted_from_live_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_mod_root(Path(tmp) / 'mod')
+            host = ChatCapableHost(module='tar_m02aa')
+            host.add_client(7, 'Aria', [7.0, -2.0, 0.0], credits=400, level=5)
+            seen_sys_prompts = []
+            line = Line(
+                reply(json.dumps({'reply': 'Blaster permits are upstairs.', 'npc_bark': '', 'proposed_action': 'none', 'offer_index': -1, 'mood': 'cautious', 'player_tone': 'neutral'})),
+                reply(json.dumps({'connected': True, 'greeting': 'Online.'})),
+            )
+
+            def capturing_client(gid, *, route=None, root=None, **kw):
+                c = p2_mod.Player2Client(gid, opener=line, route=route, root=root)
+                c.trace_path = compiler.trace_path(root)
+                orig = c._structured
+
+                def wrap(messages, name, *a, **k):
+                    seen_sys_prompts.append((name, messages[0]['content']))
+                    return orig(messages, name, *a, **k)
+
+                c._structured = wrap
+                return c
+
+            cfg = sbx_srv.SandboxServerConfig(zone_id='tar_m02aa', ai_provider='player2', bot_count=0, max_llm_calls_per_hour=10).clean()
+            router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='', client_factory=capturing_client, ai_cooldown_sec=0.0)
+            daemon = sbx_srv.SandboxServerDaemon(root, host, Path(tmp) / 'srv', cfg, ai_router=router, seed=2)
+            try:
+                daemon.initialize_world()
+                daemon.step()
+                dossier = story_mod.build_npc_ground_truth_dossier(
+                    daemon, daemon.quest_broker, 'Aria', host.clients[0], 'Can I buy a blaster here?',
+                )
+                self.assertEqual(dossier['tone']['source'], 'lexical_fallback')
+                # Lexical guess ('blaster' -> 'threatening') must be stripped from live compiled prompt before model runs
+                story_mod.enrich_dossier_with_live_ai(dossier, router, 'Can I buy a blaster here?')
+                self.assertTrue(dossier['live_tone_pending'])
+                self.assertNotIn('tone=threatening', dossier['compiled_prompt'])
+                out = router.run_grounded_npc_turn(dossier, 'Can I buy a blaster here?', fallback={'reply': 'fb', 'npc_bark': '', 'proposed_action': 'none', 'offer_index': -1, 'mood': 'cautious'}, compiled_prompt=dossier['compiled_prompt'])
+                self.assertEqual(out['player_tone'], 'neutral')
+                router.ping()
+
+                rows = [json.loads(raw_ln) for raw_ln in compiler.trace_path(root).read_text(encoding='utf-8').splitlines()]
+                self.assertEqual(rows[-2]['call'], 'sandbox_grounded_npc_pdva')
+                self.assertEqual(rows[-2]['cap_kind'], 'npc')
+                self.assertEqual(rows[-1]['call'], 'sandbox_server_ping')
+                self.assertEqual(rows[-1]['cap_kind'], 'none')
+            finally:
+                daemon.shutdown()
 
     def test_hourly_cap_guards_every_mmo_call_kind_and_never_blocks_ping(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -308,6 +440,139 @@ class TestR7UnifiedMmoTraceBudgetAndCaps(unittest.TestCase):
                 self.assertEqual(calls[-1], 'sandbox_server_ping')
             finally:
                 router.shutdown()
+
+    def test_signature_lieutenant_refunds_router_hourly_slot_on_unanswered_error_and_queue_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            root = _make_fake_mod_root(tpath / 'mod')
+            host = ChatCapableHost(module='tar_m03aa')
+            host.add_client(7, 'Aria', [7.0, -2.0, 0.0], credits=400, level=6)
+            responses = [
+                p2_mod._with_answered(p2_mod.Player2Error('offline'), False),
+                {'reply': 'Sensors clear across the lower deck.'},
+            ]
+
+            class _LtTestClient:
+                last_model = 'mock-p2'
+
+                def __init__(self, gid, *, route=None, root=None, **kw):
+                    pass
+
+                def _structured_call(self, messages, name, schema, resource, check, **kw):
+                    nxt = responses.pop(0)
+                    if isinstance(nxt, Exception):
+                        raise nxt
+                    return check(nxt)
+
+            cfg = sbx_srv.SandboxServerConfig(
+                zone_id='tar_m03aa', ai_provider='player2', bot_count=0, max_llm_calls_per_hour=1,
+            ).clean()
+            router = sbx_srv.SandboxAiRouter(
+                root, cfg, explicit_key='', client_factory=_LtTestClient, ai_cooldown_sec=0.0,
+            )
+            daemon = sbx_srv.SandboxServerDaemon(root, host, tpath / 'srv', cfg, ai_router=router, seed=3)
+            say_log = []
+            daemon._say = say_log.append
+            lt_rec = {
+                'id': 9101,
+                'owner': 'Aria',
+                'name': 'Commander Vex',
+                'title': 'Signature Lieutenant',
+                'persona_key': 'vanguard',
+                'personality': 'Crisp Taris tactician.',
+                'is_lieutenant': True,
+            }
+            daemon.merc_mgr.active_mercs[9101] = lt_rec
+            try:
+                # 1. Queue busy (in_flight) refunds both CallBudget and SandboxAiRouter hourly slot
+                with router._async_lock:
+                    router._inflight[('aria', 'lieutenant_talk')] = {
+                        'token': object(), 'submitted_at': time.monotonic(), 'timeout_sec': 10.0,
+                        'fallback': None, 'callback': None,
+                    }
+                ok_busy, st_busy = daemon.merc_mgr._dispatch_lieutenant_llm(
+                    daemon, host.clients[0], 'Aria', lt_rec,
+                    kind='lieutenant_talk', user_prompt='Report status.', trigger='talk', now=100.0,
+                )
+                with router._async_lock:
+                    router._inflight.pop(('aria', 'lieutenant_talk'), None)
+                self.assertTrue(ok_busy)
+                self.assertEqual(st_busy, 'fallback_queue_busy')
+                snap_busy = router.ai_telemetry_snapshot(now=100.0)
+                self.assertEqual(snap_busy['executed'], 0)
+                self.assertEqual(snap_busy['npc_calls_last_hour'], 0)
+                self.assertEqual(daemon.merc_mgr.get_budget(daemon).spent_today(), 0.0)
+
+                # 2. Unanswered Player2Error in background worker refunds hourly slot so max_llm_calls_per_hour=1 still allows follow-up
+                ok_err, st_err = daemon.merc_mgr._dispatch_lieutenant_llm(
+                    daemon, host.clients[0], 'Aria', lt_rec,
+                    kind='lieutenant_talk', user_prompt='Check scanners.', trigger='talk', now=105.0,
+                )
+                self.assertTrue(ok_err)
+                self.assertEqual(st_err, 'queued')
+                deadline = time.monotonic() + 3.0
+                while router.inflight_count() > 0 and time.monotonic() < deadline:
+                    router.drain_completed()
+                    time.sleep(0.02)
+                router.drain_completed()
+                snap_err = router.ai_telemetry_snapshot(now=105.0)
+                self.assertEqual(snap_err['executed'], 0)
+                self.assertEqual(snap_err['npc_calls_last_hour'], 0)
+                self.assertTrue(any('Commander Vex:' in s for s in say_log))
+
+                ok_live, st_live = daemon.merc_mgr._dispatch_lieutenant_llm(
+                    daemon, host.clients[0], 'Aria', lt_rec,
+                    kind='lieutenant_talk', user_prompt='Confirm clear.', trigger='talk', now=110.0,
+                )
+                self.assertTrue(ok_live)
+                self.assertEqual(st_live, 'queued')
+                deadline = time.monotonic() + 3.0
+                while router.inflight_count() > 0 and time.monotonic() < deadline:
+                    router.drain_completed()
+                    time.sleep(0.02)
+                router.drain_completed()
+                snap_live = router.ai_telemetry_snapshot(now=110.0)
+                self.assertEqual(snap_live['executed'], 1)
+                self.assertEqual(snap_live['npc_calls_last_hour'], 1)
+                self.assertTrue(any('Sensors clear across the lower deck.' in s for s in say_log))
+            finally:
+                daemon.shutdown()
+
+            # 3. Negative control: answered Player2Error in _worker does NOT refund router's hourly slot
+            class _AnsweredErrorClient:
+                last_model = 'mock-p2'
+
+                def __init__(self, gid, *, route=None, root=None, **kw):
+                    pass
+
+                def _structured_call(self, messages, name, schema, resource, check, **kw):
+                    raise p2_mod._with_answered(p2_mod.Player2Error('bad json'), True)
+
+            r_ans = sbx_srv.SandboxAiRouter(
+                root, cfg, explicit_key='', client_factory=_AnsweredErrorClient, ai_cooldown_sec=0.0,
+            )
+            d_ans = sbx_srv.SandboxServerDaemon(root, host, tpath / 'srv_ans', cfg, ai_router=r_ans, seed=4)
+            ans_say = []
+            d_ans._say = ans_say.append
+            d_ans.merc_mgr.active_mercs[9101] = lt_rec
+            try:
+                ok_a, st_a = d_ans.merc_mgr._dispatch_lieutenant_llm(
+                    d_ans, host.clients[0], 'Aria', lt_rec,
+                    kind='lieutenant_talk', user_prompt='Check again.', trigger='talk', now=120.0,
+                )
+                self.assertTrue(ok_a)
+                self.assertEqual(st_a, 'queued')
+                deadline = time.monotonic() + 3.0
+                while r_ans.inflight_count() > 0 and time.monotonic() < deadline:
+                    r_ans.drain_completed()
+                    time.sleep(0.02)
+                r_ans.drain_completed()
+                snap_ans = r_ans.ai_telemetry_snapshot(now=120.0)
+                self.assertEqual(snap_ans['executed'], 1)
+                self.assertEqual(snap_ans['npc_calls_last_hour'], 1)
+                self.assertTrue(any('Commander Vex:' in s for s in ans_say))
+            finally:
+                d_ans.shutdown()
 
 
 class TestR5ModelToneAndRagEmbedder(unittest.TestCase):
@@ -424,6 +689,43 @@ class TestR5ModelToneAndRagEmbedder(unittest.TestCase):
                 self.assertIs(story_mod.enrich_dossier_with_live_ai({'x': 1}, None, 'hello')['x'], 1)
             finally:
                 daemon.shutdown()
+
+    def test_embed_skips_when_hourly_cap_exhausted_and_survives_concurrent_lru_eviction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_mod_root(Path(tmp) / 'mod')
+            # 1. max_llm_calls_per_hour=0 blocks embed() -> 0 /embeddings calls
+            line_cap = _CapturingLiveLine()
+            cfg_cap = sbx_srv.SandboxServerConfig(zone_id='tar_m02aa', ai_provider='player2', max_llm_calls_per_hour=0).clean()
+            r_cap = sbx_srv.SandboxAiRouter(root, cfg_cap, explicit_key='', client_factory=lambda gid, **kw: p2_mod.Player2Client(gid, opener=line_cap, **kw))
+            try:
+                self.assertIsNone(r_cap.embed(['query text', 'memory text']))
+                self.assertEqual(len(line_cap.embed_batches), 0)
+            finally:
+                r_cap.shutdown()
+
+            # 2. Concurrent LRU eviction between initial lock release and return never raises KeyError
+            cfg_ok = sbx_srv.SandboxServerConfig(zone_id='tar_m02aa', ai_provider='player2', max_llm_calls_per_hour=10).clean()
+            r_evict = None
+
+            class EvictingClient:
+                def __init__(self, gid, **kw):
+                    pass
+
+                def embed(self, texts):
+                    # Wipe already-cached items while HTTP request is in flight!
+                    with r_evict._async_lock:
+                        r_evict._embed_cache.clear()
+                    return [[0.5, 0.5] + [0.0] * (p2_mod.EMBED_DIMS - 2) for _ in texts]
+
+            r_evict = sbx_srv.SandboxAiRouter(root, cfg_ok, explicit_key='', client_factory=EvictingClient)
+            try:
+                first = r_evict.embed(['cached_one'])
+                self.assertEqual(len(first), 1)
+                # Second call has 'cached_one' in cache initially, then EvictingClient clears _embed_cache mid-flight!
+                second = r_evict.embed(['cached_one', 'uncached_two'])
+                self.assertEqual(len(second), 2)
+            finally:
+                r_evict.shutdown()
 
 
 class TestR8ClientOpenerAndLayerMappings(unittest.TestCase):

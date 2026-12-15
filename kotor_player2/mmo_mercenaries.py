@@ -777,7 +777,11 @@ class MercenaryManager:
             daemon._say_to_player(owner, guest_entry, f"[LT] {lt_name}: {fallback_line}")
             return True, 'fallback_offline'
 
-        allowed_hourly, _ = router.allow_llm_call('npc', now=now)
+        cap_stamp = None
+        if callable(getattr(router, '_reserve_llm_call', None)):
+            allowed_hourly, _, cap_stamp = router._reserve_llm_call('npc', now=now)
+        else:
+            allowed_hourly, _ = router.allow_llm_call('npc', now=now)
         if not allowed_hourly:
             call_budget.give_back(stamp, who=lt_name)
             self.llm_fallbacks += 1
@@ -813,14 +817,16 @@ class MercenaryManager:
                     lambda v: ' '.join(str(v['reply']).split())[:180],
                     max_tokens=110,
                     wait=8,
-                    cap_kind=None,
+                    cap_kind='npc',
+                    cap_prechecked=True,
                     budgeted=False,
                 )
                 clean = str(out or '').strip()
                 if clean:
                     return (clean, True)
-            except Exception:
-                pass
+            except Exception as err:
+                if cap_stamp is not None and callable(getattr(router, '_maybe_refund_on_error', None)):
+                    router._maybe_refund_on_error('npc', cap_stamp, err)
             call_budget.give_back(stamp, who=lt_name)
             if callable(getattr(router, 'record_fallback', None)):
                 router.record_fallback('npc', 'lieutenant_error')
@@ -855,6 +861,8 @@ class MercenaryManager:
         )
         if not queued:
             call_budget.give_back(stamp, who=lt_name)
+            if cap_stamp is not None and callable(getattr(router, 'refund_llm_call', None)):
+                router.refund_llm_call('npc', cap_stamp)
             self.llm_fallbacks += 1
             daemon._say_to_player(owner, guest_entry, f"[LT] {lt_name}: {fallback_line}")
             return True, 'fallback_queue_busy'

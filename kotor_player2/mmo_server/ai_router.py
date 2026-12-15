@@ -96,8 +96,25 @@ class SandboxAiRouter:
             'calls_by_name': {},
         }
 
-    def allow_llm_call(self, kind: str = 'npc', *, cap: int | None = None, now: float | None = None) -> tuple[bool, str]:
-        """Enforce server-wide hourly Joule/call limits (`SPEC-409 §1b`) using a 3600s sliding window."""
+    def has_hourly_room(self, kind: str = 'npc', *, cap: int | None = None, now: float | None = None) -> bool:
+        """Read-only check whether the sliding 3600s hourly allowance still has capacity."""
+        k = 'council' if str(kind).strip().lower() == 'council' else 'npc'
+        ts = time.monotonic() if now is None else float(now)
+        if cap is None:
+            limit = int(self.config.council_max_llm_calls_per_hour if k == 'council' else self.config.max_llm_calls_per_hour)
+        else:
+            limit = max(0, int(cap))
+        with self._async_lock:
+            dq = self._call_timestamps.get(k)
+            if dq is None:
+                return limit > 0
+            while dq and (ts - dq[0]) >= 3600.0:
+                dq.popleft()
+            return limit > 0 and len(dq) < limit
+
+    def _reserve_llm_call(self, kind: str = 'npc', *, cap: int | None = None,
+                          now: float | None = None) -> tuple[bool, str, float | None]:
+        """Reserve one hourly call slot (`SPEC-409 §1b`) and return `(allowed, reason, stamp)`."""
         k = 'council' if str(kind).strip().lower() == 'council' else 'npc'
         ts = time.monotonic() if now is None else float(now)
         if cap is None:
@@ -115,13 +132,41 @@ class SandboxAiRouter:
                 reasons = self._npcCalls['skip_reasons']
                 rkey = f'{k}:capped'
                 reasons[rkey] = int(reasons.get(rkey, 0)) + 1
-                return False, 'hourly_cap_reached'
+                return False, 'hourly_cap_reached', None
             dq.append(ts)
             if k == 'council':
                 self._npcCalls['council_executed'] = int(self._npcCalls['council_executed']) + 1
             else:
                 self._npcCalls['executed'] = int(self._npcCalls['executed']) + 1
-            return True, 'ok'
+            return True, 'ok', ts
+
+    def allow_llm_call(self, kind: str = 'npc', *, cap: int | None = None, now: float | None = None) -> tuple[bool, str]:
+        """Enforce server-wide hourly Joule/call limits (`SPEC-409 §1b`) using a 3600s sliding window."""
+        ok, reason, _ = self._reserve_llm_call(kind, cap=cap, now=now)
+        return ok, reason
+
+    def refund_llm_call(self, kind: str | None, stamp: float | None) -> None:
+        """Return an unused hourly slot when local CallBudget or missing credentials rejected the call."""
+        if stamp is None or kind is None:
+            return
+        k = 'council' if str(kind).strip().lower() == 'council' else 'npc'
+        with self._async_lock:
+            dq = self._call_timestamps.get(k)
+            if dq is not None:
+                for idx in range(len(dq) - 1, -1, -1):
+                    if dq[idx] == stamp:
+                        del dq[idx]
+                        break
+            if k == 'council':
+                self._npcCalls['council_executed'] = max(0, int(self._npcCalls['council_executed']) - 1)
+            else:
+                self._npcCalls['executed'] = max(0, int(self._npcCalls['executed']) - 1)
+
+    def _maybe_refund_on_error(self, kind: str | None, stamp: float | None, err: Exception) -> None:
+        from ..budget import OverBudget
+        from ..player2 import Player2Error
+        if isinstance(err, OverBudget) or (isinstance(err, Player2Error) and not getattr(err, 'answered', True)):
+            self.refund_llm_call(kind, stamp)
 
     def record_fallback(self, kind: str = 'npc', reason: str = 'offline') -> None:
         k = 'council' if str(kind).strip().lower() == 'council' else 'npc'
@@ -300,7 +345,7 @@ class SandboxAiRouter:
                                   failed, cap_kind, budgeted, budget_who, trace_extra):
         if budgeted and callable(getattr(client, '_structured', None)):
             active_budget = self._call_budget
-            if active_budget is None and getattr(client, 'live', False):
+            if active_budget is None and self.config.ai_provider == 'player2' and getattr(client, 'live', False):
                 from ..budget import day_budget
                 active_budget = day_budget(self.root)
             if active_budget is not None:
@@ -325,12 +370,13 @@ class SandboxAiRouter:
         )
 
     def _call_structured(self, messages, name, schema, check, *, max_tokens=220, wait=15,
-                         cap_kind='npc', cap_limit=None, budgeted=True, budget_who='sandbox',
-                         trace_extra=None):
+                         cap_kind='npc', cap_limit=None, cap_prechecked=False, budgeted=True,
+                         budget_who='sandbox', trace_extra=None):
         from ..budget import OverBudget
         from ..player2 import Player2Error
-        if cap_kind is not None:
-            allowed, cap_reason = self.allow_llm_call(cap_kind, cap=cap_limit)
+        reserved_stamp = None
+        if cap_kind is not None and not cap_prechecked:
+            allowed, cap_reason, reserved_stamp = self._reserve_llm_call(cap_kind, cap=cap_limit)
             if not allowed:
                 raise HourlyCapError(cap_reason)
         with self._async_lock:
@@ -338,43 +384,51 @@ class SandboxAiRouter:
             cname = str(name or 'unknown')
             by_name[cname] = int(by_name.get(cname, 0)) + 1
 
-        if self.config.ai_provider == 'player2':
-            client = self.client_factory(self.game_client_id, route=backend.player2_route(), root=self.root)
-            out = self._invoke_client_structured(
-                client, messages, name, schema, check,
-                max_tokens=max_tokens, wait=wait,
-                failed='Player2 server AI call failed.',
-                cap_kind=cap_kind, budgeted=budgeted, budget_who=budget_who, trace_extra=trace_extra,
-            )
-            used = getattr(client, 'last_model', None) or 'player2/app-default'
-            return out, used, False
-
-        key = _resolve_openrouter_key(self.root, self.explicit_key)
-        if not key:
-            raise Player2Error('No OpenRouter API key configured (set OPENROUTER_API_KEY or save key in Locker).')
-        models_to_try = [self.config.primary_model] + [
-            m for m in self.config.fallback_models if m != self.config.primary_model
-        ]
-        last_err = None
-        for idx, model_slug in enumerate(models_to_try):
-            route = backend.openrouter_route(
-                key, model_slug, usd_hour_cap=self.config.usd_hour_cap, root=str(self.root)
-            )
-            client = self.client_factory(self.game_client_id, route=route, root=self.root)
-            try:
+        try:
+            if self.config.ai_provider == 'player2':
+                client = self.client_factory(self.game_client_id, route=backend.player2_route(), root=self.root)
                 out = self._invoke_client_structured(
                     client, messages, name, schema, check,
                     max_tokens=max_tokens, wait=wait,
-                    failed=f'OpenRouter model {model_slug} failed.',
+                    failed='Player2 server AI call failed.',
                     cap_kind=cap_kind, budgeted=budgeted, budget_who=budget_who, trace_extra=trace_extra,
                 )
-                return out, (getattr(client, 'last_model', None) or model_slug), idx > 0
-            except Player2Error as err:
-                last_err = err
-                if err.status in (401, 402, 'no_key') or isinstance(err, OverBudget):
-                    raise
-                continue
-        raise last_err or Player2Error('All OpenRouter server models failed.')
+                used = getattr(client, 'last_model', None) or 'player2/app-default'
+                return out, used, False
+
+            key = _resolve_openrouter_key(self.root, self.explicit_key)
+            if not key:
+                err = Player2Error('No OpenRouter API key configured (set OPENROUTER_API_KEY or save key in Locker).')
+                err.answered = False
+                err.status = 'no_key'
+                raise err
+            models_to_try = [self.config.primary_model] + [
+                m for m in self.config.fallback_models if m != self.config.primary_model
+            ]
+            last_err = None
+            for idx, model_slug in enumerate(models_to_try):
+                route = backend.openrouter_route(
+                    key, model_slug, usd_hour_cap=self.config.usd_hour_cap, root=str(self.root)
+                )
+                client = self.client_factory(self.game_client_id, route=route, root=self.root)
+                try:
+                    out = self._invoke_client_structured(
+                        client, messages, name, schema, check,
+                        max_tokens=max_tokens, wait=wait,
+                        failed=f'OpenRouter model {model_slug} failed.',
+                        cap_kind=cap_kind, budgeted=budgeted, budget_who=budget_who, trace_extra=trace_extra,
+                    )
+                    return out, (getattr(client, 'last_model', None) or model_slug), idx > 0
+                except Player2Error as err:
+                    last_err = err
+                    if isinstance(err, OverBudget) or getattr(err, 'status', None) in (401, 402, 'no_key'):
+                        raise
+                    continue
+            raise last_err or Player2Error('All OpenRouter server models failed.')
+        except Exception as err:
+            if reserved_stamp is not None:
+                self._maybe_refund_on_error(cap_kind, reserved_stamp, err)
+            raise
 
     def ping(self):
         """Perform a live AI round-trip (trying fallbacks on OpenRouter errors) and measure latency."""
@@ -453,7 +507,7 @@ class SandboxAiRouter:
             f"Never mention chat commands; direct hopefuls to HQ faction recruiters for lore induction. "
             f"Reply in 1-2 crisp in-universe sentences. Only assign quest_kind 'hunt_camp' or 'slay_champion' if asked for work."
         )
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb = dict(fallback)
             fb['capped'] = True
@@ -472,10 +526,12 @@ class SandboxAiRouter:
                 ),
                 max_tokens=180,
                 wait=10,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
             )
             return out
-        except Exception:
+        except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             with self._async_lock:
                 self._npcCalls['errors'] = int(self._npcCalls['errors']) + 1
             self.record_fallback('npc', 'call_error')
@@ -555,7 +611,7 @@ class SandboxAiRouter:
             + "\nSet `player_tone` to the player's tone: threatening (any threat/ultimatum, even veiled), "
             + "hostile (insult/contempt), transactional (bargain/bribe), respectful (courtesy/honor), or neutral."
         )
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb = dict(fallback)
             fb['capped'] = True
@@ -586,10 +642,12 @@ class SandboxAiRouter:
                 _check_pdva,
                 max_tokens=max_tokens,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
             )
             return out
-        except Exception:
+        except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             with self._async_lock:
                 self._npcCalls['errors'] = int(self._npcCalls['errors']) + 1
             self.record_fallback('npc', 'call_error')
@@ -601,7 +659,7 @@ class SandboxAiRouter:
         if not legal_moves or not self.has_live_backend():
             self.record_fallback('council', 'offline_or_empty')
             return dict(fallback)
-        allowed, cap_reason = self.allow_llm_call('council', cap=self.config.council_max_llm_calls_per_hour)
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('council', cap=self.config.council_max_llm_calls_per_hour)
         if not allowed:
             fb = dict(fallback)
             fb['capped'] = True
@@ -610,6 +668,7 @@ class SandboxAiRouter:
 
         move_enums = sorted({str(m.get('move') or '') for m in legal_moves if m.get('move')})
         if not move_enums:
+            self.refund_llm_call('council', cap_stamp)
             self.record_fallback('council', 'no_moves')
             return dict(fallback)
         schema = dict(
@@ -650,12 +709,14 @@ class SandboxAiRouter:
                 ),
                 max_tokens=max_tokens,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='council',
+                cap_prechecked=True,
             )
             out['source'] = self.config.ai_provider
             out['model'] = model_used
             return out
-        except Exception:
+        except Exception as err:
+            self._maybe_refund_on_error('council', cap_stamp, err)
             with self._async_lock:
                 self._npcCalls['errors'] = int(self._npcCalls['errors']) + 1
             self.record_fallback('council', 'call_error')
@@ -687,7 +748,7 @@ class SandboxAiRouter:
             f"Name only places from AREA, with their directions. Never mention commands, menus, buttons, keys or "
             f"anything outside the story. `npc_bark` is at most 6 spoken words, or empty."
         )
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb = dict(fallback)
             fb['capped'] = True
@@ -707,13 +768,15 @@ class SandboxAiRouter:
                 ),
                 max_tokens=max_tokens,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
             )
             out['source'] = self.config.ai_provider
             out['model'] = model_used
             out['latency_ms'] = max(1, int(round((time.monotonic() - began) * 1000)))
             return out
         except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             self.record_fallback('npc', 'call_error')
             fb = dict(fallback)
             fb['error'] = f'{type(err).__name__}: {err}'[:160]
@@ -799,7 +862,7 @@ class SandboxAiRouter:
             f"Never mention commands, menus, buttons, keys, the journal, or anything outside the story. "
             f"`npc_bark` is at most 6 spoken words, or empty."
         )
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb = dict(fallback)
             fb['capped'] = True
@@ -816,13 +879,15 @@ class SandboxAiRouter:
                 ),
                 max_tokens=max_tokens,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
             )
             out['source'] = self.config.ai_provider
             out['model'] = model_used
             out['latency_ms'] = max(1, int(round((time.monotonic() - began) * 1000)))
             return out
         except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             self.record_fallback('npc', 'call_error')
             fb = dict(fallback)
             fb['error'] = f'{type(err).__name__}: {err}'[:160]
@@ -880,7 +945,7 @@ class SandboxAiRouter:
             f"Never mention commands, menus, buttons, keys, the journal, events, bosses as a game term, or anything "
             f"outside the story."
         )
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb = dict(fallback)
             fb['capped'] = True
@@ -894,13 +959,15 @@ class SandboxAiRouter:
                 lambda v: {k: ' '.join(str(v.get(k) or '').split()) for k in fields},
                 max_tokens=max_tokens,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
             )
             out['source'] = self.config.ai_provider
             out['model'] = model_used
             out['latency_ms'] = max(1, int(round((time.monotonic() - began) * 1000)))
             return out
         except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             self.record_fallback('npc', 'call_error')
             fb = dict(fallback)
             fb['error'] = f'{type(err).__name__}: {err}'[:160]
@@ -969,7 +1036,7 @@ class SandboxAiRouter:
         usr_prompt = (
             f"Speak in-character as {packet.get('speaker_name')} to {pl.get('name')} for beat '{bk}'."
         )
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb_cap = dict(fallback)
             fb_cap['capped'] = True
@@ -987,13 +1054,15 @@ class SandboxAiRouter:
                 ),
                 max_tokens=max_tokens,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
             )
             out['source'] = self.config.ai_provider
             out['model'] = model_used
             out['latency_ms'] = max(1, int(round((time.monotonic() - began) * 1000)))
             return out
         except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             with self._async_lock:
                 self._npcCalls['errors'] = int(self._npcCalls['errors']) + 1
             self.record_fallback('npc', 'call_error')
@@ -1017,7 +1086,7 @@ class SandboxAiRouter:
         fb_base = dict(fallback) if isinstance(fallback, dict) else read_player_tone_lexical(text)
         if not self.has_live_backend():
             return fb_base
-        allowed, cap_reason = self.allow_llm_call('npc')
+        allowed, cap_reason, cap_stamp = self._reserve_llm_call('npc')
         if not allowed:
             fb_base['capped'] = True
             fb_base['skip_reason'] = cap_reason
@@ -1030,31 +1099,39 @@ class SandboxAiRouter:
                 tone_from_model_choice,
                 max_tokens=80,
                 wait=wait,
-                cap_kind=None,
+                cap_kind='npc',
+                cap_prechecked=True,
                 trace_extra={'prompt_version': TONE_READ_PROMPT_V},
             )
             return out
-        except Exception:
+        except Exception as err:
+            self._maybe_refund_on_error('npc', cap_stamp, err)
             with self._async_lock:
                 self._npcCalls['errors'] = int(self._npcCalls['errors']) + 1
             self.record_fallback('npc', 'tone_error')
             return fb_base
 
     def embed(self, texts: list[str]) -> list[list[float]] | None:
-        """Embed texts for `NpcRoleRag` with bounded LRU cache, returning None cleanly when offline."""
+        """Embed texts for `NpcRoleRag` with cap checks & thread-safe LRU snapshot, returning None offline."""
         cleaned = [str(t)[:2000] for t in (texts or ())][:100]
         if not cleaned:
             return []
-        if not self.has_live_backend():
+        if not self.has_live_backend() or not self.has_hourly_room('npc'):
             return None
         provider = self.config.ai_provider
+        if provider == 'openrouter' and self.config.usd_hour_cap:
+            from ..openrouter_catalog import spend_summary
+            if spend_summary(self.root).get('cost_1h', 0.0) >= float(self.config.usd_hour_cap):
+                return None
         missing: list[str] = []
         seen_missing: set[str] = set()
+        resolved: dict[str, list[float]] = {}
         with self._async_lock:
             for s in cleaned:
                 ckey = (provider, s)
                 if ckey in self._embed_cache:
                     self._embed_cache.move_to_end(ckey)
+                    resolved[s] = self._embed_cache[ckey]
                 elif s not in seen_missing:
                     seen_missing.add(s)
                     missing.append(s)
@@ -1075,6 +1152,8 @@ class SandboxAiRouter:
                 vecs = client.embed(missing)
                 if not isinstance(vecs, list) or len(vecs) != len(missing):
                     return None
+                for s, vec in zip(missing, vecs):
+                    resolved[s] = vec
                 with self._async_lock:
                     for s, vec in zip(missing, vecs):
                         ckey = (provider, s)
@@ -1084,8 +1163,7 @@ class SandboxAiRouter:
                             self._embed_cache.popitem(last=False)
             except Exception:
                 return None
-        with self._async_lock:
-            return [self._embed_cache[(provider, s)] for s in cleaned]
+        return [resolved[s] for s in cleaned]
 
 def ping_ai_backend(root, config_payload=None, *, explicit_key='', client_factory=None):
     cfg = load_server_config(root)

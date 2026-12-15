@@ -55,11 +55,14 @@ def _build_player_relation(ctx: dict) -> str:
     aff = ', '.join(pl.get('affiliations') or ()) or 'Unaligned'
     deeds = '; '.join((rel.get('deeds') or pl.get('recent_deeds') or ())[-2:]) or 'none'
     came = f" They {pl['came_because']}." if pl.get('came_because') else ''
+    tone_part = ''
+    if not (bool(ctx.get('live_tone_pending')) and tone.get('source') == 'lexical_fallback'):
+        tone_part = f"tone={tone.get('tone', 'neutral')},"
     return (
         f"ADDRESSEE: {pname} (Lv {pl.get('level', 1)} {pl.get('class_key', 'spacer')}, "
         f"{pl.get('alignment_band', 'gray')}, factions={aff}). "
         f"Relation(trust={rel.get('trust', 0)},fear={rel.get('fear', 0)},debt={rel.get('debt', 0)}, "
-        f"tone={tone.get('tone', 'neutral')},deeds={deeds}).{came}"
+        f"{tone_part}deeds={deeds}).{came}"
     )
 
 

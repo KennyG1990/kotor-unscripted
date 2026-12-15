@@ -883,9 +883,15 @@ def enrich_dossier_with_live_ai(dossier: dict, router, speech: str, *, read_tone
     has_live = callable(getattr(router, 'has_live_backend', None)) and router.has_live_backend()
     if not has_live:
         return dossier
+    has_room = True if not callable(getattr(router, 'has_hourly_room', None)) else router.has_hourly_room('npc')
+    if not has_room:
+        return dossier
     text = str(speech or '').strip()
     if read_tone and text and callable(getattr(router, 'classify_player_tone', None)):
         dossier['tone'] = router.classify_player_tone(text, fallback=dossier.get('tone'))
+        dossier['live_tone_pending'] = False
+    else:
+        dossier['live_tone_pending'] = True
     card = dossier.get('npc_card')
     if isinstance(card, dict):
         has_mem = bool(card.get('mem_prose') or card.get('world_memories') or card.get('ledger'))
@@ -1137,6 +1143,7 @@ def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict
             tone = dec_mod.explicit_tone(pt, source='model')
             tone['prompt_version'] = dec_mod.TONE_READ_PROMPT_V
             dossier['tone'] = tone
+            dossier['live_tone_pending'] = False
             pl_lvl = _safe_int((dossier.get('player') or {}).get('level'), 1, minimum=1)
             dossier['dnd_band'] = dec_mod.compute_dnd_band(card, pname, tone, player_level=pl_lvl)
         else:

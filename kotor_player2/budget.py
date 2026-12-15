@@ -242,7 +242,7 @@ class CallBudget:
         the call's stamp, for give_back."""
         background = name in BACKGROUND
         cname = str(name or '')
-        default_wait = 0 if (cname.startswith('sandbox_') or cname == 'signature_lieutenant') else WAIT_SECONDS
+        default_wait = 0 if (cname.startswith(('sandbox_', 'lieutenant_')) or cname == 'signature_lieutenant') else WAIT_SECONDS
         patience = WAITS.get(name, default_wait)
         waited_from = self.clock()
         waiting = False
@@ -320,6 +320,8 @@ class CallBudget:
     def guard(self, client, who=''):
         """The same client, with every structured call it makes counted against this budget. Only a call a model
         answered stays counted; one that got no answer is given back (give_back), and the companion asks again."""
+        if getattr(client, 'budget', None) is self:
+            return client
         real = client._structured
 
         def limited(messages, name, *rest, **named):
