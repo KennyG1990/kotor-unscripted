@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -127,6 +128,9 @@ bool isBossLike(const Creature &creature);
 
 /** Resolve lightsaber model resref for orbiting Force Lightsabers, ignoring blasters/vibroblades. */
 std::string resolveForceBladeModelName(const Creature &creature);
+
+/** Remove all runtime-tagged effects belonging to `spellId` from `object`. */
+void removeEffectsBySpellId(Object &object, int32_t spellId);
 
 AbilityExecResult executeCustomAbility(
     Game &game,

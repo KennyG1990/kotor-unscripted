@@ -221,6 +221,7 @@ struct AttackResolution {
     int firstDie {0};
     int secondDie {0};
     sw5e::Edge edge {sw5e::Edge::None};
+    sw5e::RollHookResult d20Hook;
     int defense {0};
     bool assuredHit {false};
     bool redirected {false};
@@ -350,41 +351,51 @@ static AttackResolution computeAttack(
                              ? targetCreature->getDefense(&attacker, damageFlags)
                              : 0;
 
-    // Attack roll (COMBAT-2: through the attacker's edge; one die when none)
+    // Attack roll (COMBAT-2: through the attacker's edge and single-pass roll hook)
     resolution.edge = attacker.edgeFor(sw5e::RollKind::Attack, &target);
     {
         auto d20 = sw5e::rollD20(resolution.edge);
-        resolution.roll = d20.kept;
-        resolution.firstDie = d20.first;
-        resolution.secondDie = d20.second;
+        bool initialPassing = attacker.hasAssuredHit() ||
+                              d20.kept == 20 ||
+                              (d20.kept != 1 && (d20.kept + attackBonus) >= resolution.defense);
+        resolution.d20Hook = attacker.applyRollHooks(
+            sw5e::RollKind::Attack,
+            d20,
+            &target,
+            0,
+            attackBonus,
+            resolution.defense,
+            initialPassing);
+        resolution.roll = resolution.d20Hook.roll.kept;
+        resolution.firstDie = resolution.d20Hook.roll.first;
+        resolution.secondDie = resolution.d20Hook.roll.second;
     }
+    const int effectiveAttackBonus = attackBonus + resolution.d20Hook.bonus;
 
     if (attacker.hasAssuredHit()) {
         resolution.result = AttackResultType::HitSuccessful;
         resolution.assuredHit = true;
         debug(str(boost::format("computeAttack: assured hit: roll(%d)") % resolution.roll),
               LogChannel::Combat);
-        applyBlasterDeflection(resolution, ranged, targetCreature, attackBonus, weapon, feat);
+        applyBlasterDeflection(resolution, ranged, targetCreature, effectiveAttackBonus, weapon, feat);
         return resolution;
     }
 
-    if (resolution.roll == 1) {
-        resolution.result = AttackResultType::Miss;
-        debug(str(boost::format("computeAttack: miss: roll(1)")), LogChannel::Combat);
-        return resolution;
+    bool outcomeHits = (resolution.roll == 20) ||
+                       (resolution.roll != 1 && (resolution.roll + effectiveAttackBonus) >= resolution.defense);
+    if (resolution.d20Hook.turnedOutcome) {
+        outcomeHits = !outcomeHits;
     }
-
-    if (resolution.roll != 20 &&
-        (resolution.roll + attackBonus) < resolution.defense) {
+    if (!outcomeHits) {
         resolution.result = AttackResultType::Miss;
         debug(str(boost::format("computeAttack: miss: roll(%d), bonus(%d), defense(%d)") %
-                  resolution.roll % attackBonus % resolution.defense),
+                  resolution.roll % effectiveAttackBonus % resolution.defense),
               LogChannel::Combat);
         return resolution;
     }
 
     // Critical threat
-    if (resolution.roll >= (21 - criticalThreat)) {
+    if (!resolution.d20Hook.turnedOutcome && resolution.roll >= (21 - criticalThreat)) {
         // Critical confirmation
         int confirmationRoll = randomInt(1, 20);
         // Juyo (a K2 lightsaber form): +4 to confirm.
@@ -403,7 +414,7 @@ static AttackResolution computeAttack(
                           resolution.roll % confirmationRoll % attackBonus %
                           resolution.defense % criticalThreat),
                       LogChannel::Combat);
-                applyBlasterDeflection(resolution, ranged, targetCreature, attackBonus, weapon, feat);
+                applyBlasterDeflection(resolution, ranged, targetCreature, effectiveAttackBonus, weapon, feat);
                 return resolution;
             }
         }
@@ -412,10 +423,10 @@ static AttackResolution computeAttack(
     resolution.result = AttackResultType::HitSuccessful;
     debug(str(boost::format("computeAttack: hit: roll(%d), bonus(%d), defense(%d),"
                             " critical threat(%d)") %
-              resolution.roll % attackBonus % resolution.defense % criticalThreat),
+              resolution.roll % effectiveAttackBonus % resolution.defense % criticalThreat),
           LogChannel::Combat);
 
-    applyBlasterDeflection(resolution, ranged, targetCreature, attackBonus, weapon, feat);
+    applyBlasterDeflection(resolution, ranged, targetCreature, effectiveAttackBonus, weapon, feat);
     return resolution;
 }
 
@@ -792,6 +803,7 @@ void AttackBuffer::addPhysicalAttack(
     _attacks.back().firstDie = resolution.firstDie;
     _attacks.back().secondDie = resolution.secondDie;
     _attacks.back().edge = static_cast<int>(resolution.edge);
+    _attacks.back().d20Hook = resolution.d20Hook;
 
     if (resolution.result == AttackResultType::Deflected && resolution.redirected && weapon) {
         _attacks.back().redirected = true;
@@ -968,15 +980,18 @@ void AttackBuffer::signalAttack(
                           target.position() + glm::vec3(0.0f, 0.0f, 1.0f),
                           attack.ranged, landed, deflected, parried, crit);
         if (coop->isHost() && coop->freeMode()) {
-            int totalRoll = attack.roll + attack.attackBonusBreakdown.total();
+            int totalRoll = attack.roll + attack.attackBonusBreakdown.total() + attack.d20Hook.bonus;
             int dmg = attack.damage.empty() ? 0 : game.scaleDamageForDifficulty(attack.damage.resolvedDamage(), target);
             std::string verb = deflected ? " deflected by "
                              : parried   ? " parried by "
                              : landed    ? (crit ? " CRIT " : " hits ")
                                          : " misses ";
+            std::string d20Text = attack.d20Hook.hookApplied
+                                      ? sw5e::describeD20WithHook(attack.d20Hook)
+                                      : sw5e::describeD20(attack.roll, attack.firstDie, attack.secondDie,
+                                                          static_cast<sw5e::Edge>(attack.edge));
             std::string summary = attacker.name() + verb + target.name() +
-                                  " (d20 " + sw5e::describeD20(attack.roll, attack.firstDie, attack.secondDie,
-                                                               static_cast<sw5e::Edge>(attack.edge)) +
+                                  " (d20 " + d20Text +
                                   " -> " + std::to_string(totalRoll) +
                                   " vs Def " + std::to_string(attack.defense);
             if (landed && dmg > 0) {

@@ -99,6 +99,78 @@ std::string describeD20(int kept, int first, int second, Edge edge) {
     return text;
 }
 
+RollHookResult applyRollHooks(const std::vector<RegisteredRollHook> &hooks,
+                              const D20Roll &initialRoll,
+                              const RollHookContext &context,
+                              const RandomIntFn &random) {
+    RollHookResult result;
+    result.roll = initialRoll;
+    result.originalKept = initialRoll.kept;
+
+    auto draw = [&random]() {
+        int value = random ? random(1, 20) : randomInt(1, 20);
+        return std::clamp(value, 1, 20);
+    };
+
+    RollHookContext evalCtx = context;
+    evalCtx.d20 = initialRoll.kept;
+    for (const auto &hook : hooks) {
+        if (!hook.fn) {
+            continue;
+        }
+        RollHookDecision decision = hook.fn(evalCtx);
+        if (decision.action == RollHookAction::None) {
+            continue;
+        }
+        result.hookApplied = true;
+        result.action = decision.action;
+        result.appliedHookId = hook.id;
+        result.consumed = decision.consume;
+        result.tag = std::move(decision.tag);
+        switch (decision.action) {
+        case RollHookAction::Reroll:
+            result.roll.kept = draw();
+            return result;
+        case RollHookAction::AddBonus:
+            result.bonus = decision.bonus;
+            return result;
+        case RollHookAction::TurnOutcome:
+            result.turnedOutcome = true;
+            return result;
+        case RollHookAction::None:
+        default:
+            break;
+        }
+    }
+    return result;
+}
+
+std::string describeD20WithHook(const RollHookResult &result) {
+    std::string base = describeD20(result.roll.kept, result.roll.first, result.roll.second, result.roll.edge);
+    if (!result.hookApplied) {
+        return base;
+    }
+    switch (result.action) {
+    case RollHookAction::Reroll: {
+        std::string label = result.tag.empty() ? "reroll" : result.tag;
+        std::string before = describeD20(result.originalKept, result.roll.first, result.roll.second, result.roll.edge);
+        return std::to_string(result.roll.kept) + " (" + label + " from " + before + ")";
+    }
+    case RollHookAction::AddBonus: {
+        std::string sign = result.bonus >= 0 ? " +" : " ";
+        std::string suffix = result.tag.empty() ? " bonus" : " (" + result.tag + ")";
+        return base + sign + std::to_string(result.bonus) + suffix;
+    }
+    case RollHookAction::TurnOutcome: {
+        std::string label = result.tag.empty() ? "turned" : result.tag;
+        return base + " (" + label + ")";
+    }
+    case RollHookAction::None:
+    default:
+        return base;
+    }
+}
+
 SaveKind saveForAbility(Ability ability) {
     switch (ability) {
     case Ability::Strength:

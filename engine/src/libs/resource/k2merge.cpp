@@ -442,35 +442,52 @@ void K2MergedTwoDAs::clear() {
     _k2.clear();
 }
 
-static void appendWave2SpellRows(const std::vector<std::string> &cols, std::vector<TwoDA::Row> &rows) {
-    if (rows.size() > 300) {
-        return;
+const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
+    static const std::vector<OwnSpellRowDef> kSpells {
+        {kOwnSpellStartRow + 0, "SW_TACTICAL_ROLL", 24, 25, "ip_f_spd_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 1, "SW_SUPPRESSING_FIRE", 26, 27, "ip_f_brst_01", "1", "0", "1", "L", "0", "350", nullptr},
+        {kOwnSpellStartRow + 2, "SW_SUNDERING_STRIKE", 28, 29, "ip_f_arm_01", "1", "0", "1", "T", "0", "300", nullptr},
+        {kOwnSpellStartRow + 3, "SW_TAUNT_RALLY", 30, 31, "ip_f_val_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 4, "SW_TUTAMINIS", 32, 33, "ip_f_shld_01", "1", "20", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 5, "SW_FORCE_PULL", 34, 35, "ip_f_res_01", "1", "15", "1", "M", "0", "300", nullptr},
+        {kOwnSpellStartRow + 6, "SW_FORCE_REPULSE", 36, 37, "ip_f_aura_01", "1", "30", "0", "P", "0", "300", nullptr},
+        {kOwnSpellStartRow + 7, "SW_FORCE_STEP", 38, 39, "ip_f_spd_01", "1", "15", "0", "M", "0", "0", nullptr},
+        {kOwnSpellStartRow + 8, "SW_BATTLE_STRIKE", 40, 41, "ip_f_med_01", "1", "15", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 9, "SW_FORCE_LIGHTSABERS", 42, 43, "ip_f_lght_01", "1", "45", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 10, "SW_DARK_REGENERATE", 44, 45, "ip_f_heal_01", "1", "50", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 11, "SW_VOID_DRAIN", 46, 47, "ip_f_mnd_01", "1", "55", "1", "M", "0", "350", nullptr},
+    };
+    return kSpells;
+}
+
+const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
+    static const std::vector<OwnFeatRowDef> kFeats {};
+    return kFeats;
+}
+
+int ownSpellEndRow() {
+    int endRow = kOwnSpellStartRow;
+    for (const auto &def : ownSpellRegistry()) {
+        endRow = std::max(endRow, def.rowId + 1);
     }
-    struct Wave2SpellDef {
-        const char *label;
-        const char *icon;
-        const char *forcePoints;
-        const char *hostile;
-        const char *range;
-        const char *conjTime;
-        const char *castTime;
-    };
-    static constexpr Wave2SpellDef kWave2Spells[12] = {
-        {"SW_TACTICAL_ROLL", "ip_f_spd_01", "0", "0", "P", "0", "0"},
-        {"SW_SUPPRESSING_FIRE", "ip_f_brst_01", "0", "1", "L", "0", "350"},
-        {"SW_SUNDERING_STRIKE", "ip_f_arm_01", "0", "1", "T", "0", "300"},
-        {"SW_TAUNT_RALLY", "ip_f_val_01", "0", "0", "P", "0", "0"},
-        {"SW_TUTAMINIS", "ip_f_shld_01", "20", "0", "P", "0", "0"},
-        {"SW_FORCE_PULL", "ip_f_res_01", "15", "1", "M", "0", "300"},
-        {"SW_FORCE_REPULSE", "ip_f_aura_01", "30", "0", "P", "0", "300"},
-        {"SW_FORCE_STEP", "ip_f_spd_01", "15", "0", "M", "0", "0"},
-        {"SW_BATTLE_STRIKE", "ip_f_med_01", "15", "0", "P", "0", "0"},
-        {"SW_FORCE_LIGHTSABERS", "ip_f_lght_01", "45", "0", "P", "0", "0"},
-        {"SW_DARK_REGENERATE", "ip_f_heal_01", "50", "0", "P", "0", "0"},
-        {"SW_VOID_DRAIN", "ip_f_mnd_01", "55", "1", "M", "0", "350"},
-    };
-    while (rows.size() < 300) {
-        rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::vector<std::string>(cols.size(), kDeletedCell)));
+    return endRow;
+}
+
+int ownFeatEndRow() {
+    int endRow = kOwnFeatStartRow;
+    for (const auto &def : ownFeatRegistry()) {
+        endRow = std::max(endRow, def.rowId + 1);
+    }
+    return endRow;
+}
+
+void appendOwnSpellRows(
+    const std::vector<std::string> &cols,
+    std::vector<TwoDA::Row> &rows,
+    const std::vector<OwnSpellRowDef> &registry) {
+
+    if (registry.empty()) {
+        return;
     }
     auto setCol = [&](std::vector<std::string> &cells, const char *col, const std::string &val) {
         int idx = findColumn(cols, col);
@@ -478,22 +495,79 @@ static void appendWave2SpellRows(const std::vector<std::string> &cols, std::vect
             cells[idx] = val;
         }
     };
-    for (int i = 0; i < 12; ++i) {
-        const auto &def = kWave2Spells[i];
+    for (const auto &def : registry) {
+        if (def.rowId < 0 || static_cast<size_t>(def.rowId) < rows.size()) {
+            continue;
+        }
+        while (rows.size() < static_cast<size_t>(def.rowId)) {
+            rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::vector<std::string>(cols.size(), kDeletedCell)));
+        }
         std::vector<std::string> cells(cols.size(), kDeletedCell);
-        setCol(cells, "label", def.label);
-        setCol(cells, "name", std::to_string(kOwnStrRefFlag | (24 + i * 2)));
-        setCol(cells, "spelldesc", std::to_string(kOwnStrRefFlag | (24 + i * 2 + 1)));
-        setCol(cells, "iconresref", def.icon);
-        setCol(cells, "usertype", "1");
-        setCol(cells, "category", std::string(def.hostile) == "1" ? "0x1102" : "0x1101");
-        setCol(cells, "forcepoints", def.forcePoints);
+        setCol(cells, "label", def.label ? def.label : "");
+        if (def.nameStrIdx >= 0) {
+            setCol(cells, "name", std::to_string(kOwnStrRefFlag | def.nameStrIdx));
+        }
+        if (def.descStrIdx >= 0) {
+            setCol(cells, "spelldesc", std::to_string(kOwnStrRefFlag | def.descStrIdx));
+        }
+        setCol(cells, "iconresref", def.icon ? def.icon : "");
+        const char *userType = def.userType ? def.userType : "1";
+        setCol(cells, "usertype", userType);
+        if (def.category && *def.category) {
+            setCol(cells, "category", def.category);
+        } else if (std::string(userType) == "1") {
+            setCol(cells, "category", (def.hostile && std::string(def.hostile) == "1") ? "0x1102" : "0x1101");
+        }
+        setCol(cells, "forcepoints", def.forcePoints ? def.forcePoints : "0");
         setCol(cells, "pips", "1");
         setCol(cells, "prerequisites", kDeletedCell);
-        setCol(cells, "hostilesetting", def.hostile);
-        setCol(cells, "range", def.range);
-        setCol(cells, "conjtime", def.conjTime);
-        setCol(cells, "casttime", def.castTime);
+        setCol(cells, "hostilesetting", def.hostile ? def.hostile : "0");
+        setCol(cells, "range", def.range ? def.range : "P");
+        setCol(cells, "conjtime", def.conjTime ? def.conjTime : "0");
+        setCol(cells, "casttime", def.castTime ? def.castTime : "0");
+        rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));
+    }
+}
+
+void appendOwnFeatRows(
+    const std::vector<std::string> &cols,
+    std::vector<TwoDA::Row> &rows,
+    const std::vector<OwnFeatRowDef> &registry) {
+
+    if (registry.empty()) {
+        return;
+    }
+    auto setCol = [&](std::vector<std::string> &cells, const char *col, const std::string &val) {
+        int idx = findColumn(cols, col);
+        if (idx >= 0) {
+            cells[idx] = val;
+        }
+    };
+    for (const auto &def : registry) {
+        if (def.rowId < 0 || static_cast<size_t>(def.rowId) < rows.size()) {
+            continue;
+        }
+        while (rows.size() < static_cast<size_t>(def.rowId)) {
+            rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::vector<std::string>(cols.size(), kDeletedCell)));
+        }
+        std::vector<std::string> cells(cols.size(), kDeletedCell);
+        setCol(cells, "label", def.label ? def.label : "");
+        if (def.nameStrIdx >= 0) {
+            setCol(cells, "name", std::to_string(kOwnStrRefFlag | def.nameStrIdx));
+        }
+        if (def.descStrIdx >= 0) {
+            setCol(cells, "description", std::to_string(kOwnStrRefFlag | def.descStrIdx));
+        }
+        setCol(cells, "icon", def.icon ? def.icon : "");
+        if (def.constant && *def.constant) {
+            setCol(cells, "constant", def.constant);
+        }
+        setCol(cells, "allclassescanuse", def.allClassesCanUse ? def.allClassesCanUse : "1");
+        setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
+        setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);
+        setCol(cells, "mincharlevel", def.minCharLevel ? def.minCharLevel : "1");
+        setCol(cells, "toolscategories", def.toolsCategory ? def.toolsCategory : "1");
+        setCol(cells, "pips", def.pips ? def.pips : "1");
         rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));
     }
 }
@@ -540,7 +614,20 @@ void K2MergedTwoDAs::ensureMerged(const std::string &table) {
         rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(values)));
     }
     if (table == "spells" && rows.size() >= 50) {
-        appendWave2SpellRows(merged->columns(), rows);
+        appendOwnSpellRows(merged->columns(), rows);
+        for (const auto &def : ownSpellRegistry()) {
+            if (def.label && *def.label && def.rowId >= 0 && static_cast<size_t>(def.rowId) < rows.size()) {
+                _ownRows[table][def.label] = def.rowId;
+            }
+        }
+    }
+    if (table == "feat" && rows.size() >= 50) {
+        appendOwnFeatRows(merged->columns(), rows);
+        for (const auto &def : ownFeatRegistry()) {
+            if (def.label && *def.label && def.rowId >= 0 && static_cast<size_t>(def.rowId) < rows.size()) {
+                _ownRows[table][def.label] = def.rowId;
+            }
+        }
     }
     if (static_cast<int>(rows.size()) != merged->getRowCount()) {
         merged = std::make_shared<TwoDA>(merged->columns(), std::move(rows));
@@ -597,14 +684,32 @@ int K2MergedTwoDAs::k1RowCount(const std::string &table) {
 }
 
 std::shared_ptr<TwoDA> StandaloneFormsTwoDAs::get(const std::string &key) {
-    if (lowerAscii(key) != "spells") {
+    const std::string table = lowerAscii(key);
+    if (table == "feat") {
+        if (ownFeatRegistry().empty()) {
+            return _k1.get(key);
+        }
+        if (_cachedFeat) {
+            return _cachedFeat;
+        }
+        auto base = _k1.get("feat");
+        if (!base || base->getRowCount() < 50 || base->getRowCount() >= ownFeatEndRow()) {
+            _cachedFeat = base;
+            return _cachedFeat;
+        }
+        std::vector<TwoDA::Row> rows = base->rows();
+        appendOwnFeatRows(base->columns(), rows);
+        _cachedFeat = std::make_shared<TwoDA>(base->columns(), std::move(rows));
+        return _cachedFeat;
+    }
+    if (table != "spells") {
         return _k1.get(key);
     }
     if (_cachedSpells) {
         return _cachedSpells;
     }
     auto base = _k1.get("spells");
-    if (!base || base->getRowCount() > 311) {
+    if (!base || base->getRowCount() >= ownSpellEndRow()) {
         _cachedSpells = base;
         return _cachedSpells;
     }
@@ -662,7 +767,7 @@ std::shared_ptr<TwoDA> StandaloneFormsTwoDAs::get(const std::string &key) {
             rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));
         }
     }
-    appendWave2SpellRows(cols, rows);
+    appendOwnSpellRows(cols, rows);
     _cachedSpells = std::make_shared<TwoDA>(cols, std::move(rows));
     return _cachedSpells;
 }

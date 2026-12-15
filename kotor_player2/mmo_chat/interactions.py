@@ -307,16 +307,22 @@ class InteractionsMixin:
                     ]),
                 )
             elif role == 'kolto_tank':
-                gpos = (guest.get('guest') or {}).get('position') or self.districts.get('hub_plaza') or [0.0, 0.0, 0.0]
                 tref = str(int(cid))
+                rested_ok = True
                 try:
-                    self._sandbox_op('move', tref, f'{float(gpos[0]):.2f}', f'{float(gpos[1]):.2f}', f'{float(gpos[2]):.2f}', 9999)
+                    rres = self._sandbox_op('rest', tref)
+                    if isinstance(rres, dict) and rres.get('rested') is False:
+                        rested_ok = False
                 except RuntimeError:
-                    pass
+                    rested_ok = False
                 spec = {
                     'button': 'Kolto Station',
                     'title': 'KOLTO BACTA STATION',
-                    'text': 'Your wounds are bathed in medicinal Kolto (+100% HP restored).\n\nSelect a medical or alignment service:',
+                    'text': (
+                        'Your wounds are bathed in medicinal Kolto (+100% HP & rested abilities restored).\n\nSelect a medical or alignment service:'
+                        if rested_ok else
+                        'Kolto sensors detect active combat - full rest unavailable right now.\n\nSelect a medical or alignment service:'
+                    ),
                     'rows': [
                         '1. Requisition Medpac & Crystal (200 cr)',
                         '2. Pledge Light Side (Safe Until PvP Toggled)',

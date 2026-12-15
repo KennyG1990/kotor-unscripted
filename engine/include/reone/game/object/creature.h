@@ -806,6 +806,29 @@ public:
     void clearEdgeGrants() { _edgeGrants.clear(); }
     const std::vector<sw5e::EdgeGrant> &edgeGrants() const { return _edgeGrants; }
 
+    // COMBAT-2: single re-roll / bonus-die / turn-outcome hook registration.
+    int registerRollHook(sw5e::RollHookFn hook);
+    bool unregisterRollHook(int hookId);
+    void clearRollHooks();
+    size_t rollHookCount() const { return _rollHooks.size(); }
+    sw5e::RollHookResult applyRollHooks(
+        sw5e::RollKind kind,
+        const sw5e::D20Roll &initialRoll,
+        const Object *opponent = nullptr,
+        int savingThrow = 0,
+        int modifier = 0,
+        int targetNumber = 0,
+        bool currentlyPassing = false) const;
+
+    // COMBAT-2: single-slot caster concentration.
+    void beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds = {});
+    void addConcentrationTarget(uint32_t targetId);
+    void endConcentration(const char *reason = nullptr);
+    bool isConcentrating() const { return _concentration.spellId >= 0; }
+    int32_t concentrationSpellId() const { return _concentration.spellId; }
+    const std::vector<uint32_t> &concentrationTargetIds() const { return _concentration.targetIds; }
+    bool checkConcentrationOnDamage(int damage);
+
     // COMBAT-2: one reaction per 3 s round. Refused while spent, while
     // debilitated (stunned), when dead, when the trigger was itself a
     // reaction, and for a dead or plot-flagged trigger.
@@ -1440,10 +1463,18 @@ private:
     void clearFormAuraVisual();
     void updateEnemyFormAI(float dt);
     void updateTacticalAbilityTimers(float dt);
+    void updateConcentrationState();
     void updateForceBlades(float dt);
 
     std::unordered_map<int, float> _abilityCooldowns;
     std::vector<sw5e::EdgeGrant> _edgeGrants;
+    mutable std::vector<sw5e::RegisteredRollHook> _rollHooks;
+    mutable int _nextRollHookId {1};
+    struct ConcentrationSlot {
+        int32_t spellId {-1};
+        std::vector<uint32_t> targetIds;
+        bool observedActiveEffect {false};
+    } _concentration;
     float _reactionCooldown {0.0f};
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round

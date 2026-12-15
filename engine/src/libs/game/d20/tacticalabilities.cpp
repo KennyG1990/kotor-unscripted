@@ -137,22 +137,6 @@ WalkStepResult stepWalkmeshPath(
     return res;
 }
 
-void removeEffectsBySpellId(Object &object, int32_t spellId) {
-    if (spellId < 0) {
-        return;
-    }
-    std::vector<EffectId> toRemove;
-    const uint32_t targetId = static_cast<uint32_t>(spellId);
-    for (const auto &applied : object.effects()) {
-        if (applied.spellId == targetId && applied.id != kUnassignedEffectId) {
-            toRemove.push_back(applied.id);
-        }
-    }
-    for (EffectId id : toRemove) {
-        object.removeEffectsById(id);
-    }
-}
-
 void applyTaggedTempEffect(
     Object &target,
     const std::shared_ptr<Object> &creator,
@@ -199,6 +183,22 @@ bool isAllyBetween(const Creature &a, const Creature &b) {
 }
 
 } // namespace
+
+void removeEffectsBySpellId(Object &object, int32_t spellId) {
+    if (spellId < 0) {
+        return;
+    }
+    std::vector<EffectId> toRemove;
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (const auto &applied : object.effects()) {
+        if (applied.spellId == targetId && applied.id != kUnassignedEffectId) {
+            toRemove.push_back(applied.id);
+        }
+    }
+    for (EffectId id : toRemove) {
+        object.removeEffectsById(id);
+    }
+}
 
 int abilityFromName(const std::string &name) {
     std::string key = boost::to_lower_copy(boost::trim_copy(name));

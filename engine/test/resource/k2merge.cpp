@@ -302,3 +302,55 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
     EXPECT_TRUE(isK2ScriptName("k2:k_sp1_generic"));
     EXPECT_FALSE(isK2ScriptName("k_sp1_generic"));
 }
+
+TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
+    EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
+    EXPECT_EQ(12u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellWave3StartRow, ownSpellEndRow());
+    EXPECT_TRUE(ownFeatRegistry().empty());
+    EXPECT_EQ(kOwnFeatStartRow, ownFeatEndRow());
+
+    std::vector<std::string> spellCols {
+        "label", "name", "spelldesc", "iconresref", "usertype", "category",
+        "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime"};
+    std::vector<TwoDA::Row> spellRows;
+    for (int i = 0; i < 60; ++i) {
+        spellRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
+    }
+
+    appendOwnSpellRows(spellCols, spellRows);
+    ASSERT_EQ(kOwnSpellWave3StartRow, static_cast<int>(spellRows.size()));
+    EXPECT_EQ("SW_TACTICAL_ROLL", spellRows[kOwnSpellStartRow].values[0]);
+    EXPECT_EQ("0x1101", spellRows[kOwnSpellStartRow].values[5]);
+    EXPECT_EQ("SW_VOID_DRAIN", spellRows[311].values[0]);
+    EXPECT_EQ("0x1102", spellRows[311].values[5]);
+
+    // Synthetic Wave-3 registry extends past row 311 cleanly and omits category on usertype="6" forms.
+    std::vector<OwnSpellRowDef> wave3 {
+        {kOwnSpellWave3StartRow, "SW_WAVE3_POWER", 48, 49, "ip_f_val_01", "1", "20", "1", "M", "0", "300", nullptr},
+        {kOwnSpellWave3StartRow + 1, "FORCE_FORM_SYNTH", 50, 51, "ip_f_spd_01", "6", "0", "0", "P", "0", "0", nullptr},
+    };
+    appendOwnSpellRows(spellCols, spellRows, ownSpellRegistry()); // idempotent for already-present 300..311
+    appendOwnSpellRows(spellCols, spellRows, wave3);
+    ASSERT_EQ(kOwnSpellWave3StartRow + 2, static_cast<int>(spellRows.size()));
+    EXPECT_EQ("SW_WAVE3_POWER", spellRows[312].values[0]);
+    EXPECT_EQ("0x1102", spellRows[312].values[5]);
+    EXPECT_EQ("FORCE_FORM_SYNTH", spellRows[313].values[0]);
+    EXPECT_EQ("6", spellRows[313].values[4]);
+    EXPECT_EQ("****", spellRows[313].values[5]);
+
+    std::vector<std::string> featCols {
+        "label", "name", "description", "icon", "constant", "allclassescanuse",
+        "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+    std::vector<TwoDA::Row> featRows;
+    for (int i = 0; i < 60; ++i) {
+        featRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(featCols.size(), "0")));
+    }
+    std::vector<OwnFeatRowDef> feats {
+        {kOwnFeatStartRow, "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1"},
+    };
+    appendOwnFeatRows(featCols, featRows, feats);
+    ASSERT_EQ(kOwnFeatStartRow + 1, static_cast<int>(featRows.size()));
+    EXPECT_EQ("SW_SYNTH_FEAT", featRows[kOwnFeatStartRow].values[0]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 52), featRows[kOwnFeatStartRow].values[1]);
+}

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/effect/damage.h"
 #include "reone/game/types.h"
 #include "reone/system/smallvector.h"
@@ -237,6 +238,7 @@ private:
         int firstDie {0};
         int secondDie {0};
         int edge {0}; // sw5e::Edge as int: 0 none, 1 advantage, 2 disadvantage
+        sw5e::RollHookResult d20Hook;
         bool fromReaction {false}; // COMBAT-2: made as a reaction; no reaction or on-hit proc fires on it
         DamagePacket damage;
         DamagePacket redirectedDamage;

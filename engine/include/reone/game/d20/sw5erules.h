@@ -27,6 +27,8 @@ namespace reone {
 
 namespace game {
 
+class Object;
+
 /**
  * COMBAT-2: the shared SW5e-to-d20 conversion layer. Pure rules, built once
  * so every SW5e-inspired spec (COND-1, COMBAT-3..6, FORCE-2..4, FORMS-4)
@@ -98,6 +100,65 @@ using RandomIntFn = std::function<int(int, int)>;
  * randomInt(1, 20) always has (determinism and replay are unchanged).
  */
 D20Roll rollD20(Edge edge, const RandomIntFn &random = {});
+
+/** COMBAT-2: single-pass outcome modification on an attack or save roll. */
+enum class RollHookAction {
+    None,
+    Reroll,
+    AddBonus,
+    TurnOutcome,
+};
+
+struct RollHookContext {
+    RollKind kind {RollKind::Attack};
+    const Object *roller {nullptr};
+    const Object *opponent {nullptr};
+    int savingThrow {0}; // 1 Fortitude, 2 Reflex, 3 Will (for RollKind::Save)
+    int d20 {0};
+    int modifier {0};
+    int targetNumber {0};
+    bool currentlyPassing {false};
+    int rerollCount {0};
+};
+
+struct RollHookDecision {
+    RollHookAction action {RollHookAction::None};
+    int bonus {0};
+    bool consume {false};
+    std::string tag;
+};
+
+struct RollHookResult {
+    D20Roll roll;
+    int bonus {0};
+    bool turnedOutcome {false};
+    bool hookApplied {false};
+    RollHookAction action {RollHookAction::None};
+    int originalKept {0};
+    int appliedHookId {0};
+    bool consumed {false};
+    std::string tag;
+};
+
+using RollHookFn = std::function<RollHookDecision(const RollHookContext &)>;
+
+struct RegisteredRollHook {
+    int id {0};
+    RollHookFn fn;
+};
+
+/**
+ * Evaluates registered hooks in order against an initial d20 roll. At most
+ * one hook acts per roll: a reroll draws one fresh d20 (standing even if
+ * worse, and stopping immediately so a rerolled natural 1 cannot chain).
+ */
+RollHookResult applyRollHooks(const std::vector<RegisteredRollHook> &hooks,
+                              const D20Roll &initialRoll,
+                              const RollHookContext &context,
+                              const RandomIntFn &random = {});
+
+/** Combat-log formatting including any applied hook (shows both dice on reroll). */
+std::string describeD20WithHook(const RollHookResult &result);
 
 /** KotOR's save kinds, numbered as the NWScript SAVING_THROW_* constants. */
 enum class SaveKind {

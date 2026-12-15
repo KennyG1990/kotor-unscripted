@@ -24,6 +24,7 @@
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
 #include "reone/game/action.h"
+#include "reone/game/attack.h"
 #include "reone/game/coopcommand.h"
 #include "reone/script/program.h"
 #include "reone/game/coopflow.h"
@@ -40,6 +41,7 @@
 #include "reone/game/location.h"
 #include "reone/game/combat.h"
 #include "reone/game/effect.h"
+#include "reone/game/effect/acincrease.h"
 #include "reone/game/effect/damageresistance.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/immunity.h"
@@ -10996,6 +10998,316 @@ TEST(GnsTransportScale, real_udp_loopback_32_clients_connect_exchange_and_reject
     }
     EXPECT_TRUE(extraRejected);
     EXPECT_EQ(kTarget, hostConns.size());
+}
+
+namespace {
+
+std::unique_ptr<Classes> installCombat2ClassTables(
+    TestEngine &engine,
+    NiceMock<MockStrings> &mStrings,
+    NiceMock<MockTwoDAs> &mTwoDas,
+    std::vector<std::shared_ptr<resource::TwoDA>> &keepAlive) {
+
+    auto makeTable = [&](std::vector<std::string> cols, std::vector<std::vector<std::string>> rows) {
+        resource::TwoDA::Builder b;
+        b.columns(std::move(cols));
+        for (auto &r : rows) {
+            b.row(std::move(r));
+        }
+        auto t = std::shared_ptr<resource::TwoDA>(b.build());
+        keepAlive.push_back(t);
+        return t;
+    };
+
+    std::vector<std::vector<std::string>> clsRows;
+    for (int i = 0; i < 9; ++i) {
+        clsRows.push_back({"1", "2", "10", "2", "14", "12", "12", "10", "10", "10",
+                           "sol", "cls_st_soldier", "cls_atk_1", "sol", "sol", "", "0", "0", "SOL"});
+    }
+    auto classes2da = makeTable(
+        {"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+         "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain", "spellgaintable",
+         "forcedie", "spellcaster", "armorclasscolumn"},
+        clsRows);
+
+    std::vector<std::vector<std::string>> atkRows, stRows, acRows, fgRows;
+    for (int lv = 1; lv <= 20; ++lv) {
+        atkRows.push_back({std::to_string(lv)});
+        stRows.push_back({std::to_string(lv), std::to_string(2 + lv / 2), std::to_string(lv / 3), std::to_string(lv / 3)});
+        acRows.push_back({std::to_string(lv <= 1 ? 0 : 2), "0", "0"});
+        fgRows.push_back({std::to_string(lv), "1", "1", "1"});
+    }
+    auto atk1 = makeTable({"bab"}, atkRows);
+    auto stSol = makeTable({"level", "fortsave", "refsave", "willsave"}, stRows);
+    auto acbonus = makeTable({"sol", "scd", "sct"}, acRows);
+    auto featgain = makeTable({"level", "sol_reg", "sct_reg", "scd_reg"}, fgRows);
+    auto skills = makeTable({"sol_class", "sct_class", "scd_class", "sol_reco", "sct_reco", "scd_reco"},
+                            std::vector<std::vector<std::string>>(8, {"1", "1", "1", "1", "-1", "-1"}));
+    auto feat2da = makeTable({"sol_list", "scd_list", "sct_list", "sol_granted", "scd_granted", "sct_granted"},
+                             std::vector<std::vector<std::string>>(130, {"1", "1", "-1", "-1", "-1", "-1"}));
+
+    ON_CALL(mStrings, getText(_)).WillByDefault(Return("Combat2Test"));
+    ON_CALL(mTwoDas, get(_)).WillByDefault(Invoke([=](const std::string &res) -> std::shared_ptr<resource::TwoDA> {
+        if (res == "classes") return classes2da;
+        if (res == "cls_atk_1") return atk1;
+        if (res == "cls_st_soldier") return stSol;
+        if (res == "acbonus") return acbonus;
+        if (res == "featgain") return featgain;
+        if (res == "skills") return skills;
+        if (res == "feat") return feat2da;
+        return nullptr;
+    }));
+
+    auto realClasses = std::make_unique<Classes>(mStrings, mTwoDas);
+    auto *rcPtr = realClasses.get();
+    ON_CALL(engine.gameModule().classes(), get(_)).WillByDefault(Invoke([rcPtr](ClassType t) {
+        return rcPtr->get(t);
+    }));
+    return realClasses;
+}
+
+} // namespace
+
+TEST_F(CoopDedicatedSessionTest, combat2_roll_hooks_on_attacks_saves_and_combat_log) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    std::vector<std::shared_ptr<resource::TwoDA>> keepAlive;
+    auto realClasses = installCombat2ClassTables(_engine, mStrings, mTwoDas, keepAlive);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(200);
+
+    auto bob = addCreature("bob", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Friendly1);
+    ASSERT_TRUE(bob);
+    bob->setName("Bob");
+    bob->setMaxHitPoints(200);
+    bob->setCurrentHitPoints(200);
+
+    auto drainCombatLogs = [&]() {
+        exchange();
+        std::vector<std::string> lines;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                lines.push_back(msg.text);
+            }
+        }
+        _client.inbox.clear();
+        return lines;
+    };
+    drainCombatLogs();
+
+    // 1. Registration, re-entrant self-unregistration on const save path, and one-shot consumption.
+    int selfId = 0;
+    selfId = alice->registerRollHook([&](const sw5e::RollHookContext &ctx) {
+        EXPECT_EQ(sw5e::RollKind::Save, ctx.kind);
+        EXPECT_TRUE(alice->unregisterRollHook(selfId));
+        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, false, "indomitable"};
+    });
+    EXPECT_EQ(1u, alice->rollHookCount());
+    EXPECT_TRUE(alice->rollSavingThrowVersus(1 /* Fortitude */, 999 /* impossible DC */, SavingThrowType::None, bob.get()));
+    EXPECT_EQ(0u, alice->rollHookCount());
+    auto saveLogs = drainCombatLogs();
+    ASSERT_FALSE(saveLogs.empty());
+    EXPECT_NE(std::string::npos, saveLogs.back().find("Fortitude save (d20 "));
+    EXPECT_NE(std::string::npos, saveLogs.back().find("(indomitable)"));
+
+    // 2. AddBonus one-shot hook boosts an impossible DC and auto-unregisters.
+    alice->registerRollHook([](const sw5e::RollHookContext &) {
+        return sw5e::RollHookDecision {sw5e::RollHookAction::AddBonus, 1000, true, "guidance"};
+    });
+    EXPECT_TRUE(alice->rollSavingThrow(2 /* Reflex */, 500, SavingThrowType::None));
+    EXPECT_EQ(0u, alice->rollHookCount());
+    auto bonusLogs = drainCombatLogs();
+    ASSERT_FALSE(bonusLogs.empty());
+    EXPECT_NE(std::string::npos, bonusLogs.back().find("+1000 (guidance)"));
+
+    // 3. Reroll on attack logs both dice (kept and original), TurnOutcome turns miss->hit against high defense.
+    alice->registerRollHook([](const sw5e::RollHookContext &) {
+        return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, true, "lucky"};
+    });
+    alice->registerRollHook([](const sw5e::RollHookContext &) {
+        ADD_FAILURE() << "At most one roll hook may act per attack roll";
+        return sw5e::RollHookDecision {};
+    });
+    AttackBuffer buf1;
+    buf1.addPhysicalAttacks(*alice, *bob);
+    buf1.resolve(*alice, *bob);
+    buf1.signal(*_game, _game->services(), *alice, *bob);
+    EXPECT_EQ(1u, alice->rollHookCount()); // second hook remained untouched
+    alice->clearRollHooks();
+    auto atkLogs1 = drainCombatLogs();
+    ASSERT_FALSE(atkLogs1.empty());
+    EXPECT_NE(std::string::npos, atkLogs1.back().find("(lucky from "));
+
+    // Give Bob massive temporary AC so a normal hit misses (1-19), then flip outcome via TurnOutcome (100% deterministic across 1..20).
+    bob->applyEffect(std::make_shared<ACIncreaseEffect>(200, ACBonus::Dodge, 0), DurationType::Permanent);
+    bool wasPassing = false;
+    alice->registerRollHook([&](const sw5e::RollHookContext &ctx) {
+        wasPassing = ctx.currentlyPassing;
+        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, true, "turnhit"};
+    });
+    AttackBuffer buf2;
+    buf2.addPhysicalAttacks(*alice, *bob);
+    EXPECT_EQ(wasPassing ? AttackResultType::Miss : AttackResultType::HitSuccessful, buf2.result());
+    buf2.resolve(*alice, *bob);
+    buf2.signal(*_game, _game->services(), *alice, *bob);
+    auto atkLogs2 = drainCombatLogs();
+    ASSERT_FALSE(atkLogs2.empty());
+    EXPECT_NE(std::string::npos, atkLogs2.back().find("(turnhit)"));
+}
+
+TEST_F(CoopDedicatedSessionTest, combat2_concentration_slot_damage_debilitate_death_expiry_and_rest_client_name) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    std::vector<std::shared_ptr<resource::TwoDA>> keepAlive;
+    auto realClasses = installCombat2ClassTables(_engine, mStrings, mTwoDas, keepAlive);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->setMaxHitPoints(500);
+    alice->setCurrentHitPoints(500);
+
+    auto bob = addCreature("bob", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Friendly1);
+    ASSERT_TRUE(bob);
+    bob->setName("Bob");
+    bob->setMaxHitPoints(200);
+    bob->setCurrentHitPoints(200);
+
+    auto drainCombatLogs = [&]() {
+        exchange();
+        std::vector<std::string> lines;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                lines.push_back(msg.text);
+            }
+        }
+        _client.inbox.clear();
+        return lines;
+    };
+    auto applySpellBuff = [&](Creature &target, int32_t spellId, float durSec) {
+        auto fx = std::make_shared<SavingThrowIncreaseEffect>(1, 2, SavingThrowType::All);
+        fx->setSaveFacingSpellId(spellId);
+        target.applyEffect(fx, DurationType::Temporary, durSec);
+    };
+    drainCombatLogs();
+
+    // 1. Single concentration slot: beginning a second concentration spell strips the first's effects.
+    applySpellBuff(*bob, 301, 60.0f);
+    alice->beginConcentration(301, {bob->id()});
+    EXPECT_TRUE(alice->isConcentrating());
+    EXPECT_EQ(301, alice->concentrationSpellId());
+
+    applySpellBuff(*bob, 308, 60.0f);
+    alice->beginConcentration(308, {bob->id()});
+    EXPECT_EQ(308, alice->concentrationSpellId());
+    bool has301 = false;
+    bool has308 = false;
+    for (const auto &ef : bob->effects()) {
+        if (ef.spellId == 301u) has301 = true;
+        if (ef.spellId == 308u) has308 = true;
+    }
+    EXPECT_FALSE(has301);
+    EXPECT_TRUE(has308);
+    auto replaceLogs = drainCombatLogs();
+    EXPECT_TRUE(std::any_of(replaceLogs.begin(), replaceLogs.end(), [](const std::string &s) {
+        return s.find("lost concentration (replaced)") != std::string::npos;
+    }));
+
+    // 2. Taking survivable damage calls Fortitude DC max(10, dmg/2) and uses save hooks/edges.
+    alice->registerRollHook([](const sw5e::RollHookContext &ctx) {
+        EXPECT_EQ(sw5e::RollKind::Save, ctx.kind);
+        EXPECT_EQ(1, ctx.savingThrow);
+        EXPECT_EQ(150, ctx.targetNumber); // DC max(10, 300/2) = 150
+        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, true, "concentrate"};
+    });
+    alice->damage(300, nullptr); // 500 -> 200 HP; hook saves concentration!
+    EXPECT_TRUE(alice->isConcentrating());
+    drainCombatLogs();
+
+    // Next 250 dmg (DC 125) without hooks fails Fortitude and breaks concentration (strips spell 308 from Bob).
+    // Give Dark Regenerate so surviving lethal hit at 1 HP ALSO checks concentration on damage!
+    alice->activateDarkRegenerate(30.0f);
+    alice->damage(250, nullptr); // 200 -> Dark Regen saves at 1 HP, then concentration DC 125 fails!
+    EXPECT_FALSE(alice->isDead());
+    EXPECT_FALSE(alice->isConcentrating());
+    for (const auto &ef : bob->effects()) {
+        EXPECT_NE(308u, ef.spellId);
+    }
+    auto dmgLogs = drainCombatLogs();
+    EXPECT_TRUE(std::any_of(dmgLogs.begin(), dmgLogs.end(), [](const std::string &s) {
+        return s.find("lost concentration (damage)") != std::string::npos;
+    }));
+
+    // 3. Debilitation (Stunned) breaks concentration synchronously.
+    alice->setCurrentHitPoints(200);
+    applySpellBuff(*bob, 305, 60.0f);
+    alice->beginConcentration(305, {bob->id()});
+    alice->applyEffect(std::make_shared<StunnedEffect>(), DurationType::Temporary, 0.2f);
+    EXPECT_FALSE(alice->isConcentrating());
+    auto stunLogs = drainCombatLogs();
+    EXPECT_TRUE(std::any_of(stunLogs.begin(), stunLogs.end(), [](const std::string &s) {
+        return s.find("lost concentration (incapacitated)") != std::string::npos;
+    }));
+    alice->update(0.3f);
+
+    // 4. Natural expiry of tagged effects clears concentration silently (no break combat-log line).
+    drainCombatLogs();
+    applySpellBuff(*bob, 306, 0.2f);
+    alice->beginConcentration(306, {bob->id()});
+    EXPECT_TRUE(alice->isConcentrating());
+    bob->update(0.25f);
+    alice->update(0.05f);
+    EXPECT_FALSE(alice->isConcentrating());
+    auto expiryLogs = drainCombatLogs();
+    EXPECT_FALSE(std::any_of(expiryLogs.begin(), expiryLogs.end(), [](const std::string &s) {
+        return s.find("lost concentration") != std::string::npos;
+    }));
+
+    // 5. coopsandbox rest / concentration / roll_hook resolve client name and connection id while alive.
+    alice->setCurrentHitPoints(50);
+    alice->setChargePool("luck", 3, sw5e::RestKind::Long, 0);
+    EXPECT_TRUE(alice->spendCharge("luck", 3));
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"rest", "Alice"}, out));
+    EXPECT_TRUE(out.at("rested").as_bool());
+    EXPECT_EQ(3, alice->chargePool("luck")->current);
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"concentration", "Alice", "begin", "301", std::to_string(bob->id())}, out));
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"concentration", "Alice"}, out));
+    EXPECT_TRUE(out.at("concentrating").as_bool());
+    EXPECT_EQ(301, out.at("spell_id").as_int64());
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"roll_hook", "Alice", "add", "bonus", "5", "bless", "oneshot"}, out));
+    EXPECT_EQ(1, out.at("hook_count").as_int64());
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"roll_hook", "Alice", "test", "attack", "10", "5", "18"}, out));
+    EXPECT_TRUE(out.at("hook_applied").as_bool());
+    EXPECT_EQ(5, out.at("bonus").as_int64());
+    EXPECT_EQ(0, out.at("hook_count").as_int64());
+    ASSERT_EQ("", _session->hostSandboxOp({"concentration", "Alice", "end"}, out));
+
+    // 6. Death breaks concentration.
+    drainCombatLogs();
+    applySpellBuff(*bob, 309, 60.0f);
+    alice->beginConcentration(309, {bob->id()});
+    alice->damage(9999, nullptr);
+    EXPECT_TRUE(alice->isDead());
+    EXPECT_FALSE(alice->isConcentrating());
+    auto deathLogs = drainCombatLogs();
+    EXPECT_TRUE(std::any_of(deathLogs.begin(), deathLogs.end(), [](const std::string &s) {
+        return s.find("lost concentration (death)") != std::string::npos;
+    }));
 }
 
 

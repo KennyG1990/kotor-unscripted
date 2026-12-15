@@ -2770,10 +2770,24 @@ void Creature::damage(
         if (amount > 0 && !deathEffect && damager && dyn_cast<Creature>(damager) && _currentHitPoints > 0) {
             bark(cosmeticRandomInt(0, 1) == 0 ? SoundSetEntry::PainGrunt1 : SoundSetEntry::PainGrunt2, 20);
         }
+        if (amount > 0 && !_dead) {
+            if (isDebilitated()) {
+                endConcentration("incapacitated");
+            } else {
+                checkConcentrationOnDamage(amount);
+            }
+        }
         return;
     }
 
     if (!deathEffect && _darkRegenTimer > 0.0f && !_darkRegenCheatUsed) {
+        if (amount > 0) {
+            if (isDebilitated()) {
+                endConcentration("incapacitated");
+            } else {
+                checkConcentrationOnDamage(amount);
+            }
+        }
         _darkRegenCheatUsed = true;
         _darkRegenTimer = 0.0f;
         int reviveHp = std::max(1, static_cast<int>(maxHitPoints()) * 25 / 100);
@@ -2797,6 +2811,7 @@ void Creature::damage(
     _lightsaberPowerOverride.reset();
     setLightsabersPowered(false, true);
     clearFormAuraVisual();
+    endConcentration("death");
     clearForceBlades();
     // Death takes every effect but the equipped, innate and removefxondeath ones.
     removeEffectsOnDeath(_services.resource.twoDas, *this);
@@ -5529,18 +5544,37 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
 // COMBAT-2: a save's d20 goes through the creature's edge. With no edge it
 // draws one die exactly as randomInt(1, 20) did; with one, the host combat
 // log shows both dice.
-static int rollSaveD20(const Creature &creature, int savingThrow) {
-    auto edge = creature.edgeFor(sw5e::RollKind::Save);
-    auto roll = sw5e::rollD20(edge);
-    if (roll.twoDice()) {
+static bool resolveSaveRoll(
+    const Creature &creature,
+    int savingThrow,
+    int totalModifier,
+    int difficultyClass,
+    const Object *versus) {
+
+    auto edge = creature.edgeFor(sw5e::RollKind::Save, versus);
+    auto d20 = sw5e::rollD20(edge);
+    bool initialPassing = (d20.kept + totalModifier) >= difficultyClass;
+    auto hooked = creature.applyRollHooks(
+        sw5e::RollKind::Save,
+        d20,
+        versus,
+        savingThrow,
+        totalModifier,
+        difficultyClass,
+        initialPassing);
+    bool passing = (hooked.roll.kept + totalModifier + hooked.bonus) >= difficultyClass;
+    if (hooked.turnedOutcome) {
+        passing = !passing;
+    }
+    if (hooked.roll.twoDice() || hooked.hookApplied) {
         if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
             const char *kind = savingThrow == 1 ? "Fortitude" : savingThrow == 2 ? "Reflex" : "Will";
-            coop->hostSendCombatLog(&creature, nullptr,
+            coop->hostSendCombatLog(&creature, versus,
                                     creature.name() + " " + kind + " save (d20 " +
-                                        sw5e::describeD20(roll.kept, roll.first, roll.second, roll.edge) + ")");
+                                        sw5e::describeD20WithHook(hooked) + ")");
         }
     }
-    return roll.kept;
+    return passing;
 }
 
 int Creature::getFortitudeSave(SavingThrowType savingThrowType) const {
@@ -5559,7 +5593,7 @@ bool Creature::rollSavingThrow(
     int difficultyClass,
     SavingThrowType savingThrowType) const {
 
-    return rollSaveD20(*this, savingThrow) + getSavingThrow(savingThrow, savingThrowType) >= difficultyClass;
+    return resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType), difficultyClass, nullptr);
 }
 
 bool Creature::rollSavingThrowVersus(
@@ -5577,7 +5611,7 @@ bool Creature::rollSavingThrowVersus(
         (_faction == Faction::Player || _puppet)) {
         modifier += 4 + (_attributes.getAggregateLevel() / 4);
     }
-    if (rollSaveD20(*this, savingThrow) + getSavingThrow(savingThrow, savingThrowType) + modifier >= difficultyClass) {
+    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, versus)) {
         return true;
     }
     return spendLegendaryResistance(savingThrow, versus);
@@ -8074,6 +8108,204 @@ void Creature::clearForceBlades() {
     }
 }
 
+static bool hasActiveSpellEffect(const Object &object, int32_t spellId) {
+    if (spellId < 0) {
+        return false;
+    }
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (const auto &applied : object.effects()) {
+        if (applied.spellId == targetId && applied.id != kUnassignedEffectId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int Creature::registerRollHook(sw5e::RollHookFn hook) {
+    if (!hook) {
+        return 0;
+    }
+    int id = _nextRollHookId++;
+    _rollHooks.push_back(sw5e::RegisteredRollHook {id, std::move(hook)});
+    return id;
+}
+
+bool Creature::unregisterRollHook(int hookId) {
+    auto it = std::remove_if(
+        _rollHooks.begin(),
+        _rollHooks.end(),
+        [hookId](const sw5e::RegisteredRollHook &entry) { return entry.id == hookId; });
+    bool removed = (it != _rollHooks.end());
+    _rollHooks.erase(it, _rollHooks.end());
+    return removed;
+}
+
+void Creature::clearRollHooks() {
+    _rollHooks.clear();
+}
+
+sw5e::RollHookResult Creature::applyRollHooks(
+    sw5e::RollKind kind,
+    const sw5e::D20Roll &initialRoll,
+    const Object *opponent,
+    int savingThrow,
+    int modifier,
+    int targetNumber,
+    bool currentlyPassing) const {
+
+    if (_rollHooks.empty()) {
+        sw5e::RollHookResult plain;
+        plain.roll = initialRoll;
+        plain.originalKept = initialRoll.kept;
+        return plain;
+    }
+    // Snapshot first so a hook may safely unregister itself inside its callback.
+    auto snapshot = _rollHooks;
+    sw5e::RollHookContext ctx;
+    ctx.kind = kind;
+    ctx.roller = this;
+    ctx.opponent = opponent;
+    ctx.savingThrow = savingThrow;
+    ctx.d20 = initialRoll.kept;
+    ctx.modifier = modifier;
+    ctx.targetNumber = targetNumber;
+    ctx.currentlyPassing = currentlyPassing;
+    ctx.rerollCount = 0;
+
+    auto result = sw5e::applyRollHooks(snapshot, initialRoll, ctx);
+    if (result.hookApplied && result.consumed && result.appliedHookId > 0) {
+        int removeId = result.appliedHookId;
+        _rollHooks.erase(
+            std::remove_if(_rollHooks.begin(), _rollHooks.end(),
+                           [removeId](const sw5e::RegisteredRollHook &entry) { return entry.id == removeId; }),
+            _rollHooks.end());
+    }
+    return result;
+}
+
+void Creature::beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds) {
+    if (_concentration.spellId >= 0) {
+        endConcentration("replaced");
+    }
+    if (spellId < 0 || _dead || isDebilitated()) {
+        return;
+    }
+    _concentration.spellId = spellId;
+    _concentration.targetIds.clear();
+    _concentration.observedActiveEffect = false;
+    for (uint32_t targetId : targetIds) {
+        if (targetId == 0) {
+            continue;
+        }
+        if (std::find(_concentration.targetIds.begin(), _concentration.targetIds.end(), targetId) == _concentration.targetIds.end()) {
+            _concentration.targetIds.push_back(targetId);
+        }
+    }
+    if (_concentration.targetIds.empty()) {
+        if (hasActiveSpellEffect(*this, spellId)) {
+            _concentration.observedActiveEffect = true;
+        }
+    } else {
+        for (uint32_t targetId : _concentration.targetIds) {
+            if (auto target = _game.getObjectById(targetId)) {
+                if (hasActiveSpellEffect(*target, spellId)) {
+                    _concentration.observedActiveEffect = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void Creature::addConcentrationTarget(uint32_t targetId) {
+    if (_concentration.spellId < 0 || targetId == 0) {
+        return;
+    }
+    if (std::find(_concentration.targetIds.begin(), _concentration.targetIds.end(), targetId) == _concentration.targetIds.end()) {
+        _concentration.targetIds.push_back(targetId);
+    }
+    if (!_concentration.observedActiveEffect) {
+        if (auto target = _game.getObjectById(targetId)) {
+            if (hasActiveSpellEffect(*target, _concentration.spellId)) {
+                _concentration.observedActiveEffect = true;
+            }
+        }
+    }
+}
+
+void Creature::endConcentration(const char *reason) {
+    if (_concentration.spellId < 0) {
+        return;
+    }
+    const int32_t spellId = _concentration.spellId;
+    auto targets = std::move(_concentration.targetIds);
+    // Reset before effect removal so re-entrant removals cannot recurse.
+    _concentration = {};
+
+    bool strippedSelf = false;
+    for (uint32_t targetId : targets) {
+        if (targetId == _id) {
+            strippedSelf = true;
+        }
+        if (auto target = _game.getObjectById(targetId)) {
+            tactical_abilities::removeEffectsBySpellId(*target, spellId);
+        }
+    }
+    if (!strippedSelf) {
+        tactical_abilities::removeEffectsBySpellId(*this, spellId);
+    }
+    if (reason && *reason) {
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(this, nullptr, name() + " lost concentration (" + std::string(reason) + ")");
+        }
+    }
+}
+
+bool Creature::checkConcentrationOnDamage(int damage) {
+    if (_concentration.spellId < 0 || damage <= 0) {
+        return true;
+    }
+    int dc = sw5e::concentrationDC(damage);
+    if (!rollSavingThrow(1 /* Fortitude */, dc, SavingThrowType::None)) {
+        endConcentration("damage");
+        return false;
+    }
+    return true;
+}
+
+void Creature::updateConcentrationState() {
+    if (_concentration.spellId < 0) {
+        return;
+    }
+    if (_dead) {
+        endConcentration("death");
+        return;
+    }
+    if (isDebilitated()) {
+        endConcentration("incapacitated");
+        return;
+    }
+    bool anyActive = false;
+    if (_concentration.targetIds.empty()) {
+        anyActive = hasActiveSpellEffect(*this, _concentration.spellId);
+    } else {
+        for (uint32_t targetId : _concentration.targetIds) {
+            if (auto target = _game.getObjectById(targetId)) {
+                if (hasActiveSpellEffect(*target, _concentration.spellId)) {
+                    anyActive = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (anyActive) {
+        _concentration.observedActiveEffect = true;
+    } else if (_concentration.observedActiveEffect) {
+        // Natural effect expiry: clear silently with no break combat-log line.
+        _concentration = {};
+    }
+}
+
 sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const {
     (void)opponent; // COND-1 and later specs read the opponent (e.g. a Shocked target).
     return sw5e::edgeFromGrants(_edgeGrants, kind);
@@ -8202,6 +8434,7 @@ const sw5e::ChargePool *Creature::chargePool(const std::string &id) const {
 }
 
 void Creature::updateTacticalAbilityTimers(float dt) {
+    updateConcentrationState();
     float step = std::max(0.0f, dt);
     if (step <= 0.0f) {
         return;

@@ -3982,15 +3982,33 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    auto resolveCreatureArg = [&](const std::string &arg, std::shared_ptr<Creature> &creature, std::string &err, const std::string &opName) -> bool {
+        if (auto *client = findClient(arg)) {
+            creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+            if (!creature || !creature->isRuntimeLive()) {
+                err = "no such creature";
+                return false;
+            }
+            return true;
+        }
+        int objIdInt = 0;
+        if (!parseInt(arg, objIdInt) || objIdInt <= 0) {
+            err = "coopsandbox " + opName + ": invalid object id";
+            return false;
+        }
+        creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
+        if (!creature || !creature->isRuntimeLive()) {
+            err = "no such creature";
+            return false;
+        }
+        return true;
+    };
+
     // COMBAT-2: a timed advantage or disadvantage on a creature's attack or
     // save rolls. Does nothing unless called.
     if (op == "grant_edge") {
         if (args.size() < 5) {
-            return "Usage: coopsandbox grant_edge <obj_id> <attack|save> <adv|dis|none> <seconds>";
-        }
-        int objIdInt = 0;
-        if (!parseInt(args[1], objIdInt) || objIdInt <= 0) {
-            return "coopsandbox grant_edge: invalid object id";
+            return "Usage: coopsandbox grant_edge <obj_id|player> <attack|save> <adv|dis|none> <seconds>";
         }
         sw5e::RollKind kind;
         if (args[2] == "attack") {
@@ -4009,9 +4027,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!(seconds >= 0.0f) || seconds > 3600.0f) {
             return "coopsandbox grant_edge: seconds must be 0-3600";
         }
-        auto creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
-        if (!creature || !creature->isRuntimeLive() || creature->isDead()) {
-            return "no such creature";
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op) || creature->isDead()) {
+            return err.empty() ? "no such creature" : err;
         }
         if (args[3] == "none") {
             creature->clearEdgeGrants();
@@ -4031,16 +4050,13 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     // COMBAT-2: a creature's reaction, its pools and its rests. Each does nothing unless called.
     if (op == "reaction" || op == "charge_pool" || op == "rest") {
         if (args.size() < 2) {
-            return "Usage: coopsandbox reaction <obj_id> [use [chain]] | charge_pool <obj_id> "
-                   "[set <pool> <max> <short|long> [refill] | spend <pool> [n] | clear <pool>] | rest <obj_id>";
+            return "Usage: coopsandbox reaction <obj_id|player> [use [chain]] | charge_pool <obj_id|player> "
+                   "[set <pool> <max> <short|long> [refill] | spend <pool> [n] | clear <pool>] | rest <obj_id|player>";
         }
-        int objIdInt = 0;
-        if (!parseInt(args[1], objIdInt) || objIdInt <= 0) {
-            return "coopsandbox " + op + ": invalid object id";
-        }
-        auto creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
-        if (!creature || !creature->isRuntimeLive()) {
-            return "no such creature";
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
         }
         auto restState = [&]() {
             boost::json::array pools;
@@ -4122,6 +4138,173 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         out["ok"] = true;
         restState();
+        return "";
+    }
+
+    // COMBAT-2: caster concentration inspection and verification harness.
+    if (op == "concentration") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox concentration <obj_id|player> [begin <spell_id> [target...] | target <id> | damage <n> | check <n> | end [reason]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        if (args.size() >= 3) {
+            const std::string &verb = args[2];
+            if (verb == "begin") {
+                int spellId = -1;
+                if (args.size() < 4 || !parseInt(args[3], spellId) || spellId < 0) {
+                    return "Usage: coopsandbox concentration <target> begin <spell_id> [target...]";
+                }
+                std::vector<uint32_t> targetIds;
+                for (size_t i = 4; i < args.size(); ++i) {
+                    std::shared_ptr<Creature> tgt;
+                    std::string terr;
+                    if (resolveCreatureArg(args[i], tgt, terr, op)) {
+                        targetIds.push_back(tgt->id());
+                    } else {
+                        int rawId = 0;
+                        if (!parseInt(args[i], rawId) || rawId <= 0) {
+                            return terr;
+                        }
+                        targetIds.push_back(static_cast<uint32_t>(rawId));
+                    }
+                }
+                creature->beginConcentration(spellId, std::move(targetIds));
+            } else if (verb == "target") {
+                if (args.size() < 4) {
+                    return "Usage: coopsandbox concentration <target> target <obj_id|player>";
+                }
+                std::shared_ptr<Creature> tgt;
+                std::string terr;
+                if (resolveCreatureArg(args[3], tgt, terr, op)) {
+                    creature->addConcentrationTarget(tgt->id());
+                } else {
+                    int rawId = 0;
+                    if (!parseInt(args[3], rawId) || rawId <= 0) {
+                        return terr;
+                    }
+                    creature->addConcentrationTarget(static_cast<uint32_t>(rawId));
+                }
+            } else if (verb == "damage" || verb == "check") {
+                int dmg = 0;
+                if (args.size() < 4 || !parseInt(args[3], dmg) || dmg < 1 || dmg > 100000) {
+                    return "Usage: coopsandbox concentration <target> " + verb + " <amount>";
+                }
+                if (verb == "damage") {
+                    creature->damage(dmg, nullptr);
+                } else {
+                    out["saved"] = creature->checkConcentrationOnDamage(dmg);
+                }
+            } else if (verb == "end") {
+                creature->endConcentration(args.size() >= 4 ? args[3].c_str() : nullptr);
+            } else {
+                return "coopsandbox concentration: expected begin, target, damage, check or end";
+            }
+        }
+        boost::json::array targetsJson;
+        for (uint32_t tid : creature->concentrationTargetIds()) {
+            targetsJson.push_back(tid);
+        }
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["concentrating"] = creature->isConcentrating();
+        out["spell_id"] = creature->concentrationSpellId();
+        out["targets"] = std::move(targetsJson);
+        out["hp"] = creature->currentHitPoints();
+        return "";
+    }
+
+    // COMBAT-2: single-pass d20 roll hook registration and testing.
+    if (op == "roll_hook") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox roll_hook <obj_id|player> [add <reroll [tag] [oneshot]|bonus <n> [tag] [oneshot]|turn [tag] [oneshot]> | clear | test <attack|save> <d20> [mod] [target]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        if (args.size() >= 3) {
+            const std::string &verb = args[2];
+            if (verb == "add") {
+                if (args.size() < 4) {
+                    return "coopsandbox roll_hook: expected reroll, bonus or turn";
+                }
+                const std::string &kindStr = args[3];
+                if (kindStr == "reroll") {
+                    std::string tag = (args.size() >= 5 && args[4] != "oneshot") ? args[4] : "reroll";
+                    bool consume = (args.size() >= 5 && args[4] == "oneshot") ||
+                                   (args.size() >= 6 && args[5] == "oneshot");
+                    int id = creature->registerRollHook([tag, consume](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, consume, tag};
+                    });
+                    out["hook_id"] = id;
+                } else if (kindStr == "bonus") {
+                    int bonus = 0;
+                    if (args.size() < 5 || !parseInt(args[4], bonus) || bonus < -50 || bonus > 50) {
+                        return "Usage: coopsandbox roll_hook <target> add bonus <n> [tag] [oneshot]";
+                    }
+                    std::string tag = (args.size() >= 6 && args[5] != "oneshot") ? args[5] : "";
+                    bool consume = (args.size() >= 6 && args[5] == "oneshot") ||
+                                   (args.size() >= 7 && args[6] == "oneshot");
+                    int id = creature->registerRollHook([bonus, tag, consume](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::AddBonus, bonus, consume, tag};
+                    });
+                    out["hook_id"] = id;
+                } else if (kindStr == "turn") {
+                    std::string tag = (args.size() >= 5 && args[4] != "oneshot") ? args[4] : "turned";
+                    bool consume = (args.size() >= 5 && args[4] == "oneshot") ||
+                                   (args.size() >= 6 && args[5] == "oneshot");
+                    int id = creature->registerRollHook([tag, consume](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, consume, tag};
+                    });
+                    out["hook_id"] = id;
+                } else {
+                    return "coopsandbox roll_hook: expected reroll, bonus or turn";
+                }
+            } else if (verb == "clear") {
+                creature->clearRollHooks();
+            } else if (verb == "test") {
+                if (args.size() < 5) {
+                    return "Usage: coopsandbox roll_hook <target> test <attack|save> <d20> [mod] [target]";
+                }
+                sw5e::RollKind rkind;
+                if (args[3] == "attack") {
+                    rkind = sw5e::RollKind::Attack;
+                } else if (args[3] == "save") {
+                    rkind = sw5e::RollKind::Save;
+                } else {
+                    return "coopsandbox roll_hook: expected attack or save";
+                }
+                int d20 = 0;
+                int mod = 0;
+                int tgtNum = 10;
+                if (!parseInt(args[4], d20) || d20 < 1 || d20 > 20 ||
+                    (args.size() >= 6 && !parseInt(args[5], mod)) ||
+                    (args.size() >= 7 && !parseInt(args[6], tgtNum))) {
+                    return "coopsandbox roll_hook test: invalid numbers";
+                }
+                sw5e::D20Roll initRoll {d20, d20, 0, sw5e::Edge::None};
+                bool initialPassing = (rkind == sw5e::RollKind::Attack)
+                                          ? (d20 == 20 || (d20 != 1 && (d20 + mod) >= tgtNum))
+                                          : ((d20 + mod) >= tgtNum);
+                auto res = creature->applyRollHooks(rkind, initRoll, nullptr, 1, mod, tgtNum, initialPassing);
+                out["hook_applied"] = res.hookApplied;
+                out["kept"] = res.roll.kept;
+                out["original_kept"] = res.originalKept;
+                out["bonus"] = res.bonus;
+                out["turned"] = res.turnedOutcome;
+                out["log"] = sw5e::describeD20WithHook(res);
+            } else {
+                return "coopsandbox roll_hook: expected add, clear or test";
+            }
+        }
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["hook_count"] = static_cast<int>(creature->rollHookCount());
         return "";
     }
 

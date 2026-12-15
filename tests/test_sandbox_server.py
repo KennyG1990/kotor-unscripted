@@ -142,6 +142,15 @@ class FakeDedicatedHost:
                         except ValueError:
                             pass
                 return dict(ok=True, output=[json.dumps(dict(ok=True, id=(c['guest']['id'] if c else 0)))])
+            if op == 'rest':
+                who = parts[2]
+                c = self._find_client(who)
+                if c:
+                    mhp = int(c['guest'].get('maxHp') or c['guest'].get('maxhp') or 100)
+                    c['guest']['hp'] = mhp
+                    mfp = int(c['guest'].get('maxFp') or c['guest'].get('maxfp') or 40)
+                    c['guest']['fp'] = mfp
+                return dict(ok=True, output=[json.dumps(dict(ok=True, rested=True, long_rests=1, short_rests=0))])
             if op == 'party' and parts[2] in ('set', 'clear') or op == 'pvp' and parts[2] == 'peace':
                 target = self._find_client(parts[-1])
                 if not target:
@@ -1296,7 +1305,9 @@ class SandboxAdversarialQoLTests(unittest.TestCase):
             hub_daemon.boss = None
             hub_daemon._rest_in_safe_zone('Aria', _entry(hub_host, 'Aria'))
             hub_daemon.step()
-            self.assertTrue(any(c.startswith('coopsandbox move ') and '9999' in c for c in hub_host.commands))
+            self.assertTrue(any(c.startswith('coopsandbox rest ') for c in hub_host.commands))
+            self.assertEqual(hub_host.clients[0]['guest']['hp'], 90)
+            self.assertEqual(hub_host.clients[0]['guest']['fp'], 40)
             self.assertTrue(any('[REST]' in line for line in hub_daemon.events), f'events={hub_daemon.events[-5:]}')
 
             # A direct trial champion spawns; abandoning the quest cleans it up
@@ -2508,6 +2519,72 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             daemon._update_combat_and_spawns(net, dump, 219.2)
             self.assertEqual(len(host.revived), 1)
             self.assertEqual(host.revived[0][0], '8')
+
+    def test_combat2_safe_zone_rest_and_kolto_tank_use_rest_op_and_respect_refusal(self):
+        import base64
+        from kotor_player2 import settings_page
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_mod_root(Path(tmp) / 'mod')
+            cfg = sbx_srv.SandboxServerConfig(zone_id='manm26aa', bot_count=0).clean()
+            host = FakeDedicatedHost(module='manm26aa')
+            host.clients = [dict(
+                id=7,
+                name='Aria',
+                guest=dict(id=200, name='Aria', level=8, xp=30000, credits=100, hp=35, maxHp=90, fp=5, maxFp=40, position=[10.0, 10.0, 0.0]),
+            )]
+            router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='')
+            daemon = sbx_srv.SandboxServerDaemon(root, host, root / 'srv', cfg, ai_router=router, seed=9)
+            daemon.initialize_world()
+
+            # 1. kolto_tank calls coopsandbox rest (not move 9999) and renders restored menu text.
+            host.interactions.append(dict(
+                clientId=7,
+                player='Aria',
+                actorId=200,
+                targetId=501,
+                tag='mmo_kolto_tank',
+                role='kolto_tank',
+            ))
+            daemon.step()
+            rest_cmds = [c for c in host.commands if c.startswith('coopsandbox rest ')]
+            self.assertEqual(rest_cmds, ['coopsandbox rest 7'])
+            self.assertFalse(any(c.startswith('coopsandbox move ') and '9999' in c for c in host.commands))
+            self.assertEqual(host.clients[0]['guest']['hp'], 90)
+            self.assertEqual(host.clients[0]['guest']['fp'], 40)
+            self.assertTrue(len(host.menus_sent) >= 1)
+            kolto_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+            settings_page._validate_spec(kolto_spec)
+            self.assertIn('rested abilities restored', ' '.join(kolto_spec['text'].split()))
+
+            # 2. If engine coopsandbox rest returns rested=False (hostile nearby / combat),
+            #    _rest_in_safe_zone does NOT pack a medpac or start cooldown, and kolto shows combat message.
+            orig_cmd = host.cmd
+            def _combat_refused_rest(command):
+                if str(command).startswith('coopsandbox rest '):
+                    host.commands.append(command)
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, rested=False))])
+                return orig_cmd(command)
+            host.cmd = _combat_refused_rest
+            host.menus_sent.clear()
+            daemon.events.clear()
+            daemon._rest_cd.clear()
+            daemon._rest_in_safe_zone('Aria', dict(id=7, guest=host.clients[0]['guest']))
+            self.assertNotIn('Aria', daemon._rest_cd)
+            self.assertTrue(any("can't rest while in combat" in line for line in daemon.events))
+
+            host.interactions.append(dict(
+                clientId=7,
+                player='Aria',
+                actorId=200,
+                targetId=501,
+                tag='mmo_kolto_tank',
+                role='kolto_tank',
+            ))
+            daemon.step()
+            self.assertTrue(len(host.menus_sent) >= 1)
+            refused_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+            settings_page._validate_spec(refused_spec)
+            self.assertIn('active combat - full rest unavailable', ' '.join(refused_spec['text'].split()))
 
 
 if __name__ == '__main__':

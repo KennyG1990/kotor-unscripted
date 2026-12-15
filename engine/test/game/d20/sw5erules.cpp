@@ -252,3 +252,87 @@ TEST(Sw5eRules, pools_refill_by_rest_kind_and_never_overspend) {
     EXPECT_STREQ(restKindName(RestKind::Short), "short");
     EXPECT_FLOAT_EQ(kReactionWindowSeconds, 3.0f);
 }
+
+TEST(Sw5eRules, roll_hooks_evaluate_once_keep_worse_reroll_and_format_logs) {
+    D20Roll initial {16, 16, 0, Edge::None};
+    RollHookContext ctx;
+    ctx.kind = RollKind::Attack;
+    ctx.d20 = 16;
+    ctx.modifier = 5;
+    ctx.targetNumber = 22;
+    ctx.currentlyPassing = false;
+
+    // 1. No-op hook leaves initial die intact and matches plain describeD20.
+    int seenByPassThrough = 0;
+    std::vector<RegisteredRollHook> hooks {
+        {1, [&](const RollHookContext &c) {
+             ++seenByPassThrough;
+             EXPECT_EQ(c.d20, 16);
+             EXPECT_EQ(c.modifier, 5);
+             EXPECT_EQ(c.targetNumber, 22);
+             EXPECT_FALSE(c.currentlyPassing);
+             return RollHookDecision {};
+         }},
+        {2, [&](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::Reroll, 0, false, "lucky"};
+         }},
+        {3, [&](const RollHookContext &) {
+             ADD_FAILURE() << "Second acting hook must never fire after first hook acts";
+             return RollHookDecision {RollHookAction::AddBonus, 10, false, "extra"};
+         }},
+    };
+    auto worseReroll = applyRollHooks(hooks, initial, ctx, [](int, int) { return 5; });
+    EXPECT_EQ(seenByPassThrough, 1);
+    EXPECT_TRUE(worseReroll.hookApplied);
+    EXPECT_EQ(worseReroll.action, RollHookAction::Reroll);
+    EXPECT_EQ(worseReroll.originalKept, 16);
+    EXPECT_EQ(worseReroll.roll.kept, 5); // reroll stands even if worse than 16
+    EXPECT_EQ(worseReroll.appliedHookId, 2);
+    EXPECT_EQ(describeD20WithHook(worseReroll), "5 (lucky from 16)");
+
+    // 2. Empty hooks keep plain formatting.
+    auto plain = applyRollHooks({}, D20Roll {17, 4, 17, Edge::Advantage}, ctx);
+    EXPECT_FALSE(plain.hookApplied);
+    EXPECT_EQ(describeD20WithHook(plain), "17 (adv 4/17)");
+
+    // 3. A rerolled natural 1 stops immediately and never chains into another reroll hook.
+    int secondHookCalls = 0;
+    std::vector<RegisteredRollHook> chainAttempt {
+        {10, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::Reroll, 0, false, "reroll"};
+         }},
+        {11, [&](const RollHookContext &) {
+             ++secondHookCalls;
+             return RollHookDecision {RollHookAction::Reroll, 0, false, "chain"};
+         }},
+    };
+    auto nat1Reroll = applyRollHooks(chainAttempt, D20Roll {17, 4, 17, Edge::Advantage}, ctx, [](int, int) { return 1; });
+    EXPECT_EQ(secondHookCalls, 0);
+    EXPECT_EQ(nat1Reroll.roll.kept, 1);
+    EXPECT_EQ(describeD20WithHook(nat1Reroll), "1 (reroll from 17 (adv 4/17))");
+
+    // 4. AddBonus and TurnOutcome each stop further evaluation and format clearly.
+    std::vector<RegisteredRollHook> bonusHooks {
+        {20, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::AddBonus, 4, true, "guidance"};
+         }},
+        {21, [](const RollHookContext &) {
+             ADD_FAILURE() << "Hook after AddBonus should not run";
+             return RollHookDecision {};
+         }},
+    };
+    auto bonusRes = applyRollHooks(bonusHooks, D20Roll {12, 12, 0, Edge::None}, ctx);
+    EXPECT_TRUE(bonusRes.hookApplied);
+    EXPECT_TRUE(bonusRes.consumed);
+    EXPECT_EQ(bonusRes.bonus, 4);
+    EXPECT_EQ(describeD20WithHook(bonusRes), "12 +4 (guidance)");
+
+    std::vector<RegisteredRollHook> turnHooks {
+        {30, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::TurnOutcome, 0, false, "indomitable"};
+         }},
+    };
+    auto turnRes = applyRollHooks(turnHooks, D20Roll {8, 8, 0, Edge::None}, ctx);
+    EXPECT_TRUE(turnRes.turnedOutcome);
+    EXPECT_EQ(describeD20WithHook(turnRes), "8 (indomitable)");
+}

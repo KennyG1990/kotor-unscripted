@@ -613,6 +613,56 @@ TEST(K2Forms, kotor2_table_gets_wave2_rows_and_keeps_its_own_forms) {
     }
 }
 
+TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
+    struct MapTwoDAs : public resource::ITwoDAs {
+        void clear() override {}
+        std::shared_ptr<resource::TwoDA> get(const std::string &key) override {
+            auto it = tables.find(key);
+            return it != tables.end() ? it->second : nullptr;
+        }
+        std::map<std::string, std::shared_ptr<resource::TwoDA>> tables;
+    } k1Only, k2Only;
+
+    std::vector<std::string> cols {
+        "label", "name", "spelldesc", "iconresref", "usertype", "category",
+        "forcepoints", "pips", "prerequisites", "hostilesetting", "conjtime", "casttime"};
+    resource::TwoDA::Builder b1;
+    b1.columns(cols);
+    for (int i = 0; i < 140; ++i) {
+        b1.row({"SPELL_" + std::to_string(i), std::to_string(i), std::to_string(i), "", "1", "0x1101", "10", "1", "****", "0", "0", "0"});
+    }
+    k1Only.tables["spells"] = b1.build();
+
+    resource::TwoDA::Builder b2;
+    b2.columns(cols);
+    for (int i = 0; i < 282; ++i) {
+        std::string pfx = i < 140 ? "SPELL_" : "K2_SPELL_";
+        b2.row({pfx + std::to_string(i), std::to_string(i), std::to_string(i), "", "1", "0x1101", "10", "1", "****", "0", "0", "0"});
+    }
+    k2Only.tables["spells"] = b2.build();
+
+    resource::K2MergedTwoDAs merged(k1Only, k2Only);
+    resource::StandaloneFormsTwoDAs standaloneK1(k1Only);
+    resource::StandaloneFormsTwoDAs standaloneK2(k2Only);
+
+    auto mSpells = merged.get("spells");
+    auto s1Spells = standaloneK1.get("spells");
+    auto s2Spells = standaloneK2.get("spells");
+    ASSERT_NE(nullptr, mSpells);
+    ASSERT_NE(nullptr, s1Spells);
+    ASSERT_NE(nullptr, s2Spells);
+    EXPECT_EQ(resource::ownSpellEndRow(), mSpells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), s1Spells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), s2Spells->getRowCount());
+
+    for (const auto &def : resource::ownSpellRegistry()) {
+        EXPECT_EQ(def.rowId, merged.ownRowIndex("spells", def.label));
+        EXPECT_EQ(def.label, mSpells->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s1Spells->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s2Spells->getString(def.rowId, "label"));
+    }
+}
+
 // --- Wave 2 tactical combat & Force abilities (COMBAT-1 / FORCE-1) ----------
 
 namespace {

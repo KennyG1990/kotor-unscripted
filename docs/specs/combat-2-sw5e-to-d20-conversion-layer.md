@@ -3,11 +3,11 @@ id: COMBAT-2
 title: Shared SW5e-to-d20 Conversion Layer (Advantage, Reactions, Rest Signal, Charge Pools, Concentration, Own-Row Registry)
 repo: kotor-unscripted
 milestone: v0.9.0-physics-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, d20, networking, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/tacticalabilities.h,d20/forcepoints.h,object/creature.h},src/libs/{game/{attack.cpp,onhit.cpp,d20/tacticalabilities.cpp,action/rest.cpp,action/castspellatobject.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/mmo_chat_commands.py; SW5e (sw5e.com), Player's Handbook: Using Ability Scores (advantage and disadvantage), Combat (reactions), Resting, Force- and Tech-casting (concentration, casting at a higher level), as inspiration
 commits: -
-validation: Pending
+validation: Local verified (4299 GTests, 61 pytest, 2-client live 7/7, smoke free 32/32 & story 24/24, friend_seat 9/9); awaiting Ken review on #185
 ---
 
 # [COMBAT-2] Shared SW5e-to-d20 Conversion Layer
