@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from .. import factions
 from ..vendor_purchase import MAX_GUEST_CREDITS
+from . import admission
 from .item_receipt import recipient
 
 MAX_XP = 2**31 - 1
@@ -37,9 +38,13 @@ def _balance(value, limit):
 
 def claimant(daemon, entry, requested):
     """Bind a delayed claim to a live session. Keep the actual character spelling."""
+    if admission.held(daemon, requested) or admission.service_blocked(daemon, requested):
+        return None
     try:
         guest = entry['guest']
         name = guest['name']
+        if admission.held(daemon, name) or admission.service_blocked(daemon, name):
+            return None
         if guest.get('id') and name and name.casefold() == requested.casefold():
             match = recipient(daemon.host, str(entry['id']), name, session=entry)
             if match and match[0]:
@@ -55,6 +60,8 @@ def grant(daemon, entry, xp, credits, *, expected=None, pending=None):
     name = guest.get('name') or entry.get('name')
     if not name or (expected is not None and name != expected):
         return _failed(daemon, 'Reward recipient mismatch')
+    if admission.held(daemon, name) or admission.service_blocked(daemon, name):
+        return _failed(daemon, 'Character paused or in gateway transit')
     if pending is None:
         player = daemon._ensure_player(name, mark_dirty=True)
     elif expected is not None and pending.get('name') == name:

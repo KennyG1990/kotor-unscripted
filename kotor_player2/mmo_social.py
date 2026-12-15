@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 import re
 import threading
+import weakref
 
 from . import cluster_store as store_mod, guild_storage
 
@@ -58,7 +59,20 @@ class GuildManager:
         self.invites: dict[str, str] = {}  # player_lower -> guild_tag
         self._revision = None
         self._paused = False
+        self._daemon = None
         self._load()
+
+    def _transit_blocked(self, *players: str) -> tuple[bool, str] | None:
+        ref = getattr(self, '_daemon', None)
+        daemon = ref() if isinstance(ref, weakref.ReferenceType) else ref
+        if daemon is None:
+            return None
+        from .mmo_server import admission
+        for player in players:
+            pname = str(player or '').strip()
+            if pname and admission.service_blocked(daemon, pname):
+                return False, f"[GUILD] {pname}: hyperspace transit in progress - guilds unavailable until arrival."
+        return None
 
     def _nested(self):
         return store_mod.transaction_held(self.lock) or store_mod.transaction_held(self.cluster_store.lock)
@@ -130,6 +144,8 @@ class GuildManager:
 
     @_guild_update
     def create(self, founder: str, raw_tag: str, raw_name: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(founder)) is not None:
+            return blk
         if self._guild_of_unlocked(founder) is not None:
             return False, f"{founder}: leave your current guild before creating a new one."
         tag = str(raw_tag or '').strip().upper()
@@ -155,6 +171,8 @@ class GuildManager:
 
     @_guild_update
     def invite(self, inviter: str, target: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(inviter, target)) is not None:
+            return blk
         g = self._guild_of_unlocked(inviter)
         if g is None:
             return False, f"{inviter}: you are not in a guild."
@@ -176,6 +194,8 @@ class GuildManager:
 
     @_guild_update
     def accept(self, player: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(player)) is not None:
+            return blk
         if self._guild_of_unlocked(player) is not None:
             if self.invites.pop(player.lower(), None) is not None:
                 self._save_unlocked()
@@ -197,6 +217,8 @@ class GuildManager:
 
     @_guild_update
     def leave(self, player: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(player)) is not None:
+            return blk
         g = self._guild_of_unlocked(player)
         if g is None:
             return False, f"{player}: you are not in a guild."
@@ -218,6 +240,8 @@ class GuildManager:
 
     @_guild_update
     def kick(self, actor: str, target: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(actor, target)) is not None:
+            return blk
         g = self._guild_of_unlocked(actor)
         if g is None:
             return False, f"{actor}: you are not in a guild."

@@ -98,7 +98,7 @@ def _locker(manager, daemon, row, name, vid, queue):
             raise ValueError('Unavailable crafting cache')
         with store.transaction_unlocked():
             state, holder = _load(manager, vid, name, queue)
-            if not ready(holder, name) or admission.held(daemon, name):
+            if not ready(holder, name) or admission.held(daemon, name) or admission.service_blocked(daemon, name):
                 raise ValueError('Claim held')
             _linked(state, vid, name, queue[0])
             record = store.read_locker_unlocked(key)
@@ -123,7 +123,8 @@ def _profile(daemon, db, name, before):
     store = daemon.cluster_store
     row = db.execute('SELECT profile_json FROM players WHERE name=?', (name,)).fetchone()
     current = daemon.players.get(name)
-    if (admission.held(daemon, name) or name in daemon._weekly_refresh_required
+    if (admission.held(daemon, name) or admission.service_blocked(daemon, name)
+            or name in daemon._weekly_refresh_required
             or (current is not None and (profile_version(row[0]) if row else None)
                 != daemon._profile_versions.get(name))):
         raise ValueError('Unresolved character')
@@ -174,6 +175,13 @@ def _commit(manager, daemon, vid, name, expected, before, snapshot, ticket, appl
         if snapshot and name in daemon.players:
             player.update(changes)
             daemon._profile_versions.update(versions)
+        if snapshot:
+            on_persisted = getattr(daemon, '_on_vault_persisted', None)
+            if callable(on_persisted):
+                try:
+                    on_persisted([name])
+                except Exception:
+                    pass
         manager.data = state
         manager._revision = rev
         manager._paused = False
@@ -209,6 +217,8 @@ def _physical(manager, daemon, row, name, vid, queue):
 
 def collect(manager, daemon, row, name, vid, items):
     """Caller owns the market lock. Stop on the first refusal or uncertain outcome."""
+    if admission.service_blocked(daemon, name):
+        return 0, 'Hyperspace transit in progress - services unavailable until arrival.'
     delivered = 0
     try:
         if manager.cluster_store is not daemon.cluster_store or transaction_held(daemon.craft_mgr.lock):

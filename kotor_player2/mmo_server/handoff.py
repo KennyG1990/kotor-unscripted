@@ -121,6 +121,51 @@ def prepare_character(source, destination, entry, *, check_destination=None):
     update_cached_vault(destination, name, key, token, payload)
 
 
+def prepare_stored_character(source, destination, entry, *, check_destination=None):
+    """Verify the source connection token, then forward the authoritative stored vault."""
+    require_connected(source, entry)
+    name = entry['guest']['name']
+    key = entry.get('name') or name
+    response = source._sandbox_op('vault_export', key)
+    require_connected(source, entry)
+    records = response.get('players') or ()
+    if response.get('ok') is not True or len(records) != 1 or records[0].get('name') != key:
+        raise HandoffRefused('Missing or ambiguous character export')
+    live_tok = str(records[0].get('token') or '')
+    live_b64 = records[0].get('b64')
+    if not vaults.valid(key, live_tok, live_b64):
+        raise HandoffRefused('Incomplete character export')
+
+    store = getattr(source, 'cluster_store', None)
+    if store is None:
+        return prepare_character(source, destination, entry, check_destination=check_destination)
+    stored_key, stored_tok, stored_b64 = source._call_store(
+        store.load_vault_record_unlocked,
+        store.load_vault_record,
+        name,
+    )
+    if not vaults.valid(stored_key, stored_tok, stored_b64):
+        return prepare_character(source, destination, entry, check_destination=check_destination)
+    if stored_key != key or vaults.token_id(stored_tok) != vaults.token_id(live_tok):
+        raise HandoffRefused('Stored character ownership mismatch')
+
+    token, payload = str(stored_tok), stored_b64
+    require_connected(source, entry)
+    clients = check_destination() if check_destination else None
+    if getattr(destination, '_vault_arrival', False) is True:
+        guarded_import(destination, name, key, token, payload, clients)
+    else:
+        reply = destination._sandbox_op('vault_import', key, token, payload)
+        if (reply.get('ok') is not True or reply.get('name') != key
+                or str(reply.get('token')) != token):
+            raise HandoffRefused('Destination did not confirm the stored character')
+
+    require_connected(source, entry)
+    if check_destination:
+        check_destination()
+    update_cached_vault(destination, name, key, token, payload)
+
+
 def update_cached_vault(destination, name, key, token, payload):
     # An ordinary arrival profile save can write its cached vault before the next export.
     cached = destination.players.get(name)

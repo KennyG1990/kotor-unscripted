@@ -30,7 +30,7 @@ class PlayerRecordsMixin:
             self._say(f"[TRADE] Trade between {gname} and {partner} cancelled (player left zone).")
         self.whisper_mgr.clear_player(gname)
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
-            self.merc_mgr.dismiss_for_owner(self, gname, target='all')
+            self.merc_mgr.dismiss_for_owner(self, gname, target='all', force=True)
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.on_player_leave(self, gname)
         self._prev_guest_hp.pop(gname, None)
@@ -65,21 +65,54 @@ class PlayerRecordsMixin:
         self._profile_versions.pop(gname, None)
         self._initialized_profiles.pop(gname, None)
         self._downed_players.pop(gname, None)
+        resume_att = getattr(self, '_resume_attempted', None)
+        if isinstance(resume_att, dict):
+            resume_att.pop(gname.lower(), None)
+        pending_onb = getattr(self, '_pending_resume_onboarding', None)
+        if isinstance(pending_onb, dict):
+            pending_onb.pop(gname, None)
+        deferred_res = getattr(self, '_deferred_resume_players', None)
+        if isinstance(deferred_res, set):
+            deferred_res.discard(gname)
+        paused_res = getattr(self, '_paused_resume_players', None)
+        if isinstance(paused_res, set):
+            paused_res.discard(gname)
+        pending_arr = getattr(self, '_pending_arrival_onboarding', None)
+        if isinstance(pending_arr, set):
+            pending_arr.discard(gname)
+        active_sess = getattr(self, '_active_client_sessions', None)
+        evicted_sess = active_sess.pop(gname, None) if isinstance(active_sess, dict) else None
+        ev_map = getattr(self, '_evicted_sessions', None)
+        if isinstance(ev_map, dict):
+            if evicted_sess is not None:
+                ev_map[gname] = evicted_sess
+            else:
+                ev_map.pop(gname, None)
+        admission._pop_folded(getattr(self, '_stale_gateway_vault_sessions', None), gname)
+        admission._pop_folded(getattr(self, '_stale_gateway_vault_blocked', None), gname)
 
-    def sync_vault_snapshots(self, filter_name: str = '', *, clients=None, check_transfer=None, captured=None) -> int:
+    def sync_vault_snapshots(self, filter_name: str = '', *, clients=None, check_transfer=None,
+                             captured=None, skip_names=()) -> int:
         """Save only active native snapshots whose clients stayed connected through export."""
+        auto_skip = (
+            self._skip_vault_sync_names()
+            if (not check_transfer and hasattr(self, '_skip_vault_sync_names'))
+            else set()
+        )
+        skip_set = set(skip_names or ()) | auto_skip
         if self._held_profiles:
             if clients is None or filter_name:
                 return 0
-            return admission.save_uncontested(self, clients)
+            return admission.save_uncontested(self, clients, skip_names=skip_set)
         if check_transfer:
             clients, _ = check_transfer()
         try:
             before = vaults.roster(clients) if clients is not None else vaults.active(self.host)
             now = time.monotonic()
             selected = {name: session for name, session in before.items()
-                        if (not filter_name or name.casefold() == filter_name.strip().casefold())
-                        and self._recently_evicted.get(name, 0) <= now}
+                        if name not in skip_set
+                        and (not filter_name or name.casefold() == filter_name.strip().casefold())
+                        and not admission.recently_evicted(self, name, now=now)}
             if not selected:
                 return 0
             # Adopt newer clean profiles before export. Never refresh past a
@@ -119,7 +152,7 @@ class PlayerRecordsMixin:
                     return 0
             except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError):
                 return 0
-            return admission.save_uncontested(self, live)
+            return admission.save_uncontested(self, live, skip_names=skip_set)
         except vaults.OwnerConflict:
             self.events.append('[VAULT] Ambiguous character ownership. Previous snapshot retained.')
             return 0
@@ -251,7 +284,7 @@ class PlayerRecordsMixin:
         if conflicts:
             raise travel_profiles.Paused('Profile conflict. Save paused pending reconciliation.')
 
-    def _save_players(self, names=None, *, write_vaults: bool = False, transaction_versions=None):
+    def _save_players(self, names=None, *, write_vaults: bool = False, transaction_versions=None, allow_stale_gateway: bool = False):
         store = getattr(self, 'cluster_store', None)
         if store is not None:
             target_names = set(names) if names is not None else (set(self._dirty_players) | set(self._active_guest_names))
@@ -259,6 +292,14 @@ class PlayerRecordsMixin:
             if held and names is not None:
                 raise vaults.OwnerConflict('Character ownership unresolved')
             target_names -= held
+            blocked_transit = (
+                set()
+                if allow_stale_gateway
+                else {name for name in target_names if admission.stale_gateway(self, name)}
+            )
+            if blocked_transit and names is not None:
+                raise vaults.OwnerConflict('Character in gateway transit')
+            target_names -= blocked_transit
             # A conflict whose reload failed must not turn into a stale autosave.
             blocked = target_names & self._weekly_refresh_required
             if blocked and names is not None:
@@ -315,6 +356,14 @@ class PlayerRecordsMixin:
                 existing = backup_existing if backup_existing is not None else {}
             merged = dict(existing)
             target_names = set(names) if names is not None else (set(self._dirty_players) | set(self._active_guest_names))
+            blocked_transit = (
+                set()
+                if allow_stale_gateway
+                else {name for name in target_names if admission.stale_gateway(self, name)}
+            )
+            if blocked_transit and names is not None:
+                raise vaults.OwnerConflict('Character in gateway transit')
+            target_names -= blocked_transit
             for pname in target_names:
                 if pname in self.players:
                     merged[pname] = self.players[pname]
@@ -384,6 +433,7 @@ class PlayerRecordsMixin:
             nonforce_spec='',
             starter_feats_granted=False,
             ship_planet='manm26aa',
+            last_zone='',
             unlocked_ships=['ship_ebon_hawk'],
             active_ship_hull='ship_ebon_hawk',
             ship_guest_invites=[],
@@ -445,6 +495,7 @@ class PlayerRecordsMixin:
         rec.setdefault('nonforce_spec', '')
         rec.setdefault('starter_feats_granted', False)
         rec.setdefault('ship_planet', 'manm26aa')
+        rec.setdefault('last_zone', '')
         rec.setdefault('unlocked_ships', ['ship_ebon_hawk'])
         rec.setdefault('active_ship_hull', 'ship_ebon_hawk')
         rec.setdefault('ship_guest_invites', [])

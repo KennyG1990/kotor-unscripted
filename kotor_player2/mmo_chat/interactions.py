@@ -107,7 +107,9 @@ class InteractionsMixin:
                 # The interaction identifies the connection, not its character name.
                 entry = next((c for c in clients if c.get('id') == cid), None)
                 character = (entry or {}).get('guest') or {}
-                if (not entry or admission.held(self, admission.character(entry)) or entry.get('name', character.get('name')) != pname
+                if (not entry or admission.held(self, admission.character(entry))
+                        or admission.service_blocked(self, admission.character(entry))
+                        or entry.get('name', character.get('name')) != pname
                         or not character.get('id') or ev.get('actorId') != character['id']):
                     continue
                 self.interactions_handled += 1
@@ -123,7 +125,7 @@ class InteractionsMixin:
                 guest = self._find_guest_by_name(clients, pname)
                 if guest is None:
                     continue
-            if admission.held(self, admission.character(guest)):
+            if admission.held(self, admission.character(guest)) or admission.service_blocked(self, admission.character(guest)):
                 continue
             self.interactions_handled += 1
 
@@ -243,6 +245,7 @@ class InteractionsMixin:
                     aboard_n = sum(
                         1 for oc in clients
                         if not admission.held(self, admission.character(oc))
+                        and not admission.service_blocked(self, admission.character(oc))
                         if self._ship_instance_for((oc.get('guest') or {}).get('name') or oc.get('name') or '')['phase_id'] == sinfo['phase_id']
                     )
                     row1 = f'1. Disembark Crew ({max(1, aboard_n)}): {dest_lbl}'[:62]

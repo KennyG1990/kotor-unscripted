@@ -109,6 +109,8 @@ class HarvestersMixin:
         pname: str,
         qty: int = 1,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         amount = max(1, min(4, int(qty or 1)))
         v_mult = econ._daemon_price_multiplier(daemon)
         cost = harvester_deed_cost_for(v_mult) * amount
@@ -165,6 +167,8 @@ class HarvestersMixin:
         now_ts: float | None = None,
         pos: tuple[float, float, float] | None = None,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return False, blk[1], None
         ok_z, reason_z = self._is_frontier_harvester_zone(daemon)
         if not ok_z:
             return False, f"[HARVESTER] {pname}: {reason_z}", None
@@ -269,6 +273,8 @@ class HarvestersMixin:
         use_techparts: bool = False,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         ts = float(time.time() if now_ts is None else now_ts)
         v_mult = econ._daemon_price_multiplier(daemon)
         cost = harvester_fuel_cost_for(v_mult, use_techparts=bool(use_techparts))
@@ -465,6 +471,8 @@ class HarvestersMixin:
         return messages
 
     def collect_harvester(self, daemon, pname: str, harvester_id: str = '') -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         hq = str(harvester_id or '').strip().lower()
         pkey = str(pname or '').strip().lower()
         with self.lock:
@@ -520,6 +528,8 @@ class HarvestersMixin:
         return True, f"[HARVESTER] {pname} collected {moved_total} extracted units into crafting bag{extra}!"
 
     def pack_harvester(self, daemon, pname: str, harvester_id: str = '') -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         hq = str(harvester_id or '').strip().lower()
         pkey = str(pname or '').strip().lower()
         removed = None

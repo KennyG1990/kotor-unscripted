@@ -8,7 +8,7 @@ import random
 import time
 
 from .raid_groups import MAX_OPS_MEMBERS, MAX_OPS_SQUADS, OPS_CPP_PARTY_OFFSET, OpsGroupManager  # noqa: F401
-from .mmo_server import item_receipt, travel_profiles
+from .mmo_server import admission, item_receipt, travel_profiles
 from . import boss_checks as checks_mod, factions as factions_mod, mmo_crafting as craft_mod, mmo_economy as econ
 
 
@@ -200,6 +200,8 @@ def evaluate_attunement(prec: dict | None, raid_key: str) -> dict:
 
 def grant_attunement(daemon, pname: str, raid_key: str, *, source: str = 'key') -> bool:
     """Persist account-wide attunement for `raid_key` onto `players.json` atomically."""
+    if admission.service_blocked(daemon, pname):
+        return False
     spec = RAID_ATTUNEMENT_SPECS.get(str(raid_key or '').strip().lower())
     if spec is None or not pname:
         return False
@@ -230,6 +232,8 @@ def ensure_attunement_persisted(daemon, pname: str, raid_key: str, *, profile=No
 
 def use_transponder_key(daemon, pname: str, query: str) -> tuple[bool, str]:
     """Atomically consume one crafted Hyperspace Transponder Key and unlock its raid tier."""
+    if admission.service_blocked(daemon, pname):
+        return False, f'{pname}: hyperspace transit in progress - raid attunement unavailable until arrival.'
     rkey = resolve_raid_key(query)
     if rkey is None:
         opts = ', '.join(RAID_ATTUNEMENT_SPECS.keys())
@@ -477,6 +481,8 @@ def award_raid_rewards(daemon, guest_entry: dict, gname: str, encounter_key: str
     """Grant non-BiS chassis, BoP Catalysts, tradeable Schematic scroll, Trophy, and Title."""
     if practice:
         return {}
+    if admission.held(daemon, gname) or admission.service_blocked(daemon, gname):
+        return {}
     tbl = RAID_REWARD_TABLES.get(str(encounter_key or '').strip().lower()) or RAID_REWARD_TABLES['fp_enclave']
     gid = str(getattr(getattr(daemon, 'zone', None), 'game_id', 'k1') or 'k1').lower()
     phys_items = tuple(tbl['physical_k2'] if gid == 'k2' else tbl['physical_k1'])
@@ -529,6 +535,8 @@ def award_raid_rewards(daemon, guest_entry: dict, gname: str, encounter_key: str
 def award_world_boss_rewards(daemon, guest_entry: dict, gname: str, *, rng=None, practice: bool = False) -> dict:
     """Grant World Boss non-BiS chassis/crystal, tradeable Schematic scroll, Trophy, and materials."""
     if practice:
+        return {}
+    if admission.held(daemon, gname) or admission.service_blocked(daemon, gname):
         return {}
     r_rng = rng or getattr(daemon, 'rng', None) or random.Random(11)
     gid = str(getattr(getattr(daemon, 'zone', None), 'game_id', 'k1') or 'k1').lower()
@@ -606,6 +614,8 @@ def roll_krayt_catalyst(rng, pearl_misses: int) -> str:
 
 def award_krayt_hunt_rewards(daemon, guest_entry: dict, gname: str, *, level: int, rng=None) -> dict:
     """Pay one hunter for a krayt kill. Gear materials only at level 45+; everyone gets the rest."""
+    if admission.held(daemon, gname) or admission.service_blocked(daemon, gname):
+        return {}
     r_rng = rng or getattr(daemon, 'rng', None) or random.Random(11)
     prec = daemon._ensure_player(gname, mark_dirty=True)
     out = {

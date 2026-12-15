@@ -30,8 +30,10 @@ def guarded(action):
     return attempt
 
 
-def _snapshot(daemon, name, store, *, saving=False):
-    if admission.held(daemon, name) or name in daemon._weekly_refresh_required:
+def _snapshot(daemon, name, store, *, saving=False, allow_stale_gateway=False):
+    if (admission.held(daemon, name)
+            or name in daemon._weekly_refresh_required
+            or (not allow_stale_gateway and admission.stale_gateway(daemon, name))):
         raise Paused
     current = daemon.players.get(name)
     known = daemon._profile_versions.get(name)
@@ -64,28 +66,28 @@ def _snapshot(daemon, name, store, *, saving=False):
     daemon._profile_versions.update(observed)
 
 
-def read(daemon, name):
+def read(daemon, name, *, allow_stale_gateway=False):
     store = getattr(daemon, 'cluster_store', None)
     if store is None:
         return daemon._ensure_player(name, refresh_from_disk=True)
     try:
         with store.lock:
-            _snapshot(daemon, name, store)
+            _snapshot(daemon, name, store, allow_stale_gateway=allow_stale_gateway)
         return daemon._ensure_player(name)
     except (sqlite3.Error, OSError, ValueError):
         _pause(daemon, name)
 
 
-def check_batch(daemon, names, *, refresh):
+def check_batch(daemon, names, *, refresh, allow_stale_gateway=False):
     """Pause every divergent profile before returning a failure to a bulk caller."""
     failed = False
     for name in names:
         try:
             if refresh:
-                read(daemon, name)
+                read(daemon, name, allow_stale_gateway=allow_stale_gateway)
             else:
                 # The caller holds the store lock, usually inside BEGIN IMMEDIATE.
-                _snapshot(daemon, name, daemon.cluster_store, saving=True)
+                _snapshot(daemon, name, daemon.cluster_store, saving=True, allow_stale_gateway=allow_stale_gateway)
         except Paused:
             failed = True
     if failed:
@@ -93,7 +95,7 @@ def check_batch(daemon, names, *, refresh):
 
 
 @contextmanager
-def writing(daemon, names):
+def writing(daemon, names, *, allow_stale_gateway=False):
     """Check only participating profiles inside the transaction, after any host I/O."""
     store = getattr(daemon, 'cluster_store', None)
     if store is None:
@@ -101,12 +103,12 @@ def writing(daemon, names):
         return
     versions = {}
     with store.transaction():
-        check_batch(daemon, names, refresh=False)
+        check_batch(daemon, names, refresh=False, allow_stale_gateway=allow_stale_gateway)
         yield versions
     daemon._profile_versions.update(versions)
 
 
-def save(daemon, names):
+def save(daemon, names, *, allow_stale_gateway=False):
     names = list(dict.fromkeys(names))
-    with writing(daemon, names) as versions:
-        daemon._save_players(names=names, transaction_versions=versions)
+    with writing(daemon, names, allow_stale_gateway=allow_stale_gateway) as versions:
+        daemon._save_players(names=names, transaction_versions=versions, allow_stale_gateway=allow_stale_gateway)

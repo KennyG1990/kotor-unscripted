@@ -262,6 +262,43 @@ class Transit:
         return next((key for owner, original, key, _ in self._waiting()
                      if source is owner and same_session(original, entry)), None)
 
+    def has_pending_identity(self, entry):
+        """Under the coordinator lock, report whether any active or queued trip overlaps this guest."""
+        from .admission import folded
+
+        character, connection = identity(entry)
+        name, key = folded(character), folded(connection)
+        if not name or not key:
+            return False
+
+        def overlaps(other, native):
+            return folded(other) == name or folded(native) == key
+
+        if any(overlaps(trip.character, trip.connection) for trip in self.active.values()):
+            return True
+        return any(overlaps(*identity(original)) for _, original, _, _ in self._waiting())
+
+    def has_pending_name(self, name, key=None):
+        """Under the coordinator lock, report whether an active/queued/arrival trip overlaps name or key."""
+        from .admission import folded
+
+        fn = folded(name)
+        fk = folded(key or name)
+        if not fn and not fk:
+            return False
+
+        def overlaps(other, native):
+            return (fn and folded(other) == fn) or (fk and folded(native) == fk)
+
+        if any(overlaps(trip.character, trip.connection) for trip in self.active.values()):
+            return True
+        if any(overlaps(*identity(original)) for _, original, _, _ in self._waiting()):
+            return True
+        for reserved in self.arrivals:
+            if overlaps(self.arrival_names.get(reserved, reserved), self.arrival_keys.get(reserved, reserved)):
+                return True
+        return False
+
     def available(self, source, entry, shards, *, dispatch=None):
         """Under the coordinator lock, exclude other trips even before a guest is visible."""
         from .admission import folded

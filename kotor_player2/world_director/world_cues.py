@@ -13,6 +13,7 @@ import time
 from .. import leads as leads_mod
 from .. import story_director as story_mod
 from .. import world_news as news_mod
+from ..mmo_server import admission
 
 END_PHASES = news_mod.END_WORDS
 AFTERMATH_SEC = 90.0          # locals say an event is over for this long, then stop talking of it
@@ -129,7 +130,7 @@ class WorldCuesMixin:
         for c in clients:
             g = c.get('guest') or {}
             pname = str(g.get('name') or c.get('name') or '')
-            if not pname:
+            if not pname or admission.service_blocked(self, pname):
                 continue
             felt = [(news_mod.tremor_for(i, zid, g.get('position')), i) for i in items]
             felt = [f for f in felt if f[0]]
@@ -207,7 +208,7 @@ class WorldCuesMixin:
         return 'Port Control'
 
     def _maybe_event_call(self, pname: str, client: dict, item: dict, now: float) -> bool:
-        if item.get('phase') in END_PHASES:
+        if admission.service_blocked(self, pname) or item.get('phase') in END_PHASES:
             return False
         if item.get('zone_id') != self.zone.zone_id:
             lvl = self._effective_level(client) if hasattr(self, '_effective_level') else 1

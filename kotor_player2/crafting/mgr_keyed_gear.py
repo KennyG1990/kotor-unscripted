@@ -112,6 +112,8 @@ class KeyedGearMixin:
         *,
         guest_origin: bool = False,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'keyed gear')) is not None:
+            return blk
         if guest_origin:
             return False, f"[KEYED] {pname}: guests cannot directly modify keyed gear slots."
         if not gear_attune_enabled(daemon):
@@ -173,6 +175,8 @@ class KeyedGearMixin:
         *,
         now: float | None = None,
     ) -> tuple[list[str], str]:
+        if self._transit_blocked(daemon, pname, 'keyed gear') is not None:
+            return [], ''
         if not gear_attune_enabled(daemon):
             return [], ''
         ts = float(time.time() if now is None else now)
@@ -235,6 +239,8 @@ class KeyedGearMixin:
         *,
         guest_origin: bool = False,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'keyed gear')) is not None:
+            return blk
         if guest_origin:
             return False, f"[KEYED] {pname}: guests cannot directly unkey items."
         cid = str(craft_id or '').strip()
@@ -281,6 +287,12 @@ class KeyedGearMixin:
             led = (self.data.get('crafted_ledger') or {}).get(cid)
             if not isinstance(led, dict):
                 return False
+            owner = str(led.get('owner') or '').strip()
+            att_by = str(led.get('attuned_by') or '').strip()
+            if (owner and self._transit_blocked(None, owner, 'keyed gear') is not None) or (
+                att_by and self._transit_blocked(None, att_by, 'keyed gear') is not None
+            ):
+                return False
             flags = int(led.get('flags') or 0)
             changed = bool(
                 led.get('attuned')
@@ -307,6 +319,8 @@ class KeyedGearMixin:
         new_level: int = 1,
     ) -> list[str]:
         """Unkey newest keyed items until total slot cost fits `gear_attune_slots(new_level)`."""
+        if self._transit_blocked(daemon, pname, 'keyed gear') is not None:
+            return []
         cap = gear_attune_slots(new_level)
         pkey = str(pname or '').strip().lower()
         tref = econ._target_ref(guest_entry, pname) if guest_entry is not None else pname

@@ -2,13 +2,13 @@
 import json
 import time
 
-from . import travel_profiles, vaults
+from . import admission, travel_profiles, vaults
 
 
 def _capture(daemon, roster):
     snapshots = {}
     for name, session in roster.items():
-        if daemon._recently_evicted.get(name, 0) > time.monotonic():
+        if admission.recently_evicted(daemon, name):
             raise ValueError('Transfer in progress')
         record = vaults.capture(daemon, {name: session}, filtered=True)
         snapshots.update(record)
@@ -76,7 +76,10 @@ def request_saves(cluster, source, *, deadline=None):
                 raise TimeoutError('Checkpoint expired')
             stage = 'roster'
             host, daemon = shard['host'], shard['daemon']
-            if getattr(cluster, '_incomplete_roster', False) is True or getattr(daemon, '_held_profiles', None):
+            if (getattr(cluster, '_incomplete_roster', False) is True
+                    or getattr(daemon, '_held_profiles', None)
+                    or getattr(daemon, '_stale_gateway_vault_sessions', None)
+                    or getattr(daemon, '_stale_gateway_vault_blocked', None)):
                 raise ValueError('Character ownership unresolved')
             candidates = daemon._dirty_players | daemon._active_guest_names
             roster = {}

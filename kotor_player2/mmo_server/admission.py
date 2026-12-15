@@ -22,6 +22,25 @@ def folded(value):
     return str(value or '').strip().casefold()
 
 
+def _get_folded(mapping, name):
+    if not isinstance(mapping, dict):
+        return None, None
+    if name in mapping:
+        return name, mapping[name]
+    key = folded(name)
+    for k, v in mapping.items():
+        if folded(k) == key:
+            return k, v
+    return None, None
+
+
+def _pop_folded(mapping, name):
+    k, _ = _get_folded(mapping, name)
+    if k is not None:
+        return mapping.pop(k, None)
+    return None
+
+
 def character(client):
     return (client.get('guest') or {}).get('name') or client.get('name') or ''
 
@@ -118,6 +137,8 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
     slots = Counter(c.get('id') for c in clients)
     held, accepted, identities = set(), [], {}
     blocked_senders = set()
+    stale_blocked = getattr(daemon, '_stale_gateway_vault_blocked', None)
+    stale_sessions = getattr(daemon, '_stale_gateway_vault_sessions', None)
     for row in clients:
         guest = row.get('guest') or {}
         name = character(row)
@@ -130,17 +151,26 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
                             guest=dict(id=guest.get('id'), name=guest.get('name')))
             continuing = prior and transit.same_session(prior, row)
             retry = name in daemon._level_retry
-            if name in daemon._weekly_refresh_required and (not continuing or name not in daemon._active_guest_names):
-                blocked = True
-            elif prior and name in daemon._active_guest_names and not level_checkpoint.present(guest):
-                blocked = True
-            elif not retry and (not continuing or folded(name) in daemon._held_profiles):
-                try:
-                    blocked = not _confirmed(daemon, row, name, prior)
-                except (KeyError, ValueError, TypeError, AttributeError, RuntimeError, OSError, sqlite3.Error):
+            stale_key_blk, stale_blk_row = _get_folded(stale_blocked, name)
+            if stale_key_blk is not None:
+                if transit.same_session(stale_blk_row, row):
                     blocked = True
-            if not blocked and (continuing or retry):
-                blocked = not level_checkpoint.confirm(daemon, name, identity, guest)
+                else:
+                    stale_blocked.pop(stale_key_blk, None)
+                    _pop_folded(stale_sessions, name)
+            if not blocked:
+                if name in daemon._weekly_refresh_required and (not continuing or name not in daemon._active_guest_names):
+                    blocked = True
+                elif prior and name in daemon._active_guest_names and not level_checkpoint.present(guest):
+                    blocked = True
+                elif not retry and (not continuing or folded(name) in daemon._held_profiles):
+                    try:
+                        blocked = not _confirmed(daemon, row, name, prior)
+                    except (KeyError, ValueError, TypeError, AttributeError, RuntimeError, OSError, sqlite3.Error):
+                        blocked = True
+                if not blocked and (continuing or retry):
+                    if _get_folded(stale_sessions, name)[0] is None:
+                        blocked = not level_checkpoint.confirm(daemon, name, identity, guest)
             if not blocked:
                 identities[name] = identity
         if blocked:
@@ -168,6 +198,11 @@ def select(daemon, clients, collisions=None, *, incomplete=False):
                 except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error):
                     pass
             held.add(key)
+    if not incomplete and isinstance(stale_blocked, dict):
+        for sname in list(stale_blocked):
+            if folded(sname) not in present and _get_folded(identities, sname)[0] is None:
+                stale_blocked.pop(sname, None)
+                _pop_folded(stale_sessions, sname)
     daemon._held_senders = blocked_senders
     if held and held != daemon._held_profiles:
         daemon.events.append('[SAVE] Character progress paused. Check the live character, save storage and ownership.')
@@ -184,9 +219,74 @@ def held(daemon, name):
     return folded(name) in getattr(daemon, '_held_profiles', set())
 
 
+def stale_gateway(daemon, name):
+    key = folded(name)
+    if not key:
+        return False
+    for attr in ('_stale_gateway_vault_sessions', '_stale_gateway_vault_blocked'):
+        bag = getattr(daemon, attr, None)
+        if isinstance(bag, dict) and any(folded(k) == key for k in bag):
+            return True
+    return False
+
+
+def recently_evicted(daemon, name, *, now=None):
+    key = folded(name)
+    if not key:
+        return False
+    bag = getattr(daemon, '_recently_evicted', None)
+    if not isinstance(bag, dict) or not bag:
+        return False
+    ts = time.monotonic() if now is None else float(now)
+    for k, exp in bag.items():
+        if folded(k) == key and float(exp or 0.0) > ts:
+            return True
+    return False
+
+
+def service_blocked(daemon, name):
+    return stale_gateway(daemon, name)
+
+
+def service_blocked_target(daemon, target):
+    raw = str(target or '').strip()
+    if not raw:
+        return False
+    if service_blocked(daemon, raw):
+        return True
+    key = folded(raw)
+    live_cache = getattr(daemon, '_latest_clients_cache', None) or ()
+    for row in live_cache:
+        if not isinstance(row, dict):
+            continue
+        cid = row.get('id')
+        gid = (row.get('guest') or {}).get('id')
+        cname = character(row)
+        if cid is not None and str(cid) == raw:
+            return bool(cname and service_blocked(daemon, cname))
+        if gid is not None and str(gid) == raw and cname and service_blocked(daemon, cname):
+            return True
+    pools = []
+    for attr in ('_stale_gateway_vault_sessions', '_stale_gateway_vault_blocked'):
+        bag = getattr(daemon, attr, None)
+        if isinstance(bag, dict):
+            pools.extend(bag.values())
+    for row in pools:
+        if not isinstance(row, dict):
+            continue
+        cid = row.get('id')
+        gid = (row.get('guest') or {}).get('id')
+        rname = (row.get('guest') or {}).get('name') or row.get('name')
+        if (cid is not None and str(cid) == raw) or (gid is not None and str(gid) == raw) or (rname and folded(rname) == key):
+            return True
+    return False
+
+
 def paused(daemon, name):
     # A second hold would prevent reopening the weekly menu to recover.
-    return name in getattr(daemon, '_weekly_refresh_required', ()) or held(daemon, name)
+    return (name in getattr(daemon, '_weekly_refresh_required', ())
+            or held(daemon, name)
+            or service_blocked(daemon, name))
 
 
 def gameplay_events(events, clients):
@@ -200,18 +300,21 @@ def gameplay_events(events, clients):
             yield event
 
 
-def save_uncontested(daemon, clients):
+def save_uncontested(daemon, clients, *, skip_names=()):
     from . import travel_profiles
 
     # A duplicate prevents a bulk export. A separate verified guest can still save.
+    skip_set = set(skip_names or ())
     total = 0
     for client in clients:
         name = character(client)
-        if (not name or held(daemon, name) or name in daemon._weekly_refresh_required
+        if (not name or name in skip_set or held(daemon, name)
+                or service_blocked(daemon, name)
+                or name in daemon._weekly_refresh_required
                 or not (client.get('guest') or {}).get('id')):
             continue
         try:
-            if daemon._recently_evicted.get(name, 0) > time.monotonic():
+            if recently_evicted(daemon, name):
                 continue
             session = vaults.roster([client])
             travel_profiles.read(daemon, name)

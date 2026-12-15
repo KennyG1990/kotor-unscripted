@@ -9,6 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 from . import vendor_credits, vendor_delivery, vendor_recovery
+from .mmo_server import admission
 
 # Native grant clamps to kMaxGuestCredits in coopfree.cpp.
 MAX_GUEST_CREDITS = 10_000_000
@@ -41,6 +42,8 @@ def _observe(daemon, buyer, target, listing):
 
 
 def _export(daemon, buyer):
+    if admission.service_blocked(daemon, buyer):
+        raise ValueError('Character in gateway transit')
     if not daemon.config.authoritative_vault:
         return None
     response = daemon._sandbox_op('vault_export', buyer)
@@ -53,12 +56,23 @@ def _export(daemon, buyer):
     return token, payload
 
 
+def _notify_vault_persisted(daemon, name):
+    on_persisted = getattr(daemon, '_on_vault_persisted', None)
+    if callable(on_persisted):
+        try:
+            on_persisted([name])
+        except Exception:
+            pass
+
+
 def _transaction(manager):
     store = manager.cluster_store
     return store.transaction_unlocked() if store.lock is manager.lock else store.transaction()
 
 
 def save_listing(manager, daemon, seller):
+    if admission.service_blocked(daemon, seller):
+        raise ValueError('Character in gateway transit')
     # A restart immediately after consignment must not restore the seller's old backpack.
     snapshot = _export(daemon, seller)
     with _transaction(manager):
@@ -67,6 +81,8 @@ def save_listing(manager, daemon, seller):
         manager._save_unlocked()
     if snapshot and seller in daemon.players:
         daemon.players[seller].update(owner_token=snapshot[0], vault_b64=snapshot[1])
+    if snapshot:
+        _notify_vault_persisted(daemon, seller)
 
 
 def _record(manager, daemon, row, status, snapshot):
@@ -90,6 +106,8 @@ def _record(manager, daemon, row, status, snapshot):
         manager._save_unlocked()
     if snapshot and buyer in daemon.players:
         daemon.players[buyer].update(owner_token=snapshot[0], vault_b64=snapshot[1])
+    if snapshot:
+        _notify_vault_persisted(daemon, buyer)
 
 
 def settle_deliveries(manager):
@@ -140,6 +158,8 @@ def _relist(manager, daemon, row, before, outcome):
 
 
 def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, ts):
+    if admission.service_blocked(daemon, speaker):
+        return False, f'{speaker}: hyperspace transit in progress - vendor services unavailable until arrival.'
     try:
         wallet, previous = vendor_credits.wallet(daemon, target, speaker)
         before = _export(daemon, speaker)
@@ -172,6 +192,8 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
             manager._save_unlocked()
         if before and speaker in daemon.players:
             daemon.players[speaker].update(owner_token=before[0], vault_b64=before[1])
+        if before:
+            _notify_vault_persisted(daemon, speaker)
         applied = vendor_credits.apply(daemon, target, speaker, previous, receipt['id'], wallet, amount)
         snapshot = _export(daemon, speaker)
         if snapshot and snapshot[0] != before[0]:
@@ -193,6 +215,8 @@ def pay_seller(manager, daemon, holder, speaker, target, accrued, vid, display, 
             manager._save_unlocked()
         if snapshot and speaker in daemon.players:
             daemon.players[speaker].update(owner_token=snapshot[0], vault_b64=snapshot[1])
+        if snapshot:
+            _notify_vault_persisted(daemon, speaker)
     except Exception:
         manager._load_unlocked(recover=False)
         return False, f'{speaker}: payout needs review on {display}.'
@@ -233,6 +257,8 @@ def _deliver_once(manager, daemon, row, buyer, target, before, count, deliver):
 
 
 def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, deliver):
+    if admission.service_blocked(daemon, buyer):
+        return False, f'{buyer}: hyperspace transit in progress - vendor services unavailable until arrival.'
     lid = row['listing_id']
     kind = (row.get('metadata') or {}).get('craft_kind')
     if kind in ('subcomponent', 'essence', 'schematic'):

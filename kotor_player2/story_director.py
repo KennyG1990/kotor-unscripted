@@ -1030,6 +1030,9 @@ def _append_chat_tag(reply: str, full_tag: str, short_tag: str,
 def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict,
                             pdva_result: dict, dossier: dict) -> dict:
     """Validate LLM-proposed NPC action strictly against server ground truth BEFORE mutating any state."""
+    from .mmo_server import admission
+    if admission.service_blocked(daemon, pname):
+        return dict(ok=False, reply='', applied_action='none', rejected_reason='transit_blocked')
     res = dict(pdva_result or {})
     action = str(res.get('proposed_action') or 'none').strip()
     npc_name = str(npc_rec.get('name') or 'Arbiter')
@@ -1458,7 +1461,8 @@ def emit_voiced_quest_beat(daemon, packet: dict, voice_result: dict | None, *, n
         del buf[:-48]
 
     pname = str((packet.get('player') or {}).get('name') or '').strip()
-    if pname and hasattr(daemon, '_ensure_player'):
+    from .mmo_server import admission
+    if pname and hasattr(daemon, '_ensure_player') and not admission.service_blocked(daemon, pname):
         try:
             prec = daemon._ensure_player(pname, mark_dirty=True)
             ch = ensure_chronicle(prec)

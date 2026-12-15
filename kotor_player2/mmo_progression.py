@@ -58,6 +58,8 @@ class ProgressionAndQuestsMixin:
     """XP/credit rewards, class/prestige promotion, Force trials, factions, quests, and bounties."""
 
     def _promote_player_class(self, speaker, guest_entry, target_cls_key: str) -> dict:
+        if admission.service_blocked(self, speaker):
+            return dict(promoted=False, reason='transit_blocked')
         raw = str(target_cls_key or '').strip().lower()
         raw = sandbox_mod.LEGACY_CLASS_ALIASES.get(raw, raw)
         spec = sandbox_mod.ADVANCED_CLASS_SPECS.get(raw)
@@ -134,6 +136,8 @@ class ProgressionAndQuestsMixin:
         return dict(promoted=True, advanced_class=spec['key'], class_id=spec['class_id'], title=composed)
 
     def _promote_prestige_class(self, speaker: str, guest_entry, prestige_key: str) -> dict:
+        if admission.service_blocked(self, speaker):
+            return dict(promoted=False, reason='transit_blocked')
         if self.config.galaxy_mode == 'k1':
             self._say(f"{speaker}: Prestige classes require Combined or KotOR II server ruleset.")
             return dict(promoted=False, reason='k1_mode_disallowed')
@@ -274,12 +278,16 @@ class ProgressionAndQuestsMixin:
         gname = g.get('name') or guest_entry.get('name') or 'Traveller'
         prec = self._ensure_player(gname)
         lvl = effective_level(g, prec, self.config.galaxy_mode)
+        if admission.service_blocked(self, gname):
+            return max(lvl, int(prec.get('last_level') or 1))
         prec['last_level'] = lvl
         return lvl
 
     def _handle_trial_request(self, guest_entry, side):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(accepted=False, reason='transit_blocked')
         prec = self._ensure_player(gname)
         lvl = self._effective_level(guest_entry)
         req_lvl = self.config.jedi_unlock_level
@@ -423,6 +431,8 @@ class ProgressionAndQuestsMixin:
     def _start_faction_induction(self, guest_entry, faction_id: str) -> dict:
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(started=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         fid = str(faction_id or '').strip().lower()
         spec = factions_mod.FACTION_BY_ID.get(fid)
@@ -571,6 +581,8 @@ class ProgressionAndQuestsMixin:
     def _leave_faction(self, guest_entry, raw_faction: str):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(left=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         spec = self._default_player_faction(prec, raw_faction)
         affs = list(prec.get('affiliations') or [])
@@ -621,6 +633,8 @@ class ProgressionAndQuestsMixin:
     def _assign_or_turn_in_faction_quest(self, guest_entry, raw_faction: str = ''):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(assigned=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         fq = prec.get('active_faction_quest')
         if isinstance(fq, dict):
@@ -679,6 +693,8 @@ class ProgressionAndQuestsMixin:
     def _handle_hidden_quest(self, guest_entry, raw_faction: str = ''):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(accepted=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         spec = self._default_player_faction(prec, raw_faction)
         if spec is None:
@@ -731,6 +747,8 @@ class ProgressionAndQuestsMixin:
         g = guest_entry.get('guest') or {}
         cid = guest_entry.get('id')
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(completed=False, reason='transit_blocked')
         tref = str(int(cid)) if cid is not None else gname
         fid = hidden_spawn['faction_id']
         spec = factions_mod.FACTION_BY_ID[fid]
@@ -765,6 +783,8 @@ class ProgressionAndQuestsMixin:
         """Run NPC speech through canonical dossier + async (or offline fast-path) PDVA sync."""
         g = (guest_entry or {}).get('guest') or {}
         gname = g.get('name') or (guest_entry or {}).get('name') or 'Traveller'
+        if admission.service_blocked(self, gname):
+            return dict(ok=False, reply='', applied_action='none', rejected_reason='transit_blocked')
         self._set_conversation_partner(gname, npc_rec, time.monotonic())
         dossier = story_mod.build_npc_ground_truth_dossier(
             self, npc_rec, gname, guest_entry, speech,
@@ -873,6 +893,8 @@ class ProgressionAndQuestsMixin:
 
         if censure_st in ('warning', 'probation'):
             def _do_penance(p=pname, g=guest_entry, f=fid, s=spec, c=int(cid), nr=npc_rec):
+                if admission.service_blocked(self, p):
+                    return
                 pr = self._ensure_player(p, mark_dirty=True)
                 ok_p, msg_p = factions_mod.complete_atonement_penance(pr, f)
                 self._save_players()
@@ -1021,6 +1043,8 @@ class ProgressionAndQuestsMixin:
     def _talk_to_hq_npc(self, guest_entry, legend_rec, speech=''):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return None
         fid = legend_rec.get('faction_id')
         role = legend_rec.get('role')
         prec = self._ensure_player(gname)
@@ -1715,6 +1739,8 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(int(cid), menu_spec, [lambda: _nexus_pick(True), lambda: _nexus_pick(False)])
 
     def _accept_dynamic_quest(self, pname: str, guest_entry: dict, quest: dict):
+        if admission.service_blocked(self, pname):
+            return False
         prec = self._ensure_player(pname, mark_dirty=True)
         quests = list(prec.get('active_dynamic_quests') or [])
         orig_qid = str(quest.get('qid') or quest.get('id') or '')
@@ -1965,6 +1991,8 @@ class ProgressionAndQuestsMixin:
         return f'{num}. {title}{tail}'
 
     def _open_job_board_menu(self, cid: int, pname: str, guest_entry: dict, *, refresh: bool = False):
+        if admission.held(self, pname) or admission.service_blocked(self, pname):
+            return False
         if hasattr(self, '_lead_note_for_npc') and isinstance(getattr(self, 'quest_broker', None), dict):
             self._lead_note_for_npc(pname, self.quest_broker, guest_entry)
         prec = self._ensure_player(pname)
@@ -2029,6 +2057,8 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(cid, spec, actions)
 
     def _apply_starting_world(self, pname: str, guest_entry: dict, raw_zone: str, *, allow_already_chosen: bool = False):
+        if admission.service_blocked(self, pname):
+            return False
         prec = self._ensure_player(pname, mark_dirty=True)
         if prec.get('origin_chosen') and not allow_already_chosen:
             return False
@@ -2069,6 +2099,8 @@ class ProgressionAndQuestsMixin:
         return True
 
     def _apply_background(self, pname: str, guest_entry: dict, raw_bg: str, *, skill_pick: str = '', allow_change: bool = False):
+        if admission.service_blocked(self, pname):
+            return {'ok': False, 'reason': 'transit_blocked', 'message': ''}
         prec = self._ensure_player(pname, mark_dirty=True)
         res = origins_mod.apply_background(prec, raw_bg, skill_pick=skill_pick, allow_change=allow_change)
         if res.get('ok'):
@@ -2080,6 +2112,8 @@ class ProgressionAndQuestsMixin:
         return res
 
     def _open_background_menu(self, cid: int, pname: str, guest_entry: dict, page: int = 0):
+        if admission.service_blocked(self, pname):
+            return False
         prec = self._ensure_player(pname, mark_dirty=True)
         origins_mod.ensure_origin_fields(prec)
         if not prec.get('background_offered'):
@@ -2119,6 +2153,8 @@ class ProgressionAndQuestsMixin:
         return bool(self._open_background_menu(cid, pname, guest_entry, page=0))
 
     def _choose_destiny(self, pname: str, guest_entry: dict | None, destiny_id: str, *, secret: bool = False) -> dict:
+        if admission.service_blocked(self, pname):
+            return {'ok': False, 'reason': 'transit_blocked', 'message': ''}
         prec = self._ensure_player(pname, mark_dirty=True)
         lvl = self._effective_level(guest_entry) if guest_entry is not None else max(1, int(prec.get('last_level') or 1))
         if secret:
@@ -2357,6 +2393,8 @@ class ProgressionAndQuestsMixin:
     def _assign_or_turn_in_bounty(self, guest_entry):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(assigned=False, reason='transit_blocked')
         prec = self._ensure_player(gname)
         q = prec.get('active_quest')
         if q and q.get('kills', 0) >= q.get('target', 3):

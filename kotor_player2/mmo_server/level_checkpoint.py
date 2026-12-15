@@ -63,11 +63,18 @@ def _save(daemon, name, identity, level, player):
     player.update(updated)
     daemon._profile_versions.update(versions)
     daemon._dirty_players.discard(name)
+    on_persisted = getattr(daemon, '_on_vault_persisted', None)
+    if callable(on_persisted):
+        try:
+            on_persisted([name])
+        except Exception:
+            pass
     return True
 
 
 def confirm(daemon, name, identity, guest):
     """A declined checkpoint joins the existing admission hold before other writes."""
+    from . import admission
     from ..mmo_progression import effective_level
 
     now = time.monotonic()
@@ -75,7 +82,7 @@ def confirm(daemon, name, identity, guest):
         return False
     player = daemon.players.get(name)
     if (name not in daemon._active_guest_names or not player or not player.get('vault_connection')
-            or now < daemon._recently_evicted.get(name, 0)):
+            or admission.recently_evicted(daemon, name, now=now)):
         return name not in daemon._level_retry
     level = effective_level(guest, player, daemon.config.galaxy_mode)
     if level == player.get('last_level') and name not in daemon._level_retry:

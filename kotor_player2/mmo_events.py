@@ -13,7 +13,7 @@ import math
 import time
 
 from . import conquest as conquest_mod, dynamic_quests as dq_mod, factions as factions_mod
-from .mmo_server import item_receipt, rewards
+from .mmo_server import admission, item_receipt, rewards
 
 
 DEFAULT_EVENT_INTERVAL_SEC = 2700
@@ -385,26 +385,37 @@ class GalaxyEventManager:
         self.events_completed += 1
 
         # Award BOUNTY-1 completion & event unlock immediately to participants
-        for pname in list(ev.get('participants') or ()):
+        eligible_participants = [
+            pname for pname in list(ev.get('participants') or ())
+            if not admission.held(daemon, pname) and not admission.service_blocked(daemon, pname)
+        ]
+        for pname in eligible_participants:
             prec = daemon._ensure_player(pname, mark_dirty=True)
             prec['events_completed'] = _safe_int(prec.get('events_completed'), 0, minimum=0) + 1
             if hasattr(daemon, 'bounty_mgr') and daemon.bounty_mgr is not None:
                 daemon.bounty_mgr.record_progress(daemon, pname, 'contract', 1)
                 daemon.bounty_mgr.record_progress(daemon, pname, 'elite', 1)
                 daemon.bounty_mgr.evaluate_title_unlocks(prec)
-        if ev.get('participants'):
-            daemon._save_players(names=list(ev['participants']))
+        if eligible_participants:
+            daemon._save_players(names=eligible_participants)
 
         msg = (
             f"[EVENT VICTORY] {ev['pack']['commander_name']} defeated in {daemon.zone.label}! "
             f"Shared Invasion Victory Cache spawned ({int(EVENT_CHEST_TIMEOUT_SEC)}s) — click chest to claim Salvage Cores & Rep!"
         )
         self._news(daemon, ev, 'over', f"{ev['pack']['commander_name']} fell and the {ev['pack'].get('raiders') or 'raiders'} were driven off", msg)
-        for pname in sorted(ev.get('participants') or ()):
+        for pname in sorted(eligible_participants):
             self._tell(daemon, pname, f"{ev['pack']['commander_name']} is down. The raiders left a cache of salvage "
                                       f"where they made their stand.")
 
     def handle_chest_interact(self, daemon, guest_entry: dict, pname: str, event_id: str, now: float) -> tuple[bool, str]:
+        raw_name = (
+            ((guest_entry or {}).get('guest') or {}).get('name')
+            or (guest_entry or {}).get('name')
+            or pname
+        )
+        if admission.service_blocked(daemon, pname) or admission.service_blocked(daemon, raw_name):
+            return False, f"[EVENT] {pname or raw_name}: hyperspace transit in progress - cache unavailable until arrival."
         ev = self.active_event
         pname = rewards.claimant(daemon, guest_entry, pname)
         if not pname:

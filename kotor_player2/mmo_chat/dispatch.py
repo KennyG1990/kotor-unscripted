@@ -157,7 +157,7 @@ class ChatDispatchMixin:
 
         now = time.monotonic()
         for speaker, guest, msg in parsed_entries:
-            if admission.held(self, speaker):
+            if admission.held(self, speaker) or admission.service_blocked(self, speaker):
                 continue
             mlow = msg.lower()
             if mlow.startswith('/w '):

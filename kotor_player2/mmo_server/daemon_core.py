@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import random
 import time
+import weakref
 from .. import ailive_cards as ailive_cards_mod
 from .. import cluster_store as store_mod
 from .. import conquest as conquest_mod
@@ -33,16 +34,24 @@ from .roster import standalone_row
 from .config import SandboxServerConfig
 from .constants import _SANDBOX_OP_NAME_RE
 
+_MUTATING_GUEST_SANDBOX_OPS = frozenset({
+    'grant', 'take_item', 'forge_item', 'promote_class', 'respec',
+    'perk', 'set_level', 'set_alignment', 'revive', 'move', 'send_menu', 'title',
+})
+
 
 class DaemonCoreMixin:
     """Daemon start-up, engine ops, the per-tick step, shutdown and the status file."""
 
     def __init__(self, root, host, server_dir, config: SandboxServerConfig, *,
                  ai_router=None, seed=None, transfer_callback=None, broadcast_callback=None,
-                 shared_players_lock=None, game_dir=None, conquest_mgr=None, cluster_store=None,
-                 npc_cards=None, council_mgr=None, keep_store_open: bool | None = None):
+                 shared_players_lock=None, game_dir=None, k1_game_dir=None, k2_game_dir=None,
+                 conquest_mgr=None, cluster_store=None, npc_cards=None, council_mgr=None,
+                 keep_store_open: bool | None = None):
         self.root = Path(root)
         self.game_dir = Path(game_dir) if game_dir is not None else (self.root / 'test-install')
+        self.k1_game_dir = Path(k1_game_dir) if k1_game_dir is not None else None
+        self.k2_game_dir = Path(k2_game_dir) if k2_game_dir is not None else None
         self.host = host
         self.server_dir = Path(server_dir)
         self.server_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +124,7 @@ class DaemonCoreMixin:
         self._latest_clients_cache = []
         self._dirty_players = set()
         self._recently_evicted = {}
+        self._evicted_sessions = {}
         self._unstuck_cd = {}
         self._rest_cd = {}
         self._rally_cd = {}
@@ -167,13 +177,30 @@ class DaemonCoreMixin:
         self.zone_consignment_vendor = None
         self.zone_player_vendors = {}
         self.trade_mgr = econ_mod.TradeManager()
+        self.trade_mgr._daemon = weakref.ref(self)
         self.guild_mgr = social_mod.GuildManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
         )
+        self.guild_mgr._daemon = weakref.ref(self)
         self.ops_mgr = raids_mod.OpsGroupManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
         )
         self.shard_key = self.config.zone_id
+        self.is_gateway = False
+        self._is_inbound_transit = None
+        self._has_outbound_transit = None
+        self._has_overlapping_transit = None
+        self._resume_attempted = {}
+        self._pending_resume_onboarding = {}
+        self._deferred_resume_players = set()
+        self._paused_resume_players = set()
+        self._on_vault_persisted = None
+        self._pending_arrival_onboarding = set()
+        self._active_client_sessions = {}
+        self._reconnect_resume_transfers = set()
+        self._request_gateway_vault_sync = None
+        self._stale_gateway_vault_sessions = {}
+        self._stale_gateway_vault_blocked = {}
         self.whisper_mgr = social_mod.WhisperManager()
         self.vendor_mgr = vendors_mod.VendorManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
@@ -181,6 +208,7 @@ class DaemonCoreMixin:
         self.craft_mgr = craft_mod.CraftingManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
         )
+        self.craft_mgr._daemon = weakref.ref(self)
         self.merc_mgr = merc_mod.MercenaryManager()
         self.event_mgr = events_mod.GalaxyEventManager()
         self.krayt_mgr = krayt_mod.KraytHuntManager()
@@ -235,6 +263,8 @@ class DaemonCoreMixin:
                 raise RuntimeError(f'sandbox_op {op_s}: control characters rejected')
             clean_args.append(s)
         cmd_str = 'coopsandbox ' + ' '.join((op_s, *clean_args))
+        if op_s in _MUTATING_GUEST_SANDBOX_OPS and clean_args and admission.service_blocked_target(self, clean_args[0]):
+            raise RuntimeError('Character in gateway transit')
         res = self.host.cmd(cmd_str)
         out_lines = (res or {}).get('output') or []
         if require_receipt and (not isinstance(res, dict) or res.get('ok') is not True
@@ -520,8 +550,16 @@ class DaemonCoreMixin:
             self._last_container_scan_at = now
 
         self._provision_new_guests(clients_pre)
-        if self._held_profiles:
-            net['clients'] = [c for c in clients_pre if not admission.held(self, admission.character(c))]
+        has_blocked_gw = bool(
+            getattr(self, '_stale_gateway_vault_sessions', None)
+            or getattr(self, '_stale_gateway_vault_blocked', None)
+        )
+        if self._held_profiles or has_blocked_gw:
+            net['clients'] = [
+                c for c in clients_pre
+                if not admission.held(self, admission.character(c))
+                and not admission.service_blocked(self, admission.character(c))
+            ]
             # Consume even rejected clicks so they cannot execute on release.
             # Keep rolling chat history intact. Dispatch matches only admitted rows.
             if polled_events is None:
@@ -536,8 +574,12 @@ class DaemonCoreMixin:
         self._process_chat_and_clicks(net, by_id=by_id, chat_lines=polled_chat, chat_events=polled_chat_events)
         clients = net.get('clients') or []
         self._poll_interactions(clients, by_id, now, polled_events=polled_events)
-        if self._held_profiles:
-            clients = [c for c in clients if not admission.held(self, admission.character(c))]
+        if self._held_profiles or has_blocked_gw:
+            clients = [
+                c for c in clients
+                if not admission.held(self, admission.character(c))
+                and not admission.service_blocked(self, admission.character(c))
+            ]
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
             self.merc_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'event_mgr') and self.event_mgr is not None:
@@ -560,7 +602,7 @@ class DaemonCoreMixin:
             self._last_fleet_payroll_tick = now
             for c_ent in active_guests:
                 pn_c = ((c_ent.get('guest') or {}).get('name') or c_ent.get('name') or '').strip()
-                if pn_c:
+                if pn_c and not admission.service_blocked(self, pn_c):
                     for p_msg in fleet_mod.process_crew_payroll(self, pn_c, guest=c_ent['guest']):
                         self._say_to_player(pn_c, c_ent, p_msg)
         if (now - self._last_conquest_upkeep_at) >= 15.0:
@@ -575,8 +617,23 @@ class DaemonCoreMixin:
                 if str(t_now.get('owner') or '') != str((getattr(self, 'zone_garrison', None) or {}).get('owner') or ''):
                     conquest_mod.sync_zone_conquest_garrison(self)
         self._flush_tick_player_saves()
-        if clients and (now - self._last_vault_sync) >= 5.0:
-            self.sync_vault_snapshots(clients=clients)
+        if clients_pre and (now - self._last_vault_sync) >= 5.0:
+            skip_vault = (
+                self._skip_vault_sync_names()
+                if hasattr(self, '_skip_vault_sync_names')
+                else set()
+            )
+            has_outbound = getattr(self, '_has_outbound_transit', None)
+            if callable(has_outbound):
+                for c in clients_pre:
+                    if has_outbound(c):
+                        cname = (c.get('guest') or {}).get('name') or c.get('name')
+                        if cname:
+                            skip_vault.add(cname)
+            if skip_vault:
+                self.sync_vault_snapshots(clients=clients_pre, skip_names=skip_vault)
+            else:
+                self.sync_vault_snapshots(clients=clients_pre)
 
         if self.anchors and now - self.last_bot_move >= 4.0:
             self.last_bot_move = now
@@ -591,7 +648,7 @@ class DaemonCoreMixin:
 
         if (now - self._last_runtime_prune_at) >= 30.0:
             self._last_runtime_prune_at = now
-            self._prune_runtime_state(now, clients=clients)
+            self._prune_runtime_state(now, clients=clients_pre)
 
         if now - self.last_status_write >= 2.0:
             self.last_status_write = now
@@ -651,6 +708,8 @@ class DaemonCoreMixin:
         ally_distance_m: float = 0.0,
         now: float | None = None,
     ) -> dict:
+        if admission.service_blocked(self, pname):
+            return {'ok': False, 'reason': 'transit_blocked', 'message': 'Hyperspace transit in progress.'}
         prec = self._ensure_player(pname, mark_dirty=True)
         force_class_ids = {
             int(s['class_id'])
@@ -691,7 +750,7 @@ class DaemonCoreMixin:
         for client in clients:
             guest = client.get('guest') or {}
             name = guest.get('name') or client.get('name')
-            if name not in self._active_guest_names or now < self._recently_evicted.get(name, 0):
+            if name not in self._active_guest_names or admission.recently_evicted(self, name, now=now):
                 continue
             try:
                 cid = int(client.get('id'))

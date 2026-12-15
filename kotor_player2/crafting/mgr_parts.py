@@ -17,6 +17,8 @@ class PartsMixin:
     """Transponder keys and subcomponents."""
 
     def craft_transponder_key(self, pname: str, raid_query: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return blk
         from .. import mmo_raids as raids_mod
         rkey = raids_mod.resolve_raid_key(raid_query)
         if rkey is None:
@@ -60,6 +62,8 @@ class PartsMixin:
         salvage_tier: str | None = None,
     ) -> tuple[bool, str, dict | None]:
         """Assemble a tradeable 3-part modular sub-component from 4-axis planetary materials (+ optional Salvage Core boost)."""
+        if (blk := self._transit_blocked(daemon, pname, 'crafting')) is not None:
+            return False, blk[1], None
         skey = str(kind or '').strip().lower()
         spec = SUBCOMPONENT_RECIPES.get(skey)
         if spec is None:
@@ -174,6 +178,9 @@ class PartsMixin:
         return True, f"[CRAFT] {pname} assembled {spec['name']} ({sub_id}, Q{q_score}) for {fee} cr.", dict(sub_obj)
 
     def transfer_subcomponent(self, from_player: str, to_player: str, sub_id: str) -> tuple[bool, str]:
+        for target_p in (from_player, to_player):
+            if (blk := self._transit_blocked(None, target_p, 'crafting')) is not None:
+                return blk
         with self.lock:
             self._load_unlocked()
             src = self._ensure_crafter_unlocked(from_player)

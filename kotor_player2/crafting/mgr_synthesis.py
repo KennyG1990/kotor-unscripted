@@ -72,6 +72,8 @@ class SynthesisMixin:
         k2_available: bool = True,
         gadget_id: str | None = None,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(None, pname, 'synthesis')) is not None:
+            return False, blk[1], None
         fkey = str(frame_key or '').strip().lower()
         frame = CHASSIS_FRAMES.get(fkey)
         if frame is None:
@@ -254,6 +256,8 @@ class SynthesisMixin:
         return True, f'[WORKBENCH] {pname} aborted synthesis — all parts, catalysts & credits preserved.'
 
     def advance_synthesis_session(self, daemon, guest_entry: dict | None, pname: str, action: str) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(daemon, pname, 'synthesis')) is not None:
+            return False, blk[1], None
         act_low = str(action or '').strip().lower()
         if act_low in ('abort', 'cancel', 'quit'):
             ok_a, msg_a = self.abort_synthesis_session(pname)

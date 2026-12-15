@@ -26,7 +26,7 @@ from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
 from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase
-from .mmo_server import bank_state
+from .mmo_server import admission, bank_state
 
 SHELF_RENT_COST = 100
 SHELF_LEASE_SEC = 7 * 86400
@@ -577,6 +577,12 @@ class VendorManager:
     def _nested(self) -> bool:
         return store_mod.transaction_held(self.lock) or store_mod.transaction_held(self.cluster_store.lock)
 
+    @staticmethod
+    def _transit_blocked(daemon, speaker: str) -> tuple[bool, str] | None:
+        if admission.service_blocked(daemon, speaker):
+            return False, f'{speaker}: hyperspace transit in progress - vendor services unavailable until arrival.'
+        return None
+
     def _pause(self) -> None:
         self._revision = None
         if not self._paused:
@@ -774,6 +780,8 @@ class VendorManager:
         *,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         spec = _curated_spec_for_daemon(daemon, vendor_id)
         if spec is None:
@@ -848,6 +856,8 @@ class VendorManager:
         metadata: dict | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         spec = _curated_spec_for_daemon(daemon, vendor_id)
         if spec is None:
@@ -998,6 +1008,8 @@ class VendorManager:
         expected_vendor_id: str | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, buyer)) is not None:
+            return blk
         if self._nested():
             return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
@@ -1046,6 +1058,8 @@ class VendorManager:
         vendor_id: str | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         if self._nested():
             return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
@@ -1101,6 +1115,8 @@ class VendorManager:
         *,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         vid = str(vendor_id or '').strip()
         if not vid:
@@ -1193,6 +1209,8 @@ class VendorManager:
         greeting: str = '',
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         skey = str(style or 'merchant').strip().lower()
         if skey not in PLAYER_VENDOR_STYLES:
@@ -1285,6 +1303,8 @@ class VendorManager:
         hook_index: int = 1,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         vid = str(vendor_id or '').strip().lower()
         tk = str(target_kind or '').strip().lower()
@@ -1413,6 +1433,8 @@ class VendorManager:
         *,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         if self._nested():
             return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
@@ -1459,6 +1481,8 @@ class VendorManager:
         return True, f"[BAZAAR] {speaker} renewed '{pven['name']}' Bazaar Pad #{pven['pad_index']} (+7 days)."
 
     def pack_vendor(self, daemon, speaker: str, vendor_id: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         if self._nested():
             return False, self._PAUSED_MSG
         vid = str(vendor_id or '').strip().lower()
@@ -1501,6 +1525,8 @@ class VendorManager:
         metadata: dict | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         if self._nested():
             return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)

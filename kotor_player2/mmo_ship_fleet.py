@@ -6,7 +6,7 @@ import threading
 import time
 
 from . import sandbox as sandbox_mod
-from .mmo_server import travel_profiles
+from .mmo_server import admission, travel_profiles
 
 JUMP_BASE_COST = 500
 JUMP_COOLDOWN_SEC = 60.0
@@ -380,6 +380,12 @@ def _refund_credits(daemon, guest_entry: dict | None, pname: str, amount: int) -
         pass
 
 
+def _transit_blocked(daemon, pname: str, label: str = 'FLEET') -> tuple[bool, str] | None:
+    if daemon is not None and admission.service_blocked(daemon, pname):
+        return False, f"[{label}] {pname}: hyperspace transit in progress - service unavailable until arrival."
+    return None
+
+
 def stage_ship(
     daemon,
     guest_entry: dict | None,
@@ -390,6 +396,8 @@ def stage_ship(
     now_ts: float | None = None,
     cooldown_sec: float = JUMP_COOLDOWN_SEC,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'STAGE')) is not None:
+        return blk
     hull = sandbox_mod.resolve_ship_hull(hull_query) if hull_query else daemon._active_ship_hull_for(pname, refresh_owner=True)
     if hull is None:
         return False, f"[STAGE] {pname}: unknown ship hull '{hull_query}'."
@@ -461,6 +469,8 @@ def shuttle_to_ship(
     *,
     clients=None,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'SHUTTLE')) is not None:
+        return blk
     cur_z = str(getattr(getattr(daemon, 'zone', None), 'zone_id', '') or '').strip().lower()
     if not sandbox_mod.is_ship_zone(cur_z) and cur_z not in sandbox_mod.PLANET_SPACEPORT.values():
         return False, f"[SHUTTLE] {pname}: shuttle docking requires your Ebon Hawk or a planetary Spaceport."
@@ -506,6 +516,8 @@ def hire_or_promote_crew(
     *,
     now_ts: float | None = None,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'CREW')) is not None:
+        return blk
     role = resolve_crew_role(role_query)
     if role is None:
         return False, f"[CREW] {pname}: unknown crew role '{role_query}' (captain, engineer, armorer, medic, quartermaster)."
@@ -551,6 +563,8 @@ def hire_or_promote_crew(
 
 
 def fire_crew(daemon, pname: str, role_query: str) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'CREW')) is not None:
+        return blk
     role = resolve_crew_role(role_query)
     if role is None:
         return False, f"[CREW] {pname}: unknown crew role '{role_query}'."
@@ -566,6 +580,8 @@ def fire_crew(daemon, pname: str, role_query: str) -> tuple[bool, str]:
 
 
 def deposit_fuel_escrow(daemon, guest_entry: dict | None, pname: str, amount_raw) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'ESCROW')) is not None:
+        return blk
     if isinstance(amount_raw, bool) or amount_raw is None:
         return False, f"[ESCROW] {pname}: specify a valid credit amount."
     try:
@@ -629,6 +645,8 @@ def process_crew_payroll(
     payroll_interval_sec: float = PAYROLL_INTERVAL_SEC,
     guest: dict | None = None,
 ) -> list[str]:
+    if admission.service_blocked(daemon, pname):
+        return []
     now = _safe_float(time.time() if now_ts is None else now_ts, time.time())
     notes: list[str] = []
     changed = False
@@ -638,7 +656,7 @@ def process_crew_payroll(
             prec = travel_profiles.read(daemon, pname)
         except travel_profiles.Paused:
             return []
-        if guest is not None:
+        if guest is not None and not admission.service_blocked(daemon, pname):
             # A fresh escrow read also reloads the level from the last save.
             from .mmo_progression import effective_level
             prec['last_level'] = effective_level(guest, prec, daemon.config.galaxy_mode)
@@ -758,6 +776,8 @@ def upgrade_deck_bay(
     hull_query: str,
     bay_query: str,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'DECK UPGRADE')) is not None:
+        return blk
     hull = sandbox_mod.resolve_ship_hull(hull_query) if hull_query else daemon._active_ship_hull_for(pname, refresh_owner=True)
     if hull is None:
         return False, f"[DECK UPGRADE] {pname}: unknown ship hull '{hull_query}'."
@@ -831,6 +851,8 @@ def start_salvage_mission(
     *,
     now_ts: float | None = None,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'MISSION')) is not None:
+        return blk
     fam = str(family_query or 'ore').strip().lower()
     if fam not in MISSION_FAMILIES:
         return False, f"[MISSION] {pname}: material family must be ore, crystal, fiber, or bio."
@@ -884,6 +906,8 @@ def start_salvage_mission(
 
 
 def claim_salvage_missions(daemon, pname: str, *, now_ts: float | None = None) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'MISSION')) is not None:
+        return blk
     from . import mmo_crafting as craft_mod
 
     now = _safe_float(time.time() if now_ts is None else now_ts, time.time())

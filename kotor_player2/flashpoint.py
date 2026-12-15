@@ -20,6 +20,7 @@ import time
 
 from . import boss_checks as checks_mod
 from . import mmo_raids as raids_mod
+from .mmo_server import admission
 
 
 # --- #268: callouts in plain words -----------------------------------------------------------------------------------
@@ -1068,6 +1069,8 @@ class FlashpointEncounterManager:
         for c in (clients or ()):
             g = c.get('guest') or {}
             gname = g.get('name') or c.get('name')
+            if admission.held(self.daemon, gname) or admission.service_blocked(self.daemon, gname):
+                continue
             self.daemon._grant_xp_and_credits(c, xp, credits)
             prec = self.daemon._ensure_player(gname, mark_dirty=True)
             prec['flashpoint_clears'] = int(prec.get('flashpoint_clears') or 0) + 1
@@ -1107,9 +1110,15 @@ class FlashpointEncounterManager:
             clients = (net or {}).get('clients') or ()
         except Exception:
             clients = ()
+        eligible = []
         for c in clients:
+            g = c.get('guest') or {}
+            gname = g.get('name') or c.get('name')
+            if admission.held(self.daemon, gname) or admission.service_blocked(self.daemon, gname):
+                continue
+            eligible.append(c)
             self.daemon._grant_xp_and_credits(c, xp, credits)
-        if clients:
+        if eligible:
             self.daemon.sync_vault_snapshots()
 
     def handle_interact(self, client_entry, cid: int, pname: str, role: str, target_id: int) -> bool:

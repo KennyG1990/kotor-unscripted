@@ -29,9 +29,9 @@ import time
 
 from . import vendor_expiry
 from .load_telemetry import read_load_telemetry
-from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, npc_status, restart, roster, transit, travel_profiles, weekly_claims, world_slots
+from .mmo_server import admission, capacity, checkpoint, group_chat, held_recovery, npc_status, restart, roster, transit, travel_profiles, vaults, weekly_claims, world_slots
 from .mmo_server.status_file import PUBLICATION_ERRORS, write_snapshot
-from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, require_connected, seed_optional
+from .mmo_server.handoff import HandoffRefused, destination_roster, prepare_character, prepare_stored_character, require_connected, seed_optional
 from . import (
     ailive_cards as ailive_cards_mod,
     ailive_councils as ailive_councils_mod,
@@ -767,6 +767,9 @@ class SandboxClusterCoordinator:
         self._pending_transfers = self._transit.pending
         self._expected_shard_for_player = self._transit.arrivals
         self._expected_shard_expiry = self._transit.expires
+        self._pending_gateway_vault_sync = set()
+        self._gateway_known_players = set()
+        self._preserve_stored_vault_sessions = set()
         self._closing = False
         self._incomplete_roster = False
         self._shutdown = held_recovery.Shutdown()
@@ -1033,6 +1036,143 @@ class SandboxClusterCoordinator:
                 save_slot=save_slot,
             )
 
+    def _note_gateway_players(self, names) -> None:
+        folded = {admission.folded(n) for n in (names or ()) if str(n or '').strip()}
+        if not folded:
+            return
+        with self._boot_lock:
+            self._gateway_known_players.update(folded)
+
+    def _request_sync_to_gateway(self, names) -> None:
+        self._note_gateway_players(names)
+        self._queue_gateway_vault_sync(names)
+
+    def _on_off_gateway_vault_persisted(self, names) -> None:
+        with self._boot_lock:
+            known = set(self._gateway_known_players)
+        relevant = [
+            str(n).strip() for n in (names or ())
+            if str(n or '').strip() and admission.folded(n) in known
+        ]
+        if relevant:
+            self._queue_gateway_vault_sync(relevant)
+
+    def _queue_gateway_vault_sync(self, names) -> None:
+        cleaned = [str(n).strip() for n in (names or ()) if str(n or '').strip()]
+        if not cleaned:
+            return
+        with self._boot_lock:
+            self._pending_gateway_vault_sync.update(cleaned)
+
+    def _sync_gateway_vaults(self, *, gw_clients=None) -> None:
+        with self._boot_lock:
+            if (
+                self._closing
+                or self._incomplete_roster
+                or self._transit.paused
+                or not self._pending_gateway_vault_sync
+            ):
+                return
+            gw = self.shards.get(self.gateway_zone)
+            if not gw or gw.get('restart_uncertain'):
+                return
+            names = sorted(self._pending_gateway_vault_sync)
+            self._pending_gateway_vault_sync.clear()
+        gw_daemon = gw['daemon']
+        if gw_clients is None:
+            try:
+                gw_clients = admission.checked_roster(gw['host'].state('netstatus'))['clients']
+            except Exception:
+                self._queue_gateway_vault_sync(names)
+                return
+        else:
+            gw_clients = list(gw_clients)
+        try:
+            with self.cluster_store.transaction() as conn:
+                owners = vaults.unique_owners(vaults.stored_owners(conn))
+        except Exception:
+            self._queue_gateway_vault_sync(names)
+            return
+        live_gw_clients = {
+            admission.folded(admission.character(c)) for c in gw_clients
+        } | {
+            admission.folded(c.get('name') or admission.character(c)) for c in gw_clients
+        }
+        loading_gw_clients = {
+            admission.folded(c.get('name') or admission.character(c))
+            for c in gw_clients
+            if not (c.get('guest') or {}).get('id')
+        }
+        active_gw_names = {
+            admission.folded(n) for n in getattr(gw_daemon, '_active_guest_names', set())
+        }
+        pending_resume_gw = {
+            admission.folded(n)
+            for n in (
+                set(getattr(gw_daemon, '_pending_resume_onboarding', {}) or ())
+                | set(getattr(gw_daemon, '_deferred_resume_players', set()) or ())
+                | set(getattr(gw_daemon, '_paused_resume_players', set()) or ())
+                | set(getattr(gw_daemon, '_stale_gateway_vault_sessions', {}) or ())
+                | set(getattr(gw_daemon, '_stale_gateway_vault_blocked', {}) or ())
+            )
+        }
+        requeue = []
+        for name in names:
+            if name not in owners:
+                continue
+            key, _tok = owners[name]
+            with self._boot_lock:
+                busy = self._transit.has_pending_name(name, key)
+            fn = admission.folded(name)
+            fk = admission.folded(key)
+            if fn in live_gw_clients or fk in live_gw_clients:
+                if (
+                    fn in pending_resume_gw
+                    or busy
+                    or fn in loading_gw_clients
+                    or fk in loading_gw_clients
+                    or admission.held(gw_daemon, name)
+                    or name in getattr(gw_daemon, '_weekly_refresh_required', ())
+                ):
+                    requeue.append(name)
+                continue
+            if fn in active_gw_names or busy:
+                requeue.append(name)
+                continue
+            if (
+                admission.held(gw_daemon, name)
+                or name in getattr(gw_daemon, '_weekly_refresh_required', ())
+            ):
+                requeue.append(name)
+                continue
+            try:
+                ok = bool(gw_daemon.import_player_vault(name, require_ack=True))
+            except Exception:
+                ok = False
+            if not ok:
+                requeue.append(name)
+        if requeue:
+            self._queue_gateway_vault_sync(requeue)
+
+    def _is_inbound_transit_arrival(self, shard_key: str, gname: str) -> bool:
+        key = str(gname or '').strip().lower()
+        if not key:
+            return False
+        with self._boot_lock:
+            return self._transit.arrivals.get(key) == shard_key
+
+    def _has_outbound_transit(self, source_daemon, guest_entry) -> bool:
+        if guest_entry is None:
+            return False
+        with self._boot_lock:
+            return self._transit.queued_destination(source_daemon, guest_entry) is not None
+
+    def _has_overlapping_transit(self, guest_entry) -> bool:
+        if guest_entry is None:
+            return False
+        with self._boot_lock:
+            return self._transit.has_pending_identity(guest_entry)
+
     def _spawn_and_init_shard(self, plan: dict) -> dict:
         if self._closing:
             raise RuntimeError(f"Cluster shutting down before shard {plan['shard_key']} booted.")
@@ -1060,12 +1200,22 @@ class SandboxClusterCoordinator:
                 broadcast_callback=self.broadcast_world_event,
                 shared_players_lock=self.players_lock,
                 game_dir=shard_game_dir,
+                k1_game_dir=self.game_dir,
+                k2_game_dir=self.k2_game_dir,
                 conquest_mgr=self.conquest_mgr,
                 cluster_store=self.cluster_store,
                 npc_cards=self.npc_cards,
                 council_mgr=self.council_mgr,
             )
             daemon.shard_key = zid
+            daemon.is_gateway = (base_zid == self.gateway_zone and plan['instance_num'] == 1)
+            daemon._is_inbound_transit = lambda gname, sk=zid: self._is_inbound_transit_arrival(sk, gname)
+            daemon._has_outbound_transit = lambda entry, d=daemon: self._has_outbound_transit(d, entry)
+            daemon._has_overlapping_transit = self._has_overlapping_transit
+            daemon._on_vault_persisted = (
+                self._note_gateway_players if daemon.is_gateway else self._on_off_gateway_vault_persisted
+            )
+            daemon._request_gateway_vault_sync = self._request_sync_to_gateway
             daemon.travel_preflight = self._travel_preflight
             daemon.report_item_error = lambda problem: self._record_error(zid, 'loot.grant', problem)
             daemon.report_reward_error = lambda problem: self._record_error(zid, 'reward.grant', problem)
@@ -1287,6 +1437,11 @@ class SandboxClusterCoordinator:
             mux_reserved = (client_ip, dest_backend_port, old_caddr, nonce)
             target_port = int(self.config.port)
 
+        sess_key = (id(source_daemon), guest_entry.get('id'), gname.lower())
+        with self._boot_lock:
+            preserve_vault = sess_key in self._preserve_stored_vault_sessions
+            self._preserve_stored_vault_sessions.discard(sess_key)
+
         dest['last_occupied_at'] = now
         cid = guest_entry.get('id')
         authoritative = self.config.authoritative_vault
@@ -1294,23 +1449,38 @@ class SandboxClusterCoordinator:
         def check_destination():
             return self._require_seat(dest_key, dest, guest_entry)
 
+        allow_stale = bool(preserve_vault or admission.stale_gateway(source_daemon, gname))
         try:
             check_destination()
             if getattr(source_daemon, 'cluster_store', None) is not None:
-                travel_profiles.read(source_daemon, gname)
+                travel_profiles.read(source_daemon, gname, allow_stale_gateway=allow_stale)
             if authoritative:
-                prepare_character(source_daemon, dest['daemon'], guest_entry, check_destination=check_destination)
+                if preserve_vault:
+                    prepare_stored_character(source_daemon, dest['daemon'], guest_entry, check_destination=check_destination)
+                else:
+                    prepare_character(source_daemon, dest['daemon'], guest_entry, check_destination=check_destination)
             else:
-                # Optional seeding for hosts that allow client-owned characters.
-                try:
-                    seed_optional(source_daemon, dest['daemon'], guest_entry, check_destination)
-                except (HandoffRefused, travel_profiles.Paused):
-                    raise
-                except Exception as exc:
-                    self._record_error(dest_key, 'optional_vault', type(exc).__name__)
+                if preserve_vault and getattr(source_daemon, 'cluster_store', None) is not None:
+                    try:
+                        prepare_stored_character(source_daemon, dest['daemon'], guest_entry, check_destination=check_destination)
+                    except (HandoffRefused, travel_profiles.Paused):
+                        raise
+                    except Exception as exc:
+                        self._record_error(dest_key, 'optional_vault', type(exc).__name__)
+                else:
+                    # Optional seeding for hosts that allow client-owned characters.
+                    try:
+                        seed_optional(source_daemon, dest['daemon'], guest_entry, check_destination)
+                    except (HandoffRefused, travel_profiles.Paused):
+                        raise
+                    except Exception as exc:
+                        self._record_error(dest_key, 'optional_vault', type(exc).__name__)
             if sandbox_mod.is_ship_zone(zid):
                 require_connected(source_daemon, guest_entry)
-                sinfo = source_daemon._ship_instance_for(gname, refresh_owner=True)
+                if allow_stale:
+                    sinfo = source_daemon._ship_instance_for(gname, refresh_owner=True, allow_stale_gateway=True)
+                else:
+                    sinfo = source_daemon._ship_instance_for(gname, refresh_owner=True)
                 require_connected(source_daemon, guest_entry)
                 check_destination()
                 if not dest['daemon'].expect_player_phase(guest_entry.get('name') or gname, int(sinfo['phase_id'])):
@@ -1362,6 +1532,10 @@ class SandboxClusterCoordinator:
                     transfer_nonce=mux_reserved[3],
                 )
         if ok:
+            if getattr(source_daemon, 'is_gateway', False):
+                self._note_gateway_players([gname])
+                if preserve_vault:
+                    self._queue_gateway_vault_sync([gname])
             try:
                 self._log_event(f"[SHUTTLE] {gname}: {source_daemon.zone.zone_id} -> {dest_key} (UDP {dest['port']}).")
                 self.write_cluster_status(now=now)
@@ -1386,6 +1560,14 @@ class SandboxClusterCoordinator:
                 # Failure is reported once by the consumer that retired this boot.
                 continue
         self._transit.drain(now, self._udp_mux, self._live_source, self._complete_player_transfer, self._record_error)
+        with self._boot_lock:
+            if self._preserve_stored_vault_sessions:
+                stale = [
+                    sk for sk in self._preserve_stored_vault_sessions
+                    if not self._transit.has_pending_name(sk[2])
+                ]
+                for sk in stale:
+                    self._preserve_stored_vault_sessions.discard(sk)
 
     def request_player_transfer(self, source_daemon: sbx_srv.SandboxServerDaemon, guest_entry: dict, target_zone: str) -> bool:
         if self._closing or self._transit.paused or not self._live_source(source_daemon):
@@ -1427,6 +1609,10 @@ class SandboxClusterCoordinator:
             source_daemon._say_to_player(gname, guest_entry, att_msg)
             return False
         teammates = capacity.raid_members(source_daemon, gname, dest_spec)
+        preserve_vault = (
+            guest_entry.get('id'),
+            gname.lower(),
+        ) in (getattr(source_daemon, '_reconnect_resume_transfers', None) or ())
         with self._boot_lock:
             result = existing_request()
             if result is not None:
@@ -1440,8 +1626,16 @@ class SandboxClusterCoordinator:
                     plan = self._build_shard_plan(dest_key)
                     ticket = self._transit.begin(plan, self._boot_executor.submit(self._spawn_and_init_shard, plan))
                 ticket['waiters'].append((source_daemon, transit.snapshot(guest_entry), gname))
+                if preserve_vault:
+                    self._preserve_stored_vault_sessions.add(
+                        (id(source_daemon), guest_entry.get('id'), gname.lower())
+                    )
             elif dest_key:
                 self._transit.reserve(guest_entry, dest_key)
+                if preserve_vault:
+                    self._preserve_stored_vault_sessions.add(
+                        (id(source_daemon), guest_entry.get('id'), gname.lower())
+                    )
         if not dest_key:
             source_daemon._say_to_player(gname, guest_entry, err_msg)
             return False
@@ -1682,6 +1876,11 @@ class SandboxClusterCoordinator:
 
         for zid, shard, (net, dstate, proc, advanced) in step_results:
             clients = list((net or {}).get('clients') or ())
+            if zid == self.gateway_zone:
+                self._note_gateway_players(
+                    [admission.character(c) for c in clients]
+                    + list(getattr(shard['daemon'], '_active_guest_names', ()) or ())
+                )
             with self._boot_lock:
                 shard['last_clients'] = clients
                 if advanced and not incomplete:
@@ -1708,6 +1907,9 @@ class SandboxClusterCoordinator:
         self._relay_cross_shard_chat()
         self._drain_rcon_queue()
         self._poll_pending_transfers(time.monotonic())
+        gw_poll = polls.get(self.gateway_zone)
+        gw_clients = gw_poll.net.get('clients') if (gw_poll is not None and isinstance(gw_poll.net, dict)) else None
+        self._sync_gateway_vaults(gw_clients=gw_clients)
         if hasattr(self, 'council_mgr') and self.council_mgr is not None:
             for c_entry in self.council_mgr.maybe_tick_census(now=time.time(), async_dispatch=True):
                 tag_ok = 'DECREE' if c_entry.get('accepted') else 'BLOCKED'

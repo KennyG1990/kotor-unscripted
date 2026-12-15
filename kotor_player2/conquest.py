@@ -1287,6 +1287,9 @@ def apply_daemon_beacon_push(
     now_ts: float | None = None,
 ) -> dict:
     """Execute a server-authoritative beacon action for `pname` and grant War Bonds / broadcasts."""
+    from .mmo_server import admission
+    if admission.service_blocked(daemon, pname):
+        return {'ok': False, 'reason': 'transit_blocked', 'message': f'{pname}: hyperspace transit in progress - conquest actions unavailable until arrival.'}
     cmgr = getattr(daemon, 'conquest_mgr', None)
     if cmgr is None:
         return {'ok': False, 'reason': 'unavailable', 'message': 'Conquest system offline.'}
@@ -1340,6 +1343,9 @@ def apply_daemon_rally_warrant(
     now_ts: float | None = None,
 ) -> dict:
     """Issue a Stage-4 Officer Field Rally Warrant (+20% capture/defend speed) if not censured."""
+    from .mmo_server import admission
+    if admission.service_blocked(daemon, pname):
+        return {'ok': False, 'reason': 'transit_blocked', 'message': f'{pname}: hyperspace transit in progress - conquest actions unavailable until arrival.'}
     cmgr = getattr(daemon, 'conquest_mgr', None)
     if cmgr is None:
         return {'ok': False, 'reason': 'unavailable', 'message': 'Conquest system offline.'}

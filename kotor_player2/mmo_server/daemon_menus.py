@@ -6,7 +6,7 @@ import json
 import time
 from .. import sandbox, settings_page
 
-from . import transit, travel_profiles
+from . import admission, transit, travel_profiles, vaults
 from .menu_actions import _BoundMenuActions
 
 
@@ -147,6 +147,8 @@ class RemoteMenusMixin:
                     break
         if not resolved_name and isinstance(key, str):
             resolved_name = key
+        if admission.service_blocked(self, resolved_name) or admission.service_blocked_target(self, client_ref):
+            return False
 
         prev_entry = self._pending_menus.get(key)
         if isinstance(prev_entry, _BoundMenuActions):
@@ -216,29 +218,33 @@ class RemoteMenusMixin:
             if sandbox.is_ship_zone(self.zone.zone_id) and player.get('visiting_ship_owner'):
                 previous['visiting_ship_owner'] = player['visiting_ship_owner']
                 player['visiting_ship_owner'] = ''
+        allow_stale = bool(gname and admission.stale_gateway(self, gname))
         ok = False
         try:
             if gname:
                 if session is not None:
-                    travel_profiles.save(self, [gname])
+                    travel_profiles.save(self, [gname], allow_stale_gateway=allow_stale)
                 else:
-                    self._save_players(names=[gname])
+                    self._save_players(names=[gname], allow_stale_gateway=allow_stale)
             if check_destination:
                 check_destination()
             if session is not None and not transit.connected(self, session):
                 return False
             res = self._sandbox_op('redirect', client_or_name, target_addr)
             ok = res.get('ok') is True
-        except RuntimeError as err:
+        except (RuntimeError, vaults.OwnerConflict) as err:
             self.last_give_error = str(err)
         finally:
             if not ok and previous:
                 player.update(previous)
                 self._dirty_players.add(gname)
-                if session is not None:
-                    travel_profiles.save(self, [gname])
-                else:
-                    self._save_players(names=[gname])
+                try:
+                    if session is not None:
+                        travel_profiles.save(self, [gname], allow_stale_gateway=allow_stale)
+                    else:
+                        self._save_players(names=[gname], allow_stale_gateway=allow_stale)
+                except (RuntimeError, vaults.OwnerConflict) as err:
+                    self.last_give_error = str(err)
         if ok and gname:
             try:
                 self._evict_player(gname, transferring=True)

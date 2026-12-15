@@ -16,6 +16,7 @@ import re
 import time
 
 from . import budget as budget_mod, factions as factions_mod, mmo_economy as econ, raid_storage, settings_page
+from .mmo_server import admission
 
 
 _ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
@@ -486,6 +487,24 @@ class MercenaryManager:
         return clean if clean in SIGNATURE_LIEUTENANT_PRESETS else 'vanguard'
 
     def get_or_init_lieutenant_profile(self, daemon, owner: str, preset_key: str = '') -> dict:
+        if admission.service_blocked(daemon, owner):
+            prec = (getattr(daemon, 'players', None) or {}).get(owner) or {}
+            existing = prec.get('signature_lieutenant')
+            if isinstance(existing, dict):
+                prof = dict(existing)
+                pk = self._clean_lt_preset(prof.get('preset') or 'vanguard')
+            else:
+                pk = self._clean_lt_preset(preset_key or 'vanguard')
+                prof = {}
+            base = SIGNATURE_LIEUTENANT_PRESETS[pk]
+            prof.setdefault('preset', pk)
+            prof.setdefault('name', base['name'])
+            prof.setdefault('title', base['title'])
+            prof.setdefault('archetype', base['archetype'])
+            prof.setdefault('personality', base['personality'])
+            prof.setdefault('talks', 0)
+            prof.setdefault('barks', 0)
+            return prof
         prec = daemon._ensure_player(owner, refresh_from_disk=True)
         prof = prec.get('signature_lieutenant')
         changed = False
@@ -539,6 +558,12 @@ class MercenaryManager:
         now: float | None = None,
     ) -> tuple[bool, str, dict | None]:
         """Summon opt-in Signature Lieutenant (<= 1 per player, shares 4-slot cap, deterministic C++ combat)."""
+        if admission.service_blocked(daemon, owner):
+            return (
+                False,
+                f"[LIEUTENANT] {owner}: hyperspace transit in progress - lieutenant unavailable until arrival.",
+                None,
+            )
         ts = float(time.monotonic() if now is None else now)
         existing = self.lieutenant_for_owner(owner)
         if existing is not None:
@@ -676,6 +701,8 @@ class MercenaryManager:
         )
 
     def dismiss_lieutenant(self, daemon, owner: str) -> tuple[bool, str]:
+        if admission.service_blocked(daemon, owner):
+            return False, f"[LIEUTENANT] {owner}: hyperspace transit in progress - lieutenant unavailable until arrival."
         lt = self.lieutenant_for_owner(owner)
         if lt is None:
             return False, f"[LIEUTENANT] {owner}: you have no active Signature Lieutenant summoned."
@@ -690,6 +717,8 @@ class MercenaryManager:
         personality: str | None = None,
         name: str | None = None,
     ) -> tuple[bool, str]:
+        if admission.service_blocked(daemon, owner):
+            return False, f"[LIEUTENANT] {owner}: hyperspace transit in progress - lieutenant unavailable until arrival."
         prof = self.get_or_init_lieutenant_profile(daemon, owner)
         changed = []
         if name is not None:
@@ -879,6 +908,8 @@ class MercenaryManager:
         *,
         now: float | None = None,
     ) -> tuple[bool, str]:
+        if admission.service_blocked(daemon, owner):
+            return False, f"[LIEUTENANT] {owner}: hyperspace transit in progress - lieutenant unavailable until arrival."
         ts = float(time.monotonic() if now is None else now)
         rec = self.lieutenant_for_owner(owner)
         if rec is None:
@@ -922,7 +953,7 @@ class MercenaryManager:
         triggered = 0
         for hc in (raid_heroes or ()):
             owner = str((hc.get('guest') or {}).get('name') or hc.get('name') or '').strip()
-            if not owner:
+            if not owner or admission.service_blocked(daemon, owner):
                 continue
             rec = self.lieutenant_for_owner(owner)
             if rec is None:
@@ -1016,6 +1047,8 @@ class MercenaryManager:
         *,
         extra_hire_cost: int = 0,
     ) -> tuple[bool, str]:
+        if admission.service_blocked(daemon, owner):
+            return False, f"[MERC] {owner}: hyperspace transit in progress - mercenaries unavailable until arrival."
         prec = daemon._ensure_player(owner, refresh_from_disk=True)
         try:
             members, is_ops = self.group_members_for(daemon, owner, require_roster=True)
@@ -1059,6 +1092,12 @@ class MercenaryManager:
         protocols=(),
         now: float | None = None,
     ) -> tuple[bool, str, dict | None]:
+        if admission.service_blocked(daemon, owner):
+            return (
+                False,
+                f"[MERC] {owner}: hyperspace transit in progress - mercenaries unavailable until arrival.",
+                None,
+            )
         ts = float(time.monotonic() if now is None else now)
         spec = resolve_merc_spec(query)
         if spec is None:
@@ -1173,7 +1212,9 @@ class MercenaryManager:
         except RuntimeError:
             pass
 
-    def dismiss_for_owner(self, daemon, owner: str, target: str = 'all') -> tuple[int, str]:
+    def dismiss_for_owner(self, daemon, owner: str, target: str = 'all', *, force: bool = False) -> tuple[int, str]:
+        if not force and admission.service_blocked(daemon, owner):
+            return 0, f"[MERC] {owner}: hyperspace transit in progress - mercenaries unavailable until arrival."
         owned = self.mercs_for_owner(owner)
         if not owned:
             return 0, f"[MERC] {owner}: you have no active hired mercenaries."

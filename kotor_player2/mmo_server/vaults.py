@@ -78,10 +78,15 @@ def capture(daemon, sessions, *, filtered=False):
 def persist(daemon, snapshots, *, check_revision=False):
     if not snapshots:
         return
-    if any(name.strip().casefold() in getattr(daemon, '_held_profiles', set()) for name in snapshots):
-        raise OwnerConflict('Character ownership unresolved')
     from contextlib import nullcontext
-    from . import travel_profiles
+    from . import admission, travel_profiles
+
+    if any(
+        name.strip().casefold() in getattr(daemon, '_held_profiles', set())
+        or admission.service_blocked(daemon, name)
+        for name in snapshots
+    ):
+        raise OwnerConflict('Character ownership unresolved')
 
     previous = {}
     players = {name: daemon._ensure_player(name, mark_dirty=True) for name in snapshots}
@@ -100,6 +105,12 @@ def persist(daemon, snapshots, *, check_revision=False):
                 player.pop(field, None)
             player.update(original)
         raise
+    on_persisted = getattr(daemon, '_on_vault_persisted', None)
+    if callable(on_persisted):
+        try:
+            on_persisted(list(snapshots.keys()))
+        except Exception:
+            pass
 
 
 def import_plan(daemon):

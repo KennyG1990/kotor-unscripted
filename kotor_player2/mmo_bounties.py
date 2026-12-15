@@ -15,7 +15,7 @@ import math
 import random
 import time
 
-from .mmo_server import rewards, weekly_claims
+from .mmo_server import admission, rewards, weekly_claims
 
 
 def _safe_int(val, default: int = 0) -> int:
@@ -248,6 +248,8 @@ class WeeklyBountyManager:
         step = _parse_pos_int(delta)
         if not pname or step <= 0:
             return 0
+        if admission.service_blocked(daemon, pname):
+            return 0
         prec = daemon._ensure_player(pname, mark_dirty=True)
         wb = self.ensure_state(prec, ts=ts)
         contracts = {c['slot']: c for c in self.contracts_for_daemon(daemon, ts=ts)}
@@ -269,6 +271,13 @@ class WeeklyBountyManager:
         *,
         ts: float | None = None,
     ) -> tuple[bool, str]:
+        raw_name = (
+            ((guest_entry or {}).get('guest') or {}).get('name')
+            or (guest_entry or {}).get('name')
+            or pname
+        )
+        if admission.service_blocked(daemon, pname) or admission.service_blocked(daemon, raw_name):
+            return False, f"[BOUNTY] {pname or raw_name}: hyperspace transit in progress - bounties unavailable until arrival."
         if guest_entry is not None:
             pname = rewards.claimant(daemon, guest_entry, pname)
             if not pname:
@@ -373,6 +382,8 @@ class WeeklyBountyManager:
         return ''
 
     def sync_engine_title(self, daemon, pname: str, guest_entry: dict | None = None) -> None:
+        if admission.service_blocked(daemon, pname):
+            return
         prec = daemon._ensure_player(pname)
         label = self.active_title_label(prec)
         cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
@@ -384,6 +395,8 @@ class WeeklyBountyManager:
                 pass
 
     def set_active_title(self, daemon, pname: str, query: str, guest_entry: dict | None = None) -> tuple[bool, str]:
+        if admission.service_blocked(daemon, pname):
+            return False, f"[TITLE] {pname}: hyperspace transit in progress - titles unavailable until arrival."
         prec = daemon._ensure_player(pname, mark_dirty=True)
         self.evaluate_title_unlocks(prec)
         q = str(query or '').strip()
@@ -412,6 +425,8 @@ class WeeklyBountyManager:
         return True, f"[TITLE] {pname} equipped title [{matched.label}]."
 
     def format_weekly_lines(self, daemon, pname: str, *, ts: float | None = None) -> list[str]:
+        if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+            return [f"[WEEKLY BOUNTIES] {pname}: character sync in progress - bounties unavailable until arrival."]
         prec = daemon._ensure_player(pname)
         wb = self.ensure_state(prec, ts=ts)
         contracts = self.contracts_for_daemon(daemon, ts=ts)
@@ -428,6 +443,8 @@ class WeeklyBountyManager:
         return lines
 
     def format_title_summary(self, daemon, pname: str) -> str:
+        if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+            return f"[TITLES] {pname}: character sync in progress - titles unavailable until arrival."
         prec = daemon._ensure_player(pname)
         self.evaluate_title_unlocks(prec)
         unlocked = list(prec.get('unlocked_titles') or ())

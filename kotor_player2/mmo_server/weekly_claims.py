@@ -131,7 +131,7 @@ def reserve(daemon, name, week, candidates, claimed, live, original):
     if daemon.players.get(name) is not live or live.get('name') != name:
         raise StaleProfile
     with _transaction(daemon.cluster_store) as db:
-        if original != _pending_state(daemon, name) or admission.held(daemon, name):
+        if original != _pending_state(daemon, name) or (admission.held(daemon, name) or admission.service_blocked(daemon, name)):
             raise StaleProfile
         profile_refresh.verify_vault(db, name, live)
         profile = _profile(db, name)
@@ -174,7 +174,7 @@ def _pending_state(daemon, name):
 
 def _checkpoint(daemon, name, live, ticket):
     # Only the original character, never the speculative reward copy.
-    if daemon.players.get(name) is not live or admission.held(daemon, name):
+    if daemon.players.get(name) is not live or (admission.held(daemon, name) or admission.service_blocked(daemon, name)):
         raise StaleProfile
     payload = profile_payload(live)
     known = daemon._profile_versions.get(name)
@@ -255,7 +255,8 @@ def finish(daemon, ticket, player, confirmed):
         _verify(db, ticket, ticket.profile)
         revision = profile_version(ticket.profile) if ticket.profile is not None else None
         if (daemon.players.get(ticket.name) is not ticket.live
-                or admission.held(daemon, ticket.name) or ticket.name in daemon._weekly_refresh_required
+                or admission.held(daemon, ticket.name) or admission.service_blocked(daemon, ticket.name)
+                or ticket.name in daemon._weekly_refresh_required
                 or _pending_state(daemon, ticket.name) != ticket.original
                 or daemon._profile_versions.get(ticket.name) != revision):
             raise StaleProfile

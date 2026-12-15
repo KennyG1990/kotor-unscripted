@@ -20,7 +20,9 @@ def read(daemon, name):
     cached = daemon.players.get(name)
     try:
         if (store is not None and cached and cached.get('vault_connection')
-                and not admission.held(daemon, name) and name not in daemon._weekly_refresh_required):
+                and not admission.held(daemon, name)
+                and not admission.service_blocked(daemon, name)
+                and name not in daemon._weekly_refresh_required):
             _refresh_settlement(daemon, name, cached, store)
         return travel_profiles.read(daemon, name)
     except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
@@ -67,6 +69,8 @@ def _review(daemon):
 
 
 def _connection(daemon, row, name):
+    if admission.service_blocked(daemon, name):
+        raise ValueError('Character in gateway transit')
     target = str(row['id'])
     match = item_receipt.recipient(daemon.host, target, name, session=row)
     if not match or not match[0] or not target.isascii() or not target.isdecimal():
@@ -94,6 +98,8 @@ def _wallet(daemon, row, name, connection):
 
 
 def _capture(daemon, row, name, connection, owner):
+    if admission.service_blocked(daemon, name):
+        raise ValueError('Character in gateway transit')
     session = vaults.Session(connection, row['id'], row['guest'].get('id'), row.get('address'))
     snapshot = vaults.capture(daemon, {name: session}, filtered=True)
     if (_connection(daemon, row, name) != connection

@@ -8,6 +8,7 @@ from functools import wraps
 import json
 import math
 import threading
+import weakref
 from weakref import WeakKeyDictionary
 
 from . import (
@@ -16,7 +17,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
-from .mmo_server import bank_credits, bank_items, bank_locker, bank_reservation, bank_state, travel_profiles, vaults
+from .mmo_server import admission, bank_credits, bank_items, bank_locker, bank_reservation, bank_state, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -332,8 +333,16 @@ def format_shop_summary(daemon, tier: int | None = None, *, game_id: str | None 
     return f"[SHOP T{tier} {TIER_NAMES.get(tier, '')}] {' | '.join(bits)}"
 
 
+def _transit_blocked(daemon, speaker: str, service: str = 'service') -> tuple[bool, str] | None:
+    if daemon is not None and admission.service_blocked(daemon, speaker):
+        return False, f"{speaker}: hyperspace transit in progress - {service} unavailable until arrival."
+    return None
+
+
 def buy_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
     """Purchase `count` units of `query` cleanly with fail-closed rollback on grant error."""
+    if (blk := _transit_blocked(daemon, speaker, 'vendor')) is not None:
+        return blk
     if count < 1 or count > MAX_TRADE_QTY:
         return False, f"{speaker}: quantity must be between 1 and {MAX_TRADE_QTY}."
     gid = _player_epoch(daemon)
@@ -435,6 +444,8 @@ def field_quartermaster_price(
 
 def buy_field_quartermaster_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
     """Purchase `count` of `query` from a Warfront Field Quartermaster at Conquest tariff rates."""
+    if (blk := _transit_blocked(daemon, speaker, 'quartermaster')) is not None:
+        return blk
     if count < 1 or count > MAX_TRADE_QTY:
         return False, f"{speaker}: quantity must be between 1 and {MAX_TRADE_QTY}."
     gid = _player_epoch(daemon)
@@ -509,6 +520,8 @@ def buy_field_quartermaster_item(daemon, guest_entry: dict, speaker: str, query:
 
 def sell_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
     """Sell `count` units of unequipped backpack item `query`, failing closed on equipped or missing stacks."""
+    if (blk := _transit_blocked(daemon, speaker, 'vendor')) is not None:
+        return blk
     if count < 1 or count > MAX_TRADE_QTY:
         return False, f"{speaker}: quantity must be between 1 and {MAX_TRADE_QTY}."
     tref = _target_ref(guest_entry, speaker)
@@ -698,6 +711,8 @@ def _parse_positive_qty(val, max_qty: int = MAX_TRADE_QTY) -> int | None:
 def _bank_action(action):
     @wraps(action)
     def guarded(daemon, guest_entry, speaker, target, count=1):
+        if (blk := _transit_blocked(daemon, speaker, 'bank')) is not None:
+            return blk
         if _bank_in_transaction(daemon):
             return False, f"{speaker}: bank action requires a separate transaction."
         try:
@@ -874,6 +889,12 @@ class TradeManager:
         return None
 
     def open_trade(self, p1: str, p2: str) -> tuple[bool, str]:
+        ref = getattr(self, '_daemon', None)
+        daemon = ref() if isinstance(ref, weakref.ReferenceType) else ref
+        if daemon is not None:
+            for pname in (p1, p2):
+                if (blk := _transit_blocked(daemon, pname, 'trade')) is not None:
+                    return blk
         p1_l, p2_l = p1.lower(), p2.lower()
         if p1_l == p2_l:
             return False, f"{p1}: cannot trade with yourself."
@@ -908,6 +929,8 @@ class TradeManager:
             side['confirmed'] = False
 
     def set_credits(self, daemon, guest_entry: dict, speaker: str, amount: int) -> tuple[bool, str]:
+        if (blk := _transit_blocked(daemon, speaker, 'trade')) is not None:
+            return blk
         sess = self.get_session(speaker)
         if sess is None:
             return False, f"{speaker}: no active trade."
@@ -925,6 +948,8 @@ class TradeManager:
         return True, f"[TRADE] {speaker} offered {amount} cr (both confirms reset)."
 
     def add_item(self, daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
+        if (blk := _transit_blocked(daemon, speaker, 'trade')) is not None:
+            return blk
         sess = self.get_session(speaker)
         if sess is None:
             return False, f"{speaker}: no active trade."
@@ -1005,9 +1030,15 @@ class TradeManager:
         return True, f"[TRADE] {speaker} added {count}x {label} (total {new_qty}; confirms reset)."
 
     def confirm(self, daemon, speaker: str, online_by_name: dict[str, dict]) -> tuple[bool, str]:
+        if (blk := _transit_blocked(daemon, speaker, 'trade')) is not None:
+            return blk
         sess = self.get_session(speaker)
         if sess is None:
             return False, f"{speaker}: no active trade."
+        for pname in sess.get('players', ()):
+            if admission.service_blocked(daemon, pname):
+                self._reset_confirms(sess)
+                return False, f"[TRADE] Cannot finalize - {pname} has hyperspace transit in progress."
         low = speaker.lower()
         side = sess['offers'][low]
         side['confirmed'] = True
@@ -1208,6 +1239,8 @@ def respec_cost_for_level(level: int) -> int:
 
 
 def respec_player(daemon, guest_entry: dict, speaker: str, *, confirm: bool = False) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, speaker, 'respec')) is not None:
+        return blk
     lvl = daemon._effective_level(guest_entry)
     cost = respec_cost_for_level(lvl)
     if not confirm:

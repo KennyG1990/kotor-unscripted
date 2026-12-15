@@ -178,6 +178,8 @@ class ReforgeMixin:
         salvage_tier: str | None = None,
     ) -> tuple[bool, str, dict | None]:
         """Atomically swap 1 slotted Essence OR purify Corruption using Salvage Core + credits (`CRAFT-6`)."""
+        if (blk := self._transit_blocked(daemon, pname, 'reforge')) is not None:
+            return False, blk[1], None
         m = str(mode or 'essence').strip().lower()
         if m not in ('essence', 'purify'):
             return False, f"{pname}: unknown reforge mode '{mode}' (expected 'essence' or 'purify').", None

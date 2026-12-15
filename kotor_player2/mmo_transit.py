@@ -129,18 +129,18 @@ class TransitAndHudMixin:
             return saved
         return str(party.get('leader') or pname).strip() or pname
 
-    def _ship_instance_for(self, pname: str, *, refresh_owner: bool = False) -> dict:
+    def _ship_instance_for(self, pname: str, *, refresh_owner: bool = False, allow_stale_gateway: bool = False) -> dict:
         party = self._party_of(pname)
         mode = 'solo'
         if party:
             pid = int(party['id'])
-            prec = travel_profiles.read(self, pname) if refresh_owner else {}
+            prec = travel_profiles.read(self, pname, allow_stale_gateway=allow_stale_gateway) if refresh_owner else {}
             owner = self._party_ship_owner(party, pname, prec)
             if refresh_owner and owner != party.get('leader'):
                 party['leader'] = owner
             mode = 'party'
         else:
-            prec = travel_profiles.read(self, pname) if refresh_owner else self._ensure_player(pname)
+            prec = travel_profiles.read(self, pname, allow_stale_gateway=allow_stale_gateway) if refresh_owner else self._ensure_player(pname)
             saved_pid = party_restore.number(prec)
             visit_owner = str(prec.get('visiting_ship_owner') or '').strip()
             if party_restore.paused(self, prec):
@@ -199,6 +199,8 @@ class TransitAndHudMixin:
         )
 
     def _unlock_ship_hull(self, speaker: str, guest_entry: dict | None, query: str) -> tuple[bool, str]:
+        if admission.service_blocked(self, speaker):
+            return False, f"[SHIP] {speaker}: hyperspace transit in progress - hangar unavailable until arrival."
         hull = sandbox_mod.resolve_ship_hull(query)
         if hull is None:
             opts = ', '.join(h.short_name for h in self._available_ship_hulls())
@@ -254,6 +256,8 @@ class TransitAndHudMixin:
         return True, msg
 
     def _select_ship_hull(self, speaker: str, guest_entry: dict | None, query: str) -> tuple[bool, str]:
+        if admission.service_blocked(self, speaker):
+            return False, f"[SHIP] {speaker}: hyperspace transit in progress - hangar unavailable until arrival."
         hull = sandbox_mod.resolve_ship_hull(query)
         if hull is None:
             opts = ', '.join(h.short_name for h in self._available_ship_hulls())
@@ -284,6 +288,8 @@ class TransitAndHudMixin:
         return True, msg
 
     def _invite_to_ship(self, speaker: str, guest_entry: dict | None, target_query: str, clients) -> tuple[bool, str]:
+        if admission.service_blocked(self, speaker):
+            return False, f"[SHIP] {speaker}: hyperspace transit in progress - boarding access unavailable until arrival."
         raw = str(target_query or '').strip()
         if not raw:
             msg = f"[SHIP] {speaker}: name a player to clear for boarding."
@@ -307,6 +313,8 @@ class TransitAndHudMixin:
         return True, msg
 
     def _kick_from_ship(self, speaker: str, guest_entry: dict | None, target_query: str, clients) -> tuple[bool, str]:
+        if admission.service_blocked(self, speaker):
+            return False, f"[SHIP] {speaker}: hyperspace transit in progress - boarding access unavailable until arrival."
         raw = str(target_query or '').strip()
         if not raw:
             msg = f"[SHIP] {speaker}: name a player to remove."
@@ -469,6 +477,8 @@ class TransitAndHudMixin:
         return self._travel_to_zone(speaker, dest_hull.zone_id, guest_entry=guest_entry)
 
     def _unstuck_to_hub(self, speaker: str, guest_entry: dict) -> bool:
+        if admission.service_blocked(self, speaker):
+            return False
         dpt = self._safe_point(self.districts.get('hub_plaza') or (0.0, 0.0, 0.0), clearance=0.75)
         cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
         tref = str(int(cid)) if cid is not None else speaker
@@ -888,6 +898,8 @@ class TransitAndHudMixin:
 
     @travel_profiles.guarded
     def _chart_ebon_hawk_course(self, speaker, dest_zone_id: str, clients=None) -> bool:
+        if admission.service_blocked(self, speaker):
+            return False
         dest_id = str(dest_zone_id or '').strip().lower()
         spec = sandbox_mod.ZONE_BY_ID.get(dest_id)
         actor_c = self._find_guest_by_name(clients, speaker) if clients else None

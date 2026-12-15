@@ -1054,67 +1054,80 @@ class MultiShardClusterAndMedbayTests(unittest.TestCase):
             host = FakeDedicatedHost(module='danm14aa')
             router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='')
             daemon = sbx_srv.SandboxServerDaemon(root, host, root / 'srv', cfg, ai_router=router, seed=5)
-            daemon.initialize_world()
+            try:
+                daemon.initialize_world()
 
-            # 1. Partial camp kill (1 of 2 mobs slain): second mob stays alive, slain slot waits on camp_respawn_sec
-            camp0 = daemon.camps[0]
-            self.assertEqual(len(camp0['slots']), 2)
-            slain_slot = camp0['slots'][0]
-            victim_id = slain_slot['mob_id']
-            survivor_id = camp0['slots'][1]['mob_id']
-            for s in host.spawned:
-                if s['id'] == victim_id:
-                    s['dead'] = True
-            net = host.state('netstatus')
-            dump = host.state('dumpstate 1000')
-            daemon._update_combat_and_spawns(net, dump, 100.0)
-            self.assertIsNone(slain_slot['mob_id'])
-            self.assertIn(survivor_id, camp0['mobs'])
+                # 1. Partial camp kill (1 of 2 mobs slain): second mob stays alive, slain slot waits on camp_respawn_sec
+                camp0 = daemon.camps[0]
+                self.assertEqual(len(camp0['slots']), 2)
+                slain_slot = camp0['slots'][0]
+                victim_id = slain_slot['mob_id']
+                survivor_id = camp0['slots'][1]['mob_id']
+                for s in host.spawned:
+                    if s['id'] == victim_id:
+                        s['dead'] = True
+                net = host.state('netstatus')
+                dump = host.state('dumpstate 1000')
+                daemon._update_combat_and_spawns(net, dump, 100.0)
+                self.assertIsNone(slain_slot['mob_id'])
+                self.assertIn(survivor_id, camp0['mobs'])
 
-            # Negative check: before cooldown expires, slot stays empty
-            daemon._update_combat_and_spawns(net, dump, 110.0)
-            self.assertIsNone(slain_slot['mob_id'])
+                # Negative check: before cooldown expires, slot stays empty
+                daemon._update_combat_and_spawns(net, dump, 110.0)
+                self.assertIsNone(slain_slot['mob_id'])
 
-            # Anti-spawn-camp deferral: living player within 8m delays respawn by +10s
-            host.clients[0]['guest']['position'] = list(slain_slot['pos'])
-            daemon._update_combat_and_spawns(net, dump, 131.0)
-            self.assertIsNone(slain_slot['mob_id'])
-            self.assertEqual(slain_slot['defer_count'], 1)
+                # Anti-spawn-camp deferral: living player within 8m delays respawn by +10s
+                host.clients[0]['guest']['position'] = list(slain_slot['pos'])
+                daemon._update_combat_and_spawns(net, dump, 131.0)
+                self.assertIsNone(slain_slot['mob_id'])
+                self.assertEqual(slain_slot['defer_count'], 1)
 
-            # Once player steps well clear (> 8m) and deferred window arrives, slain slot respawns cleanly
-            host.clients[0]['guest']['position'] = [100.0, 100.0, 0.0]
-            daemon._update_combat_and_spawns(net, dump, 145.0)
-            self.assertIsNotNone(slain_slot['mob_id'])
-            self.assertNotEqual(slain_slot['mob_id'], victim_id)
+                # Once player steps well clear (> 8m) and deferred window arrives, slain slot respawns cleanly
+                host.clients[0]['guest']['position'] = [100.0, 100.0, 0.0]
+                daemon._update_combat_and_spawns(net, dump, 145.0)
+                self.assertIsNotNone(slain_slot['mob_id'])
+                self.assertNotEqual(slain_slot['mob_id'], victim_id)
 
-            # 2. Wandering patrol kill -> cooldown -> periodic respawn
-            self.assertGreaterEqual(len(daemon.patrols), 1)
-            pat0 = daemon.patrols[0]
-            old_pid = pat0['mob_id']
-            for s in host.spawned:
-                if s['id'] == old_pid:
-                    s['dead'] = True
-            dump2 = host.state('dumpstate 1000')
-            daemon._update_combat_and_spawns(net, dump2, 200.0)
-            self.assertIsNone(pat0['mob_id'])
-            daemon._update_combat_and_spawns(net, dump2, 220.0)
-            self.assertIsNone(pat0['mob_id'])
-            daemon._update_combat_and_spawns(net, dump2, 245.0)
-            self.assertIsNotNone(pat0['mob_id'])
-            self.assertNotEqual(pat0['mob_id'], old_pid)
+                # 2. Wandering patrol kill -> cooldown -> periodic respawn
+                self.assertGreaterEqual(len(daemon.patrols), 1)
+                pat0 = daemon.patrols[0]
+                old_pid = pat0['mob_id']
+                for s in host.spawned:
+                    if s['id'] == old_pid:
+                        s['dead'] = True
+                dump2 = host.state('dumpstate 1000')
+                daemon._update_combat_and_spawns(net, dump2, 200.0)
+                self.assertIsNone(pat0['mob_id'])
+                daemon._update_combat_and_spawns(net, dump2, 220.0)
+                self.assertIsNone(pat0['mob_id'])
+                daemon._update_combat_and_spawns(net, dump2, 245.0)
+                self.assertIsNotNone(pat0['mob_id'])
+                self.assertNotEqual(pat0['mob_id'], old_pid)
+            finally:
+                daemon.shutdown()
 
-            # 3. Missing/dead HQ legend & ambient NPC recovery after npc_respawn_sec
-            leg_tag = next(iter(daemon.hub_legends))
-            old_lid = daemon.hub_legends[leg_tag]['id']
-            host.legends = [x for x in host.legends if x['id'] != old_lid]
-            daemon.last_npc_check = 0.0
-            dump3 = host.state('dumpstate 1000')
-            daemon._maintain_ambient_and_hq_npcs(300.0, {x['id']: x for x in dump3['nearby']})
-            self.assertGreater(daemon.hub_legends[leg_tag].get('down_until', 0.0), 300.0)
-            daemon.last_npc_check = 0.0
-            daemon._maintain_ambient_and_hq_npcs(325.0, {x['id']: x for x in dump3['nearby']})
-            self.assertNotEqual(daemon.hub_legends[leg_tag]['id'], old_lid)
-            self.assertNotIn('down_until', daemon.hub_legends[leg_tag])
+            # 3. Missing/dead HQ legend & ambient NPC recovery after npc_respawn_sec (safe HQ danm13)
+            hq_cfg = sbx_srv.SandboxServerConfig(
+                zone_id='danm13', bot_count=0, npc_respawn_sec=20,
+            ).clean()
+            hq_host = FakeDedicatedHost(module='danm13')
+            hq_router = sbx_srv.SandboxAiRouter(root, hq_cfg, explicit_key='')
+            hq_daemon = sbx_srv.SandboxServerDaemon(root, hq_host, root / 'srv_hq', hq_cfg, ai_router=hq_router, seed=6)
+            try:
+                hq_daemon.initialize_world()
+                leg_tag = next(iter(hq_daemon.hub_legends))
+                old_lid = hq_daemon.hub_legends[leg_tag]['id']
+                hq_host.legends = [x for x in hq_host.legends if x['id'] != old_lid]
+                hq_daemon.last_npc_check = 0.0
+                dump3 = hq_host.state('dumpstate 1000')
+                hq_daemon._maintain_ambient_and_hq_npcs(300.0, {x['id']: x for x in dump3['nearby']})
+                self.assertGreater(hq_daemon.hub_legends[leg_tag].get('down_until', 0.0), 300.0)
+                hq_daemon.last_npc_check = 0.0
+                hq_daemon._maintain_ambient_and_hq_npcs(325.0, {x['id']: x for x in dump3['nearby']})
+                self.assertNotEqual(hq_daemon.hub_legends[leg_tag]['id'], old_lid)
+                self.assertNotIn('down_until', hq_daemon.hub_legends[leg_tag])
+            finally:
+                hq_daemon.shutdown()
 
 
 class RingBufferHost(FakeDedicatedHost):
@@ -1994,10 +2007,10 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(len(ebo_host.redirects) == 1)
             self.assertIn(f':{fp["port"]}', ebo_host.redirects[0][1])
 
-            # Open-world danm14aa shard spawns ONLY Local Surface Transit (no kolto/ops, no cross-planet warp), HUD sn=False
+            # Open-world danm14aa shard spawns Local Surface Transit + veins + conquest (no hub/broker/safe terminals), HUD sn=False
             dan = cluster.ensure_shard('danm14aa')
             dan_host = hosts['danm14aa']
-            self.assertEqual({p['role'] for p in dan_host.placeables}, {'local_transit', 'job_board', 'craft_node_0', 'craft_node_1', 'craft_node_2', 'conquest_beacon'})
+            self.assertEqual({p['role'] for p in dan_host.placeables}, {'local_transit', 'craft_node_0', 'craft_node_1', 'craft_node_2', 'conquest_beacon'})
             self.assertFalse(dan['daemon']._is_in_sanctuary('Kael', [10.0, 10.0, 0.0], 100.0))
             self.assertFalse(fp['daemon']._is_in_sanctuary('Kael', [10.0, 10.0, 0.0], 100.0))
 
@@ -2321,8 +2334,8 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 for zname, expected_roles in (
                     ('tar_m02aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 39, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
                     ('manm26aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 39, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
-                    ('ebo_m12aa', {'galaxy_map': 23, 'ebon_ramp': 53, 'kolto_tank': 39, 'holodeck_term': 53, 'ship_vault': 39, 'craft_bench': 23}),
-                    ('danm14aa', {'local_transit': 53, 'job_board': 53, 'craft_node_0': 72, 'craft_node_1': 133, 'craft_node_2': 77, 'conquest_beacon': 53}),
+                    ('ebo_m12aa', {'galaxy_map': 23, 'ebon_ramp': 53, 'kolto_tank': 67, 'holodeck_term': 53, 'ship_vault': 67, 'craft_bench': 23}),
+                    ('danm14aa', {'local_transit': 53, 'craft_node_0': 72, 'craft_node_1': 133, 'craft_node_2': 77, 'conquest_beacon': 53}),
                 ):
                     by_role = {p['role']: p['appearance'] for p in hosts[zname].placeables}
                     self.assertEqual(by_role, expected_roles, zname)

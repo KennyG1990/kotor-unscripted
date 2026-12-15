@@ -2,7 +2,7 @@
 from contextlib import nullcontext
 from copy import deepcopy
 
-from . import bank_credits, bank_state, travel_profiles
+from . import admission, bank_credits, bank_state, travel_profiles
 
 
 def _credit(manager, record, meta):
@@ -42,6 +42,8 @@ def _credit(manager, record, meta):
 
 
 def withdraw(daemon, row, name, player, index, original, revision):
+    if admission.service_blocked(daemon, name):
+        return False, f"{name}: hyperspace transit in progress - bank unavailable until arrival."
     manager = getattr(daemon, 'craft_mgr', None)
     store = daemon.cluster_store
     if (manager is None or store is None or manager.cluster_store is not store

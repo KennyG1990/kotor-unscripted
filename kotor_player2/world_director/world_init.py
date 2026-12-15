@@ -156,11 +156,16 @@ class WorldInitMixin:
                 if not (isinstance(obj, dict) and int(obj.get('id') or 0) in relocated_hostiles)
             ]
 
-        if self.zone.zone_id == 'liv_m99aa':
+        if self.zone.zone_id == 'liv_m99aa' or (
+            not self.zone.is_safe_zone
+            and not sandbox_mod.is_ship_zone(self.zone.zone_id)
+            and self.zone.kind not in ('flashpoint', 'raid')
+        ):
             try:
                 self._sandbox_op('open_doors')
             except RuntimeError:
                 pass
+        if self.zone.zone_id == 'liv_m99aa':
             self._cleanup_liv_m99aa_npcs(nearby)
 
         stripped, seeded = strip_and_seed_containers(
@@ -236,7 +241,12 @@ class WorldInitMixin:
                     class_key=npc.class_key, faction_id=hq_spec.faction_id, title=npc.title, greeting=npc.greeting,
                     talkRequests=0, pos=list(spot),
                 )
-        else:
+        elif (
+            self.zone.is_hub
+            and self.zone.is_safe_zone
+            and not sandbox_mod.is_ship_zone(self.zone.zone_id)
+            and self.zone.kind not in ('flashpoint', 'raid')
+        ):
             for npc in HUB_NPCS:
                 info = sandbox_mod.spawn_and_equip_bot(
                     self.host,
@@ -266,57 +276,61 @@ class WorldInitMixin:
             occupied_hub.append(tuple(greeter['pos']))
 
         if not sandbox_mod.is_ship_zone(self.zone.zone_id) and self.zone.kind not in ('flashpoint', 'raid'):
-            flavor = dq_mod.PLANET_FLAVOR.get(self.zone.planet, dq_mod.PLANET_FLAVOR['Taris'])
-            hunt_z = sandbox_mod.PLANET_HUNTING_ZONE.get(self.zone.planet)
-            self.board_offers = dq_mod.generate_board_offers(
-                self.ai_router,
-                self.zone,
-                self.rng,
-                planet_hunting_zone=hunt_z,
-            )
-            bspot = self._pick_clear_hub_spot(base_pt, walkable_pts, occupied_hub, min_base=2.6, max_base=11.0, min_sep=2.2)
-            try:
-                binfo = sandbox_mod.spawn_and_equip_bot(
-                    self.host,
-                    dict(
-                        name=flavor['broker_name'],
+            if self.zone.is_hub or self.zone.is_safe_zone:
+                flavor = dq_mod.PLANET_FLAVOR.get(self.zone.planet, dq_mod.PLANET_FLAVOR['Taris'])
+                hunt_z = sandbox_mod.PLANET_HUNTING_ZONE.get(self.zone.planet)
+                self.board_offers = dq_mod.generate_board_offers(
+                    self.ai_router,
+                    self.zone,
+                    self.rng,
+                    planet_hunting_zone=hunt_z,
+                )
+                bspot = self._pick_clear_hub_spot(base_pt, walkable_pts, occupied_hub, min_base=2.6, max_base=11.0, min_sep=2.2)
+                try:
+                    binfo = sandbox_mod.spawn_and_equip_bot(
+                        self.host,
+                        dict(
+                            name=flavor['broker_name'],
+                            tag='mmo_quest_broker',
+                            class_key='consular',
+                            faction='arbiter',
+                        ),
+                    )
+                    bid = int(binfo['id'])
+                    try:
+                        self._sandbox_op('set_faction', bid, 5)
+                    except RuntimeError:
+                        pass
+                    try:
+                        self._sandbox_op('move', str(bid), f'{float(bspot[0]):.2f}', f'{float(bspot[1]):.2f}', f'{float(bspot[2]):.2f}')
+                    except RuntimeError:
+                        pass
+                    try:
+                        self._sandbox_op('interact_register', bid, 'quest_broker')
+                    except RuntimeError:
+                        pass
+                    self.quest_broker = dict(
+                        id=bid,
                         tag='mmo_quest_broker',
-                        class_key='consular',
-                        faction='arbiter',
-                    ),
-                )
-                bid = int(binfo['id'])
-                try:
-                    self._sandbox_op('set_faction', bid, 5)
+                        name=flavor['broker_name'],
+                        title=flavor['broker_title'],
+                        role='quest_broker',
+                        talkRequests=0,
+                        pos=list(bspot),
+                    )
+                    # Everyone says "the job board", so there is one to see, beside the person who keeps it.
+                    jb = self._spawn_placeable_terminal(
+                        self.PLC_INFO_TERMINAL, 'mmo_job_board', 'job_board',
+                        (float(bspot[0]) + 1.6, float(bspot[1]) + 0.8, float(bspot[2])), 'Job Board',
+                        avoid_pts=occupied_hub,
+                    )
+                    occupied_hub.append(tuple(bspot))
+                    if jb:
+                        occupied_hub.append(tuple(jb['pos']))
                 except RuntimeError:
-                    pass
-                try:
-                    self._sandbox_op('move', str(bid), f'{float(bspot[0]):.2f}', f'{float(bspot[1]):.2f}', f'{float(bspot[2]):.2f}')
-                except RuntimeError:
-                    pass
-                try:
-                    self._sandbox_op('interact_register', bid, 'quest_broker')
-                except RuntimeError:
-                    pass
-                self.quest_broker = dict(
-                    id=bid,
-                    tag='mmo_quest_broker',
-                    name=flavor['broker_name'],
-                    title=flavor['broker_title'],
-                    role='quest_broker',
-                    talkRequests=0,
-                    pos=list(bspot),
-                )
-                # Everyone says "the job board", so there is one to see, beside the person who keeps it.
-                jb = self._spawn_placeable_terminal(
-                    self.PLC_INFO_TERMINAL, 'mmo_job_board', 'job_board',
-                    (float(bspot[0]) + 1.6, float(bspot[1]) + 0.8, float(bspot[2])), 'Job Board',
-                    avoid_pts=occupied_hub,
-                )
-                occupied_hub.append(tuple(bspot))
-                if jb:
-                    occupied_hub.append(tuple(jb['pos']))
-            except RuntimeError:
+                    self.quest_broker = None
+            else:
+                self.board_offers = []
                 self.quest_broker = None
             self._vendor_walkable_pts = list(walkable_pts)
             self._vendor_occupied_hub = list(occupied_hub)
@@ -386,6 +400,25 @@ class WorldInitMixin:
         for pt in outer_candidates:
             if all(math.hypot(pt[0] - op[0], pt[1] - op[1]) >= 8.0 for op in outer_anchors):
                 outer_anchors.append(pt)
+        if not outer_anchors and walkable_pts:
+            # Winding corridor modules (e.g. tar_m03aa) can fail straight-line trigger chords
+            # while holding real walkable points along the hallway; prefer them over off-mesh rays.
+            for clear_r, max_d, dist_sep in ((4.0, 56.0, 16.0), (0.0, 65.0, 0.0)):
+                corr_candidates = sorted(
+                    (
+                        pt for pt in walkable_pts
+                        if 19.0 <= math.hypot(pt[0] - base_pt[0], pt[1] - base_pt[1]) <= max_d
+                        and pt[0] >= min_x
+                        and (dist_sep <= 0.0 or all(math.hypot(pt[0] - dp[0], pt[1] - dp[1]) >= dist_sep for dp in self.districts.values()))
+                        and (clear_r <= 0.0 or all(math.hypot(pt[0] - tp[0], pt[1] - tp[1]) >= clear_r for tp in trigger_pts))
+                    ),
+                    key=lambda pt: math.hypot(pt[0] - base_pt[0], pt[1] - base_pt[1]),
+                )
+                for pt in corr_candidates:
+                    if all(math.hypot(pt[0] - op[0], pt[1] - op[1]) >= 6.0 for op in outer_anchors):
+                        outer_anchors.append(pt)
+                if outer_anchors:
+                    break
         if not outer_anchors and trigger_pts:
             outer_anchors = [
                 (

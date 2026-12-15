@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import threading
+import weakref
 from .. import cluster_store as store_mod
 from ..crafting_storage import CraftingConflict
 
@@ -25,8 +26,17 @@ class CraftingStoreMixin:
         self.data = self._empty_state(self.server_seed)
         self._revision = None
         self._paused = False
+        self._daemon = None
         self.sessions: dict[str, dict] = {}
         self._load()
+
+    def _transit_blocked(self, daemon, pname: str, service: str = 'crafting') -> tuple[bool, str] | None:
+        from ..mmo_server import admission
+        ref = getattr(self, '_daemon', None)
+        d = daemon if daemon is not None else (ref() if isinstance(ref, weakref.ReferenceType) else ref)
+        if d is not None and admission.service_blocked(d, pname):
+            return False, f'{pname}: hyperspace transit in progress - {service} unavailable until arrival.'
+        return None
 
     def _crafting_path(self) -> Path:
         return self.server_dir / 'crafting.json'

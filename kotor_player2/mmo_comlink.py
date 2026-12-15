@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from .mmo_server import bank_credits, bank_state, item_receipt, rewards, transit, travel_profiles, weekly_claims
+from .mmo_server import admission, bank_credits, bank_state, item_receipt, rewards, transit, travel_profiles, weekly_claims
 
 from . import (
     conquest as conquest_mod,
@@ -46,6 +46,8 @@ def _tier_range_label(tier: int, game_id: str) -> str:
 
 
 def open_main_comlink(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     prec = daemon._ensure_player(pname)
     lvl = daemon._effective_level(guest_entry)
     party = daemon._party_of(pname)
@@ -281,6 +283,8 @@ def open_bank_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
 
 
 def open_character_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     lvl = daemon._effective_level(guest_entry)
     cost = econ.respec_cost_for_level(lvl)
     spec = {
@@ -683,6 +687,8 @@ def open_faction_leads_menu(daemon, cid: int, pname: str, guest_entry: dict, pag
 
     GUIDE-3: places are named in words a player can follow ("Anchorhead Hunting Lodge on Tatooine"), never zone ids.
     """
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     gmode = getattr(getattr(daemon, 'config', None), 'galaxy_mode', 'k1') or 'k1'
     prec = daemon._ensure_player(pname)
     msgs = leads_mod.message_rows(prec, limit=4)
@@ -927,6 +933,8 @@ def _party_action(daemon, cid, pname, entry, party):
 
 
 def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     party = daemon._party_of(pname)
     p_txt = f"Party #{party['id']}: {', '.join(party['members'])}" if party else 'Solo'
     g = daemon.guild_mgr.guild_of(pname) if hasattr(daemon, 'guild_mgr') else None
@@ -959,6 +967,8 @@ def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
 
 def open_lieutenant_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Open opt-in Signature Lieutenant management & budget-guarded Player2 menu (`MERC-2`)."""
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     mgr = getattr(daemon, 'merc_mgr', None)
     if mgr is None:
         return False
@@ -1135,6 +1145,8 @@ def open_droid_protocol_menu(
 
 def open_mercenary_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Paginated Mercenary Hiring & Guild Wars 4-Slot Squad Roster menu (`MERC-1`/`MERC-2`)."""
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     mgr = getattr(daemon, 'merc_mgr', None)
     if mgr is None:
         return False

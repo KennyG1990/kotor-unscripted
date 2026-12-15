@@ -53,4 +53,12 @@ def commit(daemon, name, player, expected, ticket, snapshot, **changes):
             player.update(old)
             raise
         daemon._profile_versions.update(versions)
-        return select(daemon, name, player)
+        result = select(daemon, name, player)
+    if snapshot:
+        on_persisted = getattr(daemon, '_on_vault_persisted', None)
+        if callable(on_persisted):
+            try:
+                on_persisted([name])
+            except Exception:
+                pass
+    return result
