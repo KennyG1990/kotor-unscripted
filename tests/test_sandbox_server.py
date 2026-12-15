@@ -1763,6 +1763,36 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertFalse(cls_blk['promoted'])
             self.assertEqual(cls_blk['reason'], 'nonforce_locked')
 
+            # 5. COMBAT-3 Distracting Blow (313) & Trip Attack (314) prime Tech combos
+            # with an 8s window, ignore self-target casts during polling, and enforce
+            # no self-detonation & same-alignment rules.
+            daemon.boss['hp'] = 2000
+            daemon.boss['maxhp'] = 2000
+            daemon.boss['ward_active'] = False
+            daemon.events.clear()
+            t1 = _time.monotonic() + 50.0
+            # Self-targeted personal cast must not prime the player themselves
+            host.object_actions[200] = [dict(type='cast_spell_at_object', spell=313, target=200)]
+            daemon._poll_force_combos(host.clients, {}, t1, guest_actions={200: host.object_actions[200]})
+            self.assertNotIn(200, daemon._force_primers)
+
+            # Enemy-targeted Distracting Blow (313) primes Tech combo; partner Rapid Shot detonates
+            self.assertFalse(daemon.record_force_cast('Aria', 313, boss_id, now=t1, clients=host.clients))
+            self.assertIn(boss_id, daemon._force_primers)
+            self.assertEqual(daemon._force_primers[boss_id]['kind'], 'tech')
+            # Self-detonation blocked
+            self.assertFalse(daemon.record_combat_feat('Aria', 30, boss_id, now=t1 + 0.5, clients=host.clients))
+            # Cross-alignment Light/Dark blocked
+            daemon.players['Aria']['alignment'] = 85  # Light
+            daemon.players['Vex']['alignment'] = 15   # Dark
+            self.assertFalse(daemon.record_combat_feat('Vex', 30, boss_id, now=t1 + 0.6, clients=host.clients))
+            # Aligned partner Vex detonates Trip Attack (314) within 8s
+            daemon.players['Vex']['alignment'] = 80
+            daemon._force_primers.pop(boss_id, None)
+            self.assertFalse(daemon.record_force_cast('Aria', 314, boss_id, now=t1 + 1.0, clients=host.clients))
+            self.assertTrue(daemon.record_combat_feat('Vex', 30, boss_id, now=t1 + 2.0, clients=host.clients))
+            self.assertTrue(any('CONCUSSIVE BREACH!' in e for e in daemon.events))
+
             # 5. Lv-20 Star Forge Raid gate blocks Lv 8 from Ebon Hawk, allows Lv 20
             daemon.zone = sbx_srv.sandbox_mod.ZONE_BY_ID['ebo_m12aa']
             self.assertFalse(daemon._travel_to_zone('Aria', 'raid_star_forge', guest_entry=aria))

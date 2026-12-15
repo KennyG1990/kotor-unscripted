@@ -166,6 +166,8 @@ public:
      */
     void addPhysicalAttacks(const Creature &attacker, const Object &target,
                             FeatType feat = FeatType::Invalid);
+    /** COMBAT-3 / FORMS-4: queue one weapon attack flagged `fromReaction`. */
+    void addReactionAttack(const Creature &attacker, const Object &target, int extraDamage = 0);
 
     /**
      * Apply the once-per-action effects of a melee combat feat.
@@ -240,6 +242,8 @@ private:
         int edge {0}; // sw5e::Edge as int: 0 none, 1 advantage, 2 disadvantage
         sw5e::RollHookResult d20Hook;
         bool fromReaction {false}; // COMBAT-2: made as a reaction; no reaction or on-hit proc fires on it
+        int damageFlags {static_cast<int>(DamageType::Bludgeoning)};
+        int pureNonForceHeroBonus {0};
         DamagePacket damage;
         DamagePacket redirectedDamage;
     };
@@ -252,7 +256,7 @@ private:
         int attackRollBonus,
         int attackThreatBonus,
         int damageBonus);
-    void resolveDamage(Object &target);
+    void resolveDamage(Creature &attacker, Object &target);
     void playAttackSounds(const Attack &attack, Game &game, ServicesView &services, Creature &attacker, Object &target);
     void signalAttack(
         Attack &attack,

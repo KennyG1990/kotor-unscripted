@@ -392,6 +392,12 @@ void DamagePacket::resolve(Object &object) {
     amount = applyDamageImmunity(object, damageType, amount);
     amount = applyDamageResistance(object, damageType, amount);
     amount = applyDamageReduction(object, damageType, _power, amount);
+    if (_meleeAttack && !_fromReaction && amount > 0 && !object.plotFlag()) {
+        if (auto *defender = dynamic_cast<Creature *>(&object)) {
+            auto attackerObj = _attacker.lock();
+            amount = defender->tryApplyParryReaction(amount, attackerObj.get());
+        }
+    }
     _resolvedDamage = amount;
 }
 

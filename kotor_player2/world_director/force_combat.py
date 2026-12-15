@@ -242,6 +242,8 @@ class ForceCombatMixin:
                     tid = act.get('target')
                     if sid is None or not tid:
                         continue
+                    if int(sid) in (313, 314) and int(tid) == int(gid):
+                        continue
                     dedup = ('spell', int(gid), int(sid), int(tid))
                     if dedup in self._seen_cast_keys:
                         continue

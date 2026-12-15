@@ -359,6 +359,7 @@ void applyCoopLevelUp(Game &game, Creature &companion, const CreatureAttributes 
     companion.attributes() = attributes;
     companion.setMaxHitPoints(companion.hitPoints() + clazz->hitdie());
     companion.addBaseForcePoints(clazz->forcePointsPerLevel());
+    companion.syncSuperiorityPool();
 }
 
 CoopLevelUpOptions coopLevelUpOptions(const IFeats &feats, const ISpells &spells, const CreatureClass &clazz,
@@ -492,6 +493,31 @@ std::string coopLevelUpOptionsJson(const CoopLevelUpOptions &options) {
     return json::serialize(root);
 }
 
+static CreatureAttributes attributesForFirstLevelCreation(
+    const CreatureAttributes &attributes,
+    const CreatureClass &clazz) {
+    CreatureAttributes preLevel;
+    for (const auto &[cls, lvl] : attributes.classLevels()) {
+        int adjusted = (cls && cls->type() == clazz.type()) ? std::max(0, lvl - 1) : lvl;
+        if (adjusted > 0) {
+            preLevel.addClassLevels(cls, adjusted);
+        }
+    }
+    for (const auto &[ability, score] : attributes.abilityScores()) {
+        preLevel.setAbilityScore(ability, score);
+    }
+    for (const auto &[skill, rank] : attributes.skillRanks()) {
+        preLevel.setSkillRank(skill, rank);
+    }
+    for (FeatType feat : attributes.feats()) {
+        preLevel.addFeat(feat);
+    }
+    for (SpellType spell : attributes.spells()) {
+        preLevel.addSpell(spell);
+    }
+    return preLevel;
+}
+
 CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass &clazz, const CreatureAttributes &attributes) {
     CoopLevelUpOptions options;
     options.clazz = static_cast<int>(clazz.type());
@@ -515,7 +541,8 @@ CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass 
     }
     // The creation feats screen: the class's first-level gain.
     options.featChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type())));
-    for (auto type : feats.getLevelUpCandidates(attributes, clazz)) {
+    CreatureAttributes eligibilityAttrs = attributesForFirstLevelCreation(attributes, clazz);
+    for (auto type : feats.getLevelUpCandidates(eligibilityAttrs, clazz)) {
         CoopLevelUpOptions::Pick pick;
         pick.id = static_cast<int>(type);
         if (auto feat = feats.get(type)) {
@@ -538,7 +565,7 @@ CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass 
         }
     }
     if (options.featChoices > 0) {
-        for (auto feat : pickRecommendedFeats(feats, attributes, clazz, options.featChoices)) {
+        for (auto feat : pickRecommendedFeats(feats, eligibilityAttrs, clazz, options.featChoices)) {
             options.recommended.feats.push_back(static_cast<int>(feat));
         }
     }
@@ -575,12 +602,14 @@ std::string applyCoopCreationChoice(const IFeats &feats, const CreatureClass &cl
     if (static_cast<int>(choice.feats.size()) > featChoices) {
         return "more feats than a new character chooses";
     }
+    CreatureAttributes eligibilityAttrs = attributesForFirstLevelCreation(result, clazz);
     for (int feat : choice.feats) {
         auto type = static_cast<FeatType>(feat);
-        if (result.hasFeat(type) || !feats.isLevelUpCandidate(type, result, clazz)) {
+        if (result.hasFeat(type) || !feats.isLevelUpCandidate(type, eligibilityAttrs, clazz)) {
             return "a feat a new character of this class cannot take";
         }
         result.addFeat(type);
+        eligibilityAttrs.addFeat(type);
     }
     attributes = result;
     return std::string();

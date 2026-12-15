@@ -149,7 +149,28 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Dark Regenerate",
         "Lv 38 Dark Capstone: cheat lethal death once within 10s at 25% HP with Undying Rage (50 FP, 45s CD).",
         "Void Drain",
-        "Lv 45 Capstone: drain HP and Force Points from up to 3 nearby foes to restore your own (55 FP, 25s CD)."};
+        "Lv 45 Capstone: drain HP and Force Points from up to 3 nearby foes to restore your own (55 FP, 25s CD).",
+        // Wave 3 COMBAT-3 SW5e Maneuver Pack strings (indices 48..67, resolved via kOwnStrRefFlag)
+        "Commander's Strike",
+        "Forfeit your next attack round so an ally within 9m uses their reaction to strike (+1 superiority die damage).",
+        "Distracting Blow",
+        "Arm your next landed hit (3s) to add a superiority die to damage and give the next ally attack Advantage for 6s.",
+        "Trip Attack",
+        "Arm your next landed hit (3s) to add a superiority die to damage; Large-or-smaller targets save Fortitude or fall.",
+        "Pushing Attack",
+        "Arm your next landed hit (3s) to add a superiority die to damage; Large-or-smaller targets save Fortitude or slide 4.5m.",
+        "Menacing Attack",
+        "Arm your next landed hit (3s) to add a superiority die to damage; targets save Will or become Frightened for 6s.",
+        "Sweeping Attack",
+        "Arm your next landed melee hit (3s) to cleave another foe within 1.5m for superiority die damage on beat Defense.",
+        "Penetrating Shot",
+        "Arm your next landed ranged hit (3s) to pierce up to 2 foes within 4.5m behind target for superiority die damage.",
+        "Riposte",
+        "Ready stance: when a melee foe misses you, spend your reaction and 1 die to counterstrike (+die damage).",
+        "Return Fire",
+        "Ready stance (ranged): when a ranged foe misses you, spend your reaction and 1 die to fire back (+die damage).",
+        "Parry",
+        "Ready stance: when hit in melee, spend your reaction and 1 die to reduce damage by the die + maneuver modifier."};
     return kStrings;
 }
 
@@ -456,12 +477,34 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellStartRow + 9, "SW_FORCE_LIGHTSABERS", 42, 43, "ip_f_lght_01", "1", "45", "0", "P", "0", "0", nullptr},
         {kOwnSpellStartRow + 10, "SW_DARK_REGENERATE", 44, 45, "ip_f_heal_01", "1", "50", "0", "P", "0", "0", nullptr},
         {kOwnSpellStartRow + 11, "SW_VOID_DRAIN", 46, 47, "ip_f_mnd_01", "1", "55", "1", "M", "0", "350", nullptr},
+        // COMBAT-3: SW5e Maneuver Pack (rows 312..321)
+        {kOwnSpellWave3StartRow + 0, "SW_COMMANDERS_STRIKE", 48, 49, "ip_f_val_01", "1", "0", "0", "M", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 1, "SW_DISTRACTING_BLOW", 50, 51, "ip_f_arm_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 2, "SW_TRIP_ATTACK", 52, 53, "ip_f_res_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 3, "SW_PUSHING_ATTACK", 54, 55, "ip_f_aura_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 4, "SW_MENACING_ATTACK", 56, 57, "ip_f_mnd_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 5, "SW_SWEEPING_ATTACK", 58, 59, "ip_f_lght_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 6, "SW_PENETRATING_SHOT", 60, 61, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 7, "SW_RIPOSTE", 62, 63, "ip_f_spd_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 8, "SW_RETURN_FIRE", 64, 65, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 9, "SW_PARRY", 66, 67, "ip_f_shld_01", "1", "0", "0", "P", "0", "0", nullptr},
     };
     return kSpells;
 }
 
 const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
-    static const std::vector<OwnFeatRowDef> kFeats {};
+    static const std::vector<OwnFeatRowDef> kFeats {
+        {kOwnFeatStartRow + 0, "SW_MANEUVER_COMMANDER", 48, 49, "ip_f_val_01", "FEAT_SW_COMMANDERS_STRIKE", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 1, "SW_MANEUVER_DISTRACT", 50, 51, "ip_f_arm_01", "FEAT_SW_DISTRACTING_BLOW", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 2, "SW_MANEUVER_TRIP", 52, 53, "ip_f_res_01", "FEAT_SW_TRIP_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 3, "SW_MANEUVER_PUSH", 54, 55, "ip_f_aura_01", "FEAT_SW_PUSHING_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 4, "SW_MANEUVER_MENACE", 56, 57, "ip_f_mnd_01", "FEAT_SW_MENACING_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 5, "SW_MANEUVER_SWEEP", 58, 59, "ip_f_lght_01", "FEAT_SW_SWEEPING_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 6, "SW_MANEUVER_PENETRATE", 60, 61, "ip_f_brst_01", "FEAT_SW_PENETRATING_SHOT", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 7, "SW_MANEUVER_RIPOSTE", 62, 63, "ip_f_spd_01", "FEAT_SW_RIPOSTE", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 8, "SW_MANEUVER_RETURN_FIRE", 64, 65, "ip_f_brst_01", "FEAT_SW_RETURN_FIRE", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 9, "SW_MANEUVER_PARRY", 66, 67, "ip_f_shld_01", "FEAT_SW_PARRY", "0", "1", "****", "****", "2", "1", "1"},
+    };
     return kFeats;
 }
 
@@ -519,7 +562,7 @@ void appendOwnSpellRows(
             setCol(cells, "category", (def.hostile && std::string(def.hostile) == "1") ? "0x1102" : "0x1101");
         }
         setCol(cells, "forcepoints", def.forcePoints ? def.forcePoints : "0");
-        setCol(cells, "pips", "1");
+        setCol(cells, "pips", def.pips ? def.pips : "1");
         setCol(cells, "prerequisites", kDeletedCell);
         setCol(cells, "hostilesetting", def.hostile ? def.hostile : "0");
         setCol(cells, "range", def.range ? def.range : "P");
@@ -563,6 +606,7 @@ void appendOwnFeatRows(
             setCol(cells, "constant", def.constant);
         }
         setCol(cells, "allclassescanuse", def.allClassesCanUse ? def.allClassesCanUse : "1");
+        setCol(cells, "sol_list", def.solList ? def.solList : kDeletedCell);
         setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
         setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);
         setCol(cells, "mincharlevel", def.minCharLevel ? def.minCharLevel : "1");

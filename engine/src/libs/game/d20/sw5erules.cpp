@@ -270,6 +270,87 @@ bool parseRestKind(const std::string &text, RestKind &kind) {
     return false;
 }
 
+int superiorityDieCount(int martialLevel) {
+    if (martialLevel < 2) {
+        return 0;
+    }
+    if (martialLevel <= 4) {
+        return 2;
+    }
+    if (martialLevel <= 8) {
+        return 3;
+    }
+    if (martialLevel <= 12) {
+        return 4;
+    }
+    if (martialLevel <= 16) {
+        return 5;
+    }
+    return 6;
+}
+
+int superiorityDieSides(int martialLevel) {
+    if (martialLevel < 2) {
+        return 0;
+    }
+    if (martialLevel <= 4) {
+        return 4;
+    }
+    if (martialLevel <= 8) {
+        return 6;
+    }
+    if (martialLevel <= 12) {
+        return 8;
+    }
+    if (martialLevel <= 16) {
+        return 10;
+    }
+    return 12;
+}
+
+int maneuversKnownLimit(int martialLevel) {
+    if (martialLevel < 2) {
+        return 0;
+    }
+    if (martialLevel == 2) {
+        return 1;
+    }
+    if (martialLevel <= 4) {
+        return 2;
+    }
+    if (martialLevel <= 6) {
+        return 4;
+    }
+    if (martialLevel <= 8) {
+        return 5;
+    }
+    if (martialLevel <= 10) {
+        return 6;
+    }
+    if (martialLevel <= 12) {
+        return 7;
+    }
+    if (martialLevel <= 14) {
+        return 9;
+    }
+    if (martialLevel <= 16) {
+        return 10;
+    }
+    if (martialLevel <= 18) {
+        return 11;
+    }
+    return 12;
+}
+
+int rollSuperiorityDie(int martialLevel, const RandomIntFn &random) {
+    int sides = superiorityDieSides(martialLevel);
+    if (sides <= 0) {
+        return 0;
+    }
+    int rolled = random ? random(1, sides) : randomInt(1, sides);
+    return std::clamp(rolled, 1, sides);
+}
+
 } // namespace sw5e
 
 } // namespace game

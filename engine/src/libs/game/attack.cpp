@@ -21,6 +21,7 @@
 
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 #include "action/commonactions.h"
 #include "reone/game/hitvisuals.h"
@@ -353,6 +354,9 @@ static AttackResolution computeAttack(
 
     // Attack roll (COMBAT-2: through the attacker's edge and single-pass roll hook)
     resolution.edge = attacker.edgeFor(sw5e::RollKind::Attack, &target);
+    if (targetCreature) {
+        targetCreature->consumeDistractedFor(attacker);
+    }
     {
         auto d20 = sw5e::rollD20(resolution.edge);
         bool initialPassing = attacker.hasAssuredHit() ||
@@ -755,10 +759,10 @@ void AttackBuffer::addPhysicalAttack(
         weapon,
         offHand);
     attackBonusBreakdown.featBonus = attackRollBonus;
-    attackRollBonus = attackBonusBreakdown.total();
-    if (isPureNonForceHero(attacker)) {
-        attackRollBonus += 2 + std::min(4, attacker.attributes().getAggregateLevel() / 5);
-    }
+    const int heroBonus = isPureNonForceHero(attacker)
+                              ? (2 + std::min(4, attacker.attributes().getAggregateLevel() / 5))
+                              : 0;
+    attackRollBonus = attackBonusBreakdown.total() + heroBonus;
 
     auto handItem = weapon
                         ? std::shared_ptr<Item>()
@@ -804,6 +808,8 @@ void AttackBuffer::addPhysicalAttack(
     _attacks.back().secondDie = resolution.secondDie;
     _attacks.back().edge = static_cast<int>(resolution.edge);
     _attacks.back().d20Hook = resolution.d20Hook;
+    _attacks.back().damageFlags = damageFlags;
+    _attacks.back().pureNonForceHeroBonus = heroBonus;
 
     if (resolution.result == AttackResultType::Deflected && resolution.redirected && weapon) {
         _attacks.back().redirected = true;
@@ -841,12 +847,32 @@ void AttackBuffer::addPhysicalAttack(
     }
 }
 
-void AttackBuffer::resolveDamage(Object &target) {
+void AttackBuffer::addReactionAttack(
+    const Creature &attacker,
+    const Object &target,
+    int extraDamage) {
+    auto weapon = attacker.getEquippedItem(InventorySlots::rightWeapon);
+    addPhysicalAttack(
+        attacker,
+        target,
+        weapon.get(),
+        Source::Main,
+        0,
+        0,
+        std::max(0, extraDamage));
+    _attacks.back().fromReaction = true;
+}
+
+void AttackBuffer::resolveDamage(Creature &attacker, Object &target) {
+    std::weak_ptr<Object> attackerWeak;
+    if (auto live = attacker.game().getObjectById(attacker.id()); live.get() == &attacker) {
+        attackerWeak = live;
+    }
     for (Attack &attack : _attacks) {
         if (attack.damage.empty()) {
             continue;
         }
-
+        attack.damage.setAttackContext(!attack.ranged, attack.fromReaction, attackerWeak);
         attack.damage.resolve(target);
     }
 }
@@ -856,7 +882,7 @@ void AttackBuffer::resolve(Creature &attacker, Object &target) {
         throw std::logic_error("Physical attack buffer is empty");
     }
 
-    resolveDamage(target);
+    resolveDamage(attacker, target);
     for (Attack &attack : _attacks) {
         if (attack.redirected && !attack.redirectedDamage.empty()) {
             attack.redirectedDamage.resolve(attacker);
@@ -980,7 +1006,7 @@ void AttackBuffer::signalAttack(
                           target.position() + glm::vec3(0.0f, 0.0f, 1.0f),
                           attack.ranged, landed, deflected, parried, crit);
         if (coop->isHost() && coop->freeMode()) {
-            int totalRoll = attack.roll + attack.attackBonusBreakdown.total() + attack.d20Hook.bonus;
+            int totalRoll = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus + attack.d20Hook.bonus;
             int dmg = attack.damage.empty() ? 0 : game.scaleDamageForDifficulty(attack.damage.resolvedDamage(), target);
             std::string verb = deflected ? " deflected by "
                              : parried   ? " parried by "
@@ -1020,6 +1046,23 @@ void AttackBuffer::signalAttack(
             attack.source == Source::Offhand ? InventorySlots::leftWeapon : InventorySlots::rightWeapon);
         if (weapon) {
             applyOnHitProperties(game, services, attacker, *weapon, *targetCreature);
+        }
+    }
+    if (!attack.fromReaction) {
+        if (isAttackSuccessful(attack.result)) {
+            const int attackTotal = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus + attack.d20Hook.bonus;
+            tactical_abilities::applyArmedManeuverOnHit(
+                game,
+                attacker,
+                target,
+                attackTotal,
+                attack.roll,
+                attack.damageFlags,
+                attack.ranged);
+        } else if (targetCreature &&
+                   (attack.result == AttackResultType::Miss ||
+                    (!attack.ranged && attack.result == AttackResultType::Parried))) {
+            tactical_abilities::tryTriggerMissReaction(game, attacker, *targetCreature, attack.ranged);
         }
     }
 }

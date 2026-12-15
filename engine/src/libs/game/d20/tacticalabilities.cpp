@@ -19,24 +19,30 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/format.hpp>
 #include <glm/gtc/constants.hpp>
 
 #include "reone/game/action/attackobject.h"
+#include "reone/game/attack.h"
+#include "reone/game/combatfeedback.h"
 #include "reone/game/coopsession.h"
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spell.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/effect/acincrease.h"
 #include "reone/game/effect/attackdecrease.h"
 #include "reone/game/effect/attackincrease.h"
 #include "reone/game/effect/damage.h"
 #include "reone/game/effect/damageforcepoints.h"
 #include "reone/game/effect/damageincrease.h"
+#include "reone/game/effect/frightened.h"
 #include "reone/game/effect/heal.h"
+#include "reone/game/effect/knockdown.h"
 #include "reone/game/effect/movementspeeddecrease.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/temporaryhitpoints.h"
@@ -182,7 +188,86 @@ bool isAllyBetween(const Creature &a, const Creature &b) {
     return a.faction() == b.faction();
 }
 
+bool hasRangedWeaponEquipped(const Creature &creature) {
+    auto weapon = creature.getEquippedItem(InventorySlots::rightWeapon);
+    return weapon && weapon->isRanged();
+}
+
+bool inWeaponReach(const Creature &attacker, const Object &target) {
+    float reach = hasRangedWeaponEquipped(attacker) ? 26.0f : 4.5f;
+    return glm::distance(attacker.position(), target.position()) <= reach;
+}
+
+std::string remainingDiceSuffix(const Creature &creature) {
+    const auto *pool = creature.chargePool(sw5e::kSuperiorityPoolId);
+    if (!pool) {
+        return "";
+    }
+    return " [" + std::to_string(pool->current) + "/" + std::to_string(pool->max) + " dice]";
+}
+
+void dealBonusManeuverDamage(
+    Creature &attacker,
+    const std::shared_ptr<Object> &attackerPtr,
+    Object &target,
+    int dieRoll,
+    int damageFlags) {
+    if (dieRoll <= 0 || target.isDead()) {
+        return;
+    }
+    DamageType dtype = getPrimaryDamageType(damageFlags);
+    auto dmg = std::make_shared<DamageEffect>(dieRoll, dtype, DamagePower::Normal);
+    dmg->setFromReaction(true);
+    dmg->setSaveFacingCreator(attackerPtr);
+    target.applyEffect(std::move(dmg), DurationType::Instant);
+}
+
+std::shared_ptr<Creature> findAllyTargetEnemy(Game &game, Area &area, const Creature &ally) {
+    if (auto current = ally.getAttackTarget()) {
+        if (auto enemy = std::dynamic_pointer_cast<Creature>(current);
+            enemy && !enemy->isDead() && !enemy->plotFlag() && isEnemyBetween(game, ally, *enemy) &&
+            inWeaponReach(ally, *enemy) && !closedDoorBlocksSegment(area, ally.position(), enemy->position())) {
+            return enemy;
+        }
+    }
+    std::shared_ptr<Creature> best;
+    float bestDist = std::numeric_limits<float>::infinity();
+    for (const auto &obj : area.getObjectsByType(ObjectType::Creature)) {
+        auto foe = std::static_pointer_cast<Creature>(obj);
+        if (!foe || foe->isDead() || foe->plotFlag() || !isEnemyBetween(game, ally, *foe)) {
+            continue;
+        }
+        if (!inWeaponReach(ally, *foe) || closedDoorBlocksSegment(area, ally.position(), foe->position())) {
+            continue;
+        }
+        float d = glm::distance(ally.position(), foe->position());
+        if (d < bestDist) {
+            bestDist = d;
+            best = std::move(foe);
+        }
+    }
+    return best;
+}
+
 } // namespace
+
+int martialClassLevel(const CreatureAttributes &attributes, ClassType gaining) {
+    int level = attributes.getClassLevel(ClassType::Soldier) + attributes.getClassLevel(ClassType::Commando);
+    if (gaining == ClassType::Soldier || gaining == ClassType::Commando) {
+        ++level;
+    }
+    return level;
+}
+
+int ownedManeuverCount(const CreatureAttributes &attributes) {
+    int count = 0;
+    for (int f = kFirstManeuverFeat; f <= kLastManeuverFeat; ++f) {
+        if (attributes.hasFeat(static_cast<FeatType>(f))) {
+            ++count;
+        }
+    }
+    return count;
+}
 
 void removeEffectsBySpellId(Object &object, int32_t spellId) {
     if (spellId < 0) {
@@ -238,6 +323,36 @@ int abilityFromName(const std::string &name) {
     if (key == "311" || key == "void_drain" || key == "sw_void_drain") {
         return kVoidDrain;
     }
+    if (key == "312" || key == "commanders_strike" || key == "commander" || key == "sw_commanders_strike") {
+        return kCommandersStrike;
+    }
+    if (key == "313" || key == "distracting_blow" || key == "distracting" || key == "sw_distracting_blow") {
+        return kDistractingBlow;
+    }
+    if (key == "314" || key == "trip_attack" || key == "trip" || key == "sw_trip_attack") {
+        return kTripAttack;
+    }
+    if (key == "315" || key == "pushing_attack" || key == "push" || key == "sw_pushing_attack") {
+        return kPushingAttack;
+    }
+    if (key == "316" || key == "menacing_attack" || key == "menacing" || key == "sw_menacing_attack") {
+        return kMenacingAttack;
+    }
+    if (key == "317" || key == "sweeping_attack" || key == "sweeping" || key == "sw_sweeping_attack") {
+        return kSweepingAttack;
+    }
+    if (key == "318" || key == "penetrating_shot" || key == "penetrating" || key == "sw_penetrating_shot") {
+        return kPenetratingShot;
+    }
+    if (key == "319" || key == "riposte" || key == "sw_riposte") {
+        return kRiposte;
+    }
+    if (key == "320" || key == "return_fire" || key == "sw_return_fire") {
+        return kReturnFire;
+    }
+    if (key == "321" || key == "parry" || key == "sw_parry") {
+        return kParryManeuver;
+    }
     return 0;
 }
 
@@ -267,12 +382,35 @@ const char *abilityName(int spellId) {
         return "Dark Regenerate";
     case kVoidDrain:
         return "Void Drain";
+    case kCommandersStrike:
+        return "Commander's Strike";
+    case kDistractingBlow:
+        return "Distracting Blow";
+    case kTripAttack:
+        return "Trip Attack";
+    case kPushingAttack:
+        return "Pushing Attack";
+    case kMenacingAttack:
+        return "Menacing Attack";
+    case kSweepingAttack:
+        return "Sweeping Attack";
+    case kPenetratingShot:
+        return "Penetrating Shot";
+    case kRiposte:
+        return "Riposte";
+    case kReturnFire:
+        return "Return Fire";
+    case kParryManeuver:
+        return "Parry";
     default:
         return "Ability";
     }
 }
 
 float cooldownSeconds(int spellId) {
+    if (isManeuverSpell(spellId)) {
+        return sw5e::kRoundSeconds;
+    }
     switch (spellId) {
     case kTacticalRoll:
         return 6.0f;
@@ -369,7 +507,7 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
         if (clazz->forcePointsPerLevel() > 0) {
             forceLevel += level;
         }
-        if (ct == ClassType::Soldier || ct == ClassType::Scout || ct == ClassType::Scoundrel) {
+        if (ct == ClassType::Soldier || ct == ClassType::Commando || ct == ClassType::Scout || ct == ClassType::Scoundrel) {
             martial = true;
             sunderCapable = true;
             commander = true;
@@ -419,6 +557,15 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
         }
         if (aggLevel >= 45) {
             due.push_back(kVoidDrain);
+        }
+    }
+
+    for (int f = kFirstManeuverFeat; f <= kLastManeuverFeat; ++f) {
+        if (attributes.hasFeat(static_cast<FeatType>(f))) {
+            int sid = maneuverSpellForFeat(static_cast<FeatType>(f));
+            if (sid > 0) {
+                due.push_back(sid);
+            }
         }
     }
 
@@ -512,6 +659,15 @@ AbilityExecResult executeCustomAbility(
         }
         caster.startAbilityCooldown(spellId, cooldownSeconds(spellId));
     };
+
+    const int martialLevel = caster.superiorityMartialLevel();
+    if (isManeuverSpell(spellId)) {
+        const auto *supPool = caster.chargePool(sw5e::kSuperiorityPoolId);
+        if (sw5e::superiorityDieCount(martialLevel) <= 0 || !supPool || supPool->current < 1) {
+            game.floatingText().addMessage(caster, "No Superiority Dice");
+            return {false, "no_superiority_dice"};
+        }
+    }
 
     switch (spellId) {
     case kTacticalRoll: {
@@ -923,9 +1079,503 @@ AbilityExecResult executeCustomAbility(
         return {true, "ok"};
     }
 
+    case kCommandersStrike: {
+        std::shared_ptr<Creature> ally;
+        std::shared_ptr<Creature> enemy;
+        if (auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr) {
+            if (tgtCreature.get() != &caster && !isEnemyBetween(game, caster, *tgtCreature) &&
+                (isAllyBetween(caster, *tgtCreature) || tgtCreature->faction() == Faction::Player)) {
+                if (tgtCreature->isDead() || tgtCreature->isDebilitated() || tgtCreature->isShocked() ||
+                    !tgtCreature->reactionReady() ||
+                    glm::distance(caster.position(), tgtCreature->position()) > sw5e::kCommandersStrikeRangeMeters ||
+                    closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+                    game.floatingText().addMessage(caster, "Ally unavailable");
+                    return {false, "ally_unavailable"};
+                }
+                ally = tgtCreature;
+                enemy = findAllyTargetEnemy(game, *area, *ally);
+            } else if (tgtCreature.get() != &caster && isEnemyBetween(game, caster, *tgtCreature)) {
+                if (tgtCreature->isDead() || tgtCreature->plotFlag()) {
+                    return {false, "invalid_target"};
+                }
+                enemy = tgtCreature;
+            }
+        }
+        if (!ally && enemy) {
+            float bestDist = std::numeric_limits<float>::infinity();
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto cand = std::static_pointer_cast<Creature>(obj);
+                if (!cand || cand.get() == &caster || cand->isDead() || cand->isDebilitated() || cand->isShocked() ||
+                    !cand->reactionReady() || isEnemyBetween(game, caster, *cand) ||
+                    !(isAllyBetween(caster, *cand) || cand->faction() == Faction::Player)) {
+                    continue;
+                }
+                float distToCaster = glm::distance(caster.position(), cand->position());
+                if (distToCaster > sw5e::kCommandersStrikeRangeMeters ||
+                    closedDoorBlocksSegment(*area, caster.position(), cand->position())) {
+                    continue;
+                }
+                if (!inWeaponReach(*cand, *enemy) || closedDoorBlocksSegment(*area, cand->position(), enemy->position())) {
+                    continue;
+                }
+                if (distToCaster < bestDist) {
+                    bestDist = distToCaster;
+                    ally = cand;
+                }
+            }
+        } else if (!ally && !enemy) {
+            float bestDist = std::numeric_limits<float>::infinity();
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto cand = std::static_pointer_cast<Creature>(obj);
+                if (!cand || cand.get() == &caster || cand->isDead() || cand->isDebilitated() || cand->isShocked() ||
+                    !cand->reactionReady() || isEnemyBetween(game, caster, *cand) ||
+                    !(isAllyBetween(caster, *cand) || cand->faction() == Faction::Player)) {
+                    continue;
+                }
+                float distToCaster = glm::distance(caster.position(), cand->position());
+                if (distToCaster > sw5e::kCommandersStrikeRangeMeters ||
+                    closedDoorBlocksSegment(*area, caster.position(), cand->position())) {
+                    continue;
+                }
+                auto foe = findAllyTargetEnemy(game, *area, *cand);
+                if (foe && distToCaster < bestDist) {
+                    bestDist = distToCaster;
+                    ally = cand;
+                    enemy = foe;
+                }
+            }
+        }
+        if (!ally) {
+            game.floatingText().addMessage(caster, "No ready ally");
+            return {false, "ally_unavailable"};
+        }
+        if (!enemy) {
+            game.floatingText().addMessage(caster, "No target in reach");
+            return {false, "invalid_target"};
+        }
+        const int dieSides = sw5e::superiorityDieSides(martialLevel);
+        const int dieRoll = sw5e::rollSuperiorityDie(martialLevel);
+        if (!grantAllyFreeAttack(game, *ally, *enemy, dieRoll, "COMMANDER'S STRIKE")) {
+            game.floatingText().addMessage(caster, "Ally unavailable");
+            return {false, "ally_unavailable"};
+        }
+        caster.spendCharge(sw5e::kSuperiorityPoolId, 1);
+        caster.setCommanderAttackForfeit(true);
+        spendCostAndStartCooldown();
+        game.floatingText().addMessage(caster, "COMMANDER'S STRIKE");
+        emitHostLog(
+            game,
+            &caster,
+            enemy.get(),
+            caster.name() + " uses Commander's Strike -> " + ally->name() + " strikes " +
+                enemy->name() + " (rolled " + std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ")" +
+                remainingDiceSuffix(caster));
+        return {true, "ok"};
+    }
+
+    case kDistractingBlow:
+    case kTripAttack:
+    case kPushingAttack:
+    case kMenacingAttack:
+    case kSweepingAttack:
+    case kPenetratingShot: {
+        if (spellId == kSweepingAttack && hasRangedWeaponEquipped(caster)) {
+            game.floatingText().addMessage(caster, "Requires Melee Weapon");
+            return {false, "requires_melee_weapon"};
+        }
+        if (spellId == kPenetratingShot && !hasRangedWeaponEquipped(caster)) {
+            game.floatingText().addMessage(caster, "Requires Ranged Weapon");
+            return {false, "requires_ranged_weapon"};
+        }
+        caster.armManeuver(spellId, sw5e::kArmedManeuverWindowSeconds);
+        spendCostAndStartCooldown();
+        game.floatingText().addMessage(caster, abilityName(spellId));
+        emitHostLog(game, &caster, target.get(), caster.name() + " arms " + std::string(abilityName(spellId)));
+        return {true, "ok"};
+    }
+
+    case kRiposte:
+    case kReturnFire:
+    case kParryManeuver: {
+        if (spellId == kRiposte && hasRangedWeaponEquipped(caster)) {
+            game.floatingText().addMessage(caster, "Requires Melee Weapon");
+            return {false, "requires_melee_weapon"};
+        }
+        if (spellId == kReturnFire && !hasRangedWeaponEquipped(caster)) {
+            game.floatingText().addMessage(caster, "Requires Ranged Weapon");
+            return {false, "requires_ranged_weapon"};
+        }
+        caster.setReactionManeuverReady(spellId);
+        spendCostAndStartCooldown();
+        game.floatingText().addMessage(caster, abilityName(spellId));
+        emitHostLog(game, &caster, nullptr, caster.name() + " readies " + std::string(abilityName(spellId)));
+        return {true, "ok"};
+    }
+
     default:
         return {false, "unknown"};
     }
+}
+
+bool grantAllyFreeAttack(
+    Game &game,
+    Creature &ally,
+    Object &target,
+    int bonusDamage,
+    const std::string &sourceLabel) {
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return false;
+    }
+    if (ally.isDead() || ally.isDebilitated() || ally.isShocked() || target.isDead() || target.plotFlag() ||
+        ally.id() == target.id()) {
+        return false;
+    }
+    if (!inWeaponReach(ally, target) || closedDoorBlocksSegment(*area, ally.position(), target.position())) {
+        return false;
+    }
+    if (!ally.tryConsumeReaction(&target, false)) {
+        return false;
+    }
+    ally.face(target);
+    AttackBuffer buffer;
+    buffer.addReactionAttack(ally, target, std::max(0, bonusDamage));
+    buffer.resolve(ally, target);
+    buffer.signal(game, game.services(), ally, target);
+    if (hasRangedWeaponEquipped(ally)) {
+        if (auto *coop = game.coop(); coop && coop->isHost()) {
+            coop->onProjectileFired(
+                ally,
+                target,
+                false,
+                !isAttackSuccessful(buffer.result()));
+        }
+    }
+    if (!sourceLabel.empty()) {
+        game.floatingText().addMessage(ally, sourceLabel);
+    }
+    return true;
+}
+
+void applyArmedManeuverOnHit(
+    Game &game,
+    Creature &attacker,
+    Object &target,
+    int attackTotal,
+    int rawD20,
+    int damageFlags,
+    bool ranged) {
+    if (attacker.isDead() || dynamic_cast<Creature *>(&target) == nullptr) {
+        return;
+    }
+    const int maneuver = attacker.armedManeuver();
+    if (maneuver <= 0) {
+        return;
+    }
+    if ((maneuver == kSweepingAttack && ranged) || (maneuver == kPenetratingShot && !ranged)) {
+        return;
+    }
+    const int martial = attacker.superiorityMartialLevel();
+    const auto *pool = attacker.chargePool(sw5e::kSuperiorityPoolId);
+    if (!pool || pool->current < 1 || sw5e::superiorityDieCount(martial) <= 0) {
+        attacker.consumeArmedManeuver();
+        return;
+    }
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return;
+    }
+    attacker.consumeArmedManeuver();
+    attacker.spendCharge(sw5e::kSuperiorityPoolId, 1);
+    attacker.recordLandedManeuver(maneuver, target.id());
+
+    const int dieSides = sw5e::superiorityDieSides(martial);
+    const int dieRoll = sw5e::rollSuperiorityDie(martial);
+    auto attackerPtr = game.getObjectById(attacker.id());
+    if (attackerPtr.get() != &attacker) {
+        attackerPtr.reset();
+    }
+    auto *tgtCreature = dynamic_cast<Creature *>(&target);
+
+    switch (maneuver) {
+    case kDistractingBlow: {
+        dealBonusManeuverDamage(attacker, attackerPtr, target, dieRoll, damageFlags);
+        if (tgtCreature && !tgtCreature->isDead()) {
+            tgtCreature->markDistracted(attacker.id(), sw5e::kDistractingBlowDurationSeconds);
+            game.floatingText().addMessage(*tgtCreature, "DISTRACTED");
+        }
+        emitHostLog(
+            game,
+            &attacker,
+            &target,
+            attacker.name() + "'s Distracting Blow hits " + target.name() + " (rolled " +
+                std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ", next ally has Advantage)" +
+                remainingDiceSuffix(attacker));
+        break;
+    }
+
+    case kTripAttack: {
+        dealBonusManeuverDamage(attacker, attackerPtr, target, dieRoll, damageFlags);
+        const int dc = attacker.maneuverSaveDC(true);
+        std::string outcome = "target dead/plot";
+        if (tgtCreature && !tgtCreature->isDead() && !tgtCreature->plotFlag()) {
+            if (!tgtCreature->isLargeOrSmaller()) {
+                outcome = "immune (Huge)";
+            } else if (tgtCreature->hasEffectImmunity(ImmunityType::Knockdown, &attacker)) {
+                addEffectImmunityFeedback(game, &attacker, *tgtCreature, ImmunityType::Knockdown);
+                outcome = "immune (Knockdown)";
+            } else if (tgtCreature->rollSavingThrowVersus(1 /* Fortitude */, dc, SavingThrowType::None, &attacker)) {
+                outcome = "Fortitude saved";
+            } else {
+                removeEffectsBySpellId(*tgtCreature, kTripAttack);
+                applyTaggedTempEffect(*tgtCreature, attackerPtr, kTripAttack, std::make_shared<KnockdownEffect>(), 3.0f);
+                game.floatingText().addMessage(*tgtCreature, "TRIPPED!");
+                outcome = "knocked prone";
+            }
+        }
+        emitHostLog(
+            game,
+            &attacker,
+            &target,
+            attacker.name() + "'s Trip Attack hits " + target.name() + " (rolled " +
+                std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ", DC " + std::to_string(dc) + ": " + outcome + ")" +
+                remainingDiceSuffix(attacker));
+        break;
+    }
+
+    case kPushingAttack: {
+        dealBonusManeuverDamage(attacker, attackerPtr, target, dieRoll, damageFlags);
+        const int dc = attacker.maneuverSaveDC(true);
+        std::string outcome = "target dead/plot";
+        if (tgtCreature && !tgtCreature->isDead() && !tgtCreature->plotFlag()) {
+            if (!tgtCreature->isLargeOrSmaller()) {
+                outcome = "immune (Huge)";
+            } else if (tgtCreature->hasEffectImmunity(ImmunityType::Knockdown, &attacker)) {
+                addEffectImmunityFeedback(game, &attacker, *tgtCreature, ImmunityType::Knockdown);
+                outcome = "immune (Knockdown)";
+            } else if (tgtCreature->rollSavingThrowVersus(1 /* Fortitude */, dc, SavingThrowType::None, &attacker)) {
+                outcome = "Fortitude saved";
+            } else {
+                glm::vec2 away(tgtCreature->position().x - attacker.position().x, tgtCreature->position().y - attacker.position().y);
+                if (glm::length(away) <= 1e-3f) {
+                    float facing = attacker.getFacing();
+                    away = glm::vec2(-std::sin(facing), std::cos(facing));
+                }
+                tgtCreature->startKnockback(glm::normalize(away), sw5e::kPushingDistanceMeters, false);
+                game.floatingText().addMessage(*tgtCreature, "PUSHED!");
+                outcome = "pushed";
+            }
+        }
+        emitHostLog(
+            game,
+            &attacker,
+            &target,
+            attacker.name() + "'s Pushing Attack hits " + target.name() + " (rolled " +
+                std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ", DC " + std::to_string(dc) + ": " + outcome + ")" +
+                remainingDiceSuffix(attacker));
+        break;
+    }
+
+    case kMenacingAttack: {
+        dealBonusManeuverDamage(attacker, attackerPtr, target, dieRoll, damageFlags);
+        const int dc = attacker.maneuverSaveDC(false);
+        std::string outcome = "target dead/plot";
+        if (tgtCreature && !tgtCreature->isDead() && !tgtCreature->plotFlag()) {
+            if (tgtCreature->hasEffectImmunity(ImmunityType::Fear, &attacker)) {
+                addEffectImmunityFeedback(game, &attacker, *tgtCreature, ImmunityType::Fear);
+                outcome = "immune (Fear)";
+            } else if (tgtCreature->rollSavingThrowVersus(3 /* Will */, dc, SavingThrowType::Fear, &attacker)) {
+                outcome = "Will saved";
+            } else {
+                removeEffectsBySpellId(*tgtCreature, kMenacingAttack);
+                applyTaggedTempEffect(
+                    *tgtCreature,
+                    attackerPtr,
+                    kMenacingAttack,
+                    std::make_shared<FrightenedEffect>(),
+                    sw5e::kMenacingDurationSeconds);
+                game.floatingText().addMessage(*tgtCreature, "MENACED!");
+                outcome = "Frightened";
+            }
+        }
+        emitHostLog(
+            game,
+            &attacker,
+            &target,
+            attacker.name() + "'s Menacing Attack hits " + target.name() + " (rolled " +
+                std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ", DC " + std::to_string(dc) + ": " + outcome + ")" +
+                remainingDiceSuffix(attacker));
+        break;
+    }
+
+    case kSweepingAttack: {
+        std::shared_ptr<Creature> swept;
+        float bestDist = std::numeric_limits<float>::infinity();
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto foe = std::static_pointer_cast<Creature>(obj);
+            if (!foe || foe.get() == &target || foe->isDead() || foe->plotFlag() ||
+                !isEnemyBetween(game, attacker, *foe)) {
+                continue;
+            }
+            float dTarget = glm::distance(target.position(), foe->position());
+            float dAttacker = glm::distance(attacker.position(), foe->position());
+            if (dTarget > sw5e::kSweepingRangeMeters || dAttacker > 4.5f) {
+                continue;
+            }
+            if (closedDoorBlocksSegment(*area, target.position(), foe->position()) ||
+                closedDoorBlocksSegment(*area, attacker.position(), foe->position())) {
+                continue;
+            }
+            if (dTarget < bestDist) {
+                bestDist = dTarget;
+                swept = foe;
+            }
+        }
+        if (!swept) {
+            emitHostLog(
+                game,
+                &attacker,
+                &target,
+                attacker.name() + "'s Sweeping Attack rolled " + std::to_string(dieRoll) + "/d" +
+                    std::to_string(dieSides) + " (no adjacent enemy)" + remainingDiceSuffix(attacker));
+            break;
+        }
+        const int secDef = swept->getDefense(&attacker, damageFlags);
+        const bool secHits = (rawD20 == 20) || (rawD20 != 1 && attackTotal >= secDef);
+        if (secHits) {
+            dealBonusManeuverDamage(attacker, attackerPtr, *swept, dieRoll, damageFlags);
+            hitvisuals::presentOn(game, game.services(), hitvisuals::kSparksMelee, *swept);
+            game.floatingText().addMessage(*swept, "SWEEPING STRIKE");
+        }
+        emitHostLog(
+            game,
+            &attacker,
+            swept.get(),
+            attacker.name() + "'s Sweeping Attack " + std::string(secHits ? "cleaves " : "misses ") +
+                swept->name() + " (rolled " + std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ", " +
+                std::to_string(attackTotal) + " vs Def " + std::to_string(secDef) + ")" +
+                remainingDiceSuffix(attacker));
+        break;
+    }
+
+    case kPenetratingShot: {
+        glm::vec2 rayXY(target.position().x - attacker.position().x, target.position().y - attacker.position().y);
+        float targetAlong = glm::length(rayXY);
+        glm::vec2 dirXY = targetAlong > 1e-4f
+                              ? (rayXY / targetAlong)
+                              : glm::vec2(-std::sin(attacker.getFacing()), std::cos(attacker.getFacing()));
+        struct LineCandidate {
+            float along {0.0f};
+            std::shared_ptr<Creature> foe;
+        };
+        std::vector<LineCandidate> line;
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto foe = std::static_pointer_cast<Creature>(obj);
+            if (!foe || foe.get() == &target || foe->isDead() || foe->plotFlag() ||
+                !isEnemyBetween(game, attacker, *foe)) {
+                continue;
+            }
+            glm::vec2 rel(foe->position().x - attacker.position().x, foe->position().y - attacker.position().y);
+            float along = glm::dot(rel, dirXY) - targetAlong;
+            if (along < 0.1f || along > sw5e::kPenetratingRangeMeters) {
+                continue;
+            }
+            float lateral = std::abs(rel.x * (-dirXY.y) + rel.y * dirXY.x);
+            if (lateral > 1.25f) {
+                continue;
+            }
+            line.push_back(LineCandidate {along, foe});
+        }
+        std::sort(line.begin(), line.end(), [](const LineCandidate &a, const LineCandidate &b) {
+            return a.along < b.along;
+        });
+        int penetrated = 0;
+        int considered = 0;
+        glm::vec3 segStart = target.position();
+        for (const auto &cand : line) {
+            if (closedDoorBlocksSegment(*area, segStart, cand.foe->position())) {
+                break;
+            }
+            const int secDef = cand.foe->getDefense(&attacker, damageFlags);
+            const bool secHits = (rawD20 == 20) || (rawD20 != 1 && attackTotal >= secDef);
+            if (secHits) {
+                dealBonusManeuverDamage(attacker, attackerPtr, *cand.foe, dieRoll, damageFlags);
+                hitvisuals::presentOn(game, game.services(), hitvisuals::kBlasterDeflection, *cand.foe);
+                game.floatingText().addMessage(*cand.foe, "PENETRATING SHOT");
+                ++penetrated;
+            }
+            emitHostLog(
+                game,
+                &attacker,
+                cand.foe.get(),
+                attacker.name() + "'s Penetrating Shot " +
+                    std::string(secHits ? "pierces " : "misses ") + cand.foe->name() + " (rolled " +
+                    std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ", " +
+                    std::to_string(attackTotal) + " vs Def " + std::to_string(secDef) + ")" +
+                    remainingDiceSuffix(attacker));
+            segStart = cand.foe->position();
+            if (++considered >= 2 || penetrated >= 2) {
+                break;
+            }
+        }
+        if (considered == 0) {
+            emitHostLog(
+                game,
+                &attacker,
+                &target,
+                attacker.name() + "'s Penetrating Shot rolled " + std::to_string(dieRoll) + "/d" +
+                    std::to_string(dieSides) + " (no lined-up target)" + remainingDiceSuffix(attacker));
+        }
+        break;
+    }
+
+    default:
+        break;
+    }
+}
+
+void tryTriggerMissReaction(
+    Game &game,
+    Creature &attacker,
+    Creature &defender,
+    bool ranged) {
+    if (defender.isDead() || attacker.isDead() || attacker.plotFlag() || &attacker == &defender) {
+        return;
+    }
+    if (!defender.reactionReady()) {
+        return;
+    }
+    const int expectedSpell = ranged ? kReturnFire : kRiposte;
+    if (!defender.isReactionManeuverReady(expectedSpell)) {
+        return;
+    }
+    if (ranged && !hasRangedWeaponEquipped(defender)) {
+        return;
+    }
+    if (!ranged && hasRangedWeaponEquipped(defender)) {
+        return;
+    }
+    const int martial = defender.superiorityMartialLevel();
+    const auto *pool = defender.chargePool(sw5e::kSuperiorityPoolId);
+    if (!pool || pool->current < 1 || sw5e::superiorityDieCount(martial) <= 0) {
+        return;
+    }
+    const int dieSides = sw5e::superiorityDieSides(martial);
+    const int dieRoll = sw5e::rollSuperiorityDie(martial);
+    if (!grantAllyFreeAttack(game, defender, attacker, dieRoll, ranged ? "RETURN FIRE" : "RIPOSTE")) {
+        return;
+    }
+    defender.spendCharge(sw5e::kSuperiorityPoolId, 1);
+    defender.clearReactionManeuver();
+    emitHostLog(
+        game,
+        &defender,
+        &attacker,
+        defender.name() + " triggers " + std::string(ranged ? "Return Fire" : "Riposte") +
+            " vs " + attacker.name() + " (rolled " + std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ")" +
+            remainingDiceSuffix(defender));
 }
 
 } // namespace tactical_abilities

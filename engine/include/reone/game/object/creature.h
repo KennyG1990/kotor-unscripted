@@ -215,6 +215,8 @@ public:
     void setWalkRate(int rate) { _walkRate = rate; }
     float creaturePersonalSpace() const { return _creaturePersonalSpace; }
     CreatureSize size() const { return _size; }
+    void setSize(CreatureSize size) { _size = size; }
+    bool isLargeOrSmaller() const { return static_cast<int>(_size) <= static_cast<int>(CreatureSize::Large); }
     CreatureAttributes &attributes() { return _attributes; }
     const CreatureAttributes &attributes() const { return _attributes; }
     ItemAttributes &itemAttributes() { return _itemAttributes; }
@@ -852,8 +854,9 @@ public:
     float shockedSecondsLeft() const { return _shockedSeconds; }
     bool applyShocked(float seconds);
     void onInstantAbilityUsed();
-    bool attackRoundForfeitPending() const { return _attackRoundForfeit; }
+    bool attackRoundForfeitPending() const { return _attackRoundForfeit || _commanderAttackForfeit; }
     bool consumeAttackRoundForfeit() const;
+    void setCommanderAttackForfeit(bool forfeit = true) { _commanderAttackForfeit = forfeit; }
 
     // COND-1 crowd-control diminishing returns. On the Persistent Galaxy (sandbox) host,
     // a boss-like creature, or a guest player hit by another guest player,
@@ -872,6 +875,37 @@ public:
     int restCount(sw5e::RestKind kind) const { return kind == sw5e::RestKind::Short ? _shortRests : _longRests; }
     bool hostileWithin(float meters) const;
     void setChargePool(const std::string &id, int max, sw5e::RestKind refill, int refillAmount);
+
+    /** COMBAT-3: Superiority pool sync, save DCs, armed maneuvers, and reactions. */
+    void syncSuperiorityPool();
+    int superiorityMartialLevel() const;
+    int maneuverAbilityModifier(bool physical) const;
+    int maneuverSaveDC(bool physical) const;
+
+    void armManeuver(int spellId, float seconds);
+    int armedManeuver() const { return _armedManeuverSeconds > 0.0f ? _armedManeuverSpellId : 0; }
+    int consumeArmedManeuver();
+
+    bool isReactionManeuverReady(int spellId) const {
+        return _reactionManeuverSpellId > 0 && _reactionManeuverSpellId == spellId;
+    }
+    int readyReactionManeuver() const {
+        return _reactionManeuverSpellId;
+    }
+    void setReactionManeuverReady(int spellId);
+    void clearReactionManeuver();
+
+    void markDistracted(uint32_t byCreatureId, float seconds);
+    bool isCurrentlyDistracted() const { return _distractedSeconds > 0.0f && _distractedById != 0; }
+    bool isDistractedFor(const Creature &attacker) const;
+    bool consumeDistractedFor(const Creature &attacker) const;
+
+    void recordLandedManeuver(int spellId, uint32_t targetId);
+    int lastLandedManeuverSpellId() const { return _lastLandedManeuverTtl > 0.0f ? _lastLandedManeuverSpellId : 0; }
+    uint32_t lastLandedManeuverTargetId() const { return _lastLandedManeuverTtl > 0.0f ? _lastLandedManeuverTargetId : 0; }
+
+    /** COMBAT-3: Parry reaction reduction; runs after immunity/resistance/reduction. */
+    int tryApplyParryReaction(int incomingDamage, const Object *attacker);
     bool spendCharge(const std::string &id, int count = 1);
     bool removeChargePool(const std::string &id);
     const sw5e::ChargePool *chargePool(const std::string &id) const;
@@ -1479,6 +1513,15 @@ private:
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
     float _shortRestSeconds {0.0f};
+    mutable bool _commanderAttackForfeit {false}; // COMBAT-3: Commander's Strike next-attack forfeit
+    int _armedManeuverSpellId {0};                // COMBAT-3: armed hit-rider maneuver
+    float _armedManeuverSeconds {0.0f};
+    int _reactionManeuverSpellId {0};             // COMBAT-3: readied Riposte / Return Fire / Parry (persists until triggered)
+    mutable uint32_t _distractedById {0};         // COMBAT-3: Distracting Blow mark
+    mutable float _distractedSeconds {0.0f};
+    int _lastLandedManeuverSpellId {0};           // COMBAT-3: recent landed hit-rider maneuver for step_bundle primer bridge
+    uint32_t _lastLandedManeuverTargetId {0};
+    float _lastLandedManeuverTtl {0.0f};
     float _shortRestScan {0.0f};
     bool _shortRestQuiet {false};
     int _shortRests {0};

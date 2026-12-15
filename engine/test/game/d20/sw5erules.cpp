@@ -336,3 +336,37 @@ TEST(Sw5eRules, roll_hooks_evaluate_once_keep_worse_reroll_and_format_logs) {
     EXPECT_TRUE(turnRes.turnedOutcome);
     EXPECT_EQ(describeD20WithHook(turnRes), "8 (indomitable)");
 }
+
+TEST(Sw5eRules, superiority_tables_and_die_roll_bounds) {
+    // Levels below 2 yield no superiority pool or maneuvers; >=20 clamp at level-20 row.
+    for (int lvl = -1; lvl <= 1; ++lvl) {
+        EXPECT_EQ(superiorityDieCount(lvl), 0);
+        EXPECT_EQ(superiorityDieSides(lvl), 0);
+        EXPECT_EQ(maneuversKnownLimit(lvl), 0);
+        EXPECT_EQ(rollSuperiorityDie(lvl), 0);
+    }
+    struct Row {
+        int lvl;
+        int dice;
+        int sides;
+        int known;
+    };
+    const Row expected[] {
+        {2, 2, 4, 1}, {3, 2, 4, 2}, {4, 2, 4, 2},
+        {5, 3, 6, 4}, {6, 3, 6, 4}, {7, 3, 6, 5}, {8, 3, 6, 5},
+        {9, 4, 8, 6}, {10, 4, 8, 6}, {11, 4, 8, 7}, {12, 4, 8, 7},
+        {13, 5, 10, 9}, {14, 5, 10, 9}, {15, 5, 10, 10}, {16, 5, 10, 10},
+        {17, 6, 12, 11}, {18, 6, 12, 11}, {19, 6, 12, 12}, {20, 6, 12, 12},
+        {25, 6, 12, 12}, {50, 6, 12, 12},
+    };
+    for (const auto &row : expected) {
+        EXPECT_EQ(superiorityDieCount(row.lvl), row.dice) << "level=" << row.lvl;
+        EXPECT_EQ(superiorityDieSides(row.lvl), row.sides) << "level=" << row.lvl;
+        EXPECT_EQ(maneuversKnownLimit(row.lvl), row.known) << "level=" << row.lvl;
+        EXPECT_EQ(rollSuperiorityDie(row.lvl, [](int lo, int hi) {
+                      EXPECT_EQ(lo, 1);
+                      return hi;
+                  }),
+                  row.sides);
+    }
+}

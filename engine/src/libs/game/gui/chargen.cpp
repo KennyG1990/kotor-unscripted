@@ -472,6 +472,7 @@ void CharacterGeneration::finish() {
             partyLeader->hitPoints() + clazz->hitdie());
         // Spellcaster classes add their force die per level (classes.2da forcedie).
         partyLeader->addBaseForcePoints(clazz->forcePointsPerLevel());
+        partyLeader->syncSuperiorityPool();
         _game.openInGame();
     } else {
         if (auto *coop = _game.coop(); coop && coop->clientNeedsGuest()) {

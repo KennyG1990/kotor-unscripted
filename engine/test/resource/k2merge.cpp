@@ -305,10 +305,10 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(12u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellWave3StartRow, ownSpellEndRow());
-    EXPECT_TRUE(ownFeatRegistry().empty());
-    EXPECT_EQ(kOwnFeatStartRow, ownFeatEndRow());
+    EXPECT_EQ(22u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellWave3StartRow + 10, ownSpellEndRow());
+    EXPECT_EQ(10u, ownFeatRegistry().size());
+    EXPECT_EQ(kOwnFeatStartRow + 10, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
@@ -319,38 +319,52 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     }
 
     appendOwnSpellRows(spellCols, spellRows);
-    ASSERT_EQ(kOwnSpellWave3StartRow, static_cast<int>(spellRows.size()));
+    ASSERT_EQ(ownSpellEndRow(), static_cast<int>(spellRows.size()));
     EXPECT_EQ("SW_TACTICAL_ROLL", spellRows[kOwnSpellStartRow].values[0]);
     EXPECT_EQ("0x1101", spellRows[kOwnSpellStartRow].values[5]);
     EXPECT_EQ("SW_VOID_DRAIN", spellRows[311].values[0]);
     EXPECT_EQ("0x1102", spellRows[311].values[5]);
+    EXPECT_EQ("SW_COMMANDERS_STRIKE", spellRows[312].values[0]);
+    EXPECT_EQ("0", spellRows[312].values[6]);
+    EXPECT_EQ("SW_PARRY", spellRows[321].values[0]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 
-    // Synthetic Wave-3 registry extends past row 311 cleanly and omits category on usertype="6" forms.
-    std::vector<OwnSpellRowDef> wave3 {
-        {kOwnSpellWave3StartRow, "SW_WAVE3_POWER", 48, 49, "ip_f_val_01", "1", "20", "1", "M", "0", "300", nullptr},
-        {kOwnSpellWave3StartRow + 1, "FORCE_FORM_SYNTH", 50, 51, "ip_f_spd_01", "6", "0", "0", "P", "0", "0", nullptr},
+    // Extending beyond ownSpellEndRow() stays clean and omits category on usertype="6" forms.
+    std::vector<OwnSpellRowDef> wave4 {
+        {ownSpellEndRow(), "SW_WAVE4_POWER", 48, 49, "ip_f_val_01", "1", "20", "1", "M", "0", "300", nullptr},
+        {ownSpellEndRow() + 1, "FORCE_FORM_SYNTH", 50, 51, "ip_f_spd_01", "6", "0", "0", "P", "0", "0", nullptr},
     };
-    appendOwnSpellRows(spellCols, spellRows, ownSpellRegistry()); // idempotent for already-present 300..311
-    appendOwnSpellRows(spellCols, spellRows, wave3);
-    ASSERT_EQ(kOwnSpellWave3StartRow + 2, static_cast<int>(spellRows.size()));
-    EXPECT_EQ("SW_WAVE3_POWER", spellRows[312].values[0]);
-    EXPECT_EQ("0x1102", spellRows[312].values[5]);
-    EXPECT_EQ("FORCE_FORM_SYNTH", spellRows[313].values[0]);
-    EXPECT_EQ("6", spellRows[313].values[4]);
-    EXPECT_EQ("****", spellRows[313].values[5]);
+    appendOwnSpellRows(spellCols, spellRows, ownSpellRegistry()); // idempotent for already-present 300..321
+    appendOwnSpellRows(spellCols, spellRows, wave4);
+    ASSERT_EQ(ownSpellEndRow() + 2, static_cast<int>(spellRows.size()));
+    EXPECT_EQ("SW_WAVE4_POWER", spellRows[ownSpellEndRow()].values[0]);
+    EXPECT_EQ("0x1102", spellRows[ownSpellEndRow()].values[5]);
+    EXPECT_EQ("FORCE_FORM_SYNTH", spellRows[ownSpellEndRow() + 1].values[0]);
+    EXPECT_EQ("6", spellRows[ownSpellEndRow() + 1].values[4]);
+    EXPECT_EQ("****", spellRows[ownSpellEndRow() + 1].values[5]);
 
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+        "sol_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
     std::vector<TwoDA::Row> featRows;
     for (int i = 0; i < 60; ++i) {
         featRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(featCols.size(), "0")));
     }
-    std::vector<OwnFeatRowDef> feats {
-        {kOwnFeatStartRow, "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1"},
+    appendOwnFeatRows(featCols, featRows);
+    ASSERT_EQ(ownFeatEndRow(), static_cast<int>(featRows.size()));
+    EXPECT_EQ("SW_MANEUVER_COMMANDER", featRows[kOwnFeatStartRow].values[0]);
+    EXPECT_EQ("0", featRows[kOwnFeatStartRow].values[5]); // allclassescanuse
+    EXPECT_EQ("1", featRows[kOwnFeatStartRow].values[6]); // sol_list
+    EXPECT_EQ("2", featRows[kOwnFeatStartRow].values[9]); // mincharlevel
+    EXPECT_EQ("SW_MANEUVER_PARRY", featRows[kOwnFeatStartRow + 9].values[0]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), featRows[kOwnFeatStartRow].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), featRows[kOwnFeatStartRow + 9].values[2]);
+
+    std::vector<OwnFeatRowDef> extraFeats {
+        {ownFeatEndRow(), "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1", nullptr},
     };
-    appendOwnFeatRows(featCols, featRows, feats);
-    ASSERT_EQ(kOwnFeatStartRow + 1, static_cast<int>(featRows.size()));
-    EXPECT_EQ("SW_SYNTH_FEAT", featRows[kOwnFeatStartRow].values[0]);
-    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 52), featRows[kOwnFeatStartRow].values[1]);
+    appendOwnFeatRows(featCols, featRows, extraFeats);
+    ASSERT_EQ(ownFeatEndRow() + 1, static_cast<int>(featRows.size()));
+    EXPECT_EQ("SW_SYNTH_FEAT", featRows[ownFeatEndRow()].values[0]);
 }

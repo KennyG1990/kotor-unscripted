@@ -389,10 +389,9 @@ GuestCharacter sanitizeNewDedicatedGuest(Game &game, const GuestCharacter &raw) 
     auto hasFeatInClean = [&clean](uint16_t id) {
         return std::find(clean.feats.begin(), clean.feats.end(), id) != clean.feats.end();
     };
+    // Keep tempAttrs at aggregate level 0 (pre-level-1) so Feats::isLevelUpCandidate
+    // evaluates Lv1 creation (nextCharacterLevel == 1, martialLevel == 1).
     CreatureAttributes tempAttrs;
-    if (cls) {
-        tempAttrs.addClassLevels(cls.get(), 1);
-    }
     for (int i = 0; i < kAbilityCount; ++i) {
         tempAttrs.setAbilityScore(static_cast<Ability>(i), clean.abilities[i]);
     }
@@ -424,6 +423,7 @@ GuestCharacter sanitizeNewDedicatedGuest(Game &game, const GuestCharacter &raw) 
             }
         }
         clean.feats.push_back(feat);
+        tempAttrs.addFeat(fType);
         ++bonusPicked;
     }
     clean.spells.clear();
@@ -650,6 +650,7 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
             }
             creature->setChargePools(pools);
         }
+        creature->syncSuperiorityPool();
         creature->addBaseForcePoints(guest.baseFp);
         creature->setCurrentForcePoints(creature->maxForcePoints());
         creature->setXP(guest.xp);
@@ -3932,6 +3933,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
             }
         }
+        creature->syncSuperiorityPool();
         if (args.size() >= 9 && !args[8].empty() && args[8] != "-") {
             float dmgMult = 1.0f;
             if (!parseFloat(args[8], dmgMult) || !std::isfinite(dmgMult) || dmgMult <= 0.0f) {
@@ -4139,6 +4141,117 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         restState();
         return "";
+    }
+
+    // COMBAT-3: maneuver state inspection and verification harness.
+    if (op == "maneuver") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox maneuver <obj_id|player> [status | sync | grant <feat_300_309> | cast <spell> [target_obj]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto writeStatus = [&]() {
+            int martial = creature->superiorityMartialLevel();
+            const auto *sup = creature->chargePool(sw5e::kSuperiorityPoolId);
+            out["id"] = creature->id();
+            out["martial_level"] = martial;
+            out["die_sides"] = sw5e::superiorityDieSides(martial);
+            out["dice_current"] = sup ? sup->current : 0;
+            out["dice_max"] = sup ? sup->max : 0;
+            out["maneuvers_known_limit"] = sw5e::maneuversKnownLimit(martial);
+            out["maneuvers_owned"] = tactical_abilities::ownedManeuverCount(creature->attributes());
+            out["armed"] = creature->armedManeuver();
+            out["ready_reaction"] = creature->readyReactionManeuver();
+            out["reaction_ready"] = creature->reactionReady();
+            out["reaction_cooldown"] = creature->reactionCooldown();
+            out["commander_forfeit"] = creature->attackRoundForfeitPending();
+            out["distracted"] = creature->isCurrentlyDistracted();
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "sync") {
+            creature->syncSuperiorityPool();
+            syncOwnerSheet();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            int fid = -1;
+            if (args.size() < 4 || !parseInt(args[3], fid)) {
+                return "Usage: coopsandbox maneuver <obj_id|player> grant <feat_300_309>";
+            }
+            auto feat = static_cast<FeatType>(fid);
+            if (!tactical_abilities::isManeuverFeat(feat)) {
+                return "coopsandbox maneuver grant: feat must be 300..309";
+            }
+            creature->attributes().addFeat(feat);
+            int sid = tactical_abilities::maneuverSpellForFeat(feat);
+            if (sid > 0) {
+                creature->attributes().addSpell(static_cast<SpellType>(sid));
+            }
+            creature->syncSuperiorityPool();
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = fid;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox maneuver <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isManeuverSpell(sid)) {
+                return "coopsandbox maneuver cast: unknown maneuver '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox maneuver cast: maneuver spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox maneuver: expected status, sync, grant, or cast";
     }
 
     // COMBAT-2: caster concentration inspection and verification harness.
@@ -5548,14 +5661,33 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     continue;
                 }
                 auto obj = _game.getObjectById(client.guestId);
-                if (!obj || !obj->isRuntimeLive() || obj->actions().empty()) {
+                if (!obj || !obj->isRuntimeLive()) {
                     continue;
                 }
-                auto dumped = boost::json::parse(_game.dumpObjectJson(*obj, false));
-                if (dumped.is_object()) {
-                    if (auto it = dumped.as_object().find("actions"); it != dumped.as_object().end()) {
-                        guestActions[std::to_string(client.guestId)] = it->value();
+                auto *cr = dynamic_cast<Creature *>(obj.get());
+                const int landedSpell = cr ? cr->lastLandedManeuverSpellId() : 0;
+                const uint32_t landedTarget = cr ? cr->lastLandedManeuverTargetId() : 0u;
+                const bool hasLanded = landedSpell > 0 && landedTarget > 0;
+                if (obj->actions().empty() && !hasLanded) {
+                    continue;
+                }
+                boost::json::array acts;
+                if (!obj->actions().empty()) {
+                    auto dumped = boost::json::parse(_game.dumpObjectJson(*obj, false));
+                    if (dumped.is_object()) {
+                        if (auto it = dumped.as_object().find("actions"); it != dumped.as_object().end() && it->value().is_array()) {
+                            acts = it->value().as_array();
+                        }
                     }
+                }
+                if (hasLanded) {
+                    acts.push_back(boost::json::object {
+                        {"type", "cast_spell_at_object"},
+                        {"spell", landedSpell},
+                        {"target", landedTarget}});
+                }
+                if (!acts.empty()) {
+                    guestActions[std::to_string(client.guestId)] = std::move(acts);
                 }
             }
         }
@@ -6291,6 +6423,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 creature->setCurrentForcePoints(creature->maxForcePoints());
             }
             creature->setXP(guest.xp);
+            creature->syncSuperiorityPool();
         } else {
             guest.currentHp = guest.baseHp;
         }
@@ -6377,6 +6510,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 creature->setCurrentForcePoints(creature->maxForcePoints());
             }
             creature->setXP(guest.xp);
+            creature->syncSuperiorityPool();
         }
         writeAttributes(attrs, guest);
         guest.currentHp = creature && creature->isRuntimeLive() ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints())) : guest.baseHp;
@@ -7572,7 +7706,18 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->setMaxHitPoints(guest.baseHp);
             creature->setCurrentHitPoints(creature->maxHitPoints());
             creature->setXP(guest.xp);
+            creature->removeChargePool(sw5e::kSuperiorityPoolId);
+            creature->armManeuver(0, 0.0f);
+            creature->clearReactionManeuver();
+            creature->setCommanderAttackForfeit(false);
+            creature->recordLandedManeuver(0, 0);
+            creature->syncSuperiorityPool();
         }
+        guest.chargePools.erase(
+            std::remove_if(guest.chargePools.begin(), guest.chargePools.end(), [](const auto &p) {
+                return p.id == sw5e::kSuperiorityPoolId;
+            }),
+            guest.chargePools.end());
         writeAttributes(fresh, guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
                               ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints()))

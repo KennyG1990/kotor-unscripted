@@ -76,6 +76,8 @@ TECH_PRIMER_SPELLS = {
     92: ('Adhesive Grenade', 'freeze'),
     93: ('CryoBan Grenade', 'freeze'),
     95: ('Ion Grenade', 'shock'),
+    313: ('Distracting Blow', 'stagger'),
+    314: ('Trip Attack', 'stagger'),
 }
 
 TECH_DETONATOR_SPELLS = {

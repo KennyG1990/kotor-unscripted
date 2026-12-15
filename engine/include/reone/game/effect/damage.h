@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -49,6 +50,11 @@ public:
     void add(int amount, DamageType type);
     void setDamageFlags(int damageFlags);
     void setPower(DamagePower power);
+    void setAttackContext(bool melee, bool fromReaction, std::weak_ptr<Object> attacker = {}) {
+        _meleeAttack = melee;
+        _fromReaction = fromReaction;
+        _attacker = std::move(attacker);
+    }
     void resolve(Object &object);
 
     int total() const;
@@ -70,6 +76,9 @@ private:
     int _damageFlags {0};
     SmallVector<Component, 4> _components;
     std::optional<int> _resolvedDamage;
+    bool _meleeAttack {false};
+    bool _fromReaction {false};
+    std::weak_ptr<Object> _attacker;
 };
 
 class DamageEffect : public Effect {

@@ -563,7 +563,7 @@ TEST(K2Forms, standalone_forms_injects_258_to_268_without_k2_merge) {
     resource::StandaloneFormsTwoDAs standalone(k1);
     auto spells = standalone.get("spells");
     ASSERT_NE(nullptr, spells);
-    EXPECT_EQ(312, spells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), spells->getRowCount());
     EXPECT_EQ("FORCE_FORM_I_SHII_CHO", spells->getString(forms::kShiiCho, "label"));
     EXPECT_EQ("FORCE_FORM_MASTERY", spells->getString(forms::kMastery, "label"));
     for (int f = forms::kShiiCho; f <= forms::kMastery; ++f) {
@@ -601,7 +601,7 @@ TEST(K2Forms, kotor2_table_gets_wave2_rows_and_keeps_its_own_forms) {
     resource::StandaloneFormsTwoDAs wrapped(k2);
     auto spells = wrapped.get("spells");
     ASSERT_NE(nullptr, spells);
-    EXPECT_EQ(312, spells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), spells->getRowCount());
     for (int row : {0, forms::kShiiCho, forms::kMastery, 281}) {
         EXPECT_EQ("K2_SPELL_" + std::to_string(row), spells->getString(row, "label"));
         EXPECT_EQ(row, spells->getInt(row, "name", -1));
@@ -660,6 +660,45 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
         EXPECT_EQ(def.label, mSpells->getString(def.rowId, "label"));
         EXPECT_EQ(def.label, s1Spells->getString(def.rowId, "label"));
         EXPECT_EQ(def.label, s2Spells->getString(def.rowId, "label"));
+    }
+
+    // COMBAT-3 maneuver feats 300..309 sync identically across merged/K1/K2 tables while keeping K2M_GREY intact.
+    std::vector<std::string> featCols {
+        "label", "name", "description", "icon", "constant", "allclassescanuse",
+        "sol_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+    {
+        resource::TwoDA::Builder f1;
+        f1.columns(featCols);
+        for (int i = 0; i < 95; ++i) {
+            f1.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "****", "****", "1", "1", "1"});
+        }
+        k1Only.tables["feat"] = f1.build();
+        resource::TwoDA::Builder f2;
+        f2.columns(featCols);
+        for (int i = 0; i < 140; ++i) {
+            f2.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "****", "****", "1", "1", "1"});
+        }
+        k2Only.tables["feat"] = f2.build();
+    }
+    auto mFeats = merged.get("feat");
+    auto s1Feats = standaloneK1.get("feat");
+    auto s2Feats = standaloneK2.get("feat");
+    ASSERT_NE(nullptr, mFeats);
+    ASSERT_NE(nullptr, s1Feats);
+    ASSERT_NE(nullptr, s2Feats);
+    EXPECT_EQ(resource::ownFeatEndRow(), mFeats->getRowCount());
+    EXPECT_EQ(resource::ownFeatEndRow(), s1Feats->getRowCount());
+    EXPECT_EQ(resource::ownFeatEndRow(), s2Feats->getRowCount());
+    int greyRow = merged.ownRowIndex("feat", "K2M_GREY");
+    EXPECT_GE(greyRow, 0);
+    EXPECT_LT(greyRow, resource::kOwnFeatStartRow);
+    for (const auto &def : resource::ownFeatRegistry()) {
+        EXPECT_EQ(def.rowId, merged.ownRowIndex("feat", def.label));
+        EXPECT_EQ(def.label, mFeats->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s1Feats->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s2Feats->getString(def.rowId, "label"));
+        EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
+        EXPECT_EQ("0", mFeats->getString(def.rowId, "allclassescanuse"));
     }
 }
 

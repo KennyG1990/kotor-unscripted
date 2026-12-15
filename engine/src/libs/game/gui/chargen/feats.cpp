@@ -41,6 +41,37 @@ namespace reone {
 
 namespace game {
 
+static CreatureAttributes attributesForFeatEligibility(
+    const CreatureAttributes &attributes,
+    const CreatureClass &clazz,
+    bool levelUp) {
+    if (levelUp) {
+        return attributes;
+    }
+    // Lv1 CharGen attributes already include level 1 of the chosen class, while
+    // IFeats evaluates level-up/next-level rules expecting pre-level attributes.
+    CreatureAttributes preLevel;
+    for (const auto &[cls, lvl] : attributes.classLevels()) {
+        int adjusted = (cls && cls->type() == clazz.type()) ? std::max(0, lvl - 1) : lvl;
+        if (adjusted > 0) {
+            preLevel.addClassLevels(cls, adjusted);
+        }
+    }
+    for (const auto &[ability, score] : attributes.abilityScores()) {
+        preLevel.setAbilityScore(ability, score);
+    }
+    for (const auto &[skill, rank] : attributes.skillRanks()) {
+        preLevel.setSkillRank(skill, rank);
+    }
+    for (FeatType feat : attributes.feats()) {
+        preLevel.addFeat(feat);
+    }
+    for (SpellType spell : attributes.spells()) {
+        preLevel.addSpell(spell);
+    }
+    return preLevel;
+}
+
 static std::map<FeatType, glm::ivec2> getFeatIconPositions(
     const std::vector<FeatDisplayEntry> &entries) {
 
@@ -141,7 +172,8 @@ void CharGenFeats::applyRecommended() {
         return;
     }
     _selectedFeats.clear();
-    for (auto feat : pickRecommendedFeats(_services.game.feats, attributes, *clazz, _points)) {
+    CreatureAttributes eligibilityAttrs = attributesForFeatEligibility(attributes, *clazz, _levelUp);
+    for (auto feat : pickRecommendedFeats(_services.game.feats, eligibilityAttrs, *clazz, _points)) {
         _selectedFeats.insert(feat);
     }
     refreshSelectionControls();
@@ -185,7 +217,9 @@ void CharGenFeats::loadDisplayEntries() {
     _points = _levelUp
                   ? _services.game.feats.getLevelUpChoiceCount(attributes, *clazz)
                   : clazz->getFeatGain(attributes.getClassLevel(clazz->type()));
-    _displayEntries = _services.game.feats.getLevelUpDisplayEntries(attributes, *clazz);
+    _displayEntries = _services.game.feats.getLevelUpDisplayEntries(
+        attributesForFeatEligibility(attributes, *clazz, _levelUp),
+        *clazz);
 }
 
 void CharGenFeats::refreshControls() {
@@ -253,11 +287,14 @@ void CharGenFeats::refreshIconChainLinks() {
         return;
     }
 
-    CreatureAttributes effectiveAttributes(_charGen.character().attributes);
+    const CreatureAttributes &baseAttributes = _charGen.character().attributes;
+    std::shared_ptr<CreatureClass> clazz(_services.game.classes.get(baseAttributes.getEffectiveClass()));
+    CreatureAttributes effectiveAttributes = clazz
+        ? attributesForFeatEligibility(baseAttributes, *clazz, _levelUp)
+        : baseAttributes;
     for (auto feat : _selectedFeats) {
         effectiveAttributes.addFeat(feat);
     }
-    std::shared_ptr<CreatureClass> clazz(_services.game.classes.get(effectiveAttributes.getEffectiveClass()));
     auto itemPositions = getFeatIconPositions(_displayEntries);
 
     for (size_t i = 1; i < _displayEntries.size(); ++i) {

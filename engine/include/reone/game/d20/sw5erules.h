@@ -251,6 +251,24 @@ bool spendCharges(ChargePool &pool, int count);
 const char *restKindName(RestKind kind);
 bool parseRestKind(const std::string &text, RestKind &kind);
 
+/**
+ * COMBAT-3: SW5e Fighter Combat Superiority tables (values above level 20
+ * stay at the level 20 row).
+ */
+constexpr char kSuperiorityPoolId[] = "superiority";
+constexpr float kArmedManeuverWindowSeconds = kRoundSeconds;
+constexpr float kDistractingBlowDurationSeconds = kUntilEndOfNextTurnSeconds;
+constexpr float kCommandersStrikeRangeMeters = 9.0f;
+constexpr float kSweepingRangeMeters = 1.5f;
+constexpr float kPenetratingRangeMeters = 4.5f;
+constexpr float kPushingDistanceMeters = 4.5f;
+constexpr float kMenacingDurationSeconds = kUntilEndOfNextTurnSeconds;
+
+int superiorityDieCount(int martialLevel);
+int superiorityDieSides(int martialLevel);
+int maneuversKnownLimit(int martialLevel);
+int rollSuperiorityDie(int martialLevel, const RandomIntFn &random = {});
+
 } // namespace sw5e
 
 } // namespace game

@@ -24,6 +24,8 @@
 
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 using namespace reone::graphics;
 using namespace reone::resource;
@@ -326,6 +328,18 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
         return false;
     }
 
+    if (tactical_abilities::isManeuverFeat(type)) {
+        ClassType ct = clazz.type();
+        if (ct != ClassType::Soldier && ct != ClassType::Commando) {
+            return false;
+        }
+        int martialLevel = tactical_abilities::martialClassLevel(attributes, ct);
+        if (martialLevel < 2 ||
+            tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) {
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -353,6 +367,10 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
         bool manualFeatVisible = isManualFeatListValue(listValue) &&
                                  (chainVisible || hasOwnedChainMember(feat.first, attributes, parents));
         bool visible = owned || manualFeatVisible;
+        if (!owned && tactical_abilities::isManeuverFeat(feat.first) &&
+            clazz.type() != ClassType::Soldier && clazz.type() != ClassType::Commando) {
+            visible = false;
+        }
         if (!visible) {
             continue;
         }
@@ -362,9 +380,15 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             availability = FeatAvailability::Owned;
         } else if (isManualFeatListValue(listValue)) {
             int nextCharacterLevel = attributes.getAggregateLevel() + 1;
-            if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel)) {
+            int martialLevel = tactical_abilities::isManeuverFeat(feat.first)
+                                   ? tactical_abilities::martialClassLevel(attributes, clazz.type())
+                                   : nextCharacterLevel;
+            if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel) ||
+                (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2)) {
                 availability = FeatAvailability::LockedMinLevel;
-            } else if ((isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||
+            } else if ((tactical_abilities::isManeuverFeat(feat.first) &&
+                        tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) ||
+                       (isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||
                        (isValidFeat(feat.second->preReqFeat2) && !attributes.hasFeat(feat.second->preReqFeat2))) {
                 availability = FeatAvailability::LockedMissingPrerequisite;
             } else {

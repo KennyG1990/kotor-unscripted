@@ -953,6 +953,10 @@ void Creature::onInstantAbilityUsed() {
 }
 
 bool Creature::consumeAttackRoundForfeit() const {
+    if (_commanderAttackForfeit) {
+        _commanderAttackForfeit = false;
+        return true;
+    }
     if (!_attackRoundForfeit) {
         return false;
     }
@@ -7564,6 +7568,7 @@ void Creature::deserializeAll(
     deserializeSoundSet(gff);
     deserializeBodyBag(gff);
     deserializeAttributes(gff);
+    syncSuperiorityPool();
     deserializePerception(gff);
     deserializeOwnedItemsAndEquipment(gff, identityContext);
 }
@@ -8307,8 +8312,41 @@ void Creature::updateConcentrationState() {
 }
 
 sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const {
-    (void)opponent; // COND-1 and later specs read the opponent (e.g. a Shocked target).
-    return sw5e::edgeFromGrants(_edgeGrants, kind);
+    bool anyAdv = false;
+    bool anyDis = false;
+    sw5e::Edge base = sw5e::edgeFromGrants(_edgeGrants, kind);
+    if (base == sw5e::Edge::Advantage) {
+        anyAdv = true;
+    } else if (base == sw5e::Edge::Disadvantage) {
+        anyDis = true;
+    }
+    if (kind == sw5e::RollKind::Attack && opponent) {
+        if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
+            if (tgt->isDistractedFor(*this)) {
+                anyAdv = true;
+            }
+        }
+    }
+    if (kind == sw5e::RollKind::Attack) {
+        for (const auto &applied : _effects) {
+            if (applied.type() == EffectType::Frightened &&
+                applied.spellId == static_cast<uint32_t>(tactical_abilities::kMenacingAttack)) {
+                if (auto creator = applied.boundCreator()) {
+                    if (!creator->isDead()) {
+                        anyDis = true;
+                        break;
+                    }
+                } else if (applied.creatorId == 0) {
+                    anyDis = true;
+                    break;
+                } else if (auto c = _game.getObjectById(applied.creatorId); c && !c->isDead()) {
+                    anyDis = true;
+                    break;
+                }
+            }
+        }
+    }
+    return sw5e::combineEdge(anyAdv, anyDis);
 }
 
 void Creature::grantEdge(sw5e::RollKind kind, sw5e::Edge edge, float seconds) {
@@ -8342,6 +8380,7 @@ void Creature::onRested(sw5e::RestKind kind) {
         ++_shortRests;
     }
     _shortRestSeconds = 0.0f;
+    _commanderAttackForfeit = false;
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -8392,6 +8431,179 @@ bool Creature::removeChargePool(const std::string &id) {
     }
     _chargePools.erase(it);
     return true;
+}
+
+void Creature::syncSuperiorityPool() {
+    if (tactical_abilities::ownedManeuverCount(_attributes) <= 0) {
+        const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
+        if (existing && existing->refill == sw5e::RestKind::Short &&
+            existing->refillAmount > 0 && existing->refillAmount == existing->max) {
+            removeChargePool(sw5e::kSuperiorityPoolId);
+        }
+        return;
+    }
+    int martial = superiorityMartialLevel();
+    int dice = sw5e::superiorityDieCount(martial);
+    if (dice <= 0) {
+        removeChargePool(sw5e::kSuperiorityPoolId);
+        return;
+    }
+    const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
+    bool hadPool = existing != nullptr;
+    int oldMax = existing ? existing->max : 0;
+    int oldCurrent = existing ? existing->current : dice;
+    setChargePool(sw5e::kSuperiorityPoolId, dice, sw5e::RestKind::Short, dice);
+    if (hadPool && dice > oldMax) {
+        for (auto &pool : _chargePools) {
+            if (pool.id == sw5e::kSuperiorityPoolId) {
+                pool.current = std::min(dice, oldCurrent + (dice - oldMax));
+                break;
+            }
+        }
+    }
+}
+
+int Creature::superiorityMartialLevel() const {
+    return tactical_abilities::martialClassLevel(_attributes);
+}
+
+int Creature::maneuverAbilityModifier(bool physical) const {
+    if (physical) {
+        return std::max({getEffectiveAbilityModifier(Ability::Strength),
+                         getEffectiveAbilityModifier(Ability::Dexterity),
+                         getEffectiveAbilityModifier(Ability::Constitution)});
+    }
+    return std::max({getEffectiveAbilityModifier(Ability::Intelligence),
+                     getEffectiveAbilityModifier(Ability::Wisdom),
+                     getEffectiveAbilityModifier(Ability::Charisma)});
+}
+
+int Creature::maneuverSaveDC(bool physical) const {
+    return 10 + _attributes.getAggregateLevel() / 2 + maneuverAbilityModifier(physical);
+}
+
+void Creature::armManeuver(int spellId, float seconds) {
+    if (spellId <= 0 || seconds <= 0.0f) {
+        _armedManeuverSpellId = 0;
+        _armedManeuverSeconds = 0.0f;
+        return;
+    }
+    _armedManeuverSpellId = spellId;
+    _armedManeuverSeconds = seconds;
+}
+
+int Creature::consumeArmedManeuver() {
+    if (_armedManeuverSeconds <= 0.0f || _armedManeuverSpellId <= 0) {
+        _armedManeuverSpellId = 0;
+        _armedManeuverSeconds = 0.0f;
+        return 0;
+    }
+    int id = _armedManeuverSpellId;
+    _armedManeuverSpellId = 0;
+    _armedManeuverSeconds = 0.0f;
+    return id;
+}
+
+void Creature::setReactionManeuverReady(int spellId) {
+    if (spellId <= 0) {
+        clearReactionManeuver();
+        return;
+    }
+    _reactionManeuverSpellId = spellId;
+}
+
+void Creature::clearReactionManeuver() {
+    _reactionManeuverSpellId = 0;
+}
+
+void Creature::markDistracted(uint32_t byCreatureId, float seconds) {
+    if (byCreatureId == 0 || seconds <= 0.0f) {
+        return;
+    }
+    _distractedById = byCreatureId;
+    _distractedSeconds = std::max(_distractedSeconds, seconds);
+}
+
+bool Creature::isDistractedFor(const Creature &attacker) const {
+    if (_distractedSeconds <= 0.0f || _distractedById == 0) {
+        return false;
+    }
+    if (attacker.id() == _id || attacker.id() == _distractedById) {
+        return false;
+    }
+    if (auto distractor = _game.getObjectById<Creature>(_distractedById)) {
+        if (_services.game.reputes.getIsEnemy(attacker, *distractor)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Creature::consumeDistractedFor(const Creature &attacker) const {
+    if (!isDistractedFor(attacker)) {
+        return false;
+    }
+    _distractedById = 0;
+    _distractedSeconds = 0.0f;
+    return true;
+}
+
+void Creature::recordLandedManeuver(int spellId, uint32_t targetId) {
+    if (spellId <= 0 || targetId == 0) {
+        _lastLandedManeuverSpellId = 0;
+        _lastLandedManeuverTargetId = 0;
+        _lastLandedManeuverTtl = 0.0f;
+        return;
+    }
+    _lastLandedManeuverSpellId = spellId;
+    _lastLandedManeuverTargetId = targetId;
+    _lastLandedManeuverTtl = 2.0f;
+}
+
+int Creature::tryApplyParryReaction(int incomingDamage, const Object *attacker) {
+    if (incomingDamage <= 0 || !isReactionManeuverReady(tactical_abilities::kParryManeuver)) {
+        return incomingDamage;
+    }
+    if (attacker && (attacker->id() == _id || attacker->plotFlag())) {
+        return incomingDamage;
+    }
+    if (!reactionReady()) {
+        return incomingDamage;
+    }
+    const auto *pool = chargePool(sw5e::kSuperiorityPoolId);
+    if (!pool || pool->current < 1) {
+        return incomingDamage;
+    }
+    int martial = superiorityMartialLevel();
+    if (sw5e::superiorityDieCount(martial) <= 0) {
+        return incomingDamage;
+    }
+    if (!tryConsumeReaction(attacker, false)) {
+        return incomingDamage;
+    }
+    spendCharge(sw5e::kSuperiorityPoolId, 1);
+    clearReactionManeuver();
+
+    int dieRoll = sw5e::rollSuperiorityDie(martial);
+    int abilityMod = maneuverAbilityModifier(true);
+    int rawReduction = std::max(0, dieRoll + abilityMod);
+    int reduced = std::min(incomingDamage, rawReduction);
+    int remaining = std::max(0, incomingDamage - reduced);
+
+    _game.floatingText().addMessage(*this, "PARRY -" + std::to_string(reduced));
+    if (auto *coop = _game.coop(); coop && coop->isHost()) {
+        const auto *updated = chargePool(sw5e::kSuperiorityPoolId);
+        int left = updated ? updated->current : 0;
+        int cap = updated ? updated->max : 0;
+        coop->hostSendCombatLog(
+            this,
+            attacker,
+            name() + " Parries (-" + std::to_string(reduced) + " dmg, roll " +
+                std::to_string(dieRoll) + "/d" + std::to_string(sw5e::superiorityDieSides(martial)) +
+                (abilityMod >= 0 ? "+" : "") + std::to_string(abilityMod) +
+                " [" + std::to_string(left) + "/" + std::to_string(cap) + " dice])");
+    }
+    return remaining;
 }
 
 std::vector<sw5e::ChargePool> Creature::chargePoolsFromSave(const resource::Gff &gff) {
@@ -8449,6 +8661,37 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         _shockedSeconds = std::max(0.0f, _shockedSeconds - step);
         if (_shockedSeconds <= 0.0f) {
             _attackRoundForfeit = false; // a debt does not outlive the condition
+        }
+    }
+    if (isDead()) {
+        _commanderAttackForfeit = false;
+        _armedManeuverSpellId = 0;
+        _armedManeuverSeconds = 0.0f;
+        _reactionManeuverSpellId = 0;
+        _distractedById = 0;
+        _distractedSeconds = 0.0f;
+        _lastLandedManeuverSpellId = 0;
+        _lastLandedManeuverTargetId = 0;
+        _lastLandedManeuverTtl = 0.0f;
+    } else {
+        if (_armedManeuverSeconds > 0.0f) {
+            _armedManeuverSeconds = std::max(0.0f, _armedManeuverSeconds - step);
+            if (_armedManeuverSeconds <= 0.0f) {
+                _armedManeuverSpellId = 0;
+            }
+        }
+        if (_distractedSeconds > 0.0f) {
+            _distractedSeconds = std::max(0.0f, _distractedSeconds - step);
+            if (_distractedSeconds <= 0.0f) {
+                _distractedById = 0;
+            }
+        }
+        if (_lastLandedManeuverTtl > 0.0f) {
+            _lastLandedManeuverTtl = std::max(0.0f, _lastLandedManeuverTtl - step);
+            if (_lastLandedManeuverTtl <= 0.0f) {
+                _lastLandedManeuverSpellId = 0;
+                _lastLandedManeuverTargetId = 0;
+            }
         }
     }
     // COMBAT-2 short rest: only creatures with a pool keep the count, and the
