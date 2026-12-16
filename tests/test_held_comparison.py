@@ -555,3 +555,16 @@ def test_offline_reclaim_review(world, bad):
     assert report.compare(root, market=True)['entries'] == [
         dict(character='Character 1', kind='unreadable reclaim' if bad else 'unconfirmed reclaim')]
     assert fingerprint(root) == before
+
+
+def test_market_report_shows_outstanding_fee_without_exposing_details(world):
+    root, _ = world
+    _market(root)
+    with sqlite3.connect(root / 'cluster.db') as db:
+        db.execute("INSERT INTO vendor_fees(name, operation, kind, reference, amount, wallet) "
+                   "VALUES('Private', ?, 'shelf', 'hidden', 100, 5000)", ('f'*32,))
+    db.close()
+    before = fingerprint(root)
+    assert report.compare(root, market=True)['entries'] == [
+        dict(character='Character 1', kind='unconfirmed market fee')]
+    assert fingerprint(root) == before

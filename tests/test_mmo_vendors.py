@@ -3,12 +3,10 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
-import math
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
-import time
 import unittest
 
 from kotor_player2 import (
@@ -150,7 +148,7 @@ class _VendorFakeHost:
             if op == 'vault_export':
                 pn = parts[2]
                 data = json.dumps([self.wallets[pn], self.bags[pn]]).encode()
-                record = dict(name=pn, token='123', b64=base64.b64encode(data).decode())
+                record = dict(name=pn, token=str(122 + self._find_client(pn)['id']), b64=base64.b64encode(data).decode())
                 return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
             if op in ('vendor_credits', 'vendor_item') or (op == 'inventory' and parts[3:] == ['vendor']):
                 from vendor_host import vendor_command
@@ -474,7 +472,7 @@ class MmoVendorsTests(unittest.TestCase):
     def test_12_thread_concurrency_races_and_negative_inputs(self):
         with tempfile.TemporaryDirectory() as td:
             host, daemon = self._make_daemon(Path(td), zone_id='tar_m02aa')
-            revan, bastila = host.clients[0], host.clients[1]
+            revan = host.clients[0]
             t0 = 1_700_300_000.0
 
             # Negative inputs: BoP item, equipped item, NaN / <=0 / huge prices

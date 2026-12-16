@@ -118,6 +118,14 @@ def summarize(db, decode, *, names=False):
                 continue
             pending.append((key, owner, item, 'queued return'))
 
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vendor_fees'").fetchone():
+        for owner, operation, kind, ref, amount, wallet in db.execute(
+                'SELECT name, operation, kind, reference, amount, wallet FROM vendor_fees ORDER BY name'):
+            valid = (_name(owner) and _ticket(dict(id=operation)) and _name(ref)
+                     and kind in ('deed', 'shelf', 'stall', 'renew')
+                     and _positive(amount) and _positive(wallet) and amount <= wallet)
+            add('unconfirmed market fee' if valid else 'unreadable market fee', owner)
+
     meta = dict(db.execute("SELECT key, value_json FROM vendor_meta"))
     for key, raw in meta.items():
         if key in ('shelves', 'player_vendors'):

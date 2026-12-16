@@ -230,21 +230,23 @@ def test_competing_shelf_rent_preserves_winner_refunds_loser_and_retries(tmp_pat
         vm1, vm2 = d1.vendor_mgr, d2.vendor_mgr
         t0 = 1_700_000_000.0
 
-        orig_save = vm1._save_unlocked
+        # Let a separate writer win after debit but before the atomic wallet + shelf commit.
+        original = d1._sandbox_op
         competed = {'ran': False}
 
-        def raced_save():
-            if not competed['ran']:
+        def race(op, *args, **kw):
+            result = original(op, *args, **kw)
+            if op == 'vendor_credits' and not competed['ran']:
                 competed['ran'] = True
                 ok2, msg2 = vm2.rent_shelf(d2, host2.clients[1], 'Bastila', now_ts=t0 + 1)
                 assert ok2, msg2
-            return orig_save()
+            return result
 
-        vm1._save_unlocked = raced_save
+        d1._sandbox_op = race
         try:
             ok1, msg1 = vm1.rent_shelf(d1, host1.clients[0], 'Revan', now_ts=t0)
         finally:
-            vm1._save_unlocked = orig_save
+            d1._sandbox_op = original
 
         assert competed['ran']
         assert not ok1
