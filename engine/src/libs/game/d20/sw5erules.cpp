@@ -373,6 +373,25 @@ int rollSuperiorityDie(int martialLevel, const RandomIntFn &random) {
     return std::clamp(rolled, 1, sides);
 }
 
+int minimumDamageDieThreshold(int dieSides) {
+    if (dieSides < 4) {
+        return 1;
+    }
+    if (dieSides <= 6) {
+        return 2;
+    }
+    if (dieSides <= 8) {
+        return 3;
+    }
+    if (dieSides <= 10) {
+        return 4;
+    }
+    if (dieSides <= 12) {
+        return 5;
+    }
+    return dieSides / 2 - 1;
+}
+
 } // namespace sw5e
 
 } // namespace game

@@ -291,6 +291,33 @@ int ownedManeuverCount(const CreatureAttributes &attributes) {
     return count;
 }
 
+int fightingStyleClassLevel(const CreatureAttributes &attributes, ClassType gaining) {
+    if (gaining == ClassType::Soldier || gaining == ClassType::Commando) {
+        return attributes.getClassLevel(ClassType::Soldier) + attributes.getClassLevel(ClassType::Commando) + 1;
+    }
+    if (gaining == ClassType::Scout || gaining == ClassType::JediGuardian) {
+        return attributes.getClassLevel(gaining) + 1;
+    }
+    return 0;
+}
+
+bool hasAnyFightingStyle(const CreatureAttributes &attributes) {
+    for (int f = kFirstStyleFeat; f <= kLastStyleFeat; ++f) {
+        if (attributes.hasFeat(static_cast<FeatType>(f))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+float customAbilityCastRange(int spellId, float spellRange) {
+    if (isStyleAbility(spellId)) {
+        const float maxCastDist = std::max(0.5f, sw5e::kStyleMarkRangeMeters - 0.5f);
+        return spellRange > 0.0f ? std::min(spellRange, maxCastDist) : maxCastDist;
+    }
+    return spellRange;
+}
+
 void removeEffectsBySpellId(Object &object, int32_t spellId) {
     if (spellId < 0) {
         return;
@@ -381,6 +408,15 @@ int abilityFromName(const std::string &name) {
     if (key == "323" || key == "galvanizing_presence" || key == "galvanizing" || key == "sw_galvanizing_presence") {
         return kGalvanizingPresence;
     }
+    if (key == "324" || key == "duelist_feint" || key == "feint" || key == "sw_duelist_feint") {
+        return kDuelistFeint;
+    }
+    if (key == "325" || key == "defense_mark" || key == "sw_defense_mark") {
+        return kDefenseMark;
+    }
+    if (key == "326" || key == "equilibrium_mark" || key == "sw_equilibrium_mark") {
+        return kEquilibriumMark;
+    }
     return 0;
 }
 
@@ -434,6 +470,12 @@ const char *abilityName(int spellId) {
         return "Inspiring Leader";
     case kGalvanizingPresence:
         return "Galvanizing Presence";
+    case kDuelistFeint:
+        return "Duelist Feint";
+    case kDefenseMark:
+        return "Defense Mark";
+    case kEquilibriumMark:
+        return "Equilibrium Mark";
     default:
         return "Ability";
     }
@@ -470,7 +512,11 @@ float cooldownSeconds(int spellId) {
         return 25.0f;
     case kInspiringLeader:
     case kGalvanizingPresence:
+    case kDefenseMark:
+    case kEquilibriumMark:
         return 0.0f;
+    case kDuelistFeint:
+        return 3.0f;
     default:
         return 0.0f;
     }
@@ -608,6 +654,15 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
     }
     if (attributes.hasFeat(static_cast<FeatType>(kFeatGalvanizingPresence))) {
         due.push_back(kGalvanizingPresence);
+    }
+    if (attributes.hasFeat(static_cast<FeatType>(kFeatStyleDuelist))) {
+        due.push_back(kDuelistFeint);
+    }
+    if (attributes.hasFeat(static_cast<FeatType>(kFeatStyleDefense))) {
+        due.push_back(kDefenseMark);
+    }
+    if (attributes.hasFeat(static_cast<FeatType>(kFeatStyleEquilibrium))) {
+        due.push_back(kEquilibriumMark);
     }
 
     return due;
@@ -1409,6 +1464,134 @@ AbilityExecResult executeCustomAbility(
         return {true, "ok"};
     }
 
+    case kDuelistFeint: {
+        if (!cheat && !caster.hasEffectiveFeat(static_cast<FeatType>(kFeatStyleDuelist))) {
+            game.floatingText().addMessage(caster, "Requires Duelist Style");
+            return {false, "missing_feat"};
+        }
+        if (!caster.isSingleWeaponWield()) {
+            game.floatingText().addMessage(caster, "Requires Single Weapon");
+            return {false, "requires_single_weapon"};
+        }
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        if (!tgtCreature || tgtCreature->isDead() || tgtCreature->plotFlag() ||
+            !isEnemyBetween(game, caster, *tgtCreature)) {
+            return {false, "invalid_target"};
+        }
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kStyleMarkRangeMeters) {
+            game.floatingText().addMessage(caster, "Out of range");
+            return {false, "out_of_range"};
+        }
+        if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+            game.floatingText().addMessage(caster, "Blocked by door");
+            return {false, "blocked_by_door"};
+        }
+        spendCostAndStartCooldown();
+        caster.face(*tgtCreature);
+        const int casterMod = std::max(caster.getEffectiveAbilityModifier(Ability::Dexterity),
+                                       caster.getEffectiveAbilityModifier(Ability::Charisma));
+        const int targetMod = tgtCreature->getEffectiveAbilityModifier(Ability::Wisdom);
+        const int casterRoll = caster.rollD20ForCombat(sw5e::Edge::None).kept;
+        const int targetRoll = tgtCreature->rollD20ForCombat(sw5e::Edge::None).kept;
+        const int casterTotal = casterRoll + casterMod;
+        const int targetTotal = targetRoll + targetMod;
+        if (casterTotal > targetTotal) {
+            caster.setDuelistFeint(tgtCreature->id(), sw5e::kDuelistFeintDurationSeconds);
+            addCombatFlashRing(game, "combat4_feint_" + std::to_string(caster.id()), tgtCreature->position(), 1.5f,
+                               glm::vec3(1.0f, 0.85f, 0.25f), 0.45f);
+            game.floatingText().addMessage(caster, "FEINT!");
+            emitHostLog(
+                game,
+                &caster,
+                tgtCreature.get(),
+                caster.name() + " Feints " + tgtCreature->name() + " (" + std::to_string(casterTotal) +
+                    " vs " + std::to_string(targetTotal) + " -> Advantage for 6s)");
+            return {true, "ok"};
+        }
+        game.floatingText().addMessage(caster, "FEINT RESISTED");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " Feint vs " + tgtCreature->name() + " (" + std::to_string(casterTotal) +
+                " vs " + std::to_string(targetTotal) + " -> resisted)");
+        return {true, "resisted"};
+    }
+
+    case kDefenseMark: {
+        if (!cheat && !caster.hasEffectiveFeat(static_cast<FeatType>(kFeatStyleDefense))) {
+            game.floatingText().addMessage(caster, "Requires Defense Style");
+            return {false, "missing_feat"};
+        }
+        if (!caster.isWearingMediumOrHeavyArmor()) {
+            game.floatingText().addMessage(caster, "Requires Medium/Heavy Armor");
+            return {false, "requires_medium_or_heavy_armor"};
+        }
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        if (!tgtCreature || tgtCreature->isDead() || !isEnemyBetween(game, caster, *tgtCreature)) {
+            return {false, "invalid_target"};
+        }
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kStyleMarkRangeMeters) {
+            game.floatingText().addMessage(caster, "Out of range");
+            return {false, "out_of_range"};
+        }
+        if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+            game.floatingText().addMessage(caster, "Blocked by door");
+            return {false, "blocked_by_door"};
+        }
+        spendCostAndStartCooldown();
+        caster.face(*tgtCreature);
+        caster.setStyleMark(sw5e::StyleMarkKind::Defense, tgtCreature->id(), sw5e::kStyleMarkDurationSeconds);
+        const int reduction = caster.defenseStyleMarkReduction(tgtCreature.get());
+        addCombatFlashRing(game, "combat4_defmark_" + std::to_string(caster.id()), tgtCreature->position(), 1.6f,
+                           glm::vec3(0.35f, 0.75f, 1.0f), 0.45f);
+        game.floatingText().addMessage(caster, "DEFENSE MARK");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " Defense Marks " + tgtCreature->name() + " (-" + std::to_string(reduction) +
+                " dmg for 6s)");
+        return {true, "ok"};
+    }
+
+    case kEquilibriumMark: {
+        if (!cheat && !caster.hasEffectiveFeat(static_cast<FeatType>(kFeatStyleEquilibrium))) {
+            game.floatingText().addMessage(caster, "Requires Equilibrium Style");
+            return {false, "missing_feat"};
+        }
+        if (!caster.isWearingLightOrNoArmor()) {
+            game.floatingText().addMessage(caster, "Requires Light/No Armor");
+            return {false, "requires_light_or_no_armor"};
+        }
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        if (!tgtCreature || tgtCreature->isDead() || !isEnemyBetween(game, caster, *tgtCreature)) {
+            return {false, "invalid_target"};
+        }
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kStyleMarkRangeMeters) {
+            game.floatingText().addMessage(caster, "Out of range");
+            return {false, "out_of_range"};
+        }
+        if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+            game.floatingText().addMessage(caster, "Blocked by door");
+            return {false, "blocked_by_door"};
+        }
+        spendCostAndStartCooldown();
+        caster.face(*tgtCreature);
+        caster.setStyleMark(sw5e::StyleMarkKind::Equilibrium, tgtCreature->id(), sw5e::kStyleMarkDurationSeconds);
+        const int bonus = caster.equilibriumMarkBonus(tgtCreature.get());
+        addCombatFlashRing(game, "combat4_eqmark_" + std::to_string(caster.id()), tgtCreature->position(), 1.6f,
+                           glm::vec3(0.45f, 1.0f, 0.70f), 0.45f);
+        game.floatingText().addMessage(caster, "EQUILIBRIUM MARK");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " Equilibrium Marks " + tgtCreature->name() + " (+" + std::to_string(bonus) +
+                " Defense/Reflex for 6s)");
+        return {true, "ok"};
+    }
+
     default:
         return {false, "unknown"};
     }
@@ -1528,7 +1711,8 @@ void applyArmedManeuverOnHit(
                            dc,
                            SavingThrowType::None,
                            &attacker,
-                           CcCategory::Knockdown)) {
+                           CcCategory::Knockdown,
+                           false)) {
                 outcome = "Fortitude saved";
             } else {
                 removeEffectsBySpellId(*tgtCreature, kTripAttack);
@@ -1562,7 +1746,8 @@ void applyArmedManeuverOnHit(
                            dc,
                            SavingThrowType::None,
                            &attacker,
-                           CcCategory::Knockdown)) {
+                           CcCategory::Knockdown,
+                           true)) {
                 outcome = "Fortitude saved";
             } else {
                 glm::vec2 away(tgtCreature->position().x - attacker.position().x, tgtCreature->position().y - attacker.position().y);
@@ -1885,6 +2070,51 @@ void onCreatureDroppedToZeroHp(Game &game, Creature &fallen) {
                     " Temp HP from Fanatic (" + fallen.name() + " dropped to 0 HP)");
         }
     }
+}
+
+void tryTriggerDefenseMasteryShove(Game &game, Creature &attacker, Creature &defender) {
+    if (attacker.isDead() || attacker.plotFlag() || defender.isDead() || &attacker == &defender ||
+        !isEnemyBetween(game, defender, attacker)) {
+        return;
+    }
+    if (!defender.hasEffectiveFeat(static_cast<FeatType>(kFeatMasteryDefense)) ||
+        !defender.isWearingMediumOrHeavyArmor()) {
+        return;
+    }
+    if (!defender.tryConsumeReaction(&attacker, false)) {
+        return;
+    }
+    const int dc = defender.maneuverSaveDC(true);
+    std::string outcome;
+    if (!attacker.isLargeOrSmaller()) {
+        outcome = "immune (Huge)";
+    } else if (attacker.hasEffectImmunity(ImmunityType::Knockdown, &defender)) {
+        addEffectImmunityFeedback(game, &defender, attacker, ImmunityType::Knockdown);
+        outcome = "immune (Knockdown)";
+    } else if (attacker.rollSavingThrowVersus(
+                   1 /* Fortitude */,
+                   dc,
+                   SavingThrowType::None,
+                   &defender,
+                   CcCategory::Knockdown,
+                   true)) {
+        outcome = "Fortitude saved";
+    } else {
+        glm::vec2 away(attacker.position().x - defender.position().x, attacker.position().y - defender.position().y);
+        if (glm::length(away) <= 1e-3f) {
+            float facing = defender.getFacing();
+            away = glm::vec2(-std::sin(facing), std::cos(facing));
+        }
+        attacker.startKnockback(glm::normalize(away), sw5e::kDefenseMasteryShoveMeters, false);
+        game.floatingText().addMessage(attacker, "SHOVED!");
+        outcome = "shoved 3m";
+    }
+    emitHostLog(
+        game,
+        &defender,
+        &attacker,
+        defender.name() + " Defense Mastery shove vs " + attacker.name() +
+            " (DC " + std::to_string(dc) + ": " + outcome + ")");
 }
 
 } // namespace tactical_abilities

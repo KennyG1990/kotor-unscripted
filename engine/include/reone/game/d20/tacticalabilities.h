@@ -76,6 +76,11 @@ constexpr int kLastManeuver = kParryManeuver;
 constexpr int kInspiringLeader = 322;
 constexpr int kGalvanizingPresence = 323;
 
+// COMBAT-4: SW5e Fighting Styles & Masteries (`spells.2da` rows 324..326, `feat.2da` rows 316..325).
+constexpr int kDuelistFeint = 324;
+constexpr int kDefenseMark = 325;
+constexpr int kEquilibriumMark = 326;
+
 constexpr int kFeatCommandersStrike = 300;
 constexpr int kFeatDistractingBlow = 301;
 constexpr int kFeatTripAttack = 302;
@@ -100,8 +105,26 @@ constexpr int kFeatFanatic = 315;
 constexpr int kFirstCombat5Feat = kFeatLucky;
 constexpr int kLastCombat5Feat = kFeatFanatic;
 
+constexpr int kFeatStyleGreatWeapon = 316;
+constexpr int kFeatStyleDualWield = 317;
+constexpr int kFeatStyleDuelist = 318;
+constexpr int kFeatStyleSnapshot = 319;
+constexpr int kFeatStyleDefense = 320;
+constexpr int kFeatStyleEquilibrium = 321;
+constexpr int kFeatMasteryGreatWeapon = 322;
+constexpr int kFeatMasteryDualWield = 323;
+constexpr int kFeatMasteryDefense = 324;
+constexpr int kFeatMasteryEquilibrium = 325;
+
+constexpr int kFirstStyleFeat = kFeatStyleGreatWeapon;
+constexpr int kLastStyleFeat = kFeatStyleEquilibrium;
+constexpr int kFirstMasteryFeat = kFeatMasteryGreatWeapon;
+constexpr int kLastMasteryFeat = kFeatMasteryEquilibrium;
+constexpr int kFirstCombat4Feat = kFeatStyleGreatWeapon;
+constexpr int kLastCombat4Feat = kFeatMasteryEquilibrium;
+
 constexpr int kFirstAbility = kTacticalRoll;
-constexpr int kLastAbility = kGalvanizingPresence;
+constexpr int kLastAbility = kEquilibriumMark;
 
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
@@ -144,6 +167,40 @@ inline bool isCombat5Feat(FeatType feat) {
     return id >= kFirstCombat5Feat && id <= kLastCombat5Feat;
 }
 
+inline bool isFightingStyleFeat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstStyleFeat && id <= kLastStyleFeat;
+}
+
+inline bool isFightingMasteryFeat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstMasteryFeat && id <= kLastMasteryFeat;
+}
+
+inline bool isCombat4Feat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstCombat4Feat && id <= kLastCombat4Feat;
+}
+
+inline bool isStyleAbility(int spellId) {
+    return spellId >= kDuelistFeint && spellId <= kEquilibriumMark;
+}
+
+float customAbilityCastRange(int spellId, float spellRange);
+
+inline int fightingStyleMinClassLevel(ClassType ct) {
+    switch (ct) {
+    case ClassType::Soldier:
+    case ClassType::Commando:
+        return 1;
+    case ClassType::Scout:
+    case ClassType::JediGuardian:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
 inline int featMinCharisma(FeatType feat) {
     return static_cast<int>(feat) == kFeatInspiringLeader ? 13 : 0;
 }
@@ -160,6 +217,8 @@ inline FeatType maneuverFeatForSpell(int spellId) {
 
 int martialClassLevel(const CreatureAttributes &attributes, ClassType gaining = ClassType::Invalid);
 int ownedManeuverCount(const CreatureAttributes &attributes);
+int fightingStyleClassLevel(const CreatureAttributes &attributes, ClassType gaining = ClassType::Invalid);
+bool hasAnyFightingStyle(const CreatureAttributes &attributes);
 
 int abilityFromName(const std::string &name);
 const char *abilityName(int spellId);
@@ -256,6 +315,12 @@ bool grantBonusAttackOnCritOrKill(
 
 /** COMBAT-5 Fanatic: nearby allies within 9 m with Fanatic gain 1d4 + Con Temp HP when a creature drops to 0 HP. */
 void onCreatureDroppedToZeroHp(Game &game, Creature &fallen);
+
+/** COMBAT-4 Defense Mastery: on a landed melee hit while wearing medium/heavy armor, spend reaction to shove attacker 3 m on failed Fort save. */
+void tryTriggerDefenseMasteryShove(
+    Game &game,
+    Creature &attacker,
+    Creature &defender);
 
 } // namespace tactical_abilities
 

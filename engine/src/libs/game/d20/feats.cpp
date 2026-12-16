@@ -345,6 +345,14 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
             return false;
         }
     }
+    if (tactical_abilities::isFightingStyleFeat(type)) {
+        int minStyleLevel = tactical_abilities::fightingStyleMinClassLevel(clazz.type());
+        if (minStyleLevel <= 0 ||
+            tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) < minStyleLevel ||
+            tactical_abilities::hasAnyFightingStyle(attributes)) {
+            return false;
+        }
+    }
 
     return true;
 }
@@ -377,6 +385,17 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             clazz.type() != ClassType::Soldier && clazz.type() != ClassType::Commando) {
             visible = false;
         }
+        if (!owned && tactical_abilities::isFightingStyleFeat(feat.first) &&
+            tactical_abilities::fightingStyleMinClassLevel(clazz.type()) <= 0) {
+            visible = false;
+        }
+        if (!owned && tactical_abilities::isFightingMasteryFeat(feat.first)) {
+            const bool ownsPrereqStyle = !isValidFeat(feat.second->preReqFeat1) ||
+                                          attributes.hasFeat(feat.second->preReqFeat1);
+            if (!ownsPrereqStyle && tactical_abilities::fightingStyleMinClassLevel(clazz.type()) <= 0) {
+                visible = false;
+            }
+        }
         if (!visible) {
             continue;
         }
@@ -391,9 +410,14 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
                                    : nextCharacterLevel;
             int minCha = std::max<int>(static_cast<int>(feat.second->minCharisma), tactical_abilities::featMinCharisma(feat.first));
             if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel) ||
-                (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2)) {
+                (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2) ||
+                (tactical_abilities::isFightingStyleFeat(feat.first) &&
+                 tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) <
+                     tactical_abilities::fightingStyleMinClassLevel(clazz.type()))) {
                 availability = FeatAvailability::LockedMinLevel;
             } else if ((minCha > 0 && attributes.charisma() < minCha) ||
+                       (tactical_abilities::isFightingStyleFeat(feat.first) &&
+                        tactical_abilities::hasAnyFightingStyle(attributes)) ||
                        (tactical_abilities::isManeuverFeat(feat.first) &&
                         tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) ||
                        (isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||

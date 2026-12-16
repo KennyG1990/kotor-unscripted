@@ -50,10 +50,16 @@ public:
     void add(int amount, DamageType type);
     void setDamageFlags(int damageFlags);
     void setPower(DamagePower power);
-    void setAttackContext(bool melee, bool fromReaction, std::weak_ptr<Object> attacker = {}) {
+    void setAttackContext(bool melee, bool fromReaction, std::weak_ptr<Object> attacker = {}, bool weaponAttack = true) {
         _meleeAttack = melee;
         _fromReaction = fromReaction;
+        _weaponAttack = weaponAttack;
         _attacker = std::move(attacker);
+    }
+    void setSourceAttacker(std::weak_ptr<Object> attacker) {
+        if (_attacker.expired()) {
+            _attacker = std::move(attacker);
+        }
     }
     void resolve(Object &object);
 
@@ -78,6 +84,7 @@ private:
     std::optional<int> _resolvedDamage;
     bool _meleeAttack {false};
     bool _fromReaction {false};
+    bool _weaponAttack {false};
     std::weak_ptr<Object> _attacker;
 };
 

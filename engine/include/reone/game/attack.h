@@ -170,6 +170,8 @@ public:
     void addReactionAttack(const Creature &attacker, const Object &target, int extraDamage = 0);
     /** COMBAT-5 / COMBAT-4: queue one bonus weapon attack flagged `fromBonusAttack` (cannot re-trigger crit/kill bonus). */
     void addBonusAttack(const Creature &attacker, const Object &target);
+    /** COMBAT-4 Great Weapon Mastery: repeat one missed 2H melee attack for Str mod kinetic damage only. */
+    void addGwmRepeatAttack(const Creature &attacker, const Object &target, const Item *weapon);
 
     /**
      * Apply the once-per-action effects of a melee combat feat.
@@ -245,6 +247,10 @@ private:
         sw5e::RollHookResult d20Hook;
         bool fromReaction {false}; // COMBAT-2: made as a reaction; no reaction or on-hit proc fires on it
         bool fromBonusAttack {false}; // COMBAT-5 / COMBAT-4: shared once-per-round bonus attack on crit or kill
+        bool fromGwmRepeat {false}; // COMBAT-4: GWM missed two-handed repeat (Str mod kinetic only)
+        bool usedDuelistReroll {false}; // COMBAT-4: missed attack consumed Duelist reroll
+        bool turnedByEquilibrium {false}; // COMBAT-4: hit turned into miss by Equilibrium Mastery
+        std::string damageDiceText;
         int damageFlags {static_cast<int>(DamageType::Bludgeoning)};
         int pureNonForceHeroBonus {0};
         DamagePacket damage;
@@ -258,7 +264,9 @@ private:
         Source source,
         int attackRollBonus,
         int attackThreatBonus,
-        int damageBonus);
+        int damageBonus,
+        bool fromReaction = false,
+        bool suppressStyleReroll = false);
     void resolveDamage(Creature &attacker, Object &target);
     void playAttackSounds(const Attack &attack, Game &game, ServicesView &services, Creature &attacker, Object &target);
     void signalAttack(

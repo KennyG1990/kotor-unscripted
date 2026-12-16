@@ -291,6 +291,30 @@ constexpr float kSnappyInterjectionRangeMeters = 10.0f;
 constexpr float kFanaticTempHpRangeMeters = 9.0f;
 constexpr float kFanaticTempHpDurationSeconds = 60.0f;
 
+/**
+ * COMBAT-4: SW5e Fighting Styles, Masteries & Minimum Roll Threshold.
+ */
+enum class ArmorWeight {
+    None = 0,
+    Light,
+    Medium,
+    Heavy,
+};
+
+enum class StyleMarkKind {
+    None = 0,
+    Defense,
+    Equilibrium,
+};
+
+constexpr float kSnapshotRangeMeters = 9.0f;
+constexpr float kStyleMarkRangeMeters = 9.0f;
+constexpr float kStyleMarkDurationSeconds = 6.0f;
+constexpr float kDuelistFeintDurationSeconds = 6.0f;
+constexpr float kDefenseMasteryShoveMeters = 3.0f;
+
+int minimumDamageDieThreshold(int dieSides);
+
 } // namespace sw5e
 
 } // namespace game

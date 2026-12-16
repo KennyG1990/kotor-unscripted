@@ -191,7 +191,9 @@ static int applyDamageImmunity(
 static int applyDamageResistance(
     Object &object,
     DamageType damageType,
-    int damage) {
+    int damage,
+    bool weaponAttack = false,
+    const Object *attacker = nullptr) {
 
     if (damage <= 0) {
         return 0;
@@ -206,6 +208,17 @@ static int applyDamageResistance(
         damage = k2feats::reduceDamage([creature](FeatType feat) { return creature->hasEffectiveFeat(feat); }, damage);
         if (damage <= 0) {
             return 0;
+        }
+        // COMBAT-4 Defense Mastery: weapon damage taken drops by PB (never below 1) in medium/heavy armor.
+        if (weaponAttack &&
+            creature->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDefense)) &&
+            creature->isWearingMediumOrHeavyArmor()) {
+            const int pb = sw5e::proficiencyBonus(creature->attributes().getAggregateLevel());
+            damage = std::max(1, damage - pb);
+        }
+        // COMBAT-4 Defense Style Mark: damage from marked enemy drops by half Str/Con mod (min 1, floor 1).
+        if (int markReduction = creature->defenseStyleMarkReduction(attacker); markReduction > 0) {
+            damage = std::max(1, damage - markReduction);
         }
     }
 
@@ -390,11 +403,11 @@ void DamagePacket::resolve(Object &object) {
     }
     amount = applyForceShields(object, _damageFlags, amount);
     amount = applyDamageImmunity(object, damageType, amount);
-    amount = applyDamageResistance(object, damageType, amount);
+    auto attackerObj = _attacker.lock();
+    amount = applyDamageResistance(object, damageType, amount, _weaponAttack, attackerObj.get());
     amount = applyDamageReduction(object, damageType, _power, amount);
     if (_meleeAttack && !_fromReaction && amount > 0 && !object.plotFlag()) {
         if (auto *defender = dynamic_cast<Creature *>(&object)) {
-            auto attackerObj = _attacker.lock();
             amount = defender->tryApplyParryReaction(amount, attackerObj.get());
         }
     }
@@ -420,6 +433,7 @@ bool DamageEffect::onApply(
     Object &object,
     const EffectInstance &instance) {
     if (!_damage.isResolved()) {
+        _damage.setSourceAttacker(instance.boundCreator());
         _damage.resolve(object);
     }
 

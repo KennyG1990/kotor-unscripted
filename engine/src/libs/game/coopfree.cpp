@@ -4382,6 +4382,142 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "coopsandbox combat5: expected status, sync, grant, force_d20, or cast";
     }
 
+    // COMBAT-4: Fighting Styles & Masteries inspection, granting, and casting.
+    if (op == "combat4") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox combat4 <obj_id|player> [status [target_obj] | grant <feat_316_325> | cast <spell> [target_obj]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto armorWeightName = [](sw5e::ArmorWeight w) -> const char * {
+            switch (w) {
+            case sw5e::ArmorWeight::Light:
+                return "light";
+            case sw5e::ArmorWeight::Medium:
+                return "medium";
+            case sw5e::ArmorWeight::Heavy:
+                return "heavy";
+            default:
+                return "none";
+            }
+        };
+        auto mainWeapon = creature->getEquippedItem(InventorySlots::rightWeapon);
+        auto writeStatus = [&](const Object *tgtObj) {
+            const bool defActive = creature->isStyleMarkActive(sw5e::StyleMarkKind::Defense, tgtObj);
+            const bool eqActive = creature->isStyleMarkActive(sw5e::StyleMarkKind::Equilibrium, tgtObj);
+            out["id"] = creature->id();
+            out["armor_weight"] = armorWeightName(creature->equippedArmorWeight());
+            out["single_weapon_wield"] = creature->isSingleWeaponWield();
+            out["two_handed_melee"] = creature->isTwoHandedMeleeWeapon(mainWeapon.get());
+            out["style_mark_active"] = defActive || eqActive;
+            out["defense_mark_active"] = defActive;
+            out["equilibrium_mark_active"] = eqActive;
+            out["defense_mark_reduction"] = creature->defenseStyleMarkReduction(tgtObj);
+            out["equilibrium_mark_bonus"] = creature->equilibriumMarkBonus(tgtObj);
+            out["duelist_feint_active"] = creature->duelistFeintActiveFor(tgtObj);
+            out["duelist_reroll_ready"] = creature->duelistRerollReady();
+            out["gwm_repeat_ready"] = creature->gwmRepeatReady();
+            out["bonus_attack_ready"] = creature->critKillBonusAttackReady();
+            out["reaction_ready"] = creature->reactionReady();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            std::shared_ptr<Object> tgtHolder;
+            const Object *tgtPtr = nullptr;
+            if (args.size() >= 4 && !args[3].empty() && args[3] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[3], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgtHolder = tgtCreature;
+                tgtPtr = tgtHolder.get();
+            } else if (auto currentTgt = creature->getAttackTarget()) {
+                tgtHolder = currentTgt;
+                tgtPtr = tgtHolder.get();
+            }
+            out["ok"] = true;
+            writeStatus(tgtPtr);
+            return "";
+        }
+        if (verb == "grant") {
+            int fid = -1;
+            if (args.size() < 4 || !parseInt(args[3], fid)) {
+                return "Usage: coopsandbox combat4 <obj_id|player> grant <feat_316_325>";
+            }
+            auto feat = static_cast<FeatType>(fid);
+            if (!tactical_abilities::isCombat4Feat(feat)) {
+                return "coopsandbox combat4 grant: feat must be 316..325";
+            }
+            creature->attributes().addFeat(feat);
+            if (fid == tactical_abilities::kFeatStyleDuelist) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kDuelistFeint));
+            } else if (fid == tactical_abilities::kFeatStyleDefense) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kDefenseMark));
+            } else if (fid == tactical_abilities::kFeatStyleEquilibrium) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kEquilibriumMark));
+            }
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = fid;
+            writeStatus(creature->getAttackTarget().get());
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat4 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (sid != tactical_abilities::kDuelistFeint &&
+                sid != tactical_abilities::kDefenseMark &&
+                sid != tactical_abilities::kEquilibriumMark) {
+                return "coopsandbox combat4 cast: unknown COMBAT-4 spell '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox combat4 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus(tgt.get());
+            return "";
+        }
+        return "coopsandbox combat4: expected status, grant, or cast";
+    }
+
     // COMBAT-2: caster concentration inspection and verification harness.
     if (op == "concentration") {
         if (args.size() < 2) {
@@ -7843,6 +7979,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->setCommanderAttackForfeit(false);
             creature->recordLandedManeuver(0, 0);
             creature->resetCombat5State();
+            creature->resetCombat4State();
             creature->syncSuperiorityPool();
         }
         guest.chargePools.erase(

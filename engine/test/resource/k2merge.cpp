@@ -305,10 +305,10 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(24u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellCombat5StartRow + 2, ownSpellEndRow());
-    EXPECT_EQ(16u, ownFeatRegistry().size());
-    EXPECT_EQ(kOwnFeatCombat5StartRow + 6, ownFeatEndRow());
+    EXPECT_EQ(27u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellCombat4StartRow + 3, ownSpellEndRow());
+    EXPECT_EQ(26u, ownFeatRegistry().size());
+    EXPECT_EQ(kOwnFeatCombat4StartRow + 10, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
@@ -329,6 +329,13 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("SW_PARRY", spellRows[321].values[0]);
     EXPECT_EQ("SW_INSPIRING_LEADER", spellRows[kOwnSpellCombat5StartRow + 0].values[0]);
     EXPECT_EQ("SW_GALVANIZING_PRESENCE", spellRows[kOwnSpellCombat5StartRow + 1].values[0]);
+    EXPECT_EQ("SW_DUELIST_FEINT", spellRows[kOwnSpellCombat4StartRow + 0].values[0]);
+    EXPECT_EQ("1", spellRows[kOwnSpellCombat4StartRow + 0].values[9]);  // hostile
+    EXPECT_EQ("S", spellRows[kOwnSpellCombat4StartRow + 0].values[10]); // range
+    EXPECT_EQ("SW_DEFENSE_MARK", spellRows[kOwnSpellCombat4StartRow + 1].values[0]);
+    EXPECT_EQ("S", spellRows[kOwnSpellCombat4StartRow + 1].values[10]);
+    EXPECT_EQ("SW_EQUILIBRIUM_MARK", spellRows[kOwnSpellCombat4StartRow + 2].values[0]);
+    EXPECT_EQ("S", spellRows[kOwnSpellCombat4StartRow + 2].values[10]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 
@@ -348,7 +355,7 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
 
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "jgd_list"};
     std::vector<TwoDA::Row> featRows;
     for (int i = 0; i < 60; ++i) {
         featRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(featCols.size(), "0")));
@@ -372,6 +379,24 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("4", featRows[kOwnFeatCombat5StartRow + 0].values[11]); // mincharlevel
     EXPECT_EQ("310", featRows[kOwnFeatCombat5StartRow + 1].values[9]); // Bountiful Luck requires Lucky (310)
     EXPECT_EQ("SW_FEAT_FANATIC", featRows[kOwnFeatCombat5StartRow + 5].values[0]);
+    // COMBAT-4 Fighting Styles (316..321) populate sol_list/sct_list/jgd_list and keep scd_list unset; Masteries (322..325) open all *_list at Lv4.
+    EXPECT_EQ("SW_STYLE_GREAT_WEAPON", featRows[kOwnFeatCombat4StartRow + 0].values[0]);
+    EXPECT_EQ("0", featRows[kOwnFeatCombat4StartRow + 0].values[5]);   // allclassescanuse
+    EXPECT_EQ("1", featRows[kOwnFeatCombat4StartRow + 0].values[6]);   // sol_list
+    EXPECT_EQ("1", featRows[kOwnFeatCombat4StartRow + 0].values[7]);   // sct_list
+    EXPECT_EQ("****", featRows[kOwnFeatCombat4StartRow + 0].values[8]); // scd_list
+    EXPECT_EQ("1", featRows[kOwnFeatCombat4StartRow + 0].values[14]);  // jgd_list
+    EXPECT_EQ("SW_STYLE_EQUILIBRIUM", featRows[kOwnFeatCombat4StartRow + 5].values[0]);
+    EXPECT_EQ("1", featRows[kOwnFeatCombat4StartRow + 5].values[14]);
+    EXPECT_EQ("SW_MASTERY_GREAT_WEAPON", featRows[kOwnFeatCombat4StartRow + 6].values[0]);
+    EXPECT_EQ("1", featRows[kOwnFeatCombat4StartRow + 6].values[5]);   // allclassescanuse
+    EXPECT_EQ("1", featRows[kOwnFeatCombat4StartRow + 6].values[8]);   // scd_list
+    EXPECT_EQ("316", featRows[kOwnFeatCombat4StartRow + 6].values[9]); // prereqfeat1 = Great Weapon Style
+    EXPECT_EQ("4", featRows[kOwnFeatCombat4StartRow + 6].values[11]);  // mincharlevel = 4
+    EXPECT_EQ("2", featRows[kOwnFeatCombat4StartRow + 6].values[13]);  // pips = 2
+    EXPECT_EQ("317", featRows[kOwnFeatCombat4StartRow + 7].values[9]); // Dual Wield Mastery -> 317
+    EXPECT_EQ("320", featRows[kOwnFeatCombat4StartRow + 8].values[9]); // Defense Mastery -> 320
+    EXPECT_EQ("321", featRows[kOwnFeatCombat4StartRow + 9].values[9]); // Equilibrium Mastery -> 321
 
     std::vector<OwnFeatRowDef> extraFeats {
         {ownFeatEndRow(), "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1", nullptr},

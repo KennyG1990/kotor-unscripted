@@ -25,6 +25,7 @@
 #include "reone/resource/k2merge.h"
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/prestige.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/action/attackobject.h"
 #include "reone/game/action/interactobject.h"
 #include "reone/game/action/unlockobject.h"
@@ -1427,6 +1428,21 @@ static Variable GetRacialType(const std::vector<Variable> &args, const RoutineCo
     return Variable::ofInt(static_cast<int>(creature->racialType()));
 }
 
+static bool isForcedMovementSpell(const RoutineContext &ctx) {
+    auto spell = ctx.execution.findArg(ArgKind::SpellId);
+    if (!spell) {
+        return false;
+    }
+    switch (static_cast<SpellType>(spell->intValue)) {
+    case SpellType::ForcePush:
+    case SpellType::ForceWave:
+    case SpellType::ForceWhirlwind:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static Variable FortitudeSave(const std::vector<Variable> &args, const RoutineContext &ctx) {
     // Load
     auto oCreature = getObject(args, 0, ctx);
@@ -1440,7 +1456,15 @@ static Variable FortitudeSave(const std::vector<Variable> &args, const RoutineCo
 
     // Execute: 1 if the save succeeds, 0 if it fails. Immunity to the save
     // type (return value 2) is not modelled yet.
-    return Variable::ofInt(creature->rollSavingThrowVersus(1, nDC, saveType, asCreature(oSaveVersus).get()) ? 1 : 0);
+    return Variable::ofInt(creature->rollSavingThrowVersus(
+                               1,
+                               nDC,
+                               saveType,
+                               asCreature(oSaveVersus).get(),
+                               tactical_abilities::CcCategory::None,
+                               isForcedMovementSpell(ctx))
+                               ? 1
+                               : 0);
 }
 
 static Variable ReflexSave(const std::vector<Variable> &args, const RoutineContext &ctx) {
@@ -1456,7 +1480,15 @@ static Variable ReflexSave(const std::vector<Variable> &args, const RoutineConte
 
     // Execute: 1 if the save succeeds, 0 if it fails. Immunity to the save
     // type (return value 2) is not modelled yet.
-    return Variable::ofInt(creature->rollSavingThrowVersus(2, nDC, saveType, asCreature(oSaveVersus).get()) ? 1 : 0);
+    return Variable::ofInt(creature->rollSavingThrowVersus(
+                               2,
+                               nDC,
+                               saveType,
+                               asCreature(oSaveVersus).get(),
+                               tactical_abilities::CcCategory::None,
+                               isForcedMovementSpell(ctx))
+                               ? 1
+                               : 0);
 }
 
 static Variable WillSave(const std::vector<Variable> &args, const RoutineContext &ctx) {
@@ -1472,7 +1504,15 @@ static Variable WillSave(const std::vector<Variable> &args, const RoutineContext
 
     // Execute: 1 if the save succeeds, 0 if it fails. Immunity to the save
     // type (return value 2) is not modelled yet.
-    return Variable::ofInt(creature->rollSavingThrowVersus(3, nDC, saveType, asCreature(oSaveVersus).get()) ? 1 : 0);
+    return Variable::ofInt(creature->rollSavingThrowVersus(
+                               3,
+                               nDC,
+                               saveType,
+                               asCreature(oSaveVersus).get(),
+                               tactical_abilities::CcCategory::None,
+                               isForcedMovementSpell(ctx))
+                               ? 1
+                               : 0);
 }
 
 // K2 behaviour (design note k2_merge): the caster's save DC for the power it
@@ -3679,7 +3719,13 @@ static Variable GetReflexAdjustedDamage(const std::vector<Variable> &args, const
     if (!creature) {
         return Variable::ofInt(nDamage);
     }
-    bool saved = creature->rollSavingThrowVersus(2, nDC, static_cast<SavingThrowType>(nSaveType), asCreature(oSaveVersus).get());
+    bool saved = creature->rollSavingThrowVersus(
+        2,
+        nDC,
+        static_cast<SavingThrowType>(nSaveType),
+        asCreature(oSaveVersus).get(),
+        tactical_abilities::CcCategory::None,
+        isForcedMovementSpell(ctx));
     bool evasion = k2feats::hasEvasion([&creature](FeatType feat) { return creature->hasEffectiveFeat(feat); });
     return Variable::ofInt(k2feats::reflexAdjustedDamage(nDamage, saved, evasion));
 }

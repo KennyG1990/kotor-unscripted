@@ -103,6 +103,7 @@ def legal_level_choice(options, picked=None):
             pass
 
     # Feats for a weapon they do not have (arms.feat_notes, from the game's own tables): not taken, whoever asks.
+    from .arms import FIGHTING_STYLES
     wasted = set(options.get('wasted') or ()) if isinstance(options.get('wasted'), (list, tuple, set)) else set()
 
     def take(kind):
@@ -112,7 +113,7 @@ def legal_level_choice(options, picked=None):
         chosen = []
         for pick in wanted.get(kind) or []:
             if type(pick) is int and pick in allowed and pick not in chosen and len(chosen) < count:
-                if kind == 'feats' and pick in wasted:
+                if kind == 'feats' and (pick in wasted or (pick in FIGHTING_STYLES and any(c in FIGHTING_STYLES for c in chosen))):
                     trimmed = True
                     continue
                 chosen.append(pick)
@@ -122,6 +123,8 @@ def legal_level_choice(options, picked=None):
         for pick in [p for p in fill if p not in wasted] + (fill if kind == 'feats' else []):
             if len(chosen) >= count:
                 break
+            if kind == 'feats' and pick in FIGHTING_STYLES and any(c in FIGHTING_STYLES for c in chosen):
+                continue
             if pick in allowed and pick not in chosen:
                 chosen.append(pick)
         return chosen

@@ -954,3 +954,102 @@ TEST(Wave3Hotbar, quick_wheel_pins_persist_per_character_and_octant_math_works) 
     restored.close();
     EXPECT_FALSE(restored.isOpen());
 }
+
+TEST(Wave3Combat4, abilities_due_and_style_class_level_helpers) {
+    struct StubStrings : public resource::IStrings {
+        std::string getText(int) override { return ""; }
+        std::string getSound(int) override { return ""; }
+    } strings;
+
+    struct StubTwoDAs : public resource::ITwoDAs {
+        void clear() override {}
+        std::shared_ptr<resource::TwoDA> get(const std::string &key) override {
+            if (key == "classes") return classes;
+            if (key == "skills") return empty;
+            if (key == "save") return save;
+            if (key == "attack") return attack;
+            if (key == "feat") return empty;
+            return nullptr;
+        }
+        std::shared_ptr<resource::TwoDA> classes;
+        std::shared_ptr<resource::TwoDA> empty;
+        std::shared_ptr<resource::TwoDA> save;
+        std::shared_ptr<resource::TwoDA> attack;
+    } twoDas;
+
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+                   "primaryabil", "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain",
+                   "spellgaintable", "forcedie", "spellcaster"});
+        for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+            b.row({"1", "2", "10", "2", "14", "14", "12", "10", "10", "10", "STR", "sol", "save", "attack", "sol", "", "", "0", "0"});
+        }
+        twoDas.classes = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"label"});
+        twoDas.empty = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"level", "fortsave", "refsave", "willsave"});
+        b.row({"1", "0", "0", "0"});
+        twoDas.save = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"bab"});
+        b.row({"0"});
+        twoDas.attack = b.build();
+    }
+
+    Classes classes(strings, twoDas);
+    auto soldier = classes.get(ClassType::Soldier);
+    auto scout = classes.get(ClassType::Scout);
+    auto scoundrel = classes.get(ClassType::Scoundrel);
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto commando = classes.get(ClassType::Commando);
+    ASSERT_TRUE(soldier && scout && scoundrel && guardian && commando);
+
+    EXPECT_EQ(1, tactical_abilities::fightingStyleMinClassLevel(ClassType::Soldier));
+    EXPECT_EQ(1, tactical_abilities::fightingStyleMinClassLevel(ClassType::Commando));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleMinClassLevel(ClassType::Scout));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleMinClassLevel(ClassType::JediGuardian));
+    EXPECT_EQ(0, tactical_abilities::fightingStyleMinClassLevel(ClassType::Scoundrel));
+    EXPECT_EQ(0, tactical_abilities::fightingStyleMinClassLevel(ClassType::JediConsular));
+
+    EXPECT_EQ(tactical_abilities::kDuelistFeint, tactical_abilities::abilityFromName("duelist_feint"));
+    EXPECT_EQ(tactical_abilities::kDuelistFeint, tactical_abilities::abilityFromName("feint"));
+    EXPECT_EQ(tactical_abilities::kDefenseMark, tactical_abilities::abilityFromName("defense_mark"));
+    EXPECT_EQ(tactical_abilities::kEquilibriumMark, tactical_abilities::abilityFromName("equilibrium_mark"));
+    EXPECT_STREQ("Duelist Feint", tactical_abilities::abilityName(tactical_abilities::kDuelistFeint));
+    EXPECT_STREQ("Defense Mark", tactical_abilities::abilityName(tactical_abilities::kDefenseMark));
+    EXPECT_STREQ("Equilibrium Mark", tactical_abilities::abilityName(tactical_abilities::kEquilibriumMark));
+    EXPECT_FLOAT_EQ(3.0f, tactical_abilities::cooldownSeconds(tactical_abilities::kDuelistFeint));
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::cooldownSeconds(tactical_abilities::kDefenseMark));
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::cooldownSeconds(tactical_abilities::kEquilibriumMark));
+
+    CreatureAttributes attrs;
+    attrs.addClassLevels(soldier.get(), 1);
+    EXPECT_FALSE(tactical_abilities::hasAnyFightingStyle(attrs));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Soldier));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Commando));
+    EXPECT_EQ(1, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Scout));
+    EXPECT_EQ(1, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::JediGuardian));
+    EXPECT_EQ(0, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Scoundrel));
+
+    auto dueNone = tactical_abilities::abilitiesDue(attrs, 50);
+    EXPECT_FALSE(hasAbility(dueNone, tactical_abilities::kDuelistFeint));
+    EXPECT_FALSE(hasAbility(dueNone, tactical_abilities::kDefenseMark));
+    EXPECT_FALSE(hasAbility(dueNone, tactical_abilities::kEquilibriumMark));
+
+    attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist));
+    EXPECT_TRUE(tactical_abilities::hasAnyFightingStyle(attrs));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kDuelistFeint));
+    attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kDefenseMark));
+    attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kEquilibriumMark));
+}

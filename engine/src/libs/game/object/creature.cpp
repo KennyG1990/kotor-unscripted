@@ -3147,6 +3147,7 @@ bool Creature::equip(int slot, const std::shared_ptr<Item> &item) {
         setLightsabersPowered(*_lightsaberPowerOverride, false);
     }
 
+    validateStyleStateForEquipment();
     return true;
 }
 
@@ -3198,6 +3199,7 @@ bool Creature::replaceEquipment(
     displacedReceiver.addItem(previous);
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
+    validateStyleStateForEquipment();
     return true;
 }
 
@@ -3216,6 +3218,7 @@ std::shared_ptr<Item> Creature::takeEquippedItem(
     _equipment.erase(equipped);
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
+    validateStyleStateForEquipment();
     return result;
 }
 
@@ -3306,6 +3309,7 @@ bool Creature::swapWeaponSets() {
     if (_sceneNode && _combatState.active) {
         setLightsabersPowered(true, true);
     }
+    validateStyleStateForEquipment();
     return true;
 }
 
@@ -5381,7 +5385,8 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
                   dexterityModifier +
                   defenseModifier +
                   getDuelingBonus() +
-                  _mmoDefenseBonus;
+                  _mmoDefenseBonus +
+                  equilibriumMarkBonus(attacker);
 
     // K2 lightsaber forms: the "current target" is the creature this one is
     // attacking (or trying to).
@@ -5595,10 +5600,14 @@ static bool resolveSaveRoll(
     int difficultyClass,
     SavingThrowType savingThrowType,
     const Creature *versus,
-    tactical_abilities::CcCategory ccCategory) {
+    tactical_abilities::CcCategory ccCategory,
+    bool forcedMovement) {
 
     const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus);
     auto edge = creature.edgeFor(sw5e::RollKind::Save, versus);
+    if (forcedMovement && creature.hasForcedMovementSaveAdvantage()) {
+        edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+    }
     if (hostileSave &&
         isCrowdControlSave(savingThrowType, ccCategory) &&
         edge != sw5e::Edge::Advantage &&
@@ -5654,7 +5663,8 @@ static bool resolveSaveRoll(
         difficultyClass,
         initialPassing,
         false,
-        hostileSave);
+        hostileSave,
+        false);
     bool passing = (hooked.roll.kept + totalModifier + hooked.bonus) >= difficultyClass;
     if (hooked.turnedOutcome) {
         passing = !passing;
@@ -5685,9 +5695,10 @@ bool Creature::rollSavingThrow(
     int savingThrow,
     int difficultyClass,
     SavingThrowType savingThrowType,
-    tactical_abilities::CcCategory ccCategory) const {
+    tactical_abilities::CcCategory ccCategory,
+    bool forcedMovement) const {
 
-    return resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType), difficultyClass, savingThrowType, nullptr, ccCategory);
+    return resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType), difficultyClass, savingThrowType, nullptr, ccCategory, forcedMovement);
 }
 
 bool Creature::rollSavingThrowVersus(
@@ -5695,18 +5706,22 @@ bool Creature::rollSavingThrowVersus(
     int difficultyClass,
     SavingThrowType savingThrowType,
     const Creature *versus,
-    tactical_abilities::CcCategory ccCategory) const {
+    tactical_abilities::CcCategory ccCategory,
+    bool forcedMovement) const {
 
     int modifier = 0;
     if (versus && savingThrowType == SavingThrowType::ForcePower) {
         modifier = forms::opponentForceSaveModifier(versus->activeForm());
+    }
+    if (savingThrow == static_cast<int>(sw5e::SaveKind::Reflex) && versus) {
+        modifier += equilibriumMarkBonus(versus);
     }
     if (savingThrowType == SavingThrowType::ForcePower &&
         !hasEffectiveFeat(FeatType::ForceSensitive) &&
         (_faction == Faction::Player || _puppet)) {
         modifier += 4 + (_attributes.getAggregateLevel() / 4);
     }
-    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, savingThrowType, versus, ccCategory)) {
+    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, savingThrowType, versus, ccCategory, forcedMovement)) {
         return true;
     }
     return spendLegendaryResistance(savingThrow, versus);
@@ -5897,7 +5912,9 @@ int Creature::getPhysicalDamageBonus(
         }
     } else if (strengthModifier > 0) {
         if (offHand) {
-            abilityModifier = strengthModifier / 2;
+            abilityModifier = hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDualWield))
+                                  ? strengthModifier
+                                  : strengthModifier / 2;
         } else if (weapon &&
                    weapon->weaponWield() != WeaponWield::DoubleBladedSword &&
                    static_cast<int>(weapon->weaponSize()) ==
@@ -6893,9 +6910,13 @@ int Creature::getTwoWeaponAttackPenalty(
 
     bool balanced = doubleBladed;
     if (!balanced) {
-        int relativeSize = getRelativeWeaponSize(
-            mainHand->isRanged() ? *mainHand : *offHandWeapon);
-        balanced = mainHand->isRanged() ? relativeSize <= -1 : relativeSize == -1;
+        if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDualWield))) {
+            balanced = true;
+        } else {
+            int relativeSize = getRelativeWeaponSize(
+                mainHand->isRanged() ? *mainHand : *offHandWeapon);
+            balanced = mainHand->isRanged() ? relativeSize <= -1 : relativeSize == -1;
+        }
     }
 
     if (balanced && smallOffhandBonus) {
@@ -6912,12 +6933,7 @@ int Creature::getTwoWeaponAttackPenalty(
 }
 
 int Creature::getDuelingBonus() const {
-    auto mainHand = getEquippedItem(InventorySlots::rightWeapon);
-    if (!mainHand || getEquippedItem(InventorySlots::leftWeapon)) {
-        return 0;
-    }
-    if (mainHand->weaponWield() != WeaponWield::SingleSword &&
-        mainHand->weaponWield() != WeaponWield::BlasterPistol) {
+    if (!isSingleWeaponWield()) {
         return 0;
     }
 
@@ -8258,7 +8274,8 @@ sw5e::RollHookResult Creature::applyRollHooks(
     int targetNumber,
     bool currentlyPassing,
     bool criticalThreat,
-    bool hostileRoll) const {
+    bool hostileRoll,
+    bool suppressStyleReroll) const {
 
     sw5e::RollHookContext ctx;
     ctx.kind = kind;
@@ -8315,6 +8332,29 @@ sw5e::RollHookResult Creature::applyRollHooks(
             luckyRes.bonus += carriedBonus;
             _game.floatingText().addMessage(*this, "Lucky!");
             return luckyRes;
+        }
+
+        // COMBAT-4: Duelist Style once-per-round miss reroll with a single-weapon wield.
+        if (kind == sw5e::RollKind::Attack && !suppressStyleReroll) {
+            const bool attackPassing =
+                currentlyPassing ||
+                ((carriedBonus != 0) &&
+                 (initialRoll.kept == 20 ||
+                  (initialRoll.kept != 1 &&
+                   (initialRoll.kept + modifier + carriedBonus) >= targetNumber)));
+            if (!attackPassing &&
+                isSingleWeaponWield() &&
+                hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist)) &&
+                tryConsumeDuelistReroll()) {
+                std::vector<sw5e::RegisteredRollHook> duelistHook {
+                    sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Duelist"};
+                    }}};
+                auto duelistRes = sw5e::applyRollHooks(duelistHook, initialRoll, ctx);
+                duelistRes.bonus += carriedBonus;
+                _game.floatingText().addMessage(*this, "DUELIST!");
+                return duelistRes;
+            }
         }
 
         if (initialRoll.kept == 1) {
@@ -8525,6 +8565,9 @@ sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const 
         anyDis = true;
     }
     if (kind == sw5e::RollKind::Attack && opponent) {
+        if (isSingleWeaponWield() && duelistFeintActiveFor(opponent)) {
+            anyAdv = true;
+        }
         if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
             if (tgt->isDistractedFor(*this)) {
                 anyAdv = true;
@@ -8587,6 +8630,11 @@ void Creature::onRested(sw5e::RestKind kind) {
     _commanderAttackForfeit = false;
     _inspiringLeaderReceivedSinceRest = false;
     _critKillBonusAttackCooldown = 0.0f;
+    clearStyleMark();
+    _duelistFeintTargetId = 0;
+    _duelistFeintSeconds = 0.0f;
+    _duelistRerollCooldown = 0.0f;
+    _gwmRepeatCooldown = 0.0f;
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -8699,6 +8747,202 @@ bool Creature::tryConsumeCritKillBonusAttack() {
     }
     _critKillBonusAttackCooldown = sw5e::kRoundSeconds;
     return true;
+}
+
+bool Creature::isSingleWeaponWield() const {
+    auto mainHand = getEquippedItem(InventorySlots::rightWeapon);
+    if (!mainHand || getEquippedItem(InventorySlots::leftWeapon)) {
+        return false;
+    }
+    return mainHand->weaponWield() == WeaponWield::SingleSword ||
+           mainHand->weaponWield() == WeaponWield::BlasterPistol;
+}
+
+bool Creature::isTwoHandedMeleeWeapon(const Item *weapon) const {
+    if (!weapon || weapon->isRanged() || weapon->weaponType() == WeaponType::None) {
+        return false;
+    }
+    if (weapon->weaponWield() == WeaponWield::DoubleBladedSword) {
+        return true;
+    }
+    if (_size == CreatureSize::Invalid || weapon->weaponSize() == CreatureSize::Invalid) {
+        return false;
+    }
+    return !getEquippedItem(InventorySlots::leftWeapon) &&
+           static_cast<int>(weapon->weaponSize()) == static_cast<int>(_size) + 1;
+}
+
+sw5e::ArmorWeight Creature::equippedArmorWeight() const {
+    auto body = getEquippedItem(InventorySlots::body);
+    if (!body) {
+        return sw5e::ArmorWeight::None;
+    }
+    const auto &req = body->requiredFeats();
+    auto hasReq = [&req](FeatType feat) {
+        return std::find(req.begin(), req.end(), feat) != req.end();
+    };
+    if (hasReq(FeatType::ArmourProfHeavy)) {
+        return sw5e::ArmorWeight::Heavy;
+    }
+    if (hasReq(FeatType::ArmourProfMedium)) {
+        return sw5e::ArmorWeight::Medium;
+    }
+    if (hasReq(FeatType::ArmourProfLight)) {
+        return sw5e::ArmorWeight::Light;
+    }
+    return sw5e::ArmorWeight::None;
+}
+
+bool Creature::isWearingMediumOrHeavyArmor() const {
+    auto weight = equippedArmorWeight();
+    return weight == sw5e::ArmorWeight::Medium || weight == sw5e::ArmorWeight::Heavy;
+}
+
+bool Creature::isWearingLightOrNoArmor() const {
+    auto weight = equippedArmorWeight();
+    return weight == sw5e::ArmorWeight::None || weight == sw5e::ArmorWeight::Light;
+}
+
+void Creature::setStyleMark(sw5e::StyleMarkKind kind, uint32_t targetId, float seconds) {
+    if (kind == sw5e::StyleMarkKind::None || targetId == 0 || seconds <= 0.0f) {
+        clearStyleMark();
+        return;
+    }
+    if (kind == sw5e::StyleMarkKind::Defense && !isWearingMediumOrHeavyArmor()) {
+        clearStyleMark();
+        return;
+    }
+    if (kind == sw5e::StyleMarkKind::Equilibrium && !isWearingLightOrNoArmor()) {
+        clearStyleMark();
+        return;
+    }
+    _styleMarkKind = kind;
+    _styleMarkTargetId = targetId;
+    _styleMarkSeconds = seconds;
+}
+
+void Creature::clearStyleMark() {
+    _styleMarkKind = sw5e::StyleMarkKind::None;
+    _styleMarkTargetId = 0;
+    _styleMarkSeconds = 0.0f;
+}
+
+bool Creature::isStyleMarkActive(sw5e::StyleMarkKind kind, const Object *opponent) const {
+    if (kind == sw5e::StyleMarkKind::None ||
+        _styleMarkKind != kind ||
+        _styleMarkTargetId == 0 ||
+        _styleMarkSeconds <= 0.0f ||
+        isDead()) {
+        return false;
+    }
+    if (kind == sw5e::StyleMarkKind::Defense) {
+        if (!hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense)) ||
+            !isWearingMediumOrHeavyArmor()) {
+            return false;
+        }
+    } else if (kind == sw5e::StyleMarkKind::Equilibrium) {
+        if (!hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium)) ||
+            !isWearingLightOrNoArmor()) {
+            return false;
+        }
+    }
+    if (opponent && opponent->id() != _styleMarkTargetId) {
+        return false;
+    }
+    return true;
+}
+
+int Creature::defenseStyleMarkReduction(const Object *attacker) const {
+    if (!attacker || !isStyleMarkActive(sw5e::StyleMarkKind::Defense, attacker)) {
+        return 0;
+    }
+    int bestMod = std::max(getEffectiveAbilityModifier(Ability::Strength),
+                           getEffectiveAbilityModifier(Ability::Constitution));
+    return std::max(1, bestMod / 2);
+}
+
+int Creature::equilibriumMarkBonus(const Object *opponent) const {
+    if (!opponent || !isStyleMarkActive(sw5e::StyleMarkKind::Equilibrium, opponent)) {
+        return 0;
+    }
+    int dexMod = getEffectiveAbilityModifier(Ability::Dexterity);
+    return std::max(1, dexMod / 2);
+}
+
+bool Creature::hasForcedMovementSaveAdvantage() const {
+    if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense)) &&
+        isWearingMediumOrHeavyArmor()) {
+        return true;
+    }
+    if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium)) &&
+        isWearingLightOrNoArmor()) {
+        return true;
+    }
+    return false;
+}
+
+void Creature::setDuelistFeint(uint32_t targetId, float seconds) {
+    if (!isSingleWeaponWield() || targetId == 0 || seconds <= 0.0f) {
+        _duelistFeintTargetId = 0;
+        _duelistFeintSeconds = 0.0f;
+        return;
+    }
+    _duelistFeintTargetId = targetId;
+    _duelistFeintSeconds = seconds;
+}
+
+bool Creature::duelistFeintActiveFor(const Object *opponent) const {
+    return opponent &&
+           !isDead() &&
+           _duelistFeintTargetId == opponent->id() &&
+           _duelistFeintSeconds > 0.0f &&
+           isSingleWeaponWield() &&
+           hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist));
+}
+
+bool Creature::consumeDuelistFeintFor(const Object *opponent) const {
+    if (!duelistFeintActiveFor(opponent)) {
+        return false;
+    }
+    _duelistFeintTargetId = 0;
+    _duelistFeintSeconds = 0.0f;
+    return true;
+}
+
+bool Creature::tryConsumeDuelistReroll() const {
+    if (isDead() || isDebilitated() || _duelistRerollCooldown > 0.0f) {
+        return false;
+    }
+    _duelistRerollCooldown = sw5e::kRoundSeconds;
+    return true;
+}
+
+bool Creature::tryConsumeGwmRepeat() {
+    if (isDead() || isDebilitated() || _gwmRepeatCooldown > 0.0f) {
+        return false;
+    }
+    _gwmRepeatCooldown = sw5e::kRoundSeconds;
+    return true;
+}
+
+void Creature::validateStyleStateForEquipment() {
+    if (!isSingleWeaponWield()) {
+        _duelistFeintTargetId = 0;
+        _duelistFeintSeconds = 0.0f;
+    }
+    if (_styleMarkKind == sw5e::StyleMarkKind::Defense && !isWearingMediumOrHeavyArmor()) {
+        clearStyleMark();
+    } else if (_styleMarkKind == sw5e::StyleMarkKind::Equilibrium && !isWearingLightOrNoArmor()) {
+        clearStyleMark();
+    }
+}
+
+void Creature::resetCombat4State() {
+    clearStyleMark();
+    _duelistFeintTargetId = 0;
+    _duelistFeintSeconds = 0.0f;
+    _duelistRerollCooldown = 0.0f;
+    _gwmRepeatCooldown = 0.0f;
 }
 
 int Creature::superiorityMartialLevel() const {
@@ -8901,6 +9145,12 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     if (_critKillBonusAttackCooldown > 0.0f) {
         _critKillBonusAttackCooldown = std::max(0.0f, _critKillBonusAttackCooldown - step);
     }
+    if (_duelistRerollCooldown > 0.0f) {
+        _duelistRerollCooldown = std::max(0.0f, _duelistRerollCooldown - step);
+    }
+    if (_gwmRepeatCooldown > 0.0f) {
+        _gwmRepeatCooldown = std::max(0.0f, _gwmRepeatCooldown - step);
+    }
     if (_shockedSeconds > 0.0f) {
         _shockedSeconds = std::max(0.0f, _shockedSeconds - step);
         if (_shockedSeconds <= 0.0f) {
@@ -8909,6 +9159,9 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     }
     if (isDead()) {
         _commanderAttackForfeit = false;
+        clearStyleMark();
+        _duelistFeintTargetId = 0;
+        _duelistFeintSeconds = 0.0f;
         _armedManeuverSpellId = 0;
         _armedManeuverSeconds = 0.0f;
         _reactionManeuverSpellId = 0;
@@ -8935,6 +9188,18 @@ void Creature::updateTacticalAbilityTimers(float dt) {
             if (_lastLandedManeuverTtl <= 0.0f) {
                 _lastLandedManeuverSpellId = 0;
                 _lastLandedManeuverTargetId = 0;
+            }
+        }
+        if (_styleMarkSeconds > 0.0f) {
+            _styleMarkSeconds = std::max(0.0f, _styleMarkSeconds - step);
+            if (_styleMarkSeconds <= 0.0f) {
+                clearStyleMark();
+            }
+        }
+        if (_duelistFeintSeconds > 0.0f) {
+            _duelistFeintSeconds = std::max(0.0f, _duelistFeintSeconds - step);
+            if (_duelistFeintSeconds <= 0.0f) {
+                _duelistFeintTargetId = 0;
             }
         }
     }

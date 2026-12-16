@@ -823,7 +823,8 @@ public:
         int targetNumber = 0,
         bool currentlyPassing = false,
         bool criticalThreat = false,
-        bool hostileRoll = true) const;
+        bool hostileRoll = true,
+        bool suppressStyleReroll = false) const;
 
     // COMBAT-2: single-slot caster concentration.
     void beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds = {});
@@ -931,6 +932,28 @@ public:
     void setChargePools(const std::vector<sw5e::ChargePool> &pools);
     /** The pools a saved creature record carries (its optional COOPChargePools list), unvalidated. */
     static std::vector<sw5e::ChargePool> chargePoolsFromSave(const resource::Gff &gff);
+
+    /** COMBAT-4: SW5e Fighting Styles & Masteries state and equipment helpers. */
+    bool isSingleWeaponWield() const;
+    bool isTwoHandedMeleeWeapon(const Item *weapon) const;
+    sw5e::ArmorWeight equippedArmorWeight() const;
+    bool isWearingMediumOrHeavyArmor() const;
+    bool isWearingLightOrNoArmor() const;
+    void setStyleMark(sw5e::StyleMarkKind kind, uint32_t targetId, float seconds);
+    void clearStyleMark();
+    bool isStyleMarkActive(sw5e::StyleMarkKind kind, const Object *opponent = nullptr) const;
+    int defenseStyleMarkReduction(const Object *attacker) const;
+    int equilibriumMarkBonus(const Object *opponent) const;
+    bool hasForcedMovementSaveAdvantage() const;
+    void setDuelistFeint(uint32_t targetId, float seconds);
+    bool duelistFeintActiveFor(const Object *opponent) const;
+    bool consumeDuelistFeintFor(const Object *opponent) const;
+    bool duelistRerollReady() const { return !isDead() && !isDebilitated() && _duelistRerollCooldown <= 0.0f; }
+    bool tryConsumeDuelistReroll() const;
+    bool gwmRepeatReady() const { return !isDead() && !isDebilitated() && _gwmRepeatCooldown <= 0.0f; }
+    bool tryConsumeGwmRepeat();
+    void validateStyleStateForEquipment();
+    void resetCombat4State();
 
     // Wave 2 COMBAT-1 & FORCE-1 state
     float abilityCooldownRemaining(int spellId) const;
@@ -1082,7 +1105,8 @@ public:
         int savingThrow,
         int difficultyClass,
         SavingThrowType savingThrowType = SavingThrowType::All,
-        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None) const;
+        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None,
+        bool forcedMovement = false) const;
     /// A save against a Force power (or anything) cast by `versus`, whose
     /// active form can lower it (Force Mastery).
     bool rollSavingThrowVersus(
@@ -1090,7 +1114,8 @@ public:
         int difficultyClass,
         SavingThrowType savingThrowType,
         const Creature *versus,
-        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None) const;
+        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None,
+        bool forcedMovement = false) const;
     /// RAID-3: spends a Legendary Resistance charge on a failed save against
     /// an enemy `versus`, so the save succeeds. Nothing is spent, and false is
     /// returned, with no charge left or for a missing or friendly source.
@@ -1540,6 +1565,13 @@ private:
     bool _inspiringLeaderReceivedSinceRest {false};
     float _critKillBonusAttackCooldown {0.0f};
     mutable int _forcedNextD20 {0};
+    sw5e::StyleMarkKind _styleMarkKind {sw5e::StyleMarkKind::None};
+    uint32_t _styleMarkTargetId {0};
+    float _styleMarkSeconds {0.0f};
+    mutable uint32_t _duelistFeintTargetId {0};
+    mutable float _duelistFeintSeconds {0.0f};
+    mutable float _duelistRerollCooldown {0.0f};
+    float _gwmRepeatCooldown {0.0f};
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
     float _shortRestSeconds {0.0f};

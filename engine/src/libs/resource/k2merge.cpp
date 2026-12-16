@@ -183,7 +183,34 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Snappy Interjection",
         "Once per short or long rest, use your reaction to grant an ally within 10m Advantage on their first save vs crowd control.",
         "Fanatic",
-        "Prerequisites: Level 4. A critical hit or kill grants 1 bonus attack per round; any creature dropping to 0 HP within 9m grants 1d4 + Con mod Temp HP."};
+        "Prerequisites: Level 4. A critical hit or kill grants 1 bonus attack per round; any creature dropping to 0 HP within 9m grants 1d4 + Con mod Temp HP.",
+        // COMBAT-4: SW5e Fighting Styles, Masteries & Active Rows (indices 80..105)
+        "Great Weapon Style",
+        "Two-handed melee weapon damage dice treat rolls below the SW5e threshold as that threshold (d4:2, d6:2, d8:3, d10:4, d12:5).",
+        "Dual Wield Style",
+        "Add your full Strength modifier (instead of half) to damage dealt with off-hand melee weapons.",
+        "Duelist Style",
+        "Unlocks Duelist Feint (contest vs target for Advantage). While wielding a single 1H weapon with empty off-hand, reroll a missed attack once per round.",
+        "Snapshot Style",
+        "Blaster damage dice against targets within 9m use the SW5e minimum roll threshold (d4:2, d6:2, d8:3, d10:4, d12:5).",
+        "Defense Style",
+        "Unlocks Defense Mark (6s on foe within 9m, medium/heavy armor): reduce its damage by half Str/Con mod (min 1); Advantage on saves vs forced movement.",
+        "Equilibrium Style",
+        "Unlocks Equilibrium Mark (6s on foe within 9m, light/no armor): +half Dex mod (min +1) Defense & Reflex vs it; Advantage on saves vs forced movement.",
+        "Great Weapon Mastery",
+        "Prerequisites: Level 4, Great Weapon Style. Melee crit/kill grants 1 bonus attack per round; once per round repeat a missed 2H melee attack for Str mod kinetic damage.",
+        "Dual Wield Mastery",
+        "Prerequisites: Level 4, Dual Wield Style. Your off-hand weapon counts as balanced/light for two-weapon fighting attack penalties.",
+        "Defense Mastery",
+        "Prerequisites: Level 4, Defense Style. In medium/heavy armor, reduce weapon damage taken by PB (min 1) and use reaction when hit in melee to shove 3m (Fort save).",
+        "Equilibrium Mastery",
+        "Prerequisites: Level 4, Equilibrium Style. In light/no armor, use reaction when a weapon hit beats Defense by less than PB to turn it into a miss (not on nat 20).",
+        "Duelist Feint",
+        "Feint a foe within melee/mark range (Dex/Cha vs Wis): win to gain Advantage on your next single-weapon attack within 6s.",
+        "Defense Mark",
+        "Mark an enemy within 9m for 6s (medium/heavy armor): reduce damage from that enemy by half better of Str/Con mod (min 1).",
+        "Equilibrium Mark",
+        "Mark an enemy within 9m for 6s (light/no armor): gain +half Dex mod (min +1) Defense and Reflex saves against that enemy."};
     return kStrings;
 }
 
@@ -504,6 +531,10 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         // COMBAT-5: SW5e Leadership Instant Rows (rows 322..323)
         {kOwnSpellCombat5StartRow + 0, "SW_INSPIRING_LEADER", 72, 73, "ip_f_val_01", "1", "0", "0", "P", "0", "0", nullptr},
         {kOwnSpellCombat5StartRow + 1, "SW_GALVANIZING_PRESENCE", 74, 75, "ip_f_res_01", "1", "0", "0", "P", "0", "0", nullptr},
+        // COMBAT-4: SW5e Fighting Style Instant Rows (rows 324..326)
+        {kOwnSpellCombat4StartRow + 0, "SW_DUELIST_FEINT", 100, 101, "ip_f_spd_01", "1", "0", "1", "S", "0", "0", nullptr},
+        {kOwnSpellCombat4StartRow + 1, "SW_DEFENSE_MARK", 102, 103, "ip_f_shld_01", "1", "0", "1", "S", "0", "0", nullptr},
+        {kOwnSpellCombat4StartRow + 2, "SW_EQUILIBRIUM_MARK", 104, 105, "ip_f_aura_01", "1", "0", "1", "S", "0", "0", nullptr},
     };
     return kSpells;
 }
@@ -527,6 +558,17 @@ const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
         {kOwnFeatCombat5StartRow + 3, "SW_FEAT_GALVANIZING_PRESENCE", 74, 75, "ip_f_res_01", "FEAT_SW_GALVANIZING_PRESENCE", "1", "1", "****", "****", "1", "1", "1"},
         {kOwnFeatCombat5StartRow + 4, "SW_FEAT_SNAPPY_INTERJECTION", 76, 77, "ip_f_spd_01", "FEAT_SW_SNAPPY_INTERJECTION", "1", "1", "****", "****", "1", "1", "1"},
         {kOwnFeatCombat5StartRow + 5, "SW_FEAT_FANATIC", 78, 79, "ip_f_lght_01", "FEAT_SW_FANATIC", "1", "1", "****", "****", "4", "1", "1"},
+        // COMBAT-4: SW5e Fighting Styles (rows 316..321) & Masteries (rows 322..325)
+        {kOwnFeatCombat4StartRow + 0, "SW_STYLE_GREAT_WEAPON", 80, 81, "ip_f_str_01", "FEAT_SW_STYLE_GREAT_WEAPON", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 1, "SW_STYLE_DUAL_WIELD", 82, 83, "ip_f_lght_01", "FEAT_SW_STYLE_DUAL_WIELD", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 2, "SW_STYLE_DUELIST", 84, 85, "ip_f_spd_01", "FEAT_SW_STYLE_DUELIST", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 3, "SW_STYLE_SNAPSHOT", 86, 87, "ip_f_brst_01", "FEAT_SW_STYLE_SNAPSHOT", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 4, "SW_STYLE_DEFENSE", 88, 89, "ip_f_shld_01", "FEAT_SW_STYLE_DEFENSE", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 5, "SW_STYLE_EQUILIBRIUM", 90, 91, "ip_f_aura_01", "FEAT_SW_STYLE_EQUILIBRIUM", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 6, "SW_MASTERY_GREAT_WEAPON", 92, 93, "ip_f_str_01", "FEAT_SW_MASTERY_GREAT_WEAPON", "1", "1", "316", "****", "4", "1", "2"},
+        {kOwnFeatCombat4StartRow + 7, "SW_MASTERY_DUAL_WIELD", 94, 95, "ip_f_lght_01", "FEAT_SW_MASTERY_DUAL_WIELD", "1", "1", "317", "****", "4", "1", "2"},
+        {kOwnFeatCombat4StartRow + 8, "SW_MASTERY_DEFENSE", 96, 97, "ip_f_shld_01", "FEAT_SW_MASTERY_DEFENSE", "1", "1", "320", "****", "4", "1", "2"},
+        {kOwnFeatCombat4StartRow + 9, "SW_MASTERY_EQUILIBRIUM", 98, 99, "ip_f_aura_01", "FEAT_SW_MASTERY_EQUILIBRIUM", "1", "1", "321", "****", "4", "1", "2"},
     };
     return kFeats;
 }
@@ -638,6 +680,11 @@ void appendOwnFeatRows(
                     cells[i] = listVal;
                 }
             }
+        } else if (def.rowId >= kOwnFeatCombat4StartRow && def.rowId < kOwnFeatCombat4StartRow + 6) {
+            // Fighting styles open to Soldier/Commando (sol_list), Scout (sct_list), and Jedi Guardian (jgd_list).
+            const std::string listVal = def.solList ? def.solList : kDeletedCell;
+            setCol(cells, "sct_list", listVal);
+            setCol(cells, "jgd_list", listVal);
         }
         setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
         setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);

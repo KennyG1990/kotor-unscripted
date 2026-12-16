@@ -42,6 +42,7 @@
 #include "reone/game/combat.h"
 #include "reone/game/effect.h"
 #include "reone/game/effect/acincrease.h"
+#include "reone/game/effect/blasterdeflectionincrease.h"
 #include "reone/game/effect/damageresistance.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/immunity.h"
@@ -53,6 +54,7 @@
 #include "reone/game/conditionfeedback.h"
 #include "reone/game/floatingtext.h"
 #include "reone/game/companionbrain.h"
+#include "reone/system/randomutil.h"
 #include "reone/game/coopsession.h"
 #include "reone/game/vendorcapacity.h"
 #include "reone/system/threadutil.h"
@@ -62,6 +64,7 @@
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damage.h"
+#include "reone/game/effect/damageincrease.h"
 #include "reone/game/effect/abilityincrease.h"
 #include "reone/game/effect/damagereduction.h"
 #include "reone/game/effect/frightened.h"
@@ -77,6 +80,7 @@
 #include "reone/game/outsidedialog.h"
 #include "reone/game/savewidesnapshot.h"
 #include "reone/game/traps.h"
+#include "reone/game/gui/chargen/feats.h"
 #include "reone/game/gui/conversation.h"
 #include "reone/game/gui/coopnametag.h"
 #include "reone/game/gui/modmenu.h"
@@ -665,7 +669,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp4";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp5";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -699,7 +703,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp4",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp5",
               coopBuildVersion({}));
 }
 
@@ -11328,6 +11332,14 @@ namespace {
 
 constexpr int kCombat3SaberBase = 8;
 constexpr int kCombat3PistolBase = 12;
+constexpr int kCombat4DoubleSwordBase = 13;
+constexpr int kCombat4LargeSwordBase = 14;
+constexpr int kCombat4HeavyArmorBase = 15;
+constexpr int kCombat4MediumArmorBase = 16;
+constexpr int kCombat4LightArmorBase = 17;
+constexpr int kCombat4MediumBladeBase = 18;
+constexpr int kCombat4TinyBladeBase = 19;
+constexpr int kCombat4DeflectPistolBase = 20;
 
 struct Combat3Env {
     std::unique_ptr<Classes> classes;
@@ -11411,13 +11423,21 @@ Combat3Env installCombat3Environment(
     auto spells2da = std::make_shared<resource::TwoDA>(spellCols, std::move(spellRows));
     env.keepAlive.push_back(spells2da);
 
-    std::vector<std::vector<std::string>> baseItemRows(kCombat3PistolBase + 1, std::vector<std::string>(12, ""));
-    baseItemRows[kCombat3SaberBase] = {"1.5", "2", "2", "2", "8", "48", "w_lghtsbr", "1", "1", "2", "-1", ""};
-    baseItemRows[kCombat3PistolBase] = {"23", "2", "2", "2", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", ""};
+    std::vector<std::vector<std::string>> baseItemRows(kCombat4DeflectPistolBase + 1, std::vector<std::string>(14, ""));
+    baseItemRows[kCombat3SaberBase] = {"1.5", "2", "2", "2", "8", "48", "w_lghtsbr", "1", "1", "2", "-1", "", "3", "-1"};
+    baseItemRows[kCombat3PistolBase] = {"23", "2", "2", "8", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1"};
+    baseItemRows[kCombat4DoubleSwordBase] = {"1.5", "2", "1", "4", "6", "16", "w_dblswrd", "2", "1", "3", "-1", "", "4", "-1"};
+    baseItemRows[kCombat4LargeSwordBase] = {"1.5", "2", "1", "4", "10", "16", "w_lrgswrd", "1", "1", "2", "-1", "", "4", "-1"};
+    baseItemRows[kCombat4HeavyArmorBase] = {"0", "0", "0", "0", "0", "2", "a_heavy", "0", "0", "0", "-1", "G", "3", "4"};
+    baseItemRows[kCombat4MediumArmorBase] = {"0", "0", "0", "0", "0", "2", "a_medium", "0", "0", "0", "-1", "D", "3", "6"};
+    baseItemRows[kCombat4LightArmorBase] = {"0", "0", "0", "0", "0", "2", "a_light", "0", "0", "0", "-1", "B", "3", "5"};
+    baseItemRows[kCombat4MediumBladeBase] = {"1.5", "2", "1", "4", "6", "48", "w_medswrd", "1", "1", "2", "-1", "", "3", "-1"};
+    baseItemRows[kCombat4TinyBladeBase] = {"1.5", "2", "1", "4", "4", "48", "w_tinyswrd", "1", "1", "2", "-1", "", "1", "-1"};
+    baseItemRows[kCombat4DeflectPistolBase] = {"23", "2", "2", "4096", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1"};
     auto baseitems2da = makeTable(
         {"maxattackrange", "crithitmult", "critthreat", "damageflags", "dietoroll",
          "equipableslots", "itemclass", "numdice", "weapontype", "weaponwield",
-         "ammunitiontype", "bodyvar"},
+         "ammunitiontype", "bodyvar", "weaponsize", "reqfeat0"},
         baseItemRows);
 
     ON_CALL(mStrings, getText(_)).WillByDefault(Return("Combat3Test"));
@@ -13083,5 +13103,874 @@ TEST_F(CoopDedicatedSessionTest, combat5_challenger_regressions_pool_sync_linked
     EXPECT_TRUE(closeFoe->isDead());
     EXPECT_GE(alice->temporaryHitPoints(), 6);
     EXPECT_LE(alice->temporaryHitPoints(), 9);
+}
+
+TEST_F(CoopDedicatedSessionTest, combat4_style_class_gating_single_style_limit_and_mastery_prereqs) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+
+    auto makeTable = [&](std::vector<std::string> cols, std::vector<std::vector<std::string>> rows) {
+        resource::TwoDA::Builder b;
+        b.columns(std::move(cols));
+        for (auto &r : rows) {
+            b.row(std::move(r));
+        }
+        return std::shared_ptr<resource::TwoDA>(b.build());
+    };
+
+    std::vector<std::vector<std::string>> clsRows;
+    for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+        std::string featCol = "scd";
+        if (i == static_cast<int>(ClassType::Soldier) || i == static_cast<int>(ClassType::Commando) ||
+            i == static_cast<int>(ClassType::BountyHunter)) {
+            featCol = "sol";
+        } else if (i == static_cast<int>(ClassType::Scout) || i == static_cast<int>(ClassType::TechSpecialist)) {
+            featCol = "sct";
+        } else if (i == static_cast<int>(ClassType::JediGuardian)) {
+            featCol = "jgd";
+        }
+        clsRows.push_back({"1", "2", "10", "2", "14", "12", "12", "10", "10", "10",
+                           "sol", "cls_st_soldier", "cls_atk_1", featCol, "sol", "", "0", "0", "SOL"});
+    }
+    auto classes2da = makeTable(
+        {"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+         "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain", "spellgaintable",
+         "forcedie", "spellcaster", "armorclasscolumn"},
+        clsRows);
+
+    std::vector<std::vector<std::string>> atkRows, stRows, acRows, fgRows;
+    for (int lv = 1; lv <= 20; ++lv) {
+        atkRows.push_back({std::to_string(lv)});
+        stRows.push_back({std::to_string(lv), "2", "2", "2"});
+        acRows.push_back({"0"});
+        fgRows.push_back({std::to_string(lv), "1"});
+    }
+    auto atk1 = makeTable({"bab"}, atkRows);
+    auto stSol = makeTable({"level", "fortsave", "refsave", "willsave"}, stRows);
+    auto acbonus = makeTable({"sol"}, acRows);
+    auto featgain = makeTable({"level", "sol_reg"}, fgRows);
+    auto skills = makeTable({"sol_class", "sol_reco"}, {{"1", "1"}});
+
+    std::vector<std::string> featCols {
+        "label", "name", "description", "icon", "constant", "allclassescanuse",
+        "sol_list", "sct_list", "jgd_list", "scd_list",
+        "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "usetype", "spellid"};
+    std::vector<resource::TwoDA::Row> featRows;
+    for (int i = 0; i < 60; ++i) {
+        featRows.push_back(resource::TwoDA::newRow(
+            std::to_string(i),
+            {"FEAT_" + std::to_string(i), "0", "0", "", "", "1", "1", "1", "1", "1", "****", "****", "1", "1", "1", "-1", "****"}));
+    }
+    resource::appendOwnFeatRows(featCols, featRows);
+    auto feat2da = std::make_shared<resource::TwoDA>(featCols, std::move(featRows));
+
+    ON_CALL(mStrings, getText(_)).WillByDefault(Return("StyleTest"));
+    ON_CALL(mTwoDas, get(_)).WillByDefault(Invoke([&](const std::string &res) -> std::shared_ptr<resource::TwoDA> {
+        if (res == "classes") return classes2da;
+        if (res == "cls_atk_1") return atk1;
+        if (res == "cls_st_soldier") return stSol;
+        if (res == "acbonus") return acbonus;
+        if (res == "featgain") return featgain;
+        if (res == "skills") return skills;
+        if (res == "feat") return feat2da;
+        return nullptr;
+    }));
+
+    Classes classes(mStrings, mTwoDas);
+    graphics::GraphicsOptions gfxOpts;
+    Textures textures(gfxOpts, mResources);
+    Strings strings;
+    Feats feats(textures, strings, mTwoDas);
+    feats.init();
+
+    auto soldier = classes.get(ClassType::Soldier);
+    auto commando = classes.get(ClassType::Commando);
+    auto scout = classes.get(ClassType::Scout);
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto scoundrel = classes.get(ClassType::Scoundrel);
+    ASSERT_TRUE(soldier && commando && scout && guardian && scoundrel);
+
+    const auto styleGw = static_cast<FeatType>(tactical_abilities::kFeatStyleGreatWeapon);
+    const auto styleDw = static_cast<FeatType>(tactical_abilities::kFeatStyleDualWield);
+    const auto masteryGw = static_cast<FeatType>(tactical_abilities::kFeatMasteryGreatWeapon);
+
+    // Soldier Lv1 and Commando Lv1 qualify immediately; Scout Lv1 & Jedi Guardian Lv1 wait until Lv2.
+    CreatureAttributes empty;
+    EXPECT_TRUE(feats.isLevelUpCandidate(styleGw, empty, *soldier));
+    EXPECT_TRUE(feats.isLevelUpCandidate(styleGw, empty, *commando));
+    EXPECT_FALSE(feats.isLevelUpCandidate(styleGw, empty, *scout));
+    EXPECT_FALSE(feats.isLevelUpCandidate(styleGw, empty, *guardian));
+    EXPECT_FALSE(feats.isLevelUpCandidate(styleGw, empty, *scoundrel));
+
+    CreatureAttributes sct1;
+    sct1.addClassLevels(scout.get(), 1);
+    EXPECT_TRUE(feats.isLevelUpCandidate(styleGw, sct1, *scout));
+    CreatureAttributes jgd1;
+    jgd1.addClassLevels(guardian.get(), 1);
+    EXPECT_TRUE(feats.isLevelUpCandidate(styleGw, jgd1, *guardian));
+
+    // Scoundrel Lv2 still cannot see or pick fighting styles.
+    CreatureAttributes scd1;
+    scd1.addClassLevels(scoundrel.get(), 1);
+    EXPECT_FALSE(feats.isLevelUpCandidate(styleGw, scd1, *scoundrel));
+    auto scdEntries = feats.getLevelUpDisplayEntries(scd1, *scoundrel);
+    for (const auto &entry : scdEntries) {
+        EXPECT_FALSE(tactical_abilities::isFightingStyleFeat(entry.type));
+    }
+
+    // One fighting style max: owning Great Weapon Style blocks all other styles (even as Commando).
+    CreatureAttributes withGw;
+    withGw.addClassLevels(soldier.get(), 2);
+    withGw.addFeat(styleGw);
+    EXPECT_FALSE(feats.isLevelUpCandidate(styleDw, withGw, *soldier));
+    EXPECT_FALSE(feats.isLevelUpCandidate(styleDw, withGw, *commando));
+
+    // Mastery requires matching style AND aggregate level 4 (works when multiclassing into Scoundrel Lv3->4).
+    EXPECT_FALSE(feats.isLevelUpCandidate(masteryGw, withGw, *soldier)); // next level is 3
+    withGw.addClassLevels(scoundrel.get(), 1); // aggregate 3 -> next level 4
+    EXPECT_TRUE(feats.isLevelUpCandidate(masteryGw, withGw, *scoundrel));
+    EXPECT_FALSE(feats.isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatMasteryDualWield), withGw, *scoundrel));
+
+    // Challenger Finding 5: BountyHunter & TechSpecialist without a style never see styles OR orphaned masteries,
+    // while owning a prerequisite style keeps its matching Mastery visible & selectable.
+    auto bountyHunter = classes.get(ClassType::BountyHunter);
+    auto techSpec = classes.get(ClassType::TechSpecialist);
+    ASSERT_TRUE(bountyHunter && techSpec);
+    for (auto clsPtr : {bountyHunter, techSpec}) {
+        CreatureAttributes noStyleLv3;
+        noStyleLv3.addClassLevels(clsPtr.get(), 3);
+        auto entries = feats.getLevelUpDisplayEntries(noStyleLv3, *clsPtr);
+        for (const auto &entry : entries) {
+            EXPECT_FALSE(tactical_abilities::isCombat4Feat(entry.type));
+        }
+        CreatureAttributes withStyleLv3 = noStyleLv3;
+        withStyleLv3.addFeat(styleGw);
+        auto ownedEntries = feats.getLevelUpDisplayEntries(withStyleLv3, *clsPtr);
+        bool foundGwMasterySelectable = false;
+        for (const auto &entry : ownedEntries) {
+            if (entry.type == masteryGw && entry.availability == FeatAvailability::Selectable) {
+                foundGwMasterySelectable = true;
+            }
+            if (tactical_abilities::isFightingMasteryFeat(entry.type) && entry.type != masteryGw) {
+                ADD_FAILURE() << "Unowned-style mastery should stay hidden on " << static_cast<int>(entry.type);
+            }
+        }
+        EXPECT_TRUE(foundGwMasterySelectable);
+    }
+
+    // Challenger Finding 3: CharGenFeats multi-pick (points=2) enforces 1-style cap, unlocks/prunes Mastery, and preserves 1-click swap at points=1.
+    {
+        CreatureAttributes lv3Sol;
+        lv3Sol.addClassLevels(soldier.get(), 3);
+        auto display = feats.getLevelUpDisplayEntries(lv3Sol, *soldier);
+        std::set<FeatType> picked;
+        CharGenFeats::applyFeatSelectionToggle(feats, lv3Sol, *soldier, 2, styleGw, picked, display);
+        EXPECT_EQ(1u, picked.size());
+        EXPECT_TRUE(picked.count(styleGw) > 0);
+        auto dwIt = std::find_if(display.begin(), display.end(), [&](const auto &e) { return e.type == styleDw; });
+        ASSERT_NE(display.end(), dwIt);
+        EXPECT_EQ(FeatAvailability::LockedMissingPrerequisite, dwIt->availability);
+        // Attempting to pick a second Fighting Style is blocked.
+        CharGenFeats::applyFeatSelectionToggle(feats, lv3Sol, *soldier, 2, styleDw, picked, display);
+        EXPECT_EQ(1u, picked.size());
+        EXPECT_FALSE(picked.count(styleDw) > 0);
+        // Matching Mastery becomes Selectable and can be picked as the 2nd feat; deselecting the style prunes Mastery too.
+        auto masteryIt = std::find_if(display.begin(), display.end(), [&](const auto &e) { return e.type == masteryGw; });
+        ASSERT_NE(display.end(), masteryIt);
+        EXPECT_EQ(FeatAvailability::Selectable, masteryIt->availability);
+        CharGenFeats::applyFeatSelectionToggle(feats, lv3Sol, *soldier, 2, masteryGw, picked, display);
+        EXPECT_EQ(2u, picked.size());
+        EXPECT_TRUE(picked.count(masteryGw) > 0);
+        CharGenFeats::applyFeatSelectionToggle(feats, lv3Sol, *soldier, 2, styleGw, picked, display);
+        EXPECT_TRUE(picked.empty());
+        // Single-pick screen (points=1) swaps styles in one click.
+        CharGenFeats::applyFeatSelectionToggle(feats, lv3Sol, *soldier, 1, styleGw, picked, display);
+        EXPECT_TRUE(picked.count(styleGw) > 0);
+        CharGenFeats::applyFeatSelectionToggle(feats, lv3Sol, *soldier, 1, styleDw, picked, display);
+        EXPECT_EQ(1u, picked.size());
+        EXPECT_TRUE(picked.count(styleDw) > 0);
+        EXPECT_FALSE(picked.count(styleGw) > 0);
+    }
+}
+
+TEST_F(CoopDedicatedSessionTest, combat4_weapon_styles_offhand_strength_and_floored_damage_logs) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    auto foe = addCreature("foe_gw", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && soldierCls && foe);
+    alice->setName("Alice");
+    alice->setSize(CreatureSize::Medium);
+    alice->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    foe->setName("PracticeFoe");
+    foe->setSize(CreatureSize::Medium);
+    foe->setMaxHitPoints(500);
+    foe->setCurrentHitPoints(500);
+
+    auto drainCombatLogs = [&]() {
+        exchange();
+        std::vector<std::string> lines;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                lines.push_back(msg.text);
+            }
+        }
+        _client.inbox.clear();
+        return lines;
+    };
+    drainCombatLogs();
+
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 4);
+    alice->attributes().setAbilityScore(Ability::Strength, 18);  // +4 mod
+    alice->attributes().setAbilityScore(Ability::Dexterity, 14); // +2 mod
+
+    auto saber = makeCombat3Weapon(*_game, "saber1", kCombat3SaberBase);
+    auto dblSword = makeCombat3Weapon(*_game, "dbl1", kCombat4DoubleSwordBase);
+    auto largeSword = makeCombat3Weapon(*_game, "lrg1", kCombat4LargeSwordBase);
+    auto offMediumBlade = makeCombat3Weapon(*_game, "offm1", kCombat4MediumBladeBase);
+    auto pistol = makeCombat3Weapon(*_game, "pistol1", kCombat3PistolBase);
+    auto heavyArmor = makeCombat3Weapon(*_game, "hvyarm", kCombat4HeavyArmorBase);
+    auto medArmor = makeCombat3Weapon(*_game, "medarm", kCombat4MediumArmorBase);
+    auto lightArmor = makeCombat3Weapon(*_game, "lgtarm", kCombat4LightArmorBase);
+
+    // 1. isSingleWeaponWield() parity with getDuelingBonus(), isTwoHandedMeleeWeapon(), equippedArmorWeight().
+    EXPECT_EQ(sw5e::ArmorWeight::None, alice->equippedArmorWeight());
+    EXPECT_TRUE(alice->isWearingLightOrNoArmor());
+    EXPECT_FALSE(alice->isWearingMediumOrHeavyArmor());
+    ASSERT_TRUE(alice->equip(InventorySlots::body, heavyArmor));
+    EXPECT_EQ(sw5e::ArmorWeight::Heavy, alice->equippedArmorWeight());
+    EXPECT_TRUE(alice->isWearingMediumOrHeavyArmor());
+    EXPECT_FALSE(alice->isWearingLightOrNoArmor());
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::body, medArmor, *alice));
+    EXPECT_EQ(sw5e::ArmorWeight::Medium, alice->equippedArmorWeight());
+    EXPECT_TRUE(alice->isWearingMediumOrHeavyArmor());
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::body, lightArmor, *alice));
+    EXPECT_EQ(sw5e::ArmorWeight::Light, alice->equippedArmorWeight());
+    EXPECT_TRUE(alice->isWearingLightOrNoArmor());
+
+    alice->attributes().addFeat(FeatType::Dueling);
+    EXPECT_FALSE(alice->isSingleWeaponWield());
+    EXPECT_EQ(0, alice->getAttackBonusBreakdown(foe.get(), nullptr, false).duelingBonus);
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, saber));
+    EXPECT_TRUE(alice->isSingleWeaponWield());
+    EXPECT_EQ(1, alice->getAttackBonusBreakdown(foe.get(), saber.get(), false).duelingBonus);
+    const int duelingDefense = alice->getDefense(foe.get(), 4);
+    EXPECT_FALSE(alice->isTwoHandedMeleeWeapon(saber.get()));
+    EXPECT_TRUE(alice->isTwoHandedMeleeWeapon(dblSword.get()));
+    EXPECT_TRUE(alice->isTwoHandedMeleeWeapon(largeSword.get()));
+    EXPECT_FALSE(alice->isTwoHandedMeleeWeapon(pistol.get()));
+
+    // Adding an offhand weapon clears single-weapon wield & Dueling at once; Dual Wield Style & Mastery apply.
+    ASSERT_TRUE(alice->equip(InventorySlots::leftWeapon, offMediumBlade));
+    EXPECT_FALSE(alice->isSingleWeaponWield());
+    EXPECT_EQ(0, alice->getAttackBonusBreakdown(foe.get(), saber.get(), false).duelingBonus);
+    EXPECT_EQ(duelingDefense - 1, alice->getDefense(foe.get(), 4));
+    EXPECT_EQ(2, alice->getPhysicalDamageBonus(offMediumBlade.get(), /*offHand=*/true)); // half Str (+4/2 = +2)
+    EXPECT_EQ(0, alice->getAttackBonusBreakdown(foe.get(), saber.get(), false).smallOffhandBonus); // Medium offhand is not light without Dual Wield Mastery
+
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDualWield));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDualWield));
+    EXPECT_EQ(4, alice->getPhysicalDamageBonus(offMediumBlade.get(), /*offHand=*/true)); // full Str (+4)
+    EXPECT_EQ(2, alice->getAttackBonusBreakdown(foe.get(), saber.get(), false).smallOffhandBonus); // Dual Wield Mastery treats offhand as light
+    EXPECT_NE(nullptr, alice->takeEquippedItem(offMediumBlade));
+
+    // 2. Great Weapon Style floors 2d6 dice at 2 and logs floored dice in Combat chat.
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::rightWeapon, dblSword, *alice));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleGreatWeapon));
+    setRandomSeed(12345);
+    int gwFloorsSeen = 0;
+    for (int i = 0; i < 8; ++i) {
+        alice->setForcedNextD20(18);
+        AttackBuffer buf;
+        buf.addPhysicalAttacks(*alice, *foe);
+        buf.resolve(*alice, *foe);
+        buf.signal(*_game, _game->services(), *alice, *foe);
+        for (const auto &line : drainCombatLogs()) {
+            if (line.find("2d6 min 2:") != std::string::npos) {
+                ++gwFloorsSeen;
+            }
+        }
+    }
+    EXPECT_GT(gwFloorsSeen, 0);
+
+    // 3. Snapshot Style floors blaster dice <= 9m, and does NOT floor beyond 9m.
+    foe->setCurrentHitPoints(500);
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::rightWeapon, pistol, *alice));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleSnapshot));
+    foe->setPosition(glm::vec3(8.0f, 0.0f, 0.0f)); // within 9m
+    alice->setForcedNextD20(18);
+    AttackBuffer snapNear;
+    snapNear.addPhysicalAttacks(*alice, *foe);
+    snapNear.resolve(*alice, *foe);
+    snapNear.signal(*_game, _game->services(), *alice, *foe);
+    auto nearLogs = drainCombatLogs();
+    ASSERT_FALSE(nearLogs.empty());
+    EXPECT_NE(std::string::npos, nearLogs.front().find("1d6 min 2:"));
+
+    foe->setPosition(glm::vec3(12.0f, 0.0f, 0.0f)); // beyond 9m
+    alice->setForcedNextD20(18);
+    AttackBuffer snapFar;
+    snapFar.addPhysicalAttacks(*alice, *foe);
+    snapFar.resolve(*alice, *foe);
+    snapFar.signal(*_game, _game->services(), *alice, *foe);
+    auto farLogs = drainCombatLogs();
+    ASSERT_FALSE(farLogs.empty());
+    EXPECT_EQ(std::string::npos, farLogs.front().find("min "));
+}
+
+TEST_F(CoopDedicatedSessionTest, combat4_duelist_marks_forced_movement_and_defense_mastery) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    auto foe = addCreature("foe_marks", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Hostile1);
+    auto foe2 = addCreature("foe_other", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && soldierCls && foe && foe2);
+    alice->setName("Alice");
+    alice->setSize(CreatureSize::Medium);
+    alice->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    foe->setName("MarkFoe");
+    foe->setSize(CreatureSize::Medium);
+    foe2->setName("SecondFoe");
+    foe2->setSize(CreatureSize::Medium);
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 4);
+    foe->setMaxHitPoints(400);
+    foe->setCurrentHitPoints(400);
+    foe2->setMaxHitPoints(400);
+    foe2->setCurrentHitPoints(400);
+
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 6); // PB = +3
+    alice->attributes().addFeat(FeatType::ForceSensitive);    // keep 1 attack/round (no pure-non-Force bonus attack)
+    alice->attributes().setAbilityScore(Ability::Strength, 18);     // +4 mod
+    alice->attributes().setAbilityScore(Ability::Dexterity, 16);    // +3 mod
+    alice->attributes().setAbilityScore(Ability::Constitution, 16); // +3 mod
+    alice->attributes().setAbilityScore(Ability::Wisdom, 10);
+
+    auto saber = makeCombat3Weapon(*_game, "saber_duel", kCombat3SaberBase);
+    auto medSword = makeCombat3Weapon(*_game, "off_duel", kCombat4MediumBladeBase);
+    auto heavyArmor = makeCombat3Weapon(*_game, "hvy_def", kCombat4HeavyArmorBase);
+    auto lightArmor = makeCombat3Weapon(*_game, "lgt_eq", kCombat4LightArmorBase);
+
+    // 1. Duelist Feint win grants Advantage on next single-weapon attack (consumed on first attack),
+    // and swapping weapons clears Duelist Feint immediately.
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, saber));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist));
+    auto feintSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kDuelistFeint));
+    ASSERT_TRUE(feintSpell);
+
+    foe->attributes().setAbilityScore(Ability::Wisdom, 8); // -1 mod
+    alice->setForcedNextD20(19); // +3 = 22
+    foe->setForcedNextD20(2);    // -1 = 1
+    auto feintRes = tactical_abilities::executeCustomAbility(*_game, *alice, foe, *feintSpell, false);
+    EXPECT_TRUE(feintRes.ok);
+    EXPECT_TRUE(alice->duelistFeintActiveFor(foe.get()));
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
+    EXPECT_EQ(sw5e::Edge::None, alice->edgeFor(sw5e::RollKind::Attack, foe2.get()));
+
+    // Equipping an offhand blade clears Duelist Feint at once!
+    ASSERT_TRUE(alice->equip(InventorySlots::leftWeapon, medSword));
+    EXPECT_FALSE(alice->duelistFeintActiveFor(foe.get()));
+    EXPECT_NE(nullptr, alice->takeEquippedItem(medSword));
+
+    // Re-cast Feint after cooldown and verify AddBonus hook + Duelist miss reroll once/round.
+    alice->update(3.5f);
+    alice->setForcedNextD20(18);
+    foe->setForcedNextD20(2);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *feintSpell, false).ok);
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
+    AttackBuffer feintAtk;
+    feintAtk.addPhysicalAttacks(*alice, *foe);
+    EXPECT_FALSE(alice->duelistFeintActiveFor(foe.get())); // consumed on first attack
+
+    // Duelist miss reroll carries AddBonus and does NOT fire twice in one round.
+    alice->registerRollHook([](const sw5e::RollHookContext &) {
+        return sw5e::RollHookDecision {sw5e::RollHookAction::AddBonus, 2, true, "inspire_bonus"};
+    });
+    alice->setForcedNextD20(1); // natural 1 guaranteed miss even with +2 carried bonus -> Duelist rerolls once!
+    AttackBuffer missAtk1;
+    missAtk1.addPhysicalAttacks(*alice, *foe);
+    EXPECT_FALSE(alice->duelistRerollReady());
+
+    // Second miss in the same 3s round must NOT reroll.
+    alice->setForcedNextD20(1);
+    AttackBuffer missAtk2;
+    missAtk2.addPhysicalAttacks(*alice, *foe);
+    EXPECT_EQ(AttackResultType::Miss, missAtk2.result());
+
+    // 2. Defense Mark & Equilibrium Mark replacement, Reflex/Defense bonuses, Forced Movement Advantage, and armor swap invalidation.
+    auto defMarkSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kDefenseMark));
+    auto eqMarkSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kEquilibriumMark));
+    ASSERT_TRUE(defMarkSpell && eqMarkSpell);
+
+    auto drainCombatLogs = [&]() {
+        exchange();
+        std::vector<std::string> lines;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                lines.push_back(msg.text);
+            }
+        }
+        _client.inbox.clear();
+        return lines;
+    };
+
+    // Defense Mark requires medium/heavy armor even when the feat is already owned.
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense));
+    auto noArmorDefRes = tactical_abilities::executeCustomAbility(*_game, *alice, foe, *defMarkSpell, false);
+    EXPECT_FALSE(noArmorDefRes.ok);
+    EXPECT_EQ("requires_medium_or_heavy_armor", noArmorDefRes.reason);
+    ASSERT_TRUE(alice->equip(InventorySlots::body, heavyArmor));
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *defMarkSpell, false).ok);
+    EXPECT_TRUE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Defense, foe.get()));
+    EXPECT_FALSE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Defense, foe2.get()));
+    EXPECT_EQ(2, alice->defenseStyleMarkReduction(foe.get())); // half Str(+4) = 2
+
+    // Defense Mark on foe2 replaces foe's mark cleanly.
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe2, *defMarkSpell, false).ok);
+    EXPECT_FALSE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Defense, foe.get()));
+    EXPECT_TRUE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Defense, foe2.get()));
+    EXPECT_TRUE(alice->hasForcedMovementSaveAdvantage());
+
+    // Forced movement save logs Advantage (two-die "(adv ...") only when forcedMovement == true.
+    drainCombatLogs();
+    alice->rollSavingThrowVersus(1, 20, SavingThrowType::None, foe.get(), tactical_abilities::CcCategory::None, false);
+    auto plainSaveLogs = drainCombatLogs();
+    EXPECT_TRUE(std::none_of(plainSaveLogs.begin(), plainSaveLogs.end(), [](const std::string &line) {
+        return line.find("(adv ") != std::string::npos;
+    }));
+    alice->rollSavingThrowVersus(1, 20, SavingThrowType::None, foe.get(), tactical_abilities::CcCategory::None, true);
+    auto forcedMoveLogs = drainCombatLogs();
+    ASSERT_FALSE(forcedMoveLogs.empty());
+    EXPECT_NE(std::string::npos, forcedMoveLogs.back().find("Fortitude save (d20 "));
+    EXPECT_NE(std::string::npos, forcedMoveLogs.back().find("(adv "));
+
+    // Swapping to light armor clears active Defense Mark at once; Equilibrium Mark gives +half Dex (min +1 -> +1) Defense & Reflex.
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::body, lightArmor, *alice));
+    EXPECT_FALSE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Defense, foe2.get()));
+    EXPECT_FALSE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Defense, nullptr));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium));
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *eqMarkSpell, false).ok);
+    const int baseDef = alice->getDefense(foe2.get(), 0);
+    const int markedDef = alice->getDefense(foe.get(), 0);
+    EXPECT_EQ(1, alice->equilibriumMarkBonus(foe.get()));
+    EXPECT_EQ(baseDef + 1, markedDef);
+    EXPECT_TRUE(alice->hasForcedMovementSaveAdvantage());
+    // Swapping back to heavy armor invalidates active Equilibrium Mark immediately.
+    auto heavyArmor2 = makeCombat3Weapon(*_game, "hvy_def2", kCombat4HeavyArmorBase);
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::body, heavyArmor2, *alice));
+    EXPECT_FALSE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Equilibrium, foe.get()));
+
+    // 3. Defense Mastery: -PB (+3) weapon damage after k2feats::reduceDamage (floor 1), Defense Mark reduction, non-weapon Force unaffected, and reaction 3m Fort shove.
+    alice->attributes().addFeat(FeatType::IgnorePain2); // k2feats::reduceDamage reduces by 10% (2 on 20 dmg)
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDefense));
+    std::weak_ptr<Object> foeWeak = foe;
+    std::weak_ptr<Object> foe2Weak = foe2;
+
+    DamagePacket wpnPkt;
+    wpnPkt.add(20, DamageType::Bludgeoning);
+    wpnPkt.setDamageFlags(static_cast<int>(DamageType::Bludgeoning));
+    wpnPkt.setAttackContext(true, false, foeWeak, /*weaponAttack=*/true);
+    wpnPkt.resolve(*alice);
+    EXPECT_EQ(15, wpnPkt.resolvedDamage()); // 20 - 2 (Ignore Pain II) = 18, -3 (PB) = 15
+
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *defMarkSpell, false).ok);
+    DamagePacket markedWpnPkt;
+    markedWpnPkt.add(20, DamageType::Bludgeoning);
+    markedWpnPkt.setDamageFlags(static_cast<int>(DamageType::Bludgeoning));
+    markedWpnPkt.setAttackContext(true, false, foeWeak, /*weaponAttack=*/true);
+    markedWpnPkt.resolve(*alice);
+    EXPECT_EQ(13, markedWpnPkt.resolvedDamage()); // 20 - 2 (Ignore Pain II) = 18, -3 (PB) - 2 (Defense Mark) = 13
+
+    DamagePacket floorPkt;
+    floorPkt.add(3, DamageType::Bludgeoning);
+    floorPkt.setDamageFlags(static_cast<int>(DamageType::Bludgeoning));
+    floorPkt.setAttackContext(true, false, foeWeak, /*weaponAttack=*/true);
+    floorPkt.resolve(*alice);
+    EXPECT_EQ(1, floorPkt.resolvedDamage()); // floored at 1 after Defense Mastery + Defense Mark
+
+    DamagePacket spellPkt;
+    spellPkt.add(20, DamageType::Electrical);
+    spellPkt.setDamageFlags(static_cast<int>(DamageType::Electrical));
+    spellPkt.setAttackContext(false, false, foe2Weak, /*weaponAttack=*/false);
+    spellPkt.resolve(*alice);
+    EXPECT_EQ(18, spellPkt.resolvedDamage()); // non-weapon unmarked Force skips Defense Mastery -PB (only Ignore Pain II -2 applies)
+
+    // Melee hit triggers Defense Mastery reaction shove when foe fails Fortitude save.
+    foe->setPosition(glm::vec3(1.5f, 0.0f, 0.0f));
+    alice->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    foe->setForcedNextD20(20); // melee attack hits Alice
+    // Prepare foe's Fortitude save to fail after hit: AttackBuffer reactionAttack vs non-reactionAttack
+    // Foe consumes forcedNextD20(20) on attack roll, so set Fortitude DC higher or check reaction consumed.
+    AttackBuffer foeMeleeHit;
+    foeMeleeHit.addPhysicalAttacks(*foe, *alice);
+    foeMeleeHit.resolve(*foe, *alice);
+    foeMeleeHit.signal(*_game, _game->services(), *foe, *alice);
+    EXPECT_FALSE(alice->reactionReady()); // Defense Mastery shove spent Alice's reaction!
+}
+
+TEST_F(CoopDedicatedSessionTest, combat4_equilibrium_mastery_gwm_repeat_crit_kill_and_respec) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    auto foe = addCreature("foe_eq", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Hostile1);
+    auto extraFoe = addCreature("foe_eq2", glm::vec3(2.2f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && soldierCls && foe && extraFoe);
+    alice->setName("Alice");
+    alice->setSize(CreatureSize::Medium);
+    alice->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    foe->setName("EqTarget");
+    foe->setSize(CreatureSize::Medium);
+    extraFoe->setName("EqBonusTarget");
+    extraFoe->setSize(CreatureSize::Medium);
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 6); // PB = +3 -> margin 0, 1, 2 within < PB
+    foe->setMaxHitPoints(400);
+    foe->setCurrentHitPoints(400);
+    extraFoe->setMaxHitPoints(400);
+    extraFoe->setCurrentHitPoints(400);
+
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 6); // BAB +6, Str +4 -> attack total +10; Lv6 PB = +3
+    alice->attributes().addFeat(FeatType::ForceSensitive);    // keep 1 attack/round
+    alice->attributes().setAbilityScore(Ability::Strength, 18);
+    alice->attributes().setAbilityScore(Ability::Dexterity, 10);
+
+    auto dblSword = makeCombat3Weapon(*_game, "dbl_gwm", kCombat4DoubleSwordBase);
+    auto largeSword = makeCombat3Weapon(*_game, "lrg_gwm", kCombat4LargeSwordBase);
+    auto lightArmor = makeCombat3Weapon(*_game, "lgt_mastery", kCombat4LightArmorBase);
+    auto heavyArmor = makeCombat3Weapon(*_game, "hvy_mastery", kCombat4HeavyArmorBase);
+
+    ASSERT_TRUE(foe->equip(InventorySlots::body, lightArmor));
+    foe->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium));
+    foe->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryEquilibrium));
+
+    // Raise foe Defense with ACIncrease so margin = (d20 + attackBonus) - defense lands cleanly at 1 (< PB 3).
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, largeSword));
+    const int baseFoeDef = foe->getDefense(alice.get(), 4);
+    const int atkTotalFixed = alice->getAttackBonusBreakdown(foe.get(), largeSword.get(), false).total();
+    // We want (10 + atkTotalFixed) - targetDef == 1 => add ACIncrease(10 + atkTotalFixed - 1 - baseFoeDef)
+    const int acNeeded = (10 + atkTotalFixed - 1) - baseFoeDef;
+    if (acNeeded > 0) {
+        foe->applyEffect(std::make_shared<ACIncreaseEffect>(acNeeded, ACBonus::Deflection, kAllDamageTypeFlags),
+                         DurationType::Permanent);
+    }
+    ASSERT_EQ(10 + atkTotalFixed - 1, foe->getDefense(alice.get(), 4));
+
+    // 1. Equilibrium Mastery turns margin 1 (< PB=3) hit into miss and consumes reaction.
+    alice->setForcedNextD20(10);
+    AttackBuffer eqTurnBuf;
+    eqTurnBuf.addPhysicalAttacks(*alice, *foe);
+    EXPECT_EQ(AttackResultType::Miss, eqTurnBuf.result());
+    EXPECT_FALSE(foe->reactionReady());
+
+    // While reaction is on cooldown, an identical margin 1 hit succeeds.
+    alice->setForcedNextD20(10);
+    AttackBuffer eqCooldownBuf;
+    eqCooldownBuf.addPhysicalAttacks(*alice, *foe);
+    EXPECT_EQ(AttackResultType::HitSuccessful, eqCooldownBuf.result());
+
+    // Natural 20 NEVER turned into miss even with reaction ready & margin < PB!
+    foe->update(3.5f);
+    ASSERT_TRUE(foe->reactionReady());
+    foe->applyEffect(std::make_shared<ACIncreaseEffect>(10, ACBonus::Deflection, kAllDamageTypeFlags), DurationType::Permanent);
+    // Even if defense == 20 + atkTotalFixed, nat 20 still hits and leaves Equilibrium reaction untouched.
+    alice->setForcedNextD20(20);
+    AttackBuffer nat20Buf;
+    nat20Buf.addPhysicalAttacks(*alice, *foe);
+    EXPECT_TRUE(isAttackSuccessful(nat20Buf.result()));
+    EXPECT_TRUE(foe->reactionReady());
+
+    // Heavy armor disables Equilibrium Mastery at once.
+    ASSERT_TRUE(foe->replaceEquipment(InventorySlots::body, heavyArmor, *foe));
+    std::vector<EffectId> acIds;
+    for (const auto &ef : foe->effects()) {
+        if (ef.type() == EffectType::ACIncrease && ef.id != kUnassignedEffectId) acIds.push_back(ef.id);
+    }
+    for (EffectId id : acIds) foe->removeEffectsById(id);
+    const int hvyBaseDef = foe->getDefense(alice.get(), 4);
+    const int hvyAcDelta = (10 + atkTotalFixed - 1) - hvyBaseDef;
+    if (hvyAcDelta > 0) {
+        foe->applyEffect(std::make_shared<ACIncreaseEffect>(hvyAcDelta, ACBonus::Deflection, kAllDamageTypeFlags),
+                         DurationType::Permanent);
+    }
+    alice->setForcedNextD20(10);
+    AttackBuffer hvyBuf;
+    hvyBuf.addPhysicalAttacks(*alice, *foe);
+    EXPECT_TRUE(isAttackSuccessful(hvyBuf.result()));
+    EXPECT_TRUE(foe->reactionReady());
+
+    // 2. Great Weapon Mastery missed 2H attack repeat: deals Str mod (4) kinetic damage only and does not consume Reaction/Maneuver.
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleGreatWeapon));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryGreatWeapon));
+    // Equip LargeSword (single 2H melee weapon, 1 attack/round) + grant superiority dice & arm Distracting Blow to prove repeat NEVER consumes maneuver on miss.
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::rightWeapon, largeSword, *alice));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatDistractingBlow));
+    alice->setChargePool(sw5e::kSuperiorityPoolId, 1, sw5e::RestKind::Short, 1);
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kSuperiorityPoolId));
+    alice->armManeuver(tactical_abilities::kDistractingBlow, 3.0f);
+
+    acIds.clear();
+    for (const auto &ef : foe->effects()) {
+        if (ef.type() == EffectType::ACIncrease && ef.id != kUnassignedEffectId) acIds.push_back(ef.id);
+    }
+    for (EffectId id : acIds) foe->removeEffectsById(id);
+    foe->setMaxHitPoints(400);
+    foe->setCurrentHitPoints(400);
+    const int curDef = foe->getDefense(alice.get(), 4);
+    const int delta = (atkTotalFixed + 2) - curDef;
+    if (delta > 0) {
+        foe->applyEffect(std::make_shared<ACIncreaseEffect>(delta, ACBonus::Deflection, kAllDamageTypeFlags),
+                         DurationType::Permanent);
+    }
+    // Use seed yielding repeat roll >= 2 so repeat connects cleanly against Defense = atkTotalFixed + 2.
+    setRandomSeed(101);
+    alice->setForcedNextD20(1);
+    const int hpBefore = foe->currentHitPoints();
+    AttackBuffer missRepeatBuf;
+    missRepeatBuf.addPhysicalAttacks(*alice, *foe);
+    missRepeatBuf.resolve(*alice, *foe);
+    missRepeatBuf.signal(*_game, _game->services(), *alice, *foe);
+    EXPECT_FALSE(alice->gwmRepeatReady());
+    EXPECT_EQ(hpBefore - 4, foe->currentHitPoints()); // Str mod (+4) kinetic damage only, NO 1d10 weapon dice!
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSuperiorityPoolId)->current); // Distracting Blow NOT spent by GWM repeat!
+
+    // 3. Great Weapon Mastery shares crit/kill once-per-round bonus attack cooldown with Fanatic.
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatFanatic));
+    EXPECT_TRUE(alice->critKillBonusAttackReady());
+    EXPECT_TRUE(tactical_abilities::grantBonusAttackOnCritOrKill(*_game, *alice, *extraFoe, true, "GREAT WEAPON MASTERY"));
+    EXPECT_FALSE(alice->critKillBonusAttackReady());
+    EXPECT_FALSE(tactical_abilities::grantBonusAttackOnCritOrKill(*_game, *alice, *extraFoe, false, "FANATIC"));
+
+    // 4. coopsandbox combat4 & respec clears Combat4 state.
+    auto aliceLightArmor = makeCombat3Weapon(*_game, "alice_lgt", kCombat4LightArmorBase);
+    ASSERT_TRUE(alice->equip(InventorySlots::body, aliceLightArmor));
+    boost::json::object c4Out;
+    ASSERT_EQ("", _session->hostSandboxOp({"combat4", "Alice", "grant", std::to_string(tactical_abilities::kFeatStyleEquilibrium)}, c4Out));
+    EXPECT_TRUE(c4Out["ok"].as_bool());
+    EXPECT_EQ("light", std::string(c4Out["armor_weight"].as_string()));
+    ASSERT_EQ("", _session->hostSandboxOp({"combat4", "Alice", "cast", "equilibrium_mark", std::to_string(foe->id())}, c4Out));
+    EXPECT_TRUE(c4Out["ok"].as_bool());
+    EXPECT_TRUE(c4Out["equilibrium_mark_active"].as_bool());
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, c4Out));
+    EXPECT_TRUE(alice->gwmRepeatReady());
+    EXPECT_TRUE(alice->duelistRerollReady());
+    EXPECT_FALSE(alice->isStyleMarkActive(sw5e::StyleMarkKind::Equilibrium, nullptr));
+}
+
+TEST_F(CoopDedicatedSessionTest, combat4_challenger_fixes_redirect_trip_range_size_and_gwm) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto foe = addCreature("c4_foe", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Hostile1);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(alice && foe && soldierCls);
+
+    alice->setName("Alice");
+    alice->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    foe->setName("ShienDefender");
+    foe->setSize(CreatureSize::Medium);
+
+    // 1. Finding 6: Invalid creature size never treats a Tiny melee sword as two-handed (DoubleBladedSword remains true).
+    auto tinyBlade = makeCombat3Weapon(*_game, "tiny_c4", kCombat4TinyBladeBase);
+    auto dblSword = makeCombat3Weapon(*_game, "dbl_c4", kCombat4DoubleSwordBase);
+    alice->setSize(CreatureSize::Invalid);
+    EXPECT_FALSE(alice->isTwoHandedMeleeWeapon(tinyBlade.get()));
+    EXPECT_TRUE(alice->isTwoHandedMeleeWeapon(dblSword.get()));
+    alice->setSize(CreatureSize::Medium);
+
+    // 2. Finding 4: customAbilityCastRange bounds COMBAT-4 style abilities strictly below 9m while leaving others untouched.
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kDuelistFeint, 15.0f));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kDefenseMark, 10.0f));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kEquilibriumMark, 0.0f));
+    EXPECT_FLOAT_EQ(15.0f, tactical_abilities::customAbilityCastRange(tactical_abilities::kForcePull, 15.0f));
+
+    // 3. Finding 1: Reflected blaster bolts apply Defense Mastery (-PB) and Defense Style Mark (-2) against the redirecting foe.
+    auto heavyArmor = makeCombat3Weapon(*_game, "hvy_c4", kCombat4HeavyArmorBase);
+    auto lightArmor = makeCombat3Weapon(*_game, "lgt_c4", kCombat4LightArmorBase);
+    auto pistol = makeCombat3Weapon(*_game, "pst_c4", kCombat4DeflectPistolBase);
+    auto saber = makeCombat3Weapon(*_game, "sbr_c4", kCombat3SaberBase);
+    auto largeSword = makeCombat3Weapon(*_game, "lrg_c4", kCombat4LargeSwordBase);
+
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 6); // Lv6 PB = +3
+    alice->attributes().addFeat(FeatType::ForceSensitive);
+    alice->attributes().setAbilityScore(Ability::Strength, 18); // +4 -> Defense Mark -2
+    alice->attributes().setAbilityScore(Ability::Dexterity, 10);
+    ASSERT_TRUE(alice->equip(InventorySlots::body, lightArmor));
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, pistol));
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(200);
+    alice->applyEffect(std::make_shared<DamageIncreaseEffect>(20, DamageType::Blaster), DurationType::Permanent);
+
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 20); // high Deflect bonus
+    foe->attributes().addFeat(FeatType::WeaponProficiencyLightsaber);
+    foe->attributes().addFeat(FeatType::Deflect);
+    foe->applyEffect(std::make_shared<BlasterDeflectionIncreaseEffect>(30), DurationType::Permanent);
+    ASSERT_TRUE(foe->equip(InventorySlots::rightWeapon, saber));
+    foe->setActiveForm(forms::kShien);
+
+    alice->registerRollHook([](const sw5e::RollHookContext &) {
+        return sw5e::RollHookDecision {sw5e::RollHookAction::AddBonus, 4, true, "hit_setup"};
+    });
+
+    setRandomSeed(777);
+    alice->setForcedNextD20(2);
+    const int hpBeforeBaseline = alice->currentHitPoints();
+    AttackBuffer redirBaseBuf;
+    redirBaseBuf.addPhysicalAttacks(*alice, *foe);
+    redirBaseBuf.resolve(*alice, *foe);
+    redirBaseBuf.signal(*_game, _game->services(), *alice, *foe);
+    ASSERT_EQ(AttackResultType::Deflected, redirBaseBuf.result());
+    ASSERT_TRUE(redirBaseBuf.hasRedirectedShot());
+    const int unreducedLoss = hpBeforeBaseline - alice->currentHitPoints();
+    EXPECT_GE(unreducedLoss, 21);
+
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDefense));
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::body, heavyArmor, *alice));
+    auto defMarkSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kDefenseMark));
+    ASSERT_TRUE(defMarkSpell);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *defMarkSpell, false).ok);
+
+    setRandomSeed(777);
+    alice->setForcedNextD20(2);
+    const int hpBeforeReduced = alice->currentHitPoints();
+    AttackBuffer redirReducedBuf;
+    redirReducedBuf.addPhysicalAttacks(*alice, *foe);
+    redirReducedBuf.resolve(*alice, *foe);
+    redirReducedBuf.signal(*_game, _game->services(), *alice, *foe);
+    ASSERT_EQ(AttackResultType::Deflected, redirReducedBuf.result());
+    ASSERT_TRUE(redirReducedBuf.hasRedirectedShot());
+    const int reducedLoss = hpBeforeReduced - alice->currentHitPoints();
+    EXPECT_EQ(std::max(1, unreducedLoss - 5), reducedLoss);
+
+    std::vector<EffectId> dmgIncIds;
+    for (const auto &ef : alice->effects()) {
+        if (ef.type() == EffectType::DamageIncrease && ef.id != kUnassignedEffectId) dmgIncIds.push_back(ef.id);
+    }
+    for (EffectId id : dmgIncIds) alice->removeEffectsById(id);
+
+    // 4. Finding 2: Trip Attack rolls Fortitude save WITHOUT forced-movement Advantage, while Pushing Attack grants "(adv ".
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatTripAttack));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatPushingAttack));
+    alice->setChargePool(sw5e::kSuperiorityPoolId, 4, sw5e::RestKind::Short, 4);
+    foe->setMaxHitPoints(500);
+    foe->setCurrentHitPoints(500);
+    foe->attributes().addFeat(FeatType::ArmourProfHeavy);
+    foe->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense));
+    auto foeHeavyArmor = makeCombat3Weapon(*_game, "foe_hvy_c4", kCombat4HeavyArmorBase);
+    ASSERT_TRUE(foe->equip(InventorySlots::body, foeHeavyArmor));
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::rightWeapon, largeSword, *alice));
+
+    auto drainCombatLogs = [&]() {
+        exchange();
+        std::vector<std::string> out;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                out.push_back(msg.text);
+            }
+        }
+        return out;
+    };
+    drainCombatLogs();
+    alice->armManeuver(tactical_abilities::kTripAttack, 3.0f);
+    alice->setForcedNextD20(18);
+    AttackBuffer tripBuf;
+    tripBuf.addPhysicalAttacks(*alice, *foe);
+    tripBuf.resolve(*alice, *foe);
+    tripBuf.signal(*_game, _game->services(), *alice, *foe);
+    auto tripLogs = drainCombatLogs();
+    EXPECT_TRUE(std::any_of(tripLogs.begin(), tripLogs.end(), [](const std::string &l) {
+        return l.find("Trip Attack hits") != std::string::npos;
+    }));
+    EXPECT_TRUE(std::none_of(tripLogs.begin(), tripLogs.end(), [](const std::string &l) {
+        return l.find("(adv ") != std::string::npos;
+    }));
+
+    alice->armManeuver(tactical_abilities::kPushingAttack, 3.0f);
+    alice->setForcedNextD20(18);
+    AttackBuffer pushBuf;
+    pushBuf.addPhysicalAttacks(*alice, *foe);
+    pushBuf.resolve(*alice, *foe);
+    pushBuf.signal(*_game, _game->services(), *alice, *foe);
+    auto pushLogs = drainCombatLogs();
+    EXPECT_TRUE(std::any_of(pushLogs.begin(), pushLogs.end(), [](const std::string &l) {
+        return l.find("Fortitude save (d20 ") != std::string::npos && l.find("(adv ") != std::string::npos;
+    }));
+
+    // 5. Finding 8: GWM repeat kill on a missed outer attack never triggers grantBonusAttackOnCritOrKill.
+    foe->setPosition(glm::vec3(1.5f, 0.0f, 0.0f));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleGreatWeapon));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryGreatWeapon));
+    std::vector<EffectId> acIds;
+    for (const auto &ef : foe->effects()) {
+        if (ef.type() == EffectType::ACIncrease && ef.id != kUnassignedEffectId) acIds.push_back(ef.id);
+    }
+    for (EffectId id : acIds) foe->removeEffectsById(id);
+    const int atkTotalFixed = alice->getAttackBonusBreakdown(foe.get(), largeSword.get(), false).total();
+    const int delta = (atkTotalFixed + 2) - foe->getDefense(alice.get(), 4);
+    if (delta > 0) {
+        foe->applyEffect(std::make_shared<ACIncreaseEffect>(delta, ACBonus::Deflection, kAllDamageTypeFlags), DurationType::Permanent);
+    }
+    foe->setMaxHitPoints(20);
+    foe->setCurrentHitPoints(3); // <= Str (+4) repeat damage so repeat kills foe
+    setRandomSeed(101);
+    alice->setForcedNextD20(1);
+    EXPECT_TRUE(alice->critKillBonusAttackReady());
+    AttackBuffer gwmKillBuf;
+    gwmKillBuf.addPhysicalAttacks(*alice, *foe);
+    gwmKillBuf.resolve(*alice, *foe);
+    gwmKillBuf.signal(*_game, _game->services(), *alice, *foe);
+    EXPECT_TRUE(foe->isDead());
+    EXPECT_FALSE(alice->gwmRepeatReady());
+    EXPECT_TRUE(alice->critKillBonusAttackReady());
+
+    // 6. Finding 7: AssuredHit with AddBonus (+4) rolling natural 1 preserves Duelist once/round reroll cooldown.
+    auto pistol2 = makeCombat3Weapon(*_game, "pst2_c4", kCombat4DeflectPistolBase);
+    ASSERT_TRUE(alice->replaceEquipment(InventorySlots::rightWeapon, pistol2, *alice));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist));
+    auto foe2 = addCreature("c4_foe2", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(foe2);
+    foe2->setMaxHitPoints(200);
+    foe2->setCurrentHitPoints(200);
+    foe2->applyEffect(std::make_shared<ACIncreaseEffect>(60, ACBonus::Deflection, kAllDamageTypeFlags), DurationType::Permanent);
+    alice->applyAssuredHit();
+    alice->setForcedNextD20(1);
+    EXPECT_TRUE(alice->duelistRerollReady());
+    AttackBuffer assuredBuf;
+    assuredBuf.addPhysicalAttacks(*alice, *foe2);
+    EXPECT_TRUE(isAttackSuccessful(assuredBuf.result()));
+    EXPECT_TRUE(alice->duelistRerollReady());
 }
 

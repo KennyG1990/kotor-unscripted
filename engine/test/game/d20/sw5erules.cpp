@@ -409,3 +409,16 @@ TEST(Sw5eRules, extra_die_lucky_hooks_keep_higher_or_lower_and_describe_both) {
     EXPECT_EQ(9, keptLower.roll.kept);
     EXPECT_EQ("9 (Lucky 20/9)", describeD20WithHook(keptLower));
 }
+
+TEST(Sw5eRules, combat4_minimum_damage_die_threshold_table) {
+    EXPECT_EQ(1, minimumDamageDieThreshold(0));
+    EXPECT_EQ(1, minimumDamageDieThreshold(1));
+    EXPECT_EQ(1, minimumDamageDieThreshold(2));
+    EXPECT_EQ(1, minimumDamageDieThreshold(3));
+    EXPECT_EQ(2, minimumDamageDieThreshold(4));
+    EXPECT_EQ(2, minimumDamageDieThreshold(6));
+    EXPECT_EQ(3, minimumDamageDieThreshold(8));
+    EXPECT_EQ(4, minimumDamageDieThreshold(10));
+    EXPECT_EQ(5, minimumDamageDieThreshold(12));
+    EXPECT_EQ(9, minimumDamageDieThreshold(20));
+}

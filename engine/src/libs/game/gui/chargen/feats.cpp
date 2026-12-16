@@ -72,6 +72,79 @@ static CreatureAttributes attributesForFeatEligibility(
     return preLevel;
 }
 
+void CharGenFeats::syncFeatSelectionAvailability(
+    const IFeats &feats,
+    const CreatureAttributes &baseEligibility,
+    const CreatureClass &clazz,
+    int points,
+    std::set<FeatType> &selectedFeats,
+    std::vector<FeatDisplayEntry> &displayEntries) {
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (auto it = selectedFeats.begin(); it != selectedFeats.end();) {
+            CreatureAttributes withoutThis = baseEligibility;
+            for (FeatType other : selectedFeats) {
+                if (other != *it) {
+                    withoutThis.addFeat(other);
+                }
+            }
+            if (!feats.isLevelUpCandidate(*it, withoutThis, clazz)) {
+                it = selectedFeats.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    CreatureAttributes displayAttrs = baseEligibility;
+    if (points > 1) {
+        for (FeatType feat : selectedFeats) {
+            displayAttrs.addFeat(feat);
+        }
+    }
+    std::map<FeatType, FeatAvailability> updatedByType;
+    for (const FeatDisplayEntry &entry : feats.getLevelUpDisplayEntries(displayAttrs, clazz)) {
+        updatedByType[entry.type] = entry.availability;
+    }
+    for (FeatDisplayEntry &entry : displayEntries) {
+        if (selectedFeats.count(entry.type) > 0) {
+            entry.availability = FeatAvailability::Selectable;
+        } else if (auto it = updatedByType.find(entry.type); it != updatedByType.end()) {
+            entry.availability = it->second;
+        }
+    }
+}
+
+void CharGenFeats::applyFeatSelectionToggle(
+    const IFeats &feats,
+    const CreatureAttributes &baseEligibility,
+    const CreatureClass &clazz,
+    int points,
+    FeatType feat,
+    std::set<FeatType> &selectedFeats,
+    std::vector<FeatDisplayEntry> &displayEntries) {
+    auto maybeSelectedFeat = selectedFeats.find(feat);
+    if (maybeSelectedFeat != selectedFeats.end()) {
+        selectedFeats.erase(maybeSelectedFeat);
+    } else if (points == 1) {
+        if (feats.isLevelUpCandidate(feat, baseEligibility, clazz)) {
+            selectedFeats.clear();
+            selectedFeats.insert(feat);
+        }
+    } else if (selectedFeats.size() < static_cast<size_t>(points)) {
+        CreatureAttributes effective = baseEligibility;
+        for (FeatType picked : selectedFeats) {
+            effective.addFeat(picked);
+        }
+        if (feats.isLevelUpCandidate(feat, effective, clazz)) {
+            selectedFeats.insert(feat);
+        }
+    }
+    syncFeatSelectionAvailability(feats, baseEligibility, clazz, points, selectedFeats, displayEntries);
+}
+
 static std::map<FeatType, glm::ivec2> getFeatIconPositions(
     const std::vector<FeatDisplayEntry> &entries) {
 
@@ -176,13 +249,21 @@ void CharGenFeats::applyRecommended() {
     for (auto feat : pickRecommendedFeats(_services.game.feats, eligibilityAttrs, *clazz, _points)) {
         _selectedFeats.insert(feat);
     }
+    syncFeatSelectionAvailability(_services.game.feats, eligibilityAttrs, *clazz, _points, _selectedFeats, _displayEntries);
     refreshSelectionControls();
     refreshIconChainSelection();
     refreshListBox();
 }
 
 bool CharGenFeats::accept() {
+    const CreatureAttributes &attributes = _charGen.character().attributes;
+    if (std::shared_ptr<CreatureClass> clazz(_services.game.classes.get(attributes.getEffectiveClass())); clazz) {
+        CreatureAttributes baseEligibility = attributesForFeatEligibility(attributes, *clazz, _levelUp);
+        syncFeatSelectionAvailability(_services.game.feats, baseEligibility, *clazz, _points, _selectedFeats, _displayEntries);
+    }
     if (_selectedFeats.size() != static_cast<size_t>(_points)) {
+        refreshSelectionControls();
+        refreshIconChainSelection();
         return false;
     }
     if (_points > 0) {
@@ -273,9 +354,22 @@ void CharGenFeats::refreshIconChain() {
 
 void CharGenFeats::refreshIconChainSelection() {
     for (auto &entry : _displayEntries) {
-        _controls.ICONCHAIN_FEATS->setItemSelected(
-            std::to_string(static_cast<int>(entry.type)),
-            _selectedFeats.count(entry.type) > 0);
+        const std::string tag = std::to_string(static_cast<int>(entry.type));
+        _controls.ICONCHAIN_FEATS->setItemSelected(tag, _selectedFeats.count(entry.type) > 0);
+        IconChain::State state = IconChain::State::Selectable;
+        switch (entry.availability) {
+        case FeatAvailability::Owned:
+            state = IconChain::State::Owned;
+            break;
+        case FeatAvailability::Selectable:
+            state = IconChain::State::Selectable;
+            break;
+        case FeatAvailability::LockedMinLevel:
+        case FeatAvailability::LockedMissingPrerequisite:
+            state = IconChain::State::Locked;
+            break;
+        }
+        _controls.ICONCHAIN_FEATS->setItemState(tag, state);
     }
 
     refreshIconChainLinks();
@@ -381,17 +475,18 @@ void CharGenFeats::updateCharacter() {
 }
 
 void CharGenFeats::toggleSelectedFeat(FeatType feat) {
-    auto maybeSelectedFeat = _selectedFeats.find(feat);
-    if (maybeSelectedFeat != _selectedFeats.end()) {
-        _selectedFeats.erase(maybeSelectedFeat);
-    } else if (_points == 1) {
-        _selectedFeats.clear();
-        _selectedFeats.insert(feat);
-    } else if (_selectedFeats.size() < static_cast<size_t>(_points)) {
-        _selectedFeats.insert(feat);
+    const CreatureAttributes &attributes = _charGen.character().attributes;
+    std::shared_ptr<CreatureClass> clazz(_services.game.classes.get(attributes.getEffectiveClass()));
+    if (!clazz) {
+        return;
     }
+    CreatureAttributes baseEligibility = attributesForFeatEligibility(attributes, *clazz, _levelUp);
+    applyFeatSelectionToggle(_services.game.feats, baseEligibility, *clazz, _points, feat, _selectedFeats, _displayEntries);
     refreshSelectionControls();
     refreshIconChainSelection();
+    if (_controls.LB_FEATS->isVisible()) {
+        refreshListBox();
+    }
 }
 
 void CharGenFeats::showFeatDescription(FeatType feat) {
@@ -423,7 +518,8 @@ void CharGenFeats::onFeatActivated(const std::string &feat) {
         [&featType](auto &entry) { return entry.type == featType; });
     if (_points > 0 &&
         maybeDisplayEntry != _displayEntries.end() &&
-        maybeDisplayEntry->availability == FeatAvailability::Selectable) {
+        (_selectedFeats.count(featType) > 0 ||
+         maybeDisplayEntry->availability == FeatAvailability::Selectable)) {
         toggleSelectedFeat(featType);
     }
 }
