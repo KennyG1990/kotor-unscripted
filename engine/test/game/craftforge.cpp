@@ -14,10 +14,13 @@
 
 #include "reone/game/attack.h"
 #include "reone/game/coopprogress.h"
+#include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/skill.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/effect/damageresistance.h"
 #include "reone/game/effect/forceresistanceincrease.h"
 #include "reone/game/effect/immunity.h"
+#include "reone/game/equipmentrules.h"
 #include "reone/game/game.h"
 #include "reone/game/itemdescription.h"
 #include "reone/game/object/area.h"
@@ -34,6 +37,9 @@ using namespace testing;
 namespace {
 
 constexpr int kArmour = 1;
+constexpr int kImplant = 2;
+constexpr int kRobes = 3;
+constexpr int kImplantNoAcEnchant = 4;
 constexpr int kLightsaber = 8;
 
 std::shared_ptr<TwoDA> makeCraftTable(
@@ -60,16 +66,16 @@ protected:
             .Times(AnyNumber())
             .WillRepeatedly(Return(makeCraftTable(
                 {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
-                 "baseac", "dexbonus", "numdice", "dietoroll", "damageflags", "critthreat", "crithitmult"},
-                {{"0x00010", "w_vbro", "1", "1", "0", "0", "", "", "1", "10", "8", "2", "2"},
-                 {"0x00002", "a_class6", "1", "", "", "1", "6", "2", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "2", "8", "128", "2", "2"}})));
+                 "baseac", "dexbonus", "ac_enchant", "numdice", "dietoroll", "damageflags", "critthreat", "crithitmult", "reqfeat0"},
+                {{"0x00010", "w_vbro", "1", "1", "0", "0", "", "", "-1", "1", "10", "8", "2", "2", ""},
+                 {"0x00002", "a_class6", "1", "", "", "1", "6", "2", "2", "", "", "", "", "", ""},
+                 {"0x00200", "i_implant", "1", "", "", "0", "", "", "0", "", "", "", "", "", "15"},
+                 {"0x00002", "a_robes", "1", "", "", "0", "1", "8", "2", "", "", "", "", "", ""},
+                 {"0x00200", "i_imp_noac", "1", "", "", "0", "", "", "", "", "", "", "", "", "15"},
+                 {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "-1", "2", "8", "128", "2", "2", ""}})));
 
         std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
         costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
@@ -464,4 +470,213 @@ TEST_F(CraftForgeTest, damage_vulnerability_tooltip_formats_percentage_instead_o
     EXPECT_NE(std::string::npos, lines.find("Damage Vulnerability: Energy 50%")) << lines;
     EXPECT_EQ(std::string::npos, lines.find("Damage Vulnerability: Energy 4")) << lines;
     EXPECT_EQ(std::string::npos, lines.find("Damage Vulnerability: Energy 1\n")) << lines;
+}
+
+TEST_F(CraftForgeTest, gear2_save_edge_matching_cancellation_and_attenuation) {
+    auto wearer = addCreature();
+    auto implant = makeBaseItem(kImplant, "gear2_save_edge_imp");
+
+    Item::PropertyEntry disIon;
+    disIon.chanceAppear = 100;
+    disIon.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    disIon.paramTable = 1;
+    disIon.subtype = static_cast<uint16_t>(SavingThrowType::Ion);
+    disIon.costValue = Item::kSaveEdgeDisadvantage;
+
+    Item::PropertyEntry advFort;
+    advFort.chanceAppear = 100;
+    advFort.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    advFort.paramTable = 0;
+    advFort.subtype = 1; // Fortitude
+    advFort.costValue = Item::kSaveEdgeAdvantage;
+
+    Item::PropertyEntry advForce;
+    advForce.chanceAppear = 100;
+    advForce.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    advForce.paramTable = 1;
+    advForce.subtype = static_cast<uint16_t>(SavingThrowType::ForcePower);
+    advForce.costValue = Item::kSaveEdgeAdvantage;
+
+    implant->setCraftMetadata(
+        "cr_gear2_1",
+        "Bio-Optic Neural Implant",
+        "Forged by T3",
+        Item::kCraftFlagMasterwork,
+        100,
+        {disIon, advFort, advForce});
+    ASSERT_TRUE(wearer->equip(InventorySlots::implant, implant));
+
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    EXPECT_EQ(sw5e::Edge::Advantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Poison))
+        << "vs_ion must not bleed into non-ion Fortitude saves";
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Fire));
+    auto mixedSources = wearer->edgeSourcesFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Ion);
+    EXPECT_TRUE(mixedSources.advantage);
+    EXPECT_TRUE(mixedSources.disadvantage);
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Ion))
+        << "advantage on Fortitude and disadvantage vs Ion cancel";
+    EXPECT_EQ(sw5e::Edge::Advantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::ForcePower));
+
+    // Dual _edgeGrants on RollKind::Save preserve separate adv/dis sources until final collapse.
+    wearer->grantEdge(sw5e::RollKind::Save, sw5e::Edge::Advantage, 10.0f);
+    wearer->grantEdge(sw5e::RollKind::Save, sw5e::Edge::Disadvantage, 10.0f);
+    auto grantSources = wearer->edgeSourcesFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Fire);
+    EXPECT_TRUE(grantSources.advantage);
+    EXPECT_TRUE(grantSources.disadvantage);
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Fire));
+    wearer->clearEdgeGrants();
+
+    // Attenuation (< 20 durability) preserves dis vs_ion while attenuating adv perks.
+    implant->setCraftDurability(10);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Poison));
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::ForcePower));
+}
+
+TEST_F(CraftForgeTest, gear2_unarmoured_subdermal_suppression_tooltip_evasion_and_feat_gate) {
+    auto wearer = addCreature();
+    auto implant = makeBaseItem(kImplant, "gear2_sub_imp");
+    auto robes = makeBaseItem(kRobes, "gear2_robes");
+
+    EXPECT_EQ(EquipmentCandidateReason::MissingRequiredFeat, getItemUseRestriction(*wearer, *implant));
+    wearer->attributes().addFeat(FeatType::ImplantLevel2);
+    EXPECT_EQ(EquipmentCandidateReason::None, getItemUseRestriction(*wearer, *implant));
+
+    Item::PropertyEntry disIon;
+    disIon.chanceAppear = 100;
+    disIon.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    disIon.paramTable = 1;
+    disIon.subtype = static_cast<uint16_t>(SavingThrowType::Ion);
+    disIon.costValue = Item::kSaveEdgeDisadvantage;
+
+    Item::PropertyEntry advFort;
+    advFort.chanceAppear = 100;
+    advFort.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    advFort.paramTable = 0;
+    advFort.subtype = 1;
+    advFort.costValue = Item::kSaveEdgeAdvantage;
+
+    Item::PropertyEntry ac3;
+    ac3.chanceAppear = 100;
+    ac3.propertyName = static_cast<uint16_t>(ItemProperty::AcBonus);
+    ac3.costTable = 1;
+    ac3.costValue = 3;
+
+    Item::PropertyEntry str1;
+    str1.chanceAppear = 100;
+    str1.propertyName = static_cast<uint16_t>(ItemProperty::AbilityBonus);
+    str1.subtype = static_cast<uint16_t>(Ability::Strength);
+    str1.costTable = 1;
+    str1.costValue = 1;
+
+    Item::PropertyEntry evasion;
+    evasion.chanceAppear = 100;
+    evasion.propertyName = static_cast<uint16_t>(ItemProperty::BonusFeat);
+    evasion.subtype = static_cast<uint16_t>(FeatType::Evasion);
+
+    implant->setCraftMetadata(
+        "cr_gear2_sub",
+        "Subdermal Reflex Lattice",
+        "Forged by Vex",
+        Item::kCraftFlagUnarmouredOnly | Item::kCraftFlagMasterwork,
+        100,
+        {disIon, advFort, ac3, str1, evasion});
+
+    const int baseDefense = wearer->getDefense();
+    const int baseStr = wearer->attributes().strength();
+    ASSERT_TRUE(wearer->equip(InventorySlots::implant, implant));
+    EXPECT_FALSE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 3, wearer->getDefense());
+    EXPECT_EQ(baseStr + 1, wearer->getEffectiveAbilityScore(Ability::Strength));
+    EXPECT_TRUE(wearer->hasEffectiveFeat(FeatType::Evasion));
+    EXPECT_TRUE(k2feats::hasEvasion([&](FeatType f) { return wearer->hasEffectiveFeat(f); }));
+    EXPECT_EQ(0, k2feats::reflexAdjustedDamage(40, true, true));
+
+    std::string unarmouredDesc = joinItemDescriptionLines(buildItemDescriptionLines(*implant, _engine.services()));
+    EXPECT_NE(std::string::npos, unarmouredDesc.find("Subdermal Armor: Active only without body armor")) << unarmouredDesc;
+    EXPECT_EQ(std::string::npos, unarmouredDesc.find("Suppressed while body slot filled")) << unarmouredDesc;
+    EXPECT_NE(std::string::npos, unarmouredDesc.find("Disadvantage on Saves vs. Ion")) << unarmouredDesc;
+    EXPECT_NE(std::string::npos, unarmouredDesc.find("Advantage on Fortitude Saves")) << unarmouredDesc;
+
+    // Equipping even 1-AC robes fills InventorySlots::body and suppresses subdermal AC while keeping STR/SaveEdge/Evasion.
+    ASSERT_TRUE(wearer->equip(InventorySlots::body, robes));
+    EXPECT_TRUE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1, wearer->getDefense());
+    EXPECT_EQ(baseStr + 1, wearer->getEffectiveAbilityScore(Ability::Strength));
+    EXPECT_TRUE(wearer->hasEffectiveFeat(FeatType::Evasion));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+
+    std::string armouredDesc = joinItemDescriptionLines(buildItemDescriptionLines(*implant, _engine.services()));
+    EXPECT_NE(std::string::npos, armouredDesc.find("Suppressed while body slot filled: +3 Defense")) << armouredDesc;
+
+    // Invalid SaveEdge costValue renders neither Advantage nor Disadvantage.
+    Item::PropertyEntry badSaveEdge;
+    badSaveEdge.chanceAppear = 100;
+    badSaveEdge.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    badSaveEdge.paramTable = 0;
+    badSaveEdge.subtype = 0;
+    badSaveEdge.costValue = 99;
+    auto badEdgeItem = makeBaseItem(kImplant, "gear2_bad_save_edge");
+    badEdgeItem->setCraftMetadata("cr_bad_se", "Bad Edge", "", 0, 100, {badSaveEdge});
+    std::string badEdgeDesc = joinItemDescriptionLines(buildItemDescriptionLines(*badEdgeItem, _engine.services()));
+    EXPECT_EQ(std::string::npos, badEdgeDesc.find("Advantage on")) << badEdgeDesc;
+    EXPECT_EQ(std::string::npos, badEdgeDesc.find("Disadvantage on")) << badEdgeDesc;
+
+    // replaceEquipment on body keeps suppression active; replaceEquipment on implant swaps suppression cleanly.
+    auto robes2 = makeBaseItem(kRobes, "gear2_robes2");
+    ASSERT_TRUE(wearer->replaceEquipment(InventorySlots::body, robes2, *wearer));
+    EXPECT_TRUE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1, wearer->getDefense());
+
+    auto implant2 = makeBaseItem(kImplantNoAcEnchant, "gear2_sub_imp2");
+    implant2->setCraftMetadata(
+        "cr_gear2_sub2",
+        "Fallback AC Implant",
+        "",
+        Item::kCraftFlagUnarmouredOnly,
+        100,
+        {disIon, advFort, ac3});
+    ASSERT_TRUE(wearer->replaceEquipment(InventorySlots::implant, implant2, *wearer));
+    EXPECT_FALSE(implant->isUnarmouredSuppressed());
+    EXPECT_TRUE(implant2->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1, wearer->getDefense());
+
+    // Taking off robes enables ACBonus::Invalid -> ACBonus::Dodge fallback (+3 Defense).
+    ASSERT_TRUE(wearer->takeEquippedItem(robes2));
+    EXPECT_FALSE(implant2->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 3, wearer->getDefense());
+
+    // Attenuation (< 20 durability) on unarmoured-only implant disables +3 Defense & advFort, preserves disIon.
+    implant2->setCraftDurability(10);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(baseDefense, wearer->getDefense());
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Poison));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    EXPECT_NE(std::string::npos,
+              joinItemDescriptionLines(buildItemDescriptionLines(*implant2, _engine.services())).find("(Worn"));
+
+    // Clearing kCraftFlagUnarmouredOnly via setCraftMetadata resets _unarmouredSuppressed immediately.
+    bool removedBagItem = false;
+    ASSERT_TRUE(wearer->removeItem(robes, removedBagItem));
+    ASSERT_TRUE(wearer->equip(InventorySlots::body, robes));
+    EXPECT_TRUE(implant2->isUnarmouredSuppressed());
+    implant2->setCraftMetadata("cr_gear2_sub2", "No Longer Unarmoured", "", 0, 100, {ac3});
+    wearer->refreshEquippedItems();
+    EXPECT_FALSE(implant2->isUnarmouredOnly());
+    EXPECT_FALSE(implant2->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1 + 3, wearer->getDefense());
+
+    // Cloning a suppressed implant clears suppression cleanly.
+    ASSERT_TRUE(wearer->removeItem(implant, removedBagItem));
+    ASSERT_TRUE(wearer->replaceEquipment(InventorySlots::implant, implant, *wearer));
+    EXPECT_TRUE(implant->isUnarmouredSuppressed());
+    auto cloned = _game->newItem();
+    cloned->clone(*implant);
+    EXPECT_FALSE(cloned->isUnarmouredSuppressed());
+
+    // Taking off robes restores subdermal +3 immediately.
+    ASSERT_TRUE(wearer->takeEquippedItem(robes));
+    EXPECT_FALSE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 3, wearer->getDefense());
 }

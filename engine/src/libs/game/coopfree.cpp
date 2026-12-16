@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 
 #include <boost/algorithm/string.hpp>
 
@@ -31,6 +32,7 @@
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/gearcheck.h"
+#include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/spells.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damage.h"
@@ -2346,17 +2348,62 @@ int parseSkillName(const std::string &raw) {
     return -1;
 }
 
-int parseSaveSubtype(const std::string &raw) {
+struct ParsedSaveSubtype {
+    bool valid {false};
+    bool byType {false};
+    int subtype {0};
+};
+
+ParsedSaveSubtype parseSaveSubtype(const std::string &raw) {
     std::string low = boost::to_lower_copy(boost::trim_copy(raw));
-    if (low == "all") return 0;
-    if (low == "fort" || low == "fortitude") return 1;
-    if (low == "ref" || low == "reflex") return 2;
-    if (low == "will") return 3;
-    return -1;
+    if (low == "all") return {true, false, 0};
+    if (low == "fort" || low == "fortitude") return {true, false, 1};
+    if (low == "ref" || low == "reflex") return {true, false, 2};
+    if (low == "will") return {true, false, 3};
+    static const std::pair<const char *, SavingThrowType> kTypeMap[] = {
+        {"vs_all", SavingThrowType::All},
+        {"vs_acid", SavingThrowType::Acid},
+        {"vs_sneak_attack", SavingThrowType::SneakAttack},
+        {"vs_sneak", SavingThrowType::SneakAttack},
+        {"vs_cold", SavingThrowType::Cold},
+        {"vs_death", SavingThrowType::Death},
+        {"vs_disease", SavingThrowType::Disease},
+        {"vs_light_side", SavingThrowType::LightSide},
+        {"vs_light", SavingThrowType::LightSide},
+        {"vs_electrical", SavingThrowType::Electrical},
+        {"vs_fear", SavingThrowType::Fear},
+        {"vs_fire", SavingThrowType::Fire},
+        {"vs_mind_affecting", SavingThrowType::MindAffecting},
+        {"vs_mind", SavingThrowType::MindAffecting},
+        {"vs_dark_side", SavingThrowType::DarkSide},
+        {"vs_dark", SavingThrowType::DarkSide},
+        {"vs_poison", SavingThrowType::Poison},
+        {"vs_sonic", SavingThrowType::Sonic},
+        {"vs_trap", SavingThrowType::Trap},
+        {"vs_force_power", SavingThrowType::ForcePower},
+        {"vs_force", SavingThrowType::ForcePower},
+        {"vs_ion", SavingThrowType::Ion},
+        {"vs_blaster", SavingThrowType::Blaster},
+        {"vs_paralysis", SavingThrowType::Paralysis},
+    };
+    for (const auto &[k, svType] : kTypeMap) {
+        if (low == k) {
+            return {true, true, static_cast<int>(svType)};
+        }
+    }
+    return {};
 }
 
-bool allowlistedBonusFeat(const std::string &raw, FeatType &outFeat) {
+bool allowlistedBonusFeat(const std::string &raw, FeatType &outFeat, bool k2Available, std::string &err) {
     std::string low = boost::to_lower_copy(boost::trim_copy(raw));
+    if (low == "evasion") {
+        if (!k2Available) {
+            err = "bonus_feat 'evasion' requires KotOR II content";
+            return false;
+        }
+        outFeat = FeatType::Evasion;
+        return true;
+    }
     static const std::pair<const char *, FeatType> kFeats[] = {
         {"toughness", FeatType::Toughness},
         {"double_weapon_fighting", FeatType::DoubleWeaponFighting},
@@ -2390,6 +2437,7 @@ bool allowlistedBonusFeat(const std::string &raw, FeatType &outFeat) {
             return true;
         }
     }
+    err = "bonus_feat '" + raw + "' not allowlisted";
     return false;
 }
 
@@ -2438,7 +2486,8 @@ bool buildAllowlistedCraftProperty(
     ServicesView &services,
     const boost::json::object &obj,
     Item::PropertyEntry &entry,
-    std::string &err) {
+    std::string &err,
+    bool k2Available = false) {
 
     entry = Item::PropertyEntry();
     entry.chanceAppear = 100;
@@ -2571,14 +2620,15 @@ bool buildAllowlistedCraftProperty(
     }
 
     if (kind == "save_bonus") {
-        int sv = parseSaveSubtype(subtypeStr);
+        ParsedSaveSubtype sv = parseSaveSubtype(subtypeStr);
         int v = intVal(0);
-        if (sv < 0 || v < 1 || v > 4) {
+        if (!sv.valid || v < 1 || v > 4) {
             err = "invalid save_bonus subtype or value (1..4)";
             return false;
         }
-        entry.propertyName = static_cast<uint16_t>(ItemProperty::ImprovedSavingThrowSpecific);
-        entry.subtype = static_cast<uint16_t>(sv);
+        entry.propertyName = static_cast<uint16_t>(
+            sv.byType ? ItemProperty::ImprovedSavingThrow : ItemProperty::ImprovedSavingThrowSpecific);
+        entry.subtype = static_cast<uint16_t>(sv.subtype);
         entry.costTable = findCostTableIndex(twoDas, "iprp_bonuscost", 1);
         if (!findCostRowByInt(twoDas, "iprp_bonuscost", {"value", "cost"}, v, entry.costValue)) {
             err = "iprp_bonuscost missing row for save " + std::to_string(v);
@@ -2691,8 +2741,7 @@ bool buildAllowlistedCraftProperty(
 
     if (kind == "bonus_feat") {
         FeatType feat = FeatType::Invalid;
-        if (!allowlistedBonusFeat(subtypeStr, feat)) {
-            err = "bonus_feat '" + subtypeStr + "' not allowlisted";
+        if (!allowlistedBonusFeat(subtypeStr, feat, k2Available, err)) {
             return false;
         }
         entry.propertyName = static_cast<uint16_t>(ItemProperty::BonusFeat);
@@ -2796,19 +2845,43 @@ bool buildAllowlistedCraftProperty(
     }
 
     if (kind == "decreased_save") {
-        int sv = parseSaveSubtype(subtypeStr);
+        ParsedSaveSubtype sv = parseSaveSubtype(subtypeStr);
         int v = intVal(0);
-        if (sv < 0 || v < 1 || v > 4) {
+        if (!sv.valid || v < 1 || v > 4) {
             err = "invalid decreased_save subtype or value (1..4)";
             return false;
         }
-        entry.propertyName = static_cast<uint16_t>(ItemProperty::DecreasedSavingThrowsSpecific);
-        entry.subtype = static_cast<uint16_t>(sv);
+        entry.propertyName = static_cast<uint16_t>(
+            sv.byType ? ItemProperty::DecreasedSavingThrows : ItemProperty::DecreasedSavingThrowsSpecific);
+        entry.subtype = static_cast<uint16_t>(sv.subtype);
         entry.costTable = findCostTableIndex(twoDas, "iprp_neg5cost", 12);
         if (!findCostRowByInt(twoDas, "iprp_neg5cost", {"value", "cost"}, -v, entry.costValue)) {
             err = "iprp_neg5cost missing row for -" + std::to_string(v);
             return false;
         }
+        return true;
+    }
+
+    if (kind == "save_edge") {
+        ParsedSaveSubtype sv = parseSaveSubtype(subtypeStr);
+        if (!sv.valid) {
+            err = "invalid save_edge subtype '" + subtypeStr + "'";
+            return false;
+        }
+        std::string valStr = (obj.contains("value") && obj.at("value").is_string())
+                                 ? boost::to_lower_copy(boost::trim_copy(std::string(obj.at("value").as_string())))
+                                 : std::string();
+        const bool isAdv = (valStr == "adv" || valStr == "advantage");
+        const bool isDis = (valStr == "dis" || valStr == "disadvantage");
+        if (!isAdv && !isDis) {
+            err = "save_edge value must be adv or dis";
+            return false;
+        }
+        entry.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+        entry.subtype = static_cast<uint16_t>(sv.subtype);
+        entry.paramTable = sv.byType ? 1 : 0;
+        entry.costTable = 0;
+        entry.costValue = isAdv ? Item::kSaveEdgeAdvantage : Item::kSaveEdgeDisadvantage;
         return true;
     }
 
@@ -5772,6 +5845,227 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    if (op == "gear2") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox gear2 <who> [save <fort|ref|will> <dc> [vs_type] | damage <amount> <type> | unequip_body | equip_body [resref] | equip_implant <craft_id>]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op) || !creature->isRuntimeLive()) {
+            return err.empty() ? "no such creature" : err;
+        }
+        HostClient *owner = findClient(args[1]);
+        if (!owner) {
+            for (auto &[connId, c] : _clients) {
+                (void)connId;
+                if (c.guestId == creature->id()) {
+                    owner = &c;
+                    break;
+                }
+            }
+        }
+        auto syncOwner = [&]() {
+            if (!owner) {
+                return;
+            }
+            owner->sheetSent.clear();
+            owner->inventorySent.clear();
+            owner->guestSent.clear();
+            hostSyncGuest(*owner, true);
+            hostSendGuestInventory(*owner);
+            hostSendSheets();
+        };
+        auto takeSingleFromBag = [&](const std::shared_ptr<Item> &found) -> std::shared_ptr<Item> {
+            bool last = false;
+            if (!creature->removeItem(found, last)) {
+                return nullptr;
+            }
+            if (last) {
+                return found;
+            }
+            auto single = _game.newItem();
+            single->clone(*found);
+            single->setStackSize(1);
+            return single;
+        };
+        std::string action = args.size() >= 3 ? boost::to_lower_copy(boost::trim_copy(args[2])) : "";
+        if (!action.empty() && creature->isDead()) {
+            return "coopsandbox gear2: creature is dead";
+        }
+        if (action == "save") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox gear2 <who> save <fort|ref|will> <dc> [vs_type]";
+            }
+            std::string saveStr = boost::to_lower_copy(boost::trim_copy(args[3]));
+            int saveIdx = (saveStr == "fort" || saveStr == "fortitude") ? 1
+                        : (saveStr == "ref" || saveStr == "reflex")     ? 2
+                        : (saveStr == "will")                           ? 3
+                                                                        : 0;
+            int dc = 0;
+            if (saveIdx == 0 || !parseInt(args[4], dc) || dc < -100 || dc > 500) {
+                return "coopsandbox gear2 save: invalid save type or dc";
+            }
+            SavingThrowType svType = SavingThrowType::All;
+            if (args.size() >= 6) {
+                std::string rawType = boost::to_lower_copy(boost::trim_copy(args[5]));
+                ParsedSaveSubtype parsed = parseSaveSubtype(rawType);
+                if (!parsed.valid || !parsed.byType) {
+                    parsed = parseSaveSubtype("vs_" + rawType);
+                }
+                if (!parsed.valid || !parsed.byType) {
+                    return "coopsandbox gear2 save: invalid saving throw type '" + args[5] + "'";
+                }
+                svType = static_cast<SavingThrowType>(parsed.subtype);
+            }
+            bool saved = false;
+            try {
+                saved = creature->rollSavingThrow(saveIdx, dc, svType);
+            } catch (const std::logic_error &e) {
+                return std::string("coopsandbox gear2 save: ") + e.what();
+            }
+            out["save_result"] = saved;
+        } else if (action == "damage") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox gear2 <who> damage <amount> <type>";
+            }
+            int amount = 0;
+            if (!parseInt(args[3], amount) || amount <= 0 || amount > 10000) {
+                return "coopsandbox gear2 damage: invalid amount";
+            }
+            std::string rawDmg = boost::to_lower_copy(boost::trim_copy(args[4]));
+            DamageType dmgType = DamageType::Universal;
+            if (rawDmg == "physical") {
+                dmgType = DamageType::Physical;
+            } else if (rawDmg == "bludgeoning") {
+                dmgType = DamageType::Bludgeoning;
+            } else if (rawDmg == "piercing") {
+                dmgType = DamageType::Piercing;
+            } else if (rawDmg == "slashing") {
+                dmgType = DamageType::Slashing;
+            } else if (rawDmg == "energy") {
+                dmgType = DamageType::Blaster;
+            } else if (rawDmg != "universal") {
+                const auto &dtMap = gearCheckDamageTypes();
+                auto it = dtMap.find(rawDmg);
+                if (it == dtMap.end()) {
+                    return "coopsandbox gear2 damage: unknown type '" + args[4] + "'";
+                }
+                dmgType = it->second;
+            }
+            int hpBefore = creature->currentHitPoints();
+            creature->applyEffect(
+                std::make_shared<DamageEffect>(amount, dmgType, DamagePower::Normal),
+                DurationType::Instant);
+            out["damage_dealt"] = hpBefore - creature->currentHitPoints();
+        } else if (action == "unequip_body") {
+            auto body = creature->getEquippedItem(InventorySlots::body);
+            bool unequipped = body && creature->moveEquippedItemTo(body, *creature);
+            creature->refreshEquippedItems();
+            syncOwner();
+            out["unequipped_body"] = unequipped;
+        } else if (action == "equip_body") {
+            if (creature->getEquippedItem(InventorySlots::body)) {
+                return "coopsandbox gear2 equip_body: body slot already occupied";
+            }
+            std::string wantRes = args.size() >= 4 ? boost::to_lower_copy(boost::trim_copy(args[3])) : "";
+            std::shared_ptr<Item> found;
+            for (const auto &it : creature->items()) {
+                if (!it || !it->isEquippable(InventorySlots::body)) {
+                    continue;
+                }
+                if (getItemUseRestriction(*creature, *it) != EquipmentCandidateReason::None) {
+                    continue;
+                }
+                if (wantRes.empty() || boost::iequals(it->blueprintResRef(), wantRes)) {
+                    found = it;
+                    break;
+                }
+            }
+            if (!found) {
+                return "coopsandbox gear2 equip_body: matching wearable body item not in inventory";
+            }
+            auto toEquip = takeSingleFromBag(found);
+            if (!toEquip || !creature->equip(InventorySlots::body, toEquip)) {
+                if (toEquip) {
+                    creature->addItem(toEquip);
+                }
+                return "coopsandbox gear2 equip_body: equip failed";
+            }
+            creature->refreshEquippedItems();
+            syncOwner();
+            out["equipped_body"] = true;
+        } else if (action == "equip_implant") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox gear2 <who> equip_implant <craft_id>";
+            }
+            std::string wantCid = boost::trim_copy(args[3]);
+            if (wantCid.empty()) {
+                return "coopsandbox gear2 equip_implant: craft_id required";
+            }
+            auto curImp = creature->getEquippedItem(InventorySlots::implant);
+            if (curImp && boost::iequals(curImp->craftId(), wantCid)) {
+                out["equipped_implant"] = true;
+            } else {
+                std::shared_ptr<Item> found;
+                for (const auto &it : creature->items()) {
+                    if (it && boost::iequals(it->craftId(), wantCid)) {
+                        found = it;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return "coopsandbox gear2 equip_implant: craft_id not in inventory";
+                }
+                if (!found->isEquippable(InventorySlots::implant) ||
+                    getItemUseRestriction(*creature, *found) != EquipmentCandidateReason::None) {
+                    return "coopsandbox gear2 equip_implant: missing required Implant feat or slot incompatible";
+                }
+                auto toEquip = takeSingleFromBag(found);
+                if (!toEquip) {
+                    return "coopsandbox gear2 equip_implant: item unavailable";
+                }
+                const bool ok = curImp
+                    ? creature->replaceEquipment(InventorySlots::implant, toEquip, *creature)
+                    : creature->equip(InventorySlots::implant, toEquip);
+                if (!ok) {
+                    creature->addItem(toEquip);
+                    return "coopsandbox gear2 equip_implant: equip failed";
+                }
+                creature->refreshEquippedItems();
+                syncOwner();
+                out["equipped_implant"] = true;
+            }
+        } else if (!action.empty()) {
+            return "coopsandbox gear2: unknown subcommand '" + action + "'";
+        }
+
+        auto edgeStr = [](sw5e::Edge e) -> const char * {
+            return e == sw5e::Edge::Advantage ? "adv" : e == sw5e::Edge::Disadvantage ? "dis" : "none";
+        };
+        auto body = creature->getEquippedItem(InventorySlots::body);
+        auto implant = creature->getEquippedItem(InventorySlots::implant);
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["name"] = creature->name();
+        out["defense"] = creature->getDefense();
+        out["hp"] = creature->currentHitPoints();
+        out["maxhp"] = creature->maxHitPoints();
+        out["dead"] = creature->isDead();
+        out["body_equipped"] = (body != nullptr);
+        out["body_resref"] = body ? body->blueprintResRef() : "";
+        out["implant_equipped"] = (implant != nullptr);
+        out["implant_craft_id"] = implant ? implant->craftId() : "";
+        out["implant_unarmoured_only"] = (implant && implant->isUnarmouredOnly());
+        out["implant_suppressed"] = (implant && implant->isUnarmouredSuppressed());
+        out["has_evasion"] = k2feats::hasEvasion([&](FeatType f) { return creature->hasEffectiveFeat(f); });
+        out["save_edge_ion"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+        out["save_edge_fort"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::None));
+        out["save_edge_ref"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::None));
+        out["save_edge_will"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::None));
+        out["save_edge_force"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::ForcePower));
+        return "";
+    }
+
     if (op == "damage") {
         if (args.size() < 3) {
             return "Usage: coopsandbox damage <obj_id> <amount>";
@@ -8114,7 +8408,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (spec.contains("flags") && (spec.at("flags").is_int64() || spec.at("flags").is_uint64())) {
             flags = static_cast<int>(spec.at("flags").to_number<int64_t>());
         }
-        flags &= (Item::kCraftFlagCorrupted | Item::kCraftFlagMasterwork | Item::kCraftFlagAttenuated);
+        flags &= (Item::kCraftFlagCorrupted | Item::kCraftFlagMasterwork | Item::kCraftFlagAttenuated |
+                  Item::kCraftFlagUnarmouredOnly);
         int modelVar = -1;
         if (spec.contains("model_var") && (spec.at("model_var").is_int64() || spec.at("model_var").is_uint64())) {
             modelVar = static_cast<int>(spec.at("model_var").to_number<int64_t>());
@@ -8133,13 +8428,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             if (parr.size() > Item::kMaxCustomProperties) {
                 return "coopsandbox forge_item: props exceeds max " + std::to_string(Item::kMaxCustomProperties);
             }
+            const bool k2Available = _game.isTSL() || _game.services().resource.k2Merge != nullptr;
             for (const auto &pv : parr) {
                 if (!pv.is_object()) {
                     return "coopsandbox forge_item: each prop must be object";
                 }
                 Item::PropertyEntry entry;
                 std::string perr;
-                if (!buildAllowlistedCraftProperty(_game.services(), pv.as_object(), entry, perr)) {
+                if (!buildAllowlistedCraftProperty(_game.services(), pv.as_object(), entry, perr, k2Available)) {
                     return "coopsandbox forge_item: " + perr;
                 }
                 customProps.push_back(entry);
@@ -8227,6 +8523,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 } else if (item->isEquippable(InventorySlots::rightWeapon) &&
                            !creature->getEquippedItem(InventorySlots::rightWeapon)) {
                     equippedNow = creature->equip(InventorySlots::rightWeapon, item);
+                } else if (item->isEquippable(InventorySlots::implant) &&
+                           !creature->getEquippedItem(InventorySlots::implant) &&
+                           getItemUseRestriction(*creature, *item) == EquipmentCandidateReason::None) {
+                    equippedNow = creature->equip(InventorySlots::implant, item);
                 }
             }
             if (!equippedNow) {

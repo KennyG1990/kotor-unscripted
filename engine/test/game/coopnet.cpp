@@ -66,6 +66,7 @@
 #include "reone/game/vendorcapacity.h"
 #include "reone/system/threadutil.h"
 #include "reone/game/d20/forms.h"
+#include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/prestige.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/feats.h"
@@ -677,7 +678,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp9";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp10";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -711,7 +712,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp9",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp10",
               coopBuildVersion({}));
 }
 
@@ -15853,6 +15854,472 @@ TEST_F(CoopClientSessionTest, force4_empower_notice_updates_client_replica_and_a
     EXPECT_FALSE(_player->isEmpowerArmed(empower::Option::Twinned));
     bar.update();
     EXPECT_EQ("Twinned Power", desc->text().text);
+}
+
+TEST_F(CoopDedicatedSessionTest, gear2_implant_forge_save_edge_unarmoured_ion_vuln_and_k2_evasion) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(soldierCls);
+
+    auto twoDa = [](const std::vector<std::string> &cols, const std::vector<std::vector<std::string>> &rows) {
+        TwoDA::Builder b;
+        b.columns(cols);
+        for (const auto &r : rows) b.row(r);
+        return std::shared_ptr<TwoDA>(b.build());
+    };
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("baseitems"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa(
+            {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
+             "baseac", "dexbonus", "ac_enchant", "reqfeat0"},
+            {{"0x00002", "a_clothes", "1", "", "", "0", "0", "8", "2", ""},
+             {"0x00200", "i_imp2", "1", "", "", "0", "", "", "0", "15"},
+             {"0x00200", "i_imp3", "1", "", "", "0", "", "", "0", "16"}})));
+
+    std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
+    costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
+    costTables[12] = {"iprp_neg5cost", "Neg5", "0"};
+    costTables[16] = {"iprp_damvulcost", "DamVul", "0"};
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_costtable"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "clientload"}, costTables)));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_bonuscost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"},
+                                      {"3", "+3", "3", "3"}, {"4", "+4", "4", "4"}})));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_neg5cost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "-1", "1", "-1"}, {"2", "-2", "2", "-2"}})));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_damagetype"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"label"},
+                                     {{"Bludgeoning"}, {"Piercing"}, {"Slashing"}, {"Universal"},
+                                      {"Acid"}, {"Cold"}, {"Light Side"}, {"Electrical"}, {"Fire"},
+                                      {"Dark Side"}, {"Sonic"}, {"Ion"}, {"Energy"}})));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_damvulcost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "value"},
+                                     {{"0", "25%", "25"}, {"1", "50%", "50"}})));
+
+    auto makeUti = [](const std::string &tag, int baseItem) {
+        return Gff::Builder()
+            .field(Gff::Field::newCExoString("Tag", tag))
+            .field(Gff::Field::newResRef("TemplateResRef", tag))
+            .field(Gff::Field::newInt("BaseItem", baseItem))
+            .field(Gff::Field::newWord("StackSize", 1))
+            .build();
+    };
+    ON_CALL(_engine.resourceModule().gffs(), get("g_a_clothes01", ResType::Uti))
+        .WillByDefault(Return(makeUti("g_a_clothes01", 0)));
+    ON_CALL(_engine.resourceModule().gffs(), get("g_i_implant201", ResType::Uti))
+        .WillByDefault(Return(makeUti("g_i_implant201", 1)));
+    ON_CALL(_engine.resourceModule().gffs(), get("g_i_implant301", ResType::Uti))
+        .WillByDefault(Return(makeUti("g_i_implant301", 2)));
+
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+    join(sampleGuest());
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 1);
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(200);
+    if (!alice->getEquippedItem(InventorySlots::body)) {
+        ASSERT_TRUE(alice->equip("g_a_clothes01"));
+    }
+
+    // 1. Validation: K1-only rejects evasion bonus_feat; invalid save_edge subtype/value rejected.
+    const std::string badEvasion = encodeBase64(
+        R"({"resref":"g_i_implant301","craft_id":"cr_g2_bad_ev","name":"Reflex Imp","props":[{"kind":"bonus_feat","subtype":"evasion"}]})");
+    EXPECT_NE("", _session->hostSandboxOp({"forge_item", "Alice", badEvasion}, out));
+
+    const std::string badEdge = encodeBase64(
+        R"({"resref":"g_i_implant201","craft_id":"cr_g2_bad_ed","name":"Bad Edge","props":[{"kind":"save_edge","subtype":"vs_ion","value":"both"}]})");
+    EXPECT_NE("", _session->hostSandboxOp({"forge_item", "Alice", badEdge}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", ""}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "   "}, out));
+
+    // 2. Implant Level 2 feat gate on forge_item equip:true & gear2 equip_implant.
+    const std::string subSpec = encodeBase64(
+        R"({"resref":"g_i_implant201","craft_id":"cr_g2_sub1","name":"Subdermal Bio-Frame","flags":34,"durability":100,"equip":true,"props":[{"kind":"save_edge","subtype":"vs_ion","value":"dis"},{"kind":"ability_bonus","subtype":"str","value":1},{"kind":"save_edge","subtype":"fort","value":"adv"},{"kind":"ac_bonus","value":3}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", subSpec}, out));
+    EXPECT_FALSE(out.at("equipped").as_bool()) << "must not auto-equip implant without ImplantLevel2";
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_sub1"}, out));
+
+    // Grant ImplantLevel2 -> equip_implant succeeds while body slot suppresses +3 AC.
+    alice->attributes().addFeat(FeatType::ImplantLevel2);
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_sub1"}, out));
+    EXPECT_TRUE(out.at("equipped_implant").as_bool());
+    EXPECT_TRUE(out.at("body_equipped").as_bool());
+    EXPECT_TRUE(out.at("implant_unarmoured_only").as_bool());
+    EXPECT_TRUE(out.at("implant_suppressed").as_bool());
+    EXPECT_EQ("dis", std::string(out.at("save_edge_ion").as_string()));
+    EXPECT_EQ("adv", std::string(out.at("save_edge_fort").as_string()));
+    EXPECT_EQ("none", std::string(out.at("save_edge_ref").as_string()));
+    const int defArmored = static_cast<int>(out.at("defense").as_int64());
+
+    // Atomic equip_implant failure (missing ImplantLevel3) preserves existing cr_g2_sub1 implant.
+    const std::string lockSpec = encodeBase64(
+        R"({"resref":"g_i_implant301","craft_id":"cr_g2_lv3_lock","name":"Locked Lv3","flags":2,"durability":100,"equip":false,"props":[{"kind":"damage_vulnerability","subtype":"energy","value":50}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", lockSpec}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_lv3_lock"}, out));
+    ASSERT_TRUE(alice->getEquippedItem(InventorySlots::implant));
+    EXPECT_EQ("cr_g2_sub1", alice->getEquippedItem(InventorySlots::implant)->craftId());
+
+    // Dead creature guard blocks gear2 mutation actions while bare inspection still succeeds.
+    alice->damage(std::numeric_limits<int>::max(), nullptr);
+    ASSERT_TRUE(alice->isDead());
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "save", "fort", "15"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "damage", "10", "ion"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"gear2", "Alice", "unequip_body"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice"}, out));
+    EXPECT_TRUE(out.at("dead").as_bool());
+    alice->setRaiseable(true);
+    ASSERT_TRUE(alice->resurrect(200));
+    ASSERT_FALSE(alice->isDead());
+
+    // 3. Unequip body toggles +3 Defense ON; re-equip toggles +3 Defense OFF.
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "unequip_body"}, out));
+    EXPECT_FALSE(out.at("body_equipped").as_bool());
+    EXPECT_FALSE(out.at("implant_suppressed").as_bool());
+    EXPECT_EQ(defArmored + 3, static_cast<int>(out.at("defense").as_int64()));
+
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_body", "g_a_clothes01"}, out));
+    EXPECT_TRUE(out.at("body_equipped").as_bool());
+    EXPECT_TRUE(out.at("implant_suppressed").as_bool());
+    EXPECT_EQ(defArmored, static_cast<int>(out.at("defense").as_int64()));
+
+    // Verify combat log emits two-dice edge lines for save_edge rolls.
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "save", "ref", "15", "ion"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "save", "fort", "15", "poison"}, out));
+    exchange();
+    auto logs = _client.take<net::ChatMessage>(net::MessageType::ChatMessage);
+    bool sawIonDis = false;
+    bool sawFortAdv = false;
+    for (const auto &lg : logs) {
+        if (lg.text.find("Reflex save") != std::string::npos && lg.text.find("(dis ") != std::string::npos) {
+            sawIonDis = true;
+        }
+        if (lg.text.find("Fortitude save") != std::string::npos && lg.text.find("(adv ") != std::string::npos) {
+            sawFortAdv = true;
+        }
+    }
+    EXPECT_TRUE(sawIonDis);
+    EXPECT_TRUE(sawFortAdv);
+
+    // 4. Enable K2 merge -> evasion bonus_feat allowed + Lv3 4-module implant inflicts +50% Ion/Energy damage.
+    NiceMock<MockTwoDAs> k1TwoDas, k2TwoDas;
+    resource::K2MergedTwoDAs merged(k1TwoDas, k2TwoDas);
+    _engine.resourceModule().services().k2Merge = &merged;
+
+    alice->attributes().addFeat(FeatType::ImplantLevel3);
+    const int baseForceSave = alice->getSavingThrow(3, SavingThrowType::ForcePower);
+    const std::string lv3Spec = encodeBase64(
+        R"({"resref":"g_i_implant301","craft_id":"cr_g2_lv3","name":"Neuro-Ion Chassis","flags":2,"durability":100,"equip":false,"props":[{"kind":"save_edge","subtype":"vs_ion","value":"dis"},{"kind":"damage_vulnerability","subtype":"ion","value":50},{"kind":"save_bonus","subtype":"vs_force_power","value":2},{"kind":"bonus_feat","subtype":"evasion"}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", lv3Spec}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_lv3"}, out));
+    EXPECT_TRUE(out.at("has_evasion").as_bool());
+    EXPECT_EQ(0, k2feats::reflexAdjustedDamage(40, true, alice->hasEffectiveFeat(FeatType::Evasion)));
+    EXPECT_EQ("dis", std::string(out.at("save_edge_ion").as_string()));
+    EXPECT_EQ("none", std::string(out.at("save_edge_force").as_string()));
+    EXPECT_EQ(baseForceSave + 2, alice->getSavingThrow(3, SavingThrowType::ForcePower));
+
+    alice->setCurrentHitPoints(80);
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "damage", "20", "ion"}, out));
+    EXPECT_EQ(30, static_cast<int>(out.at("damage_dealt").as_int64()))
+        << "4-module Lv3 implant must deal +50% ion damage";
+
+    // Corrupted implant damage_vulnerability energy deals +50% via gear2 damage energy.
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_lv3_lock"}, out));
+    alice->setCurrentHitPoints(80);
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "damage", "20", "energy"}, out));
+    EXPECT_EQ(30, static_cast<int>(out.at("damage_dealt").as_int64()))
+        << "damage_vulnerability energy must deal +50% blaster/energy damage";
+
+    // Removing the implant restores normal 20 HP damage and halves Reflex damage instead of 0.
+    auto curImp = alice->getEquippedItem(InventorySlots::implant);
+    ASSERT_TRUE(curImp && alice->moveEquippedItemTo(curImp, *alice));
+    alice->refreshEquippedItems();
+    EXPECT_EQ(20, k2feats::reflexAdjustedDamage(40, true, alice->hasEffectiveFeat(FeatType::Evasion)));
+    alice->setCurrentHitPoints(80);
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "damage", "20", "ion"}, out));
+    EXPECT_EQ(20, static_cast<int>(out.at("damage_dealt").as_int64()));
+    alice->setCurrentHitPoints(80);
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "damage", "20", "energy"}, out));
+    EXPECT_EQ(20, static_cast<int>(out.at("damage_dealt").as_int64()));
+
+    // 5. Re-equip Subdermal implant and verify kCraftFlagUnarmouredOnly + SaveEdge appear in inventory.
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_sub1"}, out));
+    boost::json::object invOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"inventory", "Alice"}, invOut));
+    bool sawSubInInv = false;
+    for (const auto &entry : invOut.at("items").as_array()) {
+        const auto &eo = entry.as_object();
+        if (eo.contains("craftId") && std::string(eo.at("craftId").as_string()) == "cr_g2_sub1") {
+            sawSubInInv = true;
+            EXPECT_EQ(static_cast<int>(Item::kCraftFlagUnarmouredOnly | Item::kCraftFlagMasterwork),
+                      static_cast<int>(eo.at("craftFlags").as_int64()));
+            EXPECT_EQ(4u, eo.at("customProps").as_array().size());
+        }
+    }
+    EXPECT_TRUE(sawSubInInv);
+    _engine.resourceModule().services().k2Merge = nullptr;
+}
+
+TEST_F(CoopDedicatedSessionTest, gear2_save_edge_cancellation_replica_and_vault_roundtrip) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(soldierCls);
+
+    auto twoDa = [](const std::vector<std::string> &cols, const std::vector<std::vector<std::string>> &rows) {
+        TwoDA::Builder b;
+        b.columns(cols);
+        for (const auto &r : rows) b.row(r);
+        return std::shared_ptr<TwoDA>(b.build());
+    };
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("baseitems"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa(
+            {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
+             "baseac", "dexbonus", "ac_enchant", "reqfeat0"},
+            {{"0x00002", "a_clothes", "1", "", "", "0", "0", "8", "2", ""},
+             {"0x00200", "i_imp2", "1", "", "", "0", "", "", "0", "15"}})));
+
+    std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
+    costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_costtable"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "clientload"}, costTables)));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_bonuscost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"},
+                                      {"3", "+3", "3", "3"}, {"4", "+4", "4", "4"}})));
+
+    auto makeUti = [](const std::string &tag, int baseItem) {
+        return Gff::Builder()
+            .field(Gff::Field::newCExoString("Tag", tag))
+            .field(Gff::Field::newResRef("TemplateResRef", tag))
+            .field(Gff::Field::newInt("BaseItem", baseItem))
+            .field(Gff::Field::newWord("StackSize", 1))
+            .build();
+    };
+    ON_CALL(_engine.resourceModule().gffs(), get("g_a_clothes01", ResType::Uti))
+        .WillByDefault(Return(makeUti("g_a_clothes01", 0)));
+    ON_CALL(_engine.resourceModule().gffs(), get("g_i_implant201", ResType::Uti))
+        .WillByDefault(Return(makeUti("g_i_implant201", 1)));
+
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+    join(sampleGuest());
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto ally = addCreature("ally", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("foe", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && ally && foe);
+    alice->setName("Alice");
+    ally->setName("HelperAlly");
+    foe->setName("CasterFoe");
+
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 6);
+    alice->attributes().addFeat(FeatType::ImplantLevel2);
+    alice->attributes().addFeat(FeatType::ForceSensitive);
+    alice->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    alice->addBaseForcePoints(100);
+    alice->setCurrentForcePoints(100);
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(200);
+    if (!alice->getEquippedItem(InventorySlots::body)) {
+        ASSERT_TRUE(alice->equip("g_a_clothes01"));
+    }
+
+    ally->attributes() = CreatureAttributes();
+    ally->attributes().addClassLevels(soldierCls.get(), 6);
+    ally->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection));
+    ally->syncCombat5Pools();
+    ASSERT_EQ(1, ally->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 6);
+    foe->attributes().addFeat(empower::featForOption(empower::Option::Heightened));
+
+    const std::string mixedSpec = encodeBase64(
+        R"({"resref":"g_i_implant201","craft_id":"cr_g2_mix","name":"Neural Dampener","flags":34,"durability":100,"equip":false,"props":[{"kind":"save_edge","subtype":"fort","value":"adv"},{"kind":"save_edge","subtype":"will","value":"adv"},{"kind":"save_edge","subtype":"vs_ion","value":"dis"},{"kind":"save_edge","subtype":"vs_mind_affecting","value":"dis"},{"kind":"ac_bonus","value":3}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", mixedSpec}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_mix"}, out));
+
+    auto drainCombatLogs = [&]() -> std::string {
+        exchange();
+        std::string outLogs;
+        for (const auto &lg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (lg.name == "Combat") {
+                outLogs += lg.text + "\n";
+            }
+        }
+        _client.inbox.clear();
+        return outLogs;
+    };
+
+    // 1a. Heightened Disadvantage + Adv Fort + Dis vs_ion -> combined Edge::None (never overrides Adv into Dis).
+    drainCombatLogs();
+    uint32_t castSerial = foe->beginEmpowerCast(46, empower::bit(empower::Option::Heightened), alice->id());
+    alice->rollSavingThrowVersus(
+        1, 15, SavingThrowType::Ion, foe.get(), tactical_abilities::CcCategory::None, false, castSerial, 46);
+    std::string hLogs = drainCombatLogs();
+    EXPECT_NE(std::string::npos, hLogs.find("Heightened Disadvantage")) << hLogs;
+    EXPECT_EQ(std::string::npos, hLogs.find("Fortitude save (d20 ")) << hLogs;
+
+    // 1b. Beacon of Hope + Adv Will + Dis vs_ion -> combined Edge::None on Ion, Advantage on Poison.
+    auto beaconSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    ASSERT_TRUE(beaconSpell);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *beaconSpell, false).ok);
+    ASSERT_TRUE(alice->hasBeaconOfHope());
+    drainCombatLogs();
+
+    alice->rollSavingThrowVersus(3, 15, SavingThrowType::Ion, foe.get());
+    std::string bIonLogs = drainCombatLogs();
+    EXPECT_EQ(std::string::npos, bIonLogs.find("Will save (d20 ")) << bIonLogs;
+
+    alice->rollSavingThrowVersus(3, 15, SavingThrowType::Poison, foe.get());
+    std::string bPoiLogs = drainCombatLogs();
+    EXPECT_NE(std::string::npos, bPoiLogs.find("Will save (d20 ")) << bPoiLogs;
+    EXPECT_NE(std::string::npos, bPoiLogs.find("(adv ")) << bPoiLogs;
+    alice->endConcentration("test");
+
+    // 1c. Snappy Interjection sees Adv Will already active even when Dis vs_mind_affecting cancels it -> keeps charge!
+    auto curImplantMix = alice->getEquippedItem(InventorySlots::implant);
+    ASSERT_TRUE(curImplantMix);
+    EXPECT_EQ("cr_g2_mix", curImplantMix->craftId());
+    auto snSources = alice->edgeSourcesFor(sw5e::RollKind::Save, foe.get(), 3, SavingThrowType::MindAffecting);
+    ASSERT_TRUE(snSources.advantage) << "props=" << curImplantMix->properties().size();
+    ASSERT_TRUE(snSources.disadvantage) << "props=" << curImplantMix->properties().size();
+    drainCombatLogs();
+    alice->rollSavingThrowVersus(
+        3, 20, SavingThrowType::MindAffecting, foe.get(), tactical_abilities::CcCategory::Fear);
+    std::string snSkipLogs = drainCombatLogs();
+    EXPECT_EQ(std::string::npos, snSkipLogs.find("Will save (d20 ")) << snSkipLogs;
+    EXPECT_EQ(std::string::npos, snSkipLogs.find("interjects to aid")) << snSkipLogs;
+    EXPECT_EQ(1, ally->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+    EXPECT_TRUE(ally->reactionReady());
+
+    // Dropping SaveEdge Adv (Dis vs_mind_affecting only) triggers Snappy Interjection to cancel Disadvantage cleanly.
+    const std::string disMindSpec = encodeBase64(
+        R"({"resref":"g_i_implant201","craft_id":"cr_g2_dismind","name":"Raw Neural Feed","flags":2,"durability":100,"equip":false,"props":[{"kind":"save_edge","subtype":"vs_mind_affecting","value":"dis"}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", disMindSpec}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_dismind"}, out));
+    drainCombatLogs();
+    alice->rollSavingThrowVersus(
+        3, 20, SavingThrowType::MindAffecting, foe.get(), tactical_abilities::CcCategory::Fear);
+    std::string snFireLogs = drainCombatLogs();
+    EXPECT_NE(std::string::npos, snFireLogs.find("interjects to aid")) << snFireLogs;
+    EXPECT_EQ(std::string::npos, snFireLogs.find("(dis ")) << snFireLogs;
+    EXPECT_EQ(std::string::npos, snFireLogs.find("Will save (d20 ")) << snFireLogs;
+    EXPECT_EQ(0, ally->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+    EXPECT_FALSE(ally->reactionReady());
+
+    // 2. ENet CharacterSheet replication syncs kCraftFlagUnarmouredOnly + SaveEdge + suppression toggle onto remote replica.
+    const std::string subReplicaSpec = encodeBase64(
+        R"({"resref":"g_i_implant201","craft_id":"cr_g2_rep","name":"Replica Subdermal","flags":34,"durability":100,"equip":false,"props":[{"kind":"save_edge","subtype":"vs_ion","value":"dis"},{"kind":"save_edge","subtype":"fort","value":"adv"},{"kind":"ac_bonus","value":3},{"kind":"ability_bonus","subtype":"str","value":1}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", subReplicaSpec}, out));
+    exchange();
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "equip_implant", "cr_g2_rep"}, out));
+    exchange();
+    auto armSheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    _client.inbox.clear();
+    ASSERT_FALSE(armSheets.empty());
+
+    auto replica = _game->newCreature();
+    ASSERT_TRUE(replica);
+    applyCoopCharacterSheet(*_game, *replica, armSheets.back());
+    auto repImp = replica->getEquippedItem(InventorySlots::implant);
+    ASSERT_TRUE(repImp);
+    EXPECT_TRUE(repImp->isUnarmouredOnly());
+    EXPECT_TRUE(repImp->isUnarmouredSuppressed());
+    EXPECT_EQ(sw5e::Edge::Disadvantage, replica->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    const int repArmDef = replica->getDefense();
+
+    ASSERT_EQ("", _session->hostSandboxOp({"gear2", "Alice", "unequip_body"}, out));
+    exchange();
+    auto bareSheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    _client.inbox.clear();
+    ASSERT_FALSE(bareSheets.empty());
+    applyCoopCharacterSheet(*_game, *replica, bareSheets.back());
+    repImp = replica->getEquippedItem(InventorySlots::implant);
+    ASSERT_TRUE(repImp);
+    EXPECT_FALSE(repImp->isUnarmouredSuppressed());
+    EXPECT_EQ(repArmDef + 3, replica->getDefense());
+
+    // 3. Cross-shard vault_export -> vault_import roundtrip preserves kCraftFlagUnarmouredOnly & customProps.
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const auto &plArr = out.at("players").as_array();
+    ASSERT_EQ(1u, plArr.size());
+    std::string tokStr = std::string(plArr[0].as_object().at("token").as_string().c_str());
+    std::string b64Str = std::string(plArr[0].as_object().at("b64").as_string().c_str());
+
+    auto hub2 = std::make_unique<MultiHubHostTransport>();
+    auto *hub2Ptr = hub2.get();
+    CoopConfig cfg2;
+    cfg2.role = CoopRole::Host;
+    cfg2.mode = "free";
+    cfg2.dedicated = true;
+    cfg2.password = "tableword";
+    cfg2.maxClients = 3;
+    cfg2.build = "build-A";
+    cfg2.k1 = {true, 1, 2, 3};
+    auto shard2 = std::make_shared<CoopSession>(*_game, cfg2, std::move(hub2));
+    ASSERT_EQ("", shard2->hostSandboxOp({"vault_mode", "1"}, out));
+    ASSERT_EQ("", shard2->hostSandboxOp({"vault_import", "Alice", tokStr, b64Str}, out));
+
+    std::string rawBytes = decodeBase64(b64Str);
+    net::GuestCharacter importedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawBytes.begin(), rawBytes.end()), importedGuest));
+    net::Hello h2;
+    h2.build = "build-A";
+    h2.mode = "free";
+    h2.playerName = "Alice";
+    h2.password = "tableword";
+    h2.rejoinToken = std::stoull(tokStr);
+    h2.k1 = {true, 1, 2, 3};
+    hub2Ptr->connect(9);
+    hub2Ptr->push(9, net::encode(h2));
+    shard2->pollNetwork();
+    net::SlotRequest req2;
+    hub2Ptr->push(9, net::encode(req2));
+    hub2Ptr->push(9, net::encode(importedGuest));
+    shard2->pollNetwork();
+
+    boost::json::object inv2;
+    ASSERT_EQ("", shard2->hostSandboxOp({"inventory", "Alice"}, inv2));
+    bool sawRepOnShard2 = false;
+    for (const auto &entry : inv2.at("items").as_array()) {
+        const auto &eo = entry.as_object();
+        if (eo.contains("craftId") && std::string(eo.at("craftId").as_string()) == "cr_g2_rep") {
+            sawRepOnShard2 = true;
+            EXPECT_EQ(static_cast<int>(Item::kCraftFlagUnarmouredOnly | Item::kCraftFlagMasterwork),
+                      static_cast<int>(eo.at("craftFlags").as_int64()));
+            EXPECT_EQ(4u, eo.at("customProps").as_array().size());
+        }
+    }
+    EXPECT_TRUE(sawRepOnShard2);
 }
 
 

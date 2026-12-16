@@ -829,6 +829,27 @@ static void addBaseFacts(ServicesView &services, const Item &item, DerivedProper
         } else if ((item.craftFlags() & Item::kCraftFlagMasterwork) != 0) {
             crafted.lines.push_back("Tier: Masterwork");
         }
+        if ((item.craftFlags() & Item::kCraftFlagUnarmouredOnly) != 0) {
+            std::string subLine = "Subdermal Armor: Active only without body armor";
+            if (item.isUnarmouredSuppressed()) {
+                int suppressedAc = 0;
+                if (!item.isAttenuated()) {
+                    for (const auto &prop : item.customProperties()) {
+                        if (static_cast<ItemProperty>(prop.propertyName) == ItemProperty::AcBonus) {
+                            if (auto maybeVal = propertyCostInt(services, prop)) {
+                                suppressedAc += *maybeVal;
+                            }
+                        }
+                    }
+                }
+                if (suppressedAc > 0) {
+                    subLine += " (Suppressed while body slot filled: +" + std::to_string(suppressedAc) + " Defense)";
+                } else {
+                    subLine += " (Suppressed while body slot filled)";
+                }
+            }
+            crafted.lines.push_back(std::move(subLine));
+        }
         if (item.durability() != Item::kNoDurability) {
             std::string cond = "Condition: " + std::to_string(static_cast<int>(item.durability())) + "/100";
             if (item.isAttenuated()) {
@@ -1011,6 +1032,50 @@ static void addProperties(ServicesView &services, const Item &item, DerivedPrope
                                        true,
                                        type != ItemProperty::DecreasedSavingThrows && type != ItemProperty::DecreasedSavingThrowsSpecific));
             break;
+        case ItemProperty::SaveEdge: {
+            if (property.costValue != Item::kSaveEdgeAdvantage &&
+                property.costValue != Item::kSaveEdgeDisadvantage) {
+                break;
+            }
+            const std::string prefix = (property.costValue == Item::kSaveEdgeAdvantage)
+                ? "Advantage on "
+                : "Disadvantage on ";
+            std::string target;
+            if (property.paramTable == 1) {
+                switch (static_cast<SavingThrowType>(property.subtype)) {
+                case SavingThrowType::All: target = "All Saves"; break;
+                case SavingThrowType::Acid: target = "Saves vs. Acid"; break;
+                case SavingThrowType::SneakAttack: target = "Saves vs. Sneak Attack"; break;
+                case SavingThrowType::Cold: target = "Saves vs. Cold"; break;
+                case SavingThrowType::Death: target = "Saves vs. Death"; break;
+                case SavingThrowType::Disease: target = "Saves vs. Disease"; break;
+                case SavingThrowType::LightSide: target = "Saves vs. Light Side"; break;
+                case SavingThrowType::Electrical: target = "Saves vs. Electrical"; break;
+                case SavingThrowType::Fear: target = "Saves vs. Fear"; break;
+                case SavingThrowType::Fire: target = "Saves vs. Fire"; break;
+                case SavingThrowType::MindAffecting: target = "Saves vs. Mind-Affecting"; break;
+                case SavingThrowType::DarkSide: target = "Saves vs. Dark Side"; break;
+                case SavingThrowType::Poison: target = "Saves vs. Poison"; break;
+                case SavingThrowType::Sonic: target = "Saves vs. Sonic"; break;
+                case SavingThrowType::Trap: target = "Saves vs. Trap"; break;
+                case SavingThrowType::ForcePower: target = "Saves vs. Force Power"; break;
+                case SavingThrowType::Ion: target = "Saves vs. Ion"; break;
+                case SavingThrowType::Blaster: target = "Saves vs. Blaster"; break;
+                case SavingThrowType::Paralysis: target = "Saves vs. Paralysis"; break;
+                default: target = "Saves vs. Unknown"; break;
+                }
+            } else {
+                switch (property.subtype) {
+                case 0: target = "All Saves"; break;
+                case 1: target = "Fortitude Saves"; break;
+                case 2: target = "Reflex Saves"; break;
+                case 3: target = "Will Saves"; break;
+                default: target = "Saves"; break;
+                }
+            }
+            addPropertyLine(saves, prefix + target);
+            break;
+        }
         case ItemProperty::SkillBonus: {
             std::string line(skillName(services, property.subtype));
             std::string value(resolveCost(services, property));

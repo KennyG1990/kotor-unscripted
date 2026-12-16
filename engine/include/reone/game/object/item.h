@@ -58,6 +58,9 @@ public:
     static constexpr uint8_t kCraftFlagCorrupted = 1 << 0;
     static constexpr uint8_t kCraftFlagMasterwork = 1 << 1;
     static constexpr uint8_t kCraftFlagAttenuated = 1 << 2;
+    static constexpr uint8_t kCraftFlagUnarmouredOnly = 1 << 5;
+    static constexpr uint16_t kSaveEdgeAdvantage = 1;
+    static constexpr uint16_t kSaveEdgeDisadvantage = 2;
     static constexpr uint8_t kNoDurability = 255;
 
     struct PropertyEntry {
@@ -210,7 +213,7 @@ public:
     bool hasCraftMetadata() const {
         return !_craftId.empty() || !_customName.empty() || !_makerMark.empty() ||
                !_customProperties.empty() || _durability != kNoDurability ||
-               (_craftFlags & (kCraftFlagCorrupted | kCraftFlagMasterwork | kCraftFlagAttenuated)) != 0;
+               (_craftFlags & (kCraftFlagCorrupted | kCraftFlagMasterwork | kCraftFlagAttenuated | kCraftFlagUnarmouredOnly)) != 0;
     }
     const std::string &craftId() const { return _craftId; }
     const std::string &customName() const { return _customName; }
@@ -221,6 +224,9 @@ public:
         return (_durability != kNoDurability && _durability < 20) ||
                (_craftFlags & kCraftFlagAttenuated) != 0;
     }
+    bool isUnarmouredOnly() const { return (_craftFlags & kCraftFlagUnarmouredOnly) != 0; }
+    bool isUnarmouredSuppressed() const { return _unarmouredSuppressed; }
+    void setUnarmouredSuppressed(bool suppressed);
     const std::vector<PropertyEntry> &customProperties() const { return _customProperties; }
     void setCraftMetadata(
         std::string craftId,
@@ -306,6 +312,7 @@ private:
     std::string _makerMark;
     uint8_t _craftFlags {0};
     uint8_t _durability {kNoDurability};
+    bool _unarmouredSuppressed {false};
     std::vector<PropertyEntry> _customProperties;
     std::shared_ptr<audio::AudioSource> _audioSource;
 

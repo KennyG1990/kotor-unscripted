@@ -513,6 +513,20 @@ static bool savingThrowPropertyApplies(
     }
 }
 
+static bool saveEdgePropertyApplies(
+    const Item::PropertyEntry &prop,
+    int requestedSave,
+    SavingThrowType requestedType) {
+
+    return savingThrowPropertyApplies(
+        prop.paramTable == 1
+            ? ItemProperty::ImprovedSavingThrow
+            : ItemProperty::ImprovedSavingThrowSpecific,
+        prop.subtype,
+        requestedSave,
+        requestedType);
+}
+
 struct DamageModifier {
     int costValue;
     int numDice;
@@ -3175,6 +3189,7 @@ bool Creature::equip(int slot, const std::shared_ptr<Item> &item) {
     _equipment[slot] = item;
     item->setEquipped(true);
     item->setOwner(_id);
+    syncUnarmouredImplantProperties();
     replaceEffectState(std::move(replacementEffects));
     if (auto module = _game.module()) {
         module->setLastItemEquipped(item->id());
@@ -3239,9 +3254,11 @@ bool Creature::replaceEquipment(
     previous->powerDown(_position);
     previous->setEquipped(false);
     previous->setOwner(0);
+    previous->setUnarmouredSuppressed(false);
     _equipment[slot] = item;
     item->setEquipped(true);
     item->setOwner(_id);
+    syncUnarmouredImplantProperties();
     displacedReceiver.addItem(previous);
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
@@ -3261,7 +3278,9 @@ std::shared_ptr<Item> Creature::takeEquippedItem(
     result->powerDown(_position);
     result->setEquipped(false);
     result->setOwner(0);
+    result->setUnarmouredSuppressed(false);
     _equipment.erase(equipped);
+    syncUnarmouredImplantProperties();
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
     validateStyleStateForEquipment();
@@ -5010,7 +5029,18 @@ std::deque<EffectInstance> Creature::effectsWithoutEquippedSource(
     return result;
 }
 
+void Creature::syncUnarmouredImplantProperties() {
+    const bool bodyFilled = getEquippedItem(InventorySlots::body) != nullptr;
+    for (const auto &[slot, item] : _equipment) {
+        (void)slot;
+        if (item) {
+            item->setUnarmouredSuppressed(item->isUnarmouredOnly() && bodyFilled);
+        }
+    }
+}
+
 void Creature::refreshEquippedItems() {
+    syncUnarmouredImplantProperties();
     replaceEffectState(rebuildEquippedItemEffects(_equipment));
     updateEquipmentPresentation();
 }
@@ -5373,6 +5403,10 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
             auto propertyType = static_cast<ItemProperty>(property.propertyName);
             switch (propertyType) {
             case ItemProperty::AcBonus:
+                if (item->isUnarmouredOnly() && getEquippedItem(InventorySlots::body) != nullptr) {
+                    continue;
+                }
+                [[fallthrough]];
             case ItemProperty::AcBonusVsAlignmentGroup:
             case ItemProperty::AcBonusVsDamageType:
             case ItemProperty::AcBonusVsRacialGroup: {
@@ -5389,9 +5423,13 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
                     property.costValue,
                     "value",
                     0);
+                ACBonus bonusType = item->acBonusType();
+                if (bonusType == ACBonus::Invalid && item->hasCraftMetadata()) {
+                    bonusType = ACBonus::Dodge;
+                }
                 addDefenseModifier(
                     value,
-                    item->acBonusType(),
+                    bonusType,
                     modifierBonuses);
                 break;
             }
@@ -5685,10 +5723,10 @@ static bool resolveSaveRoll(
     int32_t castSpellId = -1) {
 
     const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus);
-    auto edge = creature.edgeFor(sw5e::RollKind::Save, versus);
+    auto sources = creature.edgeSourcesFor(sw5e::RollKind::Save, versus, savingThrow, savingThrowType);
     if (versus && castSerial != 0 &&
         versus->tryConsumeHeightenedDisadvantage(castSerial, castSpellId, creature.id())) {
-        edge = sw5e::combineEdge(edge == sw5e::Edge::Advantage, true);
+        sources.disadvantage = true;
         creature.game().floatingText().addMessage(creature, "HEIGHTENED!");
         if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
             coop->hostSendCombatLog(&creature, versus,
@@ -5696,20 +5734,20 @@ static bool resolveSaveRoll(
         }
     }
     if (forcedMovement && creature.hasForcedMovementSaveAdvantage()) {
-        edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+        sources.advantage = true;
     }
     if (savingThrow == kWillSavingThrow && creature.hasBeaconOfHope()) {
-        edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+        sources.advantage = true;
     }
     if (creature.hasAuraOfConviction() &&
         (savingThrowType == SavingThrowType::Fear ||
          savingThrowType == SavingThrowType::MindAffecting ||
          ccCategory == tactical_abilities::CcCategory::Fear)) {
-        edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+        sources.advantage = true;
     }
     if (hostileSave &&
         isCrowdControlSave(savingThrowType, ccCategory) &&
-        edge != sw5e::Edge::Advantage &&
+        !sources.advantage &&
         !creature.isDead()) {
         auto module = creature.game().module();
         auto area = module ? module->area() : nullptr;
@@ -5742,7 +5780,7 @@ static bool resolveSaveRoll(
             }
             if (helper && helper->tryConsumeReaction(&creature, false) &&
                 helper->spendCharge(sw5e::kSnappyInterjectionPoolId, 1)) {
-                edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+                sources.advantage = true;
                 creature.game().floatingText().addMessage(*helper, "SNAPPY INTERJECTION!");
                 if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
                     coop->hostSendCombatLog(&*helper, &creature,
@@ -5751,6 +5789,7 @@ static bool resolveSaveRoll(
             }
         }
     }
+    const sw5e::Edge edge = sw5e::combineEdge(sources.advantage, sources.disadvantage);
     auto d20 = creature.rollD20ForCombat(edge);
     bool initialPassing = (d20.kept + totalModifier) >= difficultyClass;
     auto hooked = creature.applyRollHooks(
@@ -8846,28 +8885,56 @@ void Creature::updateConcentrationState() {
     }
 }
 
-sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const {
-    bool anyAdv = false;
-    bool anyDis = false;
-    sw5e::Edge base = sw5e::edgeFromGrants(_edgeGrants, kind);
-    if (base == sw5e::Edge::Advantage) {
-        anyAdv = true;
-    } else if (base == sw5e::Edge::Disadvantage) {
-        anyDis = true;
+Creature::EdgeSources Creature::edgeSourcesFor(
+    sw5e::RollKind kind,
+    const Object *opponent,
+    int savingThrow,
+    SavingThrowType savingThrowType) const {
+    EdgeSources sources;
+    for (const auto &grant : _edgeGrants) {
+        if (grant.kind != kind || grant.remaining <= 0.0f) {
+            continue;
+        }
+        if (grant.edge == sw5e::Edge::Advantage) {
+            sources.advantage = true;
+        } else if (grant.edge == sw5e::Edge::Disadvantage) {
+            sources.disadvantage = true;
+        }
+    }
+    if (kind == sw5e::RollKind::Save) {
+        for (const auto &[slot, item] : _equipment) {
+            if (!item || !equippedItemPropertiesAreActive(slot)) {
+                continue;
+            }
+            for (const auto &property : item->properties()) {
+                if (!item->isPropertyActive(property) ||
+                    static_cast<ItemProperty>(property.propertyName) != ItemProperty::SaveEdge) {
+                    continue;
+                }
+                if (!saveEdgePropertyApplies(property, savingThrow, savingThrowType)) {
+                    continue;
+                }
+                if (property.costValue == Item::kSaveEdgeAdvantage) {
+                    sources.advantage = true;
+                } else if (property.costValue == Item::kSaveEdgeDisadvantage) {
+                    sources.disadvantage = true;
+                }
+            }
+        }
     }
     if (kind == sw5e::RollKind::Attack && opponent) {
         if (isSingleWeaponWield() && duelistFeintActiveFor(opponent)) {
-            anyAdv = true;
+            sources.advantage = true;
         }
         if (hasShatterpointAdvantageOn(opponent)) {
-            anyAdv = true;
+            sources.advantage = true;
         }
         if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
             if (tgt->isDistractedFor(*this)) {
-                anyAdv = true;
+                sources.advantage = true;
             }
             if (tgt->hasRevealShatterpointDebuffOn(*this)) {
-                anyDis = true;
+                sources.disadvantage = true;
             }
         }
     }
@@ -8877,20 +8944,29 @@ sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const 
                 applied.spellId == static_cast<uint32_t>(tactical_abilities::kMenacingAttack)) {
                 if (auto creator = applied.boundCreator()) {
                     if (!creator->isDead()) {
-                        anyDis = true;
+                        sources.disadvantage = true;
                         break;
                     }
                 } else if (applied.creatorId == 0) {
-                    anyDis = true;
+                    sources.disadvantage = true;
                     break;
                 } else if (auto c = _game.getObjectById(applied.creatorId); c && !c->isDead()) {
-                    anyDis = true;
+                    sources.disadvantage = true;
                     break;
                 }
             }
         }
     }
-    return sw5e::combineEdge(anyAdv, anyDis);
+    return sources;
+}
+
+sw5e::Edge Creature::edgeFor(
+    sw5e::RollKind kind,
+    const Object *opponent,
+    int savingThrow,
+    SavingThrowType savingThrowType) const {
+    auto sources = edgeSourcesFor(kind, opponent, savingThrow, savingThrowType);
+    return sw5e::combineEdge(sources.advantage, sources.disadvantage);
 }
 
 void Creature::grantEdge(sw5e::RollKind kind, sw5e::Edge edge, float seconds) {

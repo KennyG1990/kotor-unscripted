@@ -512,6 +512,7 @@ public:
      * an equipped item's properties or model changed (an upgrade assembled).
      */
     void refreshEquippedItems();
+    void syncUnarmouredImplantProperties();
 
     std::shared_ptr<Item> getEquippedItem(int slot) const;
     CreatureWieldType getWieldType() const;
@@ -813,7 +814,20 @@ public:
 
     // COMBAT-2: the one place an attack or save roll's edge is decided.
     // No edge unless something grants one, so plain rolls are unchanged.
-    sw5e::Edge edgeFor(sw5e::RollKind kind, const Object *opponent = nullptr) const;
+    struct EdgeSources {
+        bool advantage {false};
+        bool disadvantage {false};
+    };
+    EdgeSources edgeSourcesFor(
+        sw5e::RollKind kind,
+        const Object *opponent = nullptr,
+        int savingThrow = 0,
+        SavingThrowType savingThrowType = SavingThrowType::All) const;
+    sw5e::Edge edgeFor(
+        sw5e::RollKind kind,
+        const Object *opponent = nullptr,
+        int savingThrow = 0,
+        SavingThrowType savingThrowType = SavingThrowType::All) const;
     void grantEdge(sw5e::RollKind kind, sw5e::Edge edge, float seconds);
     void clearEdgeGrants() { _edgeGrants.clear(); }
     const std::vector<sw5e::EdgeGrant> &edgeGrants() const { return _edgeGrants; }
