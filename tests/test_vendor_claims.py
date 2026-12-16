@@ -279,3 +279,210 @@ def test_retention_cannot_remove_evidence_of_a_conflicting_claim(shop, status, p
     vm._save_unlocked()
     assert set(shop.cluster_store.load_vendors()['listings']) == {'L1'}
     assert not collect(shop)[0] and not stock(shop)
+
+
+def offer(d, item=ITEM, **fields):
+    listing = dict(item, owner='Revan', owner_lower='revan', vendor_id='hub_tar_m02aa',
+                   listing_id='L2', store_kind='consignment', status='listed', asking_price=100, listed_at=123)
+    listing.update(fields)
+    d.vendor_mgr.data['listings']['L2'] = listing
+    d.vendor_mgr._save_unlocked()
+    return deepcopy(listing)
+
+
+def reclaim(d, **kw):
+    return d.vendor_mgr.reclaim_unsold(d, d.host.clients[0], 'Revan', 'L2', **kw)
+
+
+def saved_offer(d):
+    return d.cluster_store.load_vendors()['listings']['L2']
+
+
+@pytest.mark.parametrize('item', [ITEM, GEAR, dict(ITEM, metadata=dict(material_value=22))])
+def test_reclaim_persists_one_item(shop, item, tmp_path):
+    offer(shop, item)
+    assert reclaim(shop)[0] and stock(shop) == 1
+    assert not reclaim(shop)[0] and stock(shop) == 1
+    shop.cluster_store.close()
+    _, d = fixtures.EconomyAndComlinkTests()._make_daemon(tmp_path)
+    try:
+        assert not reclaim(d)[0] and saved_offer(d)['status'] == 'reclaimed'
+        saved = d.cluster_store.load_player('Revan', include_vault=True)
+        assert json.loads(base64.b64decode(saved['vault_b64']))[1] == shop.host.bags['Revan']
+    finally:
+        d.cluster_store.close()
+
+
+@pytest.mark.parametrize('reason', ['reply', 'disconnect', 'final'])
+def test_reclaim_lost_result_kept_off_market(shop, tmp_path, reason, monkeypatch):
+    d, store = shop, shop.cluster_store
+    offer(d)
+    original, save = d.host.cmd, store.save_vendors_unlocked
+    grants = []
+
+    def command(text):
+        assert not transaction_held(store.lock)
+        result = original(text)
+        if text.split()[1] == 'grant':
+            grants.append(text)
+            if reason == 'reply':
+                raise RuntimeError('lost reply')
+            if reason == 'disconnect':
+                d.host.clients[0]['guest']['id'] += 1
+        return result
+
+    def write(state):
+        rev = save(state)
+        if grants:
+            raise OSError('disk full')
+        return rev
+
+    with monkeypatch.context() as m:
+        m.setattr(d.host, 'cmd', command)
+        if reason == 'final':
+            m.setattr(store, 'save_vendors_unlocked', write)
+        ok, msg = reclaim(d)
+        assert not ok and 'review' in msg.lower()
+    pending = saved_offer(d)
+    assert pending['status'] == 'reclaim_pending' and pending['pending_reclaim']['bag'] == 0
+    assert not reclaim(d)[0] and len(grants) == stock(d) == 1
+    assert not d.vendor_mgr.browse_vendor_stock('hub_tar_m02aa')
+    assert d.vendor_mgr._active_count_for_vendor_owner('hub_tar_m02aa', 'revan') == 1
+    assert not d.vendor_mgr.prune_terminal_listings_unlocked(max_terminal=0)
+    store.close()
+    _, other = fixtures.EconomyAndComlinkTests()._make_daemon(tmp_path)
+    try:
+        assert not reclaim(other)[0] and not stock(other)
+        assert not other.vendor_mgr.buy_from_vendor(other, other.host.clients[1], 'Bastila', 'L2')[0]
+        assert saved_offer(other) == pending
+    finally:
+        other.cluster_store.close()
+
+
+@pytest.mark.parametrize('status', ['listed', 'expired'])
+def test_reclaim_confirmed_refusal_can_retry(shop, status):
+    original = offer(shop, status=status)
+    shop.host.skip_grant_resrefs.add('medpac')
+    assert not reclaim(shop)[0] and not stock(shop) and saved_offer(shop) == original
+    shop.host.skip_grant_resrefs.clear()
+    assert reclaim(shop)[0] and stock(shop) == 1
+
+
+@pytest.mark.parametrize('fields', [dict(owner='Carth'), dict(count=2),
+                                    dict(listing_id='L1'), dict(metadata={'craft_kind': 'unknown'})])
+def test_reclaim_must_match_owner_and_one_item(shop, fields):
+    original = offer(shop, **fields)
+    assert not reclaim(shop)[0] and stock(shop) == 0 and saved_offer(shop) == original
+
+
+def test_reclaim_conflict_with_overflow(shop):
+    seed(shop, [dict(ITEM, listing_id='L2')])
+    original = offer(shop)
+    assert not reclaim(shop)[0] and not stock(shop) and saved_offer(shop) == original
+
+
+@pytest.mark.parametrize('item,field,key', [
+    (PART, 'essences', 'keen_edge'),
+    (dict(PART, metadata=dict(craft_kind='schematic', blueprint_id='blueprint_arc_caster_robe')),
+     'schematic_scrolls', 'blueprint_arc_caster_robe'),
+])
+def test_reclaim_locker_is_atomic(shop, item, field, key):
+    original = offer(shop, item)
+    store = shop.cluster_store
+    with patch.object(store, 'save_vendors_unlocked', side_effect=OSError):
+        assert not reclaim(shop)[0]
+    with store.transaction():
+        assert store.read_locker_unlocked('revan') is None
+    assert saved_offer(shop) == original and 'revan' not in shop.craft_mgr.data['players']
+    assert reclaim(shop)[0] and not reclaim(shop)[0]
+    with store.transaction():
+        assert store.read_locker_unlocked('revan')[field] == {key: 1}
+
+
+def test_reclaim_competing_selection(shop, tmp_path, monkeypatch):
+    offer(shop)
+    original = shop.host.cmd
+    _, other = fixtures.EconomyAndComlinkTests()._make_daemon(tmp_path)
+
+    def replace(text):
+        if text.split()[1] == 'inventory':
+            offer(other, resref='other')
+        return original(text)
+
+    try:
+        monkeypatch.setattr(shop.host, 'cmd', replace)
+        assert not reclaim(shop)[0] and not stock(shop)
+        assert saved_offer(shop)['resref'] == 'other'
+    finally:
+        other.cluster_store.close()
+
+
+def test_reclaim_owner_menu_pins_selection_and_warns_on_hold(shop, monkeypatch):
+    from kotor_player2.mmo_vendors import open_vendor_ledger_menu
+    menus = []
+    monkeypatch.setattr(shop, 'send_remote_menu', lambda cid, spec, actions: menus.append((spec, actions)))
+    monkeypatch.setattr(shop, '_say_to_player', lambda *args: None)
+    offer(shop)
+    open_vendor_ledger_menu(shop, 1, 'Revan', shop.host.clients[0], vendor_id='hub_tar_m02aa')
+    offer(shop, asking_price=999)
+    menus[0][1][1]()
+    assert not stock(shop) and saved_offer(shop)['status'] == 'listed'
+    offer(shop, status='reclaim_pending')
+    open_vendor_ledger_menu(shop, 1, 'Revan', shop.host.clients[0], vendor_id='hub_tar_m02aa')
+    assert 'review' in menus[-1][0]['text'].lower() and '(None)' in menus[-1][0]['rows'][1]
+
+
+def test_reclaim_after_ordinary_consignment(shop):
+    h, manager = shop.host, shop.vendor_mgr
+    h.bags['Revan'].append(dict(resref='medpac', name='Medpac', stack=1, equipped=False))
+    assert manager.rent_shelf(shop, h.clients[0], 'Revan')[0]
+    assert manager.consign_item(shop, h.clients[0], 'Revan', 'medpac', 350)[0] and not stock(shop)
+    assert manager.reclaim_unsold(shop, h.clients[0], 'Revan', 'L0001')[0] and stock(shop) == 1
+    saved = shop.cluster_store.load_player('Revan', include_vault=True)
+    assert json.loads(base64.b64decode(saved['vault_b64']))[1] == h.bags['Revan']
+
+
+@pytest.mark.parametrize('owner', ['Revan', 'Bastila'])
+def test_reclaim_player_vendor_owner(shop, owner):
+    shop.vendor_mgr.data['player_vendors']['v1'].update(owner=owner, owner_lower=owner.lower())
+    offer(shop, store_kind='player_vendor', vendor_id='v1')
+    assert reclaim(shop)[0] is (owner == 'Revan')
+    assert stock(shop) == int(owner == 'Revan')
+
+
+def test_reclaim_no_capture_no_delivery(shop):
+    original = offer(shop)
+    shop.config.authoritative_vault = False
+    ok, message = reclaim(shop)
+    assert not ok and 'saved inventory' in message.lower()
+    assert not stock(shop) and saved_offer(shop) == original
+
+
+@pytest.mark.parametrize('status', ['listed', 'reclaimed', 'delivered'])
+def test_reclaim_inconsistent_hold_cannot_be_spent_or_pruned(shop, status):
+    from kotor_player2 import vendor_storage
+    store = shop.cluster_store
+    original = offer(shop)
+    bad = dict(original, pending_reclaim=dict(id='a'*32), status=status)
+    state = store.load_vendors(strict=True)
+    state['listings']['L2'] = bad
+    with store.transaction() as db:
+        db.execute('UPDATE vendor_listings SET state_json=? WHERE listing_id=?', (json.dumps(bad), 'L2'))
+    assert not shop.vendor_mgr.browse_vendor_stock('hub_tar_m02aa')
+    assert not shop.vendor_mgr.buy_from_vendor(shop, shop.host.clients[1], 'Bastila', 'L2')[0]
+    assert not reclaim(shop)[0] and not stock(shop)
+    assert saved_offer(shop) == bad
+    with pytest.raises(vendor_storage.UnreadableMarket):
+        vendor_storage.revision(state)
+
+
+def test_reclaim_competing_workers(shop, tmp_path):
+    offer(shop)
+    _, other = fixtures.EconomyAndComlinkTests()._make_daemon(tmp_path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(reclaim, (shop, other)))
+        assert sum(ok for ok, _ in results) == stock(shop) + stock(other) == 1
+        assert saved_offer(other)['status'] == 'reclaimed'
+    finally:
+        other.cluster_store.close()

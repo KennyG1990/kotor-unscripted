@@ -541,3 +541,17 @@ def test_weekly_copy_is_historical_and_must_be_identifiable(tmp_path, case):
         with pytest.raises(ValueError):
             report.compare(tmp_path)
     assert fingerprint(tmp_path) == before
+
+
+@pytest.mark.parametrize('bad', [False, True])
+def test_offline_reclaim_review(world, bad):
+    root, _ = world
+    item = dict(listing_id='L2', resref='private', metadata={})
+    ticket = dict(id='b'*32, item=dict(item, listing_id='L3') if bad else item, bag=0)
+    row = dict(item, owner='Revan', owner_lower='revan', vendor_id='v1',
+               status='reclaim_pending', pending_reclaim=ticket)
+    _market(root, listings=dict(L2=row))
+    before = fingerprint(root)
+    assert report.compare(root, market=True)['entries'] == [
+        dict(character='Character 1', kind='unreadable reclaim' if bad else 'unconfirmed reclaim')]
+    assert fingerprint(root) == before

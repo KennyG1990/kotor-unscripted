@@ -99,6 +99,10 @@ def revision(state):
     for lid, rec in listings.items():
         if not _text(lid) or not isinstance(rec, dict):
             raise UnreadableMarket('Invalid vendor listing.')
+        # A contradictory status must not route an interrupted return to sale,
+        # expiry, seller settlement or terminal cleanup. Keep raw inspection available.
+        if 'pending_reclaim' in rec and rec.get('status') != 'reclaim_pending':
+            raise UnreadableMarket('Conflicting market return state.')
     for key in state:
         if key != 'listings' and key not in _META_KEYS:
             raise UnreadableMarket('Unexpected vendor metadata.')

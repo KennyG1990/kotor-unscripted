@@ -2,6 +2,7 @@
 from collections import Counter
 import re
 
+from kotor_player2 import vendor_reclaim
 from kotor_player2.mmo_server import admission, bank_state
 
 
@@ -51,7 +52,16 @@ def summarize(db, decode, *, names=False):
             add('unreadable listing')
             continue
         status = row.get('status')
-        if status in ('purchase_pending', 'delivered'):
+        if status == 'reclaim_pending' or 'pending_reclaim' in row:
+            ticket = row.get('pending_reclaim')
+            try:
+                valid = (status == 'reclaim_pending' and _ticket(ticket)
+                         and type(ticket.get('bag')) is int and ticket['bag'] >= 0
+                         and ticket.get('item') == vendor_reclaim.return_item(row))
+            except (KeyError, ValueError):
+                valid = False
+            add('unconfirmed reclaim' if valid else 'unreadable reclaim', row['owner'])
+        elif status in ('purchase_pending', 'delivered'):
             receipt = row.get('purchase')
             if (not _ticket(receipt) or not _name(receipt.get('buyer')) or not _positive(receipt.get('price'))
                     or type(receipt.get('fee')) is not int or not 0 <= receipt['fee'] <= receipt['price']

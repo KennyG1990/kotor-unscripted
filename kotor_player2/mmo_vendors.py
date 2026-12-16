@@ -9,6 +9,7 @@ Implements:
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import wraps
 import json
@@ -25,7 +26,7 @@ import time
 from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
-from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase
+from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase, vendor_reclaim
 from .mmo_server import admission, bank_state
 
 SHELF_RENT_COST = 100
@@ -718,7 +719,7 @@ class VendorManager:
             if isinstance(rec, dict)
             and rec.get('vendor_id') == vendor_id
             and rec.get('owner_lower') == owner_lower
-            and rec.get('status') in ('listed', 'purchase_pending', 'delivered')
+            and rec.get('status') in ('listed', 'purchase_pending', 'delivered', 'reclaim_pending')
         )
 
     def _active_count_for_vendor(self, vendor_id: str) -> int:
@@ -727,7 +728,7 @@ class VendorManager:
             for rec in self.data['listings'].values()
             if isinstance(rec, dict)
             and rec.get('vendor_id') == vendor_id
-            and rec.get('status') in ('listed', 'purchase_pending', 'delivered')
+            and rec.get('status') in ('listed', 'purchase_pending', 'delivered', 'reclaim_pending')
         )
 
     def _get_or_create_shelf(self, vendor_id: str, owner: str) -> dict | None:
@@ -1056,6 +1057,7 @@ class VendorManager:
         listing_id: str,
         *,
         vendor_id: str | None = None,
+        expected_listing: dict | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
         if (blk := self._transit_blocked(daemon, speaker)) is not None:
@@ -1064,7 +1066,6 @@ class VendorManager:
             return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
         lid = str(listing_id or '').strip()
-        tref = econ._target_ref(guest_entry, speaker)
 
         with self.lock:
             try:
@@ -1079,32 +1080,13 @@ class VendorManager:
                 return False, f"{speaker}: listing '{lid}' belongs to another vendor."
             if str(rec.get('owner_lower') or '') != speaker.lower():
                 return False, f"{speaker}: only owner {rec.get('owner')} can reclaim '{lid}'."
-            prev_status = rec.get('status')
-            if prev_status not in ('listed', 'expired'):
-                return False, f"{speaker}: '{lid}' cannot be reclaimed (status={prev_status})."
-
-            resref = str(rec.get('resref') or '').strip().lower()
-            rec['status'] = 'reclaimed'
-            rec['reclaimed_at'] = ts
-            try:
-                self._save_unlocked()
-            except Exception:
-                self._pause()
-                rec['status'] = prev_status
-                rec.pop('reclaimed_at', None)
-                return False, self._PAUSED_MSG
-
-            ok_rec, rerr = _deliver_listing_item(daemon, speaker, tref, resref, rec.get('metadata'))
-            if not ok_rec:
-                rec['status'] = prev_status
-                rec.pop('reclaimed_at', None)
-                try:
-                    self._save_unlocked()
-                except Exception:
-                    self._pause()
-                return False, f'{speaker}: reclaim failed ({rerr}) — kept safely on vendor.'
-
-        return True, f"[VENDOR] {speaker} reclaimed {rec.get('name') or resref} ({lid})."
+            if rec.get('status') == 'reclaim_pending':
+                return False, 'Item return needs review. Do not repeat the reclaim.'
+            if expected_listing is not None and rec != expected_listing:
+                return False, 'Listing changed. Reopen the ledger before reclaiming.'
+            if rec.get('status') not in ('listed', 'expired'):
+                return False, f"{speaker}: '{lid}' cannot be reclaimed."
+            return vendor_reclaim.reclaim(self, daemon, guest_entry, speaker, lid, rec, ts)
 
     def collect_earnings(
         self,
@@ -2180,8 +2162,8 @@ def open_vendor_browse_menu(
         rname = settings_page._clip_utf8(str(rec.get('name') or rec.get('resref') or lid).replace('—', '-'), 34)
         rows.append(settings_page._clip_utf8(f"{idx}. {rname} ({int(rec['asking_price'])}cr)", 64))
         actions.append(
-            lambda l=lid, pno=pg, c=int(cid), p=pname, g=guest_entry, v=vendor_id, pv=is_player_vendor: (
-                daemon._say_to_player(p, g, mgr.buy_from_vendor(daemon, g, p, l, expected_vendor_id=v)[1]),
+            lambda selected=lid, pno=pg, c=int(cid), p=pname, g=guest_entry, v=vendor_id, pv=is_player_vendor: (
+                daemon._say_to_player(p, g, mgr.buy_from_vendor(daemon, g, p, selected, expected_vendor_id=v)[1]),
                 open_vendor_browse_menu(daemon, c, p, g, vendor_id=v, page=pno, is_player_vendor=pv),
             )
         )
@@ -2348,6 +2330,8 @@ def open_vendor_ledger_menu(
     accrued = int(ledger['accrued_credits'])
     entries = ledger['listings']
     lines = [f'Waiting Payout: {accrued} cr']
+    if any(r.get('status') == 'reclaim_pending' for r in entries):
+        lines.append('Item return awaiting review. Do not retry it.')
     for rec in entries[:4]:
         st = rec.get('status')
         nm = str(rec.get('name') or rec.get('resref') or '').replace('—', '-')
@@ -2386,10 +2370,10 @@ def open_vendor_ledger_menu(
                 daemon._say_to_player(p, g, mgr.collect_earnings(daemon, g, p, vendor_id=v)[1]),
                 open_vendor_ledger_menu(daemon, c, p, g, vendor_id=v, is_player_vendor=pv),
             ),
-            lambda c=int(cid), p=pname, g=guest_entry, v=vendor_id, fo=first_open, pv=is_player_vendor: (
+            lambda c=int(cid), p=pname, g=deepcopy(guest_entry), v=vendor_id, fo=deepcopy(first_open), pv=is_player_vendor: (
                 daemon._say_to_player(
                     p, g,
-                    mgr.reclaim_unsold(daemon, g, p, fo['listing_id'], vendor_id=v)[1]
+                    mgr.reclaim_unsold(daemon, g, p, fo['listing_id'], vendor_id=v, expected_listing=fo)[1]
                     if fo else f'{p}: no active listed item to reclaim.',
                 ),
                 open_vendor_ledger_menu(daemon, c, p, g, vendor_id=v, is_player_vendor=pv),
