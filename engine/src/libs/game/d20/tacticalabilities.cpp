@@ -43,6 +43,7 @@
 #include "reone/game/effect/frightened.h"
 #include "reone/game/effect/heal.h"
 #include "reone/game/effect/knockdown.h"
+#include "reone/game/effect/linkeffects.h"
 #include "reone/game/effect/movementspeeddecrease.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/temporaryhitpoints.h"
@@ -181,9 +182,12 @@ bool isEnemyBetween(Game &game, const Creature &a, const Creature &b) {
     return a.id() != b.id() && game.services().game.reputes.getIsEnemy(a, b);
 }
 
-bool isAllyBetween(const Creature &a, const Creature &b) {
+bool isAllyBetween(Game &game, const Creature &a, const Creature &b) {
     if (a.id() == b.id()) {
         return true;
+    }
+    if (isEnemyBetween(game, a, b)) {
+        return false;
     }
     return a.faction() == b.faction();
 }
@@ -220,6 +224,24 @@ void dealBonusManeuverDamage(
     dmg->setFromReaction(true);
     dmg->setSaveFacingCreator(attackerPtr);
     target.applyEffect(std::move(dmg), DurationType::Instant);
+}
+
+void removeNonTempHpEffectsBySpellId(Object &object, int32_t spellId) {
+    if (spellId < 0) {
+        return;
+    }
+    std::vector<EffectId> toRemove;
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (const auto &applied : object.effects()) {
+        if (applied.spellId == targetId &&
+            applied.id != kUnassignedEffectId &&
+            applied.type() != EffectType::TemporaryHitpoints) {
+            toRemove.push_back(applied.id);
+        }
+    }
+    for (EffectId id : toRemove) {
+        object.removeEffectsById(id);
+    }
 }
 
 std::shared_ptr<Creature> findAllyTargetEnemy(Game &game, Area &area, const Creature &ally) {
@@ -353,6 +375,12 @@ int abilityFromName(const std::string &name) {
     if (key == "321" || key == "parry" || key == "sw_parry") {
         return kParryManeuver;
     }
+    if (key == "322" || key == "inspiring_leader" || key == "inspire" || key == "sw_inspiring_leader") {
+        return kInspiringLeader;
+    }
+    if (key == "323" || key == "galvanizing_presence" || key == "galvanizing" || key == "sw_galvanizing_presence") {
+        return kGalvanizingPresence;
+    }
     return 0;
 }
 
@@ -402,6 +430,10 @@ const char *abilityName(int spellId) {
         return "Return Fire";
     case kParryManeuver:
         return "Parry";
+    case kInspiringLeader:
+        return "Inspiring Leader";
+    case kGalvanizingPresence:
+        return "Galvanizing Presence";
     default:
         return "Ability";
     }
@@ -436,6 +468,9 @@ float cooldownSeconds(int spellId) {
         return 45.0f;
     case kVoidDrain:
         return 25.0f;
+    case kInspiringLeader:
+    case kGalvanizingPresence:
+        return 0.0f;
     default:
         return 0.0f;
     }
@@ -567,6 +602,12 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
                 due.push_back(sid);
             }
         }
+    }
+    if (attributes.hasFeat(static_cast<FeatType>(kFeatInspiringLeader))) {
+        due.push_back(kInspiringLeader);
+    }
+    if (attributes.hasFeat(static_cast<FeatType>(kFeatGalvanizingPresence))) {
+        due.push_back(kGalvanizingPresence);
     }
 
     return due;
@@ -821,8 +862,8 @@ AbilityExecResult executeCustomAbility(
                 } else if (boss) {
                     game.floatingText().addMessage(*creature, "TAUNT IMMUNE");
                 }
-            } else if (isAllyBetween(caster, *creature)) {
-                removeEffectsBySpellId(*creature, spellId);
+            } else if (isAllyBetween(game, caster, *creature)) {
+                removeNonTempHpEffectsBySpellId(*creature, spellId);
                 applyTaggedTempEffect(*creature, casterPtr, spellId, std::make_shared<TemporaryHitPointsEffect>(tempHp), 10.0f);
                 applyTaggedTempEffect(
                     *creature,
@@ -1084,7 +1125,7 @@ AbilityExecResult executeCustomAbility(
         std::shared_ptr<Creature> enemy;
         if (auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr) {
             if (tgtCreature.get() != &caster && !isEnemyBetween(game, caster, *tgtCreature) &&
-                (isAllyBetween(caster, *tgtCreature) || tgtCreature->faction() == Faction::Player)) {
+                (isAllyBetween(game, caster, *tgtCreature) || tgtCreature->faction() == Faction::Player)) {
                 if (tgtCreature->isDead() || tgtCreature->isDebilitated() || tgtCreature->isShocked() ||
                     !tgtCreature->reactionReady() ||
                     glm::distance(caster.position(), tgtCreature->position()) > sw5e::kCommandersStrikeRangeMeters ||
@@ -1107,7 +1148,7 @@ AbilityExecResult executeCustomAbility(
                 auto cand = std::static_pointer_cast<Creature>(obj);
                 if (!cand || cand.get() == &caster || cand->isDead() || cand->isDebilitated() || cand->isShocked() ||
                     !cand->reactionReady() || isEnemyBetween(game, caster, *cand) ||
-                    !(isAllyBetween(caster, *cand) || cand->faction() == Faction::Player)) {
+                    !(isAllyBetween(game, caster, *cand) || cand->faction() == Faction::Player)) {
                     continue;
                 }
                 float distToCaster = glm::distance(caster.position(), cand->position());
@@ -1129,7 +1170,7 @@ AbilityExecResult executeCustomAbility(
                 auto cand = std::static_pointer_cast<Creature>(obj);
                 if (!cand || cand.get() == &caster || cand->isDead() || cand->isDebilitated() || cand->isShocked() ||
                     !cand->reactionReady() || isEnemyBetween(game, caster, *cand) ||
-                    !(isAllyBetween(caster, *cand) || cand->faction() == Faction::Player)) {
+                    !(isAllyBetween(game, caster, *cand) || cand->faction() == Faction::Player)) {
                     continue;
                 }
                 float distToCaster = glm::distance(caster.position(), cand->position());
@@ -1209,6 +1250,162 @@ AbilityExecResult executeCustomAbility(
         spendCostAndStartCooldown();
         game.floatingText().addMessage(caster, abilityName(spellId));
         emitHostLog(game, &caster, nullptr, caster.name() + " readies " + std::string(abilityName(spellId)));
+        return {true, "ok"};
+    }
+
+    case kInspiringLeader: {
+        if (!cheat && caster.hostileWithin(sw5e::kRestHostileRangeMeters)) {
+            game.floatingText().addMessage(caster, "Hostiles Nearby");
+            return {false, "hostile_within_30m"};
+        }
+        std::vector<std::pair<float, std::shared_ptr<Creature>>> candidates;
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto creature = std::static_pointer_cast<Creature>(obj);
+            if (!creature || creature->isDead() || !isAllyBetween(game, caster, *creature)) {
+                continue;
+            }
+            float dist = glm::distance(caster.position(), creature->position());
+            if (dist > sw5e::kInspiringLeaderRangeMeters || creature->inspiringLeaderReceivedSinceRest()) {
+                continue;
+            }
+            float sortKey = (creature.get() == &caster) ? -1.0f : dist;
+            candidates.emplace_back(sortKey, std::move(creature));
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+            if (a.first != b.first) {
+                return a.first < b.first;
+            }
+            return a.second->id() < b.second->id();
+        });
+        if (static_cast<int>(candidates.size()) > sw5e::kInspiringLeaderMaxTargets) {
+            candidates.resize(sw5e::kInspiringLeaderMaxTargets);
+        }
+        if (candidates.empty()) {
+            game.floatingText().addMessage(caster, "Already Inspired");
+            return {false, "already_inspired_this_rest"};
+        }
+        spendCostAndStartCooldown();
+        const int chaMod = caster.getEffectiveAbilityModifier(Ability::Charisma);
+        const int tempHp = std::max(1, level + chaMod);
+        int appliedCount = 0;
+        for (const auto &entry : candidates) {
+            auto &ally = *entry.second;
+            ally.setInspiringLeaderReceivedSinceRest(true);
+            applyTaggedTempEffect(
+                ally,
+                casterPtr,
+                spellId,
+                std::make_shared<TemporaryHitPointsEffect>(tempHp),
+                sw5e::kInspiringLeaderDurationSeconds);
+            ++appliedCount;
+        }
+        addCombatFlashRing(game, "combat5_inspire_" + std::to_string(caster.id()), caster.position(), 3.6f, glm::vec3(1.0f, 0.85f, 0.30f), 0.45f);
+        game.floatingText().addMessage(caster, "INSPIRING LEADER!");
+        emitHostLog(
+            game,
+            &caster,
+            nullptr,
+            caster.name() + " rallies " + std::to_string(appliedCount) +
+                " ally/allies with Inspiring Leader (+" + std::to_string(tempHp) + " Temp HP)");
+        return {true, "ok"};
+    }
+
+    case kGalvanizingPresence: {
+        const auto *pool = caster.chargePool(sw5e::kGalvanizingPoolId);
+        if (!cheat && (!pool || pool->current < 1)) {
+            game.floatingText().addMessage(caster, "Requires Short Rest");
+            return {false, "no_charges"};
+        }
+        if (!cheat) {
+            caster.spendCharge(sw5e::kGalvanizingPoolId, 1);
+        }
+        spendCostAndStartCooldown();
+        auto isFearOrConfusion = [](EffectType type) {
+            switch (type) {
+            case EffectType::Frightened:
+            case EffectType::Horrified:
+            case EffectType::Confused:
+            case EffectType::DroidConfused:
+                return true;
+            default:
+                return false;
+            }
+        };
+        auto matchesFearOrConfusion = [&](const EffectInstance &applied) {
+            if (!applied.hasLiveRuntimeSource()) {
+                return false;
+            }
+            const EffectType appliedType = applied.type();
+            if (isFearOrConfusion(appliedType)) {
+                return true;
+            }
+            if (appliedType != EffectType::LinkEffects) {
+                return false;
+            }
+            auto link = std::dynamic_pointer_cast<LinkEffectsEffect>(applied.effect);
+            if (!link) {
+                return false;
+            }
+            return link->containsType(EffectType::Frightened, applied.id) ||
+                   link->containsType(EffectType::Horrified, applied.id) ||
+                   link->containsType(EffectType::Confused, applied.id) ||
+                   link->containsType(EffectType::DroidConfused, applied.id);
+        };
+        auto hasFearOrConfusion = [&](const Creature &c) {
+            for (const auto &applied : c.effects()) {
+                if (matchesFearOrConfusion(applied)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto clearFearConfusion = [&](Creature &c) {
+            std::vector<EffectId> toRemove;
+            for (const auto &applied : c.effects()) {
+                if (applied.id != kUnassignedEffectId && matchesFearOrConfusion(applied)) {
+                    toRemove.push_back(applied.id);
+                }
+            }
+            for (EffectId id : toRemove) {
+                c.removeEffectsById(id);
+            }
+            return static_cast<int>(toRemove.size());
+        };
+        int clearedTotal = clearFearConfusion(caster);
+        int affectedCount = clearedTotal > 0 ? 1 : 0;
+        std::vector<std::pair<float, std::shared_ptr<Creature>>> afflictedAllies;
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto creature = std::static_pointer_cast<Creature>(obj);
+            if (!creature || creature.get() == &caster || creature->isDead() || !isAllyBetween(game, caster, *creature)) {
+                continue;
+            }
+            float dist = glm::distance(caster.position(), creature->position());
+            if (dist <= sw5e::kGalvanizingRangeMeters && hasFearOrConfusion(*creature)) {
+                afflictedAllies.emplace_back(dist, std::move(creature));
+            }
+        }
+        std::sort(afflictedAllies.begin(), afflictedAllies.end(), [](const auto &a, const auto &b) {
+            if (a.first != b.first) {
+                return a.first < b.first;
+            }
+            return a.second->id() < b.second->id();
+        });
+        const int maxAllies = std::max(1, caster.getEffectiveAbilityModifier(Ability::Charisma));
+        for (int i = 0; i < static_cast<int>(afflictedAllies.size()) && i < maxAllies; ++i) {
+            int n = clearFearConfusion(*afflictedAllies[i].second);
+            if (n > 0) {
+                clearedTotal += n;
+                ++affectedCount;
+            }
+        }
+        addCombatFlashRing(game, "combat5_galvanize_" + std::to_string(caster.id()), caster.position(), 3.6f, glm::vec3(0.45f, 0.90f, 1.0f), 0.45f);
+        game.floatingText().addMessage(caster, "GALVANIZED!");
+        emitHostLog(
+            game,
+            &caster,
+            nullptr,
+            caster.name() + " uses Galvanizing Presence (" + std::to_string(clearedTotal) +
+                " effect(s) cleared across " + std::to_string(affectedCount) + " creature(s))");
         return {true, "ok"};
     }
 
@@ -1326,7 +1523,12 @@ void applyArmedManeuverOnHit(
             } else if (tgtCreature->hasEffectImmunity(ImmunityType::Knockdown, &attacker)) {
                 addEffectImmunityFeedback(game, &attacker, *tgtCreature, ImmunityType::Knockdown);
                 outcome = "immune (Knockdown)";
-            } else if (tgtCreature->rollSavingThrowVersus(1 /* Fortitude */, dc, SavingThrowType::None, &attacker)) {
+            } else if (tgtCreature->rollSavingThrowVersus(
+                           1 /* Fortitude */,
+                           dc,
+                           SavingThrowType::None,
+                           &attacker,
+                           CcCategory::Knockdown)) {
                 outcome = "Fortitude saved";
             } else {
                 removeEffectsBySpellId(*tgtCreature, kTripAttack);
@@ -1355,7 +1557,12 @@ void applyArmedManeuverOnHit(
             } else if (tgtCreature->hasEffectImmunity(ImmunityType::Knockdown, &attacker)) {
                 addEffectImmunityFeedback(game, &attacker, *tgtCreature, ImmunityType::Knockdown);
                 outcome = "immune (Knockdown)";
-            } else if (tgtCreature->rollSavingThrowVersus(1 /* Fortitude */, dc, SavingThrowType::None, &attacker)) {
+            } else if (tgtCreature->rollSavingThrowVersus(
+                           1 /* Fortitude */,
+                           dc,
+                           SavingThrowType::None,
+                           &attacker,
+                           CcCategory::Knockdown)) {
                 outcome = "Fortitude saved";
             } else {
                 glm::vec2 away(tgtCreature->position().x - attacker.position().x, tgtCreature->position().y - attacker.position().y);
@@ -1576,6 +1783,108 @@ void tryTriggerMissReaction(
         defender.name() + " triggers " + std::string(ranged ? "Return Fire" : "Riposte") +
             " vs " + attacker.name() + " (rolled " + std::to_string(dieRoll) + "/d" + std::to_string(dieSides) + ")" +
             remainingDiceSuffix(defender));
+}
+
+bool grantBonusAttackOnCritOrKill(
+    Game &game,
+    Creature &attacker,
+    Object &triggerTarget,
+    bool meleeOnly,
+    const std::string &sourceLabel) {
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area || attacker.isDead() || attacker.isDebilitated() || !attacker.critKillBonusAttackReady()) {
+        return false;
+    }
+    if (meleeOnly && hasRangedWeaponEquipped(attacker)) {
+        return false;
+    }
+    Object *chosen = nullptr;
+    if (&triggerTarget != &attacker &&
+        !triggerTarget.isDead() &&
+        !triggerTarget.plotFlag() &&
+        inWeaponReach(attacker, triggerTarget) &&
+        !closedDoorBlocksSegment(*area, attacker.position(), triggerTarget.position())) {
+        if (auto *tc = dynamic_cast<Creature *>(&triggerTarget); !tc || isEnemyBetween(game, attacker, *tc)) {
+            chosen = &triggerTarget;
+        }
+    }
+    std::shared_ptr<Creature> fallbackEnemy;
+    if (!chosen) {
+        fallbackEnemy = findAllyTargetEnemy(game, *area, attacker);
+        chosen = fallbackEnemy.get();
+    }
+    if (!chosen || !attacker.tryConsumeCritKillBonusAttack()) {
+        return false;
+    }
+    attacker.face(*chosen);
+    AttackBuffer buffer;
+    buffer.addBonusAttack(attacker, *chosen);
+    buffer.resolve(attacker, *chosen);
+    buffer.signal(game, game.services(), attacker, *chosen);
+    if (hasRangedWeaponEquipped(attacker)) {
+        if (auto *coop = game.coop(); coop && coop->isHost()) {
+            coop->onProjectileFired(
+                attacker,
+                *chosen,
+                false,
+                !isAttackSuccessful(buffer.result()));
+        }
+    }
+    if (!sourceLabel.empty()) {
+        game.floatingText().addMessage(attacker, sourceLabel);
+    }
+    emitHostLog(
+        game,
+        &attacker,
+        chosen,
+        attacker.name() + " gains a bonus attack (" +
+            (sourceLabel.empty() ? std::string("Crit/Kill") : sourceLabel) + ")");
+    return true;
+}
+
+void onCreatureDroppedToZeroHp(Game &game, Creature &fallen) {
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return;
+    }
+    const float maxDist2 = sw5e::kFanaticTempHpRangeMeters * sw5e::kFanaticTempHpRangeMeters;
+    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+        auto other = std::static_pointer_cast<Creature>(obj);
+        if (!other || other.get() == &fallen || other->isDead()) {
+            continue;
+        }
+        if (fallen.getSquareDistanceTo(*other) > maxDist2) {
+            continue;
+        }
+        if (!other->hasEffectiveFeat(static_cast<FeatType>(kFeatFanatic))) {
+            continue;
+        }
+        const int conMod = other->getEffectiveAbilityModifier(Ability::Constitution);
+        const int tempHp = std::max(1, randomInt(1, 4) + conMod);
+        const int prevTemp = other->temporaryHitPoints();
+        auto creatorPtr = game.getObjectById(other->id());
+        if (creatorPtr.get() != other.get()) {
+            creatorPtr.reset();
+        }
+        // Pass -1 (UINT32_MAX) instead of kFeatFanatic (315) so Fanatic Temp HP never aliases kPushingAttack.
+        applyTaggedTempEffect(
+            *other,
+            creatorPtr,
+            -1,
+            std::make_shared<TemporaryHitPointsEffect>(tempHp),
+            sw5e::kFanaticTempHpDurationSeconds);
+        if (other->temporaryHitPoints() > prevTemp) {
+            game.floatingText().addMessage(*other, "FANATIC (+" + std::to_string(tempHp) + " Temp HP)");
+            emitHostLog(
+                game,
+                other.get(),
+                &fallen,
+                other->name() + " gains +" + std::to_string(tempHp) +
+                    " Temp HP from Fanatic (" + fallen.name() + " dropped to 0 HP)");
+        }
+    }
 }
 
 } // namespace tactical_abilities

@@ -170,7 +170,20 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Return Fire",
         "Ready stance (ranged): when a ranged foe misses you, spend your reaction and 1 die to fire back (+die damage).",
         "Parry",
-        "Ready stance: when hit in melee, spend your reaction and 1 die to reduce damage by the die + maneuver modifier."};
+        "Ready stance: when hit in melee, spend your reaction and 1 die to reduce damage by the die + maneuver modifier.",
+        // COMBAT-5: SW5e Luck & Leadership Feats (indices 68..79)
+        "Lucky",
+        "Prerequisites: Level 4. Gain 3 luck points per long rest; auto-spends to reroll a failed hostile save or turn away an incoming critical threat.",
+        "Bountiful Luck",
+        "Prerequisites: Level 4, Lucky. When an ally within 9m rolls a natural 1, spend your reaction and 1 luck point so they reroll (6s luck lockout).",
+        "Inspiring Leader",
+        "Prerequisites: Charisma 13. Out of combat, grant up to 6 allies within 9m temporary HP (Level + Cha mod), once per rest per ally.",
+        "Galvanizing Presence",
+        "Once per short or long rest, purge Fear, Horror, and Confusion from yourself and up to Cha mod allies within 10m.",
+        "Snappy Interjection",
+        "Once per short or long rest, use your reaction to grant an ally within 10m Advantage on their first save vs crowd control.",
+        "Fanatic",
+        "Prerequisites: Level 4. A critical hit or kill grants 1 bonus attack per round; any creature dropping to 0 HP within 9m grants 1d4 + Con mod Temp HP."};
     return kStrings;
 }
 
@@ -488,6 +501,9 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellWave3StartRow + 7, "SW_RIPOSTE", 62, 63, "ip_f_spd_01", "1", "0", "0", "P", "0", "0", nullptr},
         {kOwnSpellWave3StartRow + 8, "SW_RETURN_FIRE", 64, 65, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", nullptr},
         {kOwnSpellWave3StartRow + 9, "SW_PARRY", 66, 67, "ip_f_shld_01", "1", "0", "0", "P", "0", "0", nullptr},
+        // COMBAT-5: SW5e Leadership Instant Rows (rows 322..323)
+        {kOwnSpellCombat5StartRow + 0, "SW_INSPIRING_LEADER", 72, 73, "ip_f_val_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellCombat5StartRow + 1, "SW_GALVANIZING_PRESENCE", 74, 75, "ip_f_res_01", "1", "0", "0", "P", "0", "0", nullptr},
     };
     return kSpells;
 }
@@ -504,6 +520,13 @@ const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
         {kOwnFeatStartRow + 7, "SW_MANEUVER_RIPOSTE", 62, 63, "ip_f_spd_01", "FEAT_SW_RIPOSTE", "0", "1", "****", "****", "2", "1", "1"},
         {kOwnFeatStartRow + 8, "SW_MANEUVER_RETURN_FIRE", 64, 65, "ip_f_brst_01", "FEAT_SW_RETURN_FIRE", "0", "1", "****", "****", "2", "1", "1"},
         {kOwnFeatStartRow + 9, "SW_MANEUVER_PARRY", 66, 67, "ip_f_shld_01", "FEAT_SW_PARRY", "0", "1", "****", "****", "2", "1", "1"},
+        // COMBAT-5: SW5e Luck & Leadership Feats (rows 310..315)
+        {kOwnFeatCombat5StartRow + 0, "SW_FEAT_LUCKY", 68, 69, "ip_f_med_01", "FEAT_SW_LUCKY", "1", "1", "****", "****", "4", "1", "1"},
+        {kOwnFeatCombat5StartRow + 1, "SW_FEAT_BOUNTIFUL_LUCK", 70, 71, "ip_f_med_01", "FEAT_SW_BOUNTIFUL_LUCK", "1", "1", "310", "****", "4", "1", "2"},
+        {kOwnFeatCombat5StartRow + 2, "SW_FEAT_INSPIRING_LEADER", 72, 73, "ip_f_val_01", "FEAT_SW_INSPIRING_LEADER", "1", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat5StartRow + 3, "SW_FEAT_GALVANIZING_PRESENCE", 74, 75, "ip_f_res_01", "FEAT_SW_GALVANIZING_PRESENCE", "1", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat5StartRow + 4, "SW_FEAT_SNAPPY_INTERJECTION", 76, 77, "ip_f_spd_01", "FEAT_SW_SNAPPY_INTERJECTION", "1", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat5StartRow + 5, "SW_FEAT_FANATIC", 78, 79, "ip_f_lght_01", "FEAT_SW_FANATIC", "1", "1", "****", "****", "4", "1", "1"},
     };
     return kFeats;
 }
@@ -607,6 +630,15 @@ void appendOwnFeatRows(
         }
         setCol(cells, "allclassescanuse", def.allClassesCanUse ? def.allClassesCanUse : "1");
         setCol(cells, "sol_list", def.solList ? def.solList : kDeletedCell);
+        if (def.allClassesCanUse && std::string(def.allClassesCanUse) == "1") {
+            const std::string listVal = def.solList ? def.solList : kDeletedCell;
+            for (size_t i = 0; i < cols.size(); ++i) {
+                std::string colLower = lowerAscii(cols[i]);
+                if (colLower.size() >= 5 && colLower.compare(colLower.size() - 5, 5, "_list") == 0) {
+                    cells[i] = listVal;
+                }
+            }
+        }
         setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
         setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);
         setCol(cells, "mincharlevel", def.minCharLevel ? def.minCharLevel : "1");

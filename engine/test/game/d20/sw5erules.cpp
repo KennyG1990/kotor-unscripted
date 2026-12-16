@@ -370,3 +370,42 @@ TEST(Sw5eRules, superiority_tables_and_die_roll_bounds) {
                   row.sides);
     }
 }
+
+TEST(Sw5eRules, extra_die_lucky_hooks_keep_higher_or_lower_and_describe_both) {
+    RollHookContext ctx;
+    ctx.kind = RollKind::Save;
+    ctx.currentlyPassing = false;
+
+    std::vector<RegisteredRollHook> highHook {
+        {1, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::ExtraDieKeepHigher, 0, false, "Lucky"};
+         }},
+        {2, [](const RollHookContext &) {
+             ADD_FAILURE() << "Second hook must not run after ExtraDieKeepHigher";
+             return RollHookDecision {};
+         }},
+    };
+    auto keptHigher = applyRollHooks(highHook, D20Roll {4, 4, 0, Edge::None}, ctx, [](int, int) { return 17; });
+    EXPECT_TRUE(keptHigher.hookApplied);
+    EXPECT_EQ(4, keptHigher.originalKept);
+    EXPECT_EQ(17, keptHigher.extraDie);
+    EXPECT_EQ(17, keptHigher.roll.kept);
+    EXPECT_EQ("17 (Lucky 4/17)", describeD20WithHook(keptHigher));
+
+    auto keptOriginal = applyRollHooks(highHook, D20Roll {15, 15, 0, Edge::None}, ctx, [](int, int) { return 6; });
+    EXPECT_EQ(15, keptOriginal.roll.kept);
+    EXPECT_EQ("15 (Lucky 15/6)", describeD20WithHook(keptOriginal));
+
+    ctx.kind = RollKind::Attack;
+    ctx.criticalThreat = true;
+    std::vector<RegisteredRollHook> lowHook {
+        {3, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::ExtraDieKeepLower, 0, false, "Lucky"};
+         }},
+    };
+    auto keptLower = applyRollHooks(lowHook, D20Roll {20, 20, 0, Edge::None}, ctx, [](int, int) { return 9; });
+    EXPECT_EQ(20, keptLower.originalKept);
+    EXPECT_EQ(9, keptLower.extraDie);
+    EXPECT_EQ(9, keptLower.roll.kept);
+    EXPECT_EQ("9 (Lucky 20/9)", describeD20WithHook(keptLower));
+}

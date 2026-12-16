@@ -137,6 +137,14 @@ RollHookResult applyRollHooks(const std::vector<RegisteredRollHook> &hooks,
         case RollHookAction::TurnOutcome:
             result.turnedOutcome = true;
             return result;
+        case RollHookAction::ExtraDieKeepHigher:
+            result.extraDie = draw();
+            result.roll.kept = std::max(result.originalKept, result.extraDie);
+            return result;
+        case RollHookAction::ExtraDieKeepLower:
+            result.extraDie = draw();
+            result.roll.kept = std::min(result.originalKept, result.extraDie);
+            return result;
         case RollHookAction::None:
         default:
             break;
@@ -154,7 +162,11 @@ std::string describeD20WithHook(const RollHookResult &result) {
     case RollHookAction::Reroll: {
         std::string label = result.tag.empty() ? "reroll" : result.tag;
         std::string before = describeD20(result.originalKept, result.roll.first, result.roll.second, result.roll.edge);
-        return std::to_string(result.roll.kept) + " (" + label + " from " + before + ")";
+        std::string text = std::to_string(result.roll.kept) + " (" + label + " from " + before + ")";
+        if (result.bonus != 0) {
+            text += (result.bonus >= 0 ? " +" : " ") + std::to_string(result.bonus);
+        }
+        return text;
     }
     case RollHookAction::AddBonus: {
         std::string sign = result.bonus >= 0 ? " +" : " ";
@@ -164,6 +176,16 @@ std::string describeD20WithHook(const RollHookResult &result) {
     case RollHookAction::TurnOutcome: {
         std::string label = result.tag.empty() ? "turned" : result.tag;
         return base + " (" + label + ")";
+    }
+    case RollHookAction::ExtraDieKeepHigher:
+    case RollHookAction::ExtraDieKeepLower: {
+        std::string label = result.tag.empty() ? "lucky" : result.tag;
+        std::string text = std::to_string(result.roll.kept) + " (" + label + " " +
+                           std::to_string(result.originalKept) + "/" + std::to_string(result.extraDie) + ")";
+        if (result.bonus != 0) {
+            text += (result.bonus >= 0 ? " +" : " ") + std::to_string(result.bonus);
+        }
+        return text;
     }
     case RollHookAction::None:
     default:

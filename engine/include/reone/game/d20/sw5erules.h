@@ -107,6 +107,8 @@ enum class RollHookAction {
     Reroll,
     AddBonus,
     TurnOutcome,
+    ExtraDieKeepHigher,
+    ExtraDieKeepLower,
 };
 
 struct RollHookContext {
@@ -119,6 +121,8 @@ struct RollHookContext {
     int targetNumber {0};
     bool currentlyPassing {false};
     int rerollCount {0};
+    bool criticalThreat {false};
+    bool hostileRoll {true};
 };
 
 struct RollHookDecision {
@@ -135,6 +139,7 @@ struct RollHookResult {
     bool hookApplied {false};
     RollHookAction action {RollHookAction::None};
     int originalKept {0};
+    int extraDie {0};
     int appliedHookId {0};
     bool consumed {false};
     std::string tag;
@@ -268,6 +273,23 @@ int superiorityDieCount(int martialLevel);
 int superiorityDieSides(int martialLevel);
 int maneuversKnownLimit(int martialLevel);
 int rollSuperiorityDie(int martialLevel, const RandomIntFn &random = {});
+
+/**
+ * COMBAT-5: SW5e Luck and Leadership feats & shared crit/kill hook constants.
+ */
+constexpr char kLuckPoolId[] = "luck";
+constexpr char kGalvanizingPoolId[] = "galvanizing_presence";
+constexpr char kSnappyInterjectionPoolId[] = "snappy_interjection";
+constexpr int kLuckyMaxPoints = 3;
+constexpr float kBountifulLuckRangeMeters = 9.0f;
+constexpr float kBountifulLuckLockoutSeconds = kUntilEndOfNextTurnSeconds;
+constexpr float kInspiringLeaderRangeMeters = 9.0f;
+constexpr int kInspiringLeaderMaxTargets = 6;
+constexpr float kInspiringLeaderDurationSeconds = 600.0f;
+constexpr float kGalvanizingRangeMeters = 10.0f;
+constexpr float kSnappyInterjectionRangeMeters = 10.0f;
+constexpr float kFanaticTempHpRangeMeters = 9.0f;
+constexpr float kFanaticTempHpDurationSeconds = 60.0f;
 
 } // namespace sw5e
 

@@ -270,6 +270,7 @@ void Feats::init() {
         std::string description(_strings.getText(feats->getInt(row, "description", -1)));
         std::shared_ptr<Texture> icon(_textures.getIcon(feats->getString(row, "icon"), TextureUsage::GUI));
         uint32_t minCharLevel = feats->getInt(row, "mincharlevel");
+        uint32_t minCharisma = feats->getInt(row, "mincha", 0);
         auto preReqFeat1 = static_cast<FeatType>(feats->getInt(row, "prereqfeat1"));
         auto preReqFeat2 = static_cast<FeatType>(feats->getInt(row, "prereqfeat2"));
         auto successor = static_cast<FeatType>(feats->getInt(row, "successor"));
@@ -283,6 +284,7 @@ void Feats::init() {
         feat->description = std::move(description);
         feat->icon = std::move(icon);
         feat->minCharLevel = minCharLevel;
+        feat->minCharisma = minCharisma;
         feat->preReqFeat1 = preReqFeat1;
         feat->preReqFeat2 = preReqFeat2;
         feat->successor = successor;
@@ -318,6 +320,10 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
 
     int nextCharacterLevel = attributes.getAggregateLevel() + 1;
     if (nextCharacterLevel < static_cast<int>(feat->minCharLevel)) {
+        return false;
+    }
+    int minCha = std::max<int>(static_cast<int>(feat->minCharisma), tactical_abilities::featMinCharisma(type));
+    if (minCha > 0 && attributes.charisma() < minCha) {
         return false;
     }
 
@@ -383,10 +389,12 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             int martialLevel = tactical_abilities::isManeuverFeat(feat.first)
                                    ? tactical_abilities::martialClassLevel(attributes, clazz.type())
                                    : nextCharacterLevel;
+            int minCha = std::max<int>(static_cast<int>(feat.second->minCharisma), tactical_abilities::featMinCharisma(feat.first));
             if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel) ||
                 (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2)) {
                 availability = FeatAvailability::LockedMinLevel;
-            } else if ((tactical_abilities::isManeuverFeat(feat.first) &&
+            } else if ((minCha > 0 && attributes.charisma() < minCha) ||
+                       (tactical_abilities::isManeuverFeat(feat.first) &&
                         tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) ||
                        (isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||
                        (isValidFeat(feat.second->preReqFeat2) && !attributes.hasFeat(feat.second->preReqFeat2))) {

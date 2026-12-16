@@ -72,6 +72,10 @@ constexpr int kParryManeuver = 321;
 constexpr int kFirstManeuver = kCommandersStrike;
 constexpr int kLastManeuver = kParryManeuver;
 
+// COMBAT-5: SW5e Luck & Leadership (`spells.2da` rows 322..323, `feat.2da` rows 310..315).
+constexpr int kInspiringLeader = 322;
+constexpr int kGalvanizingPresence = 323;
+
 constexpr int kFeatCommandersStrike = 300;
 constexpr int kFeatDistractingBlow = 301;
 constexpr int kFeatTripAttack = 302;
@@ -86,8 +90,18 @@ constexpr int kFeatParryManeuver = 309;
 constexpr int kFirstManeuverFeat = kFeatCommandersStrike;
 constexpr int kLastManeuverFeat = kFeatParryManeuver;
 
+constexpr int kFeatLucky = 310;
+constexpr int kFeatBountifulLuck = 311;
+constexpr int kFeatInspiringLeader = 312;
+constexpr int kFeatGalvanizingPresence = 313;
+constexpr int kFeatSnappyInterjection = 314;
+constexpr int kFeatFanatic = 315;
+
+constexpr int kFirstCombat5Feat = kFeatLucky;
+constexpr int kLastCombat5Feat = kFeatFanatic;
+
 constexpr int kFirstAbility = kTacticalRoll;
-constexpr int kLastAbility = kParryManeuver;
+constexpr int kLastAbility = kGalvanizingPresence;
 
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
@@ -123,6 +137,15 @@ inline bool isReactionManeuver(int spellId) {
 inline bool isManeuverFeat(FeatType feat) {
     int id = static_cast<int>(feat);
     return id >= kFirstManeuverFeat && id <= kLastManeuverFeat;
+}
+
+inline bool isCombat5Feat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstCombat5Feat && id <= kLastCombat5Feat;
+}
+
+inline int featMinCharisma(FeatType feat) {
+    return static_cast<int>(feat) == kFeatInspiringLeader ? 13 : 0;
 }
 
 inline int maneuverSpellForFeat(FeatType feat) {
@@ -222,6 +245,17 @@ void tryTriggerMissReaction(
     Creature &attacker,
     Creature &defender,
     bool ranged);
+
+/** COMBAT-5 / COMBAT-4 shared once-per-round bonus weapon attack on a critical hit or kill. */
+bool grantBonusAttackOnCritOrKill(
+    Game &game,
+    Creature &attacker,
+    Object &triggerTarget,
+    bool meleeOnly,
+    const std::string &sourceLabel);
+
+/** COMBAT-5 Fanatic: nearby allies within 9 m with Fanatic gain 1d4 + Con Temp HP when a creature drops to 0 HP. */
+void onCreatureDroppedToZeroHp(Game &game, Creature &fallen);
 
 } // namespace tactical_abilities
 

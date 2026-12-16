@@ -511,6 +511,7 @@ void CharacterGeneration::finish() {
                 // the developer shortcut.
                 player->setImmortal(_game.options().game.immortalPlayer);
                 player->setAutoCombat(_game.options().game.autoCombat);
+                grantDueForms(_character.attributes, 50);
                 player->attributes() = _character.attributes;
                 // Retail saves mark the player character IsPC; its force
                 // points follow the player progression (design note c03_stats).
@@ -521,6 +522,7 @@ void CharacterGeneration::finish() {
                     player->setSpeciesLook(_character.species);
                 }
                 player->initializeGeneratedVitality();
+                player->syncSuperiorityPool();
 
                 player->setOnHeartbeat("k_hen_heartbt01");
                 player->setOnSpawn("k_hen_spawn01");

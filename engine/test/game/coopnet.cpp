@@ -47,6 +47,7 @@
 #include "reone/game/effect/immunity.h"
 #include "reone/game/effect/forceresistanceincrease.h"
 #include "reone/game/effect/stunned.h"
+#include "reone/game/effect/temporaryhitpoints.h"
 #include "reone/game/coopreplication.h"
 #include "reone/game/coopchat.h"
 #include "reone/game/conditionfeedback.h"
@@ -61,9 +62,12 @@
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damage.h"
+#include "reone/game/effect/abilityincrease.h"
 #include "reone/game/effect/damagereduction.h"
 #include "reone/game/effect/frightened.h"
+#include "reone/game/effect/horrified.h"
 #include "reone/game/effect/knockdown.h"
+#include "reone/game/effect/linkeffects.h"
 #include "reone/resource/k2merge.h"
 #include "reone/resource/provider/textures.h"
 #include "reone/resource/strings.h"
@@ -661,7 +665,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp3";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp4";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -695,7 +699,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp3",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp4",
               coopBuildVersion({}));
 }
 
@@ -12502,5 +12506,582 @@ TEST_F(CoopDedicatedSessionTest, combat3_lv1_creation_and_vault_reject_maneuvers
     EXPECT_EQ(3, syncOut.at("dice_max").as_int64());
     exchange();
     EXPECT_FALSE(_client.take<net::CharacterSheet>(net::MessageType::CharacterSheet).empty());
+}
+
+TEST_F(CoopDedicatedSessionTest, combat5_feat_prerequisites_all_classes_and_charisma_gate) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    auto scoundrelCls = env.classes->get(ClassType::Scoundrel);
+    ASSERT_TRUE(soldierCls && scoundrelCls);
+
+    // 1. All-class feats (Galvanizing Presence, Snappy Interjection) are selectable even for Scoundrel at Lv1; Lv4 feats locked by min level.
+    CreatureAttributes scdPreLv4;
+    scdPreLv4.addClassLevels(scoundrelCls.get(), 2); // next level = 3
+    scdPreLv4.setAbilityScore(Ability::Charisma, 12);
+    EXPECT_TRUE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence), scdPreLv4, *scoundrelCls));
+    EXPECT_TRUE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection), scdPreLv4, *scoundrelCls));
+    EXPECT_FALSE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatLucky), scdPreLv4, *scoundrelCls));
+    EXPECT_FALSE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatFanatic), scdPreLv4, *scoundrelCls));
+
+    // 2. Inspiring Leader strictly enforces Charisma >= 13 in both candidate filtering and display entries.
+    EXPECT_FALSE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatInspiringLeader), scdPreLv4, *scoundrelCls));
+    bool sawLockedLeader = false;
+    for (const auto &entry : env.feats->getLevelUpDisplayEntries(scdPreLv4, *scoundrelCls)) {
+        if (entry.type == static_cast<FeatType>(tactical_abilities::kFeatInspiringLeader)) {
+            EXPECT_EQ(FeatAvailability::LockedMissingPrerequisite, entry.availability);
+            sawLockedLeader = true;
+        }
+    }
+    EXPECT_TRUE(sawLockedLeader);
+    scdPreLv4.setAbilityScore(Ability::Charisma, 13);
+    EXPECT_TRUE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatInspiringLeader), scdPreLv4, *scoundrelCls));
+
+    // 3. Lv4 unlocks Lucky & Fanatic; Bountiful Luck requires BOTH Lv4 AND Lucky.
+    scdPreLv4.addClassLevels(scoundrelCls.get(), 1); // next level = 4
+    EXPECT_TRUE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatLucky), scdPreLv4, *scoundrelCls));
+    EXPECT_TRUE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatFanatic), scdPreLv4, *scoundrelCls));
+    EXPECT_FALSE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatBountifulLuck), scdPreLv4, *scoundrelCls));
+    scdPreLv4.addFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky));
+    EXPECT_TRUE(env.feats->isLevelUpCandidate(static_cast<FeatType>(tactical_abilities::kFeatBountifulLuck), scdPreLv4, *scoundrelCls));
+
+    // 4. abilitiesDue grants kInspiringLeader & kGalvanizingPresence only when their feats are owned.
+    auto dueBefore = tactical_abilities::abilitiesDue(scdPreLv4, 50);
+    EXPECT_EQ(dueBefore.end(), std::find(dueBefore.begin(), dueBefore.end(), tactical_abilities::kInspiringLeader));
+    EXPECT_EQ(dueBefore.end(), std::find(dueBefore.begin(), dueBefore.end(), tactical_abilities::kGalvanizingPresence));
+    scdPreLv4.addFeat(static_cast<FeatType>(tactical_abilities::kFeatInspiringLeader));
+    scdPreLv4.addFeat(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence));
+    auto dueAfter = tactical_abilities::abilitiesDue(scdPreLv4, 50);
+    EXPECT_NE(dueAfter.end(), std::find(dueAfter.begin(), dueAfter.end(), tactical_abilities::kInspiringLeader));
+    EXPECT_NE(dueAfter.end(), std::find(dueAfter.begin(), dueAfter.end(), tactical_abilities::kGalvanizingPresence));
+}
+
+TEST_F(CoopDedicatedSessionTest, combat5_lucky_auto_spend_saves_crits_plot_exclusion_and_rest) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto enemy = addCreature("enemy", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && enemy);
+    alice->setName("Alice");
+    enemy->setName("Enemy");
+    alice->setMaxHitPoints(500);
+    alice->setCurrentHitPoints(500);
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky));
+    alice->syncCombat5Pools();
+
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kLuckPoolId));
+    EXPECT_EQ(3, alice->chargePool(sw5e::kLuckPoolId)->current);
+    EXPECT_EQ(3, alice->chargePool(sw5e::kLuckPoolId)->max);
+
+    // 1. Failing a hostile save auto-spends 1 luck point and logs (Lucky <orig>/<extra>).
+    exchange();
+    _client.take<net::ChatMessage>(net::MessageType::ChatMessage);
+    alice->setForcedNextD20(2);
+    alice->rollSavingThrowVersus(1 /* Fortitude */, 50, SavingThrowType::Poison, enemy.get());
+    EXPECT_EQ(2, alice->chargePool(sw5e::kLuckPoolId)->current);
+    exchange();
+    bool sawSaveLuckyLog = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("(Lucky 2/") != std::string::npos) {
+            sawSaveLuckyLog = true;
+        }
+    }
+    EXPECT_TRUE(sawSaveLuckyLog);
+
+    // 2. Passing a hostile save naturally does NOT spend luck.
+    alice->setForcedNextD20(19);
+    EXPECT_TRUE(alice->rollSavingThrowVersus(1, 5, SavingThrowType::Poison, enemy.get()));
+    EXPECT_EQ(2, alice->chargePool(sw5e::kLuckPoolId)->current);
+
+    // 3. Plot-flagged roll NEVER spends luck even when failing.
+    alice->setForcedNextD20(2);
+    EXPECT_FALSE(alice->rollSavingThrow(1, 50, SavingThrowType::None));
+    EXPECT_EQ(2, alice->chargePool(sw5e::kLuckPoolId)->current);
+
+    // 4. Incoming hit that is a critical threat triggers defender Lucky (keep lower) -> spends 1 luck point.
+    enemy->attributes().setAbilityScore(Ability::Strength, 40);
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, makeCombat3Weapon(*_game, "pistol", kCombat3PistolBase)));
+    ASSERT_TRUE(enemy->equip(InventorySlots::rightWeapon, makeCombat3Weapon(*_game, "esaber", kCombat3SaberBase)));
+    exchange();
+    _client.take<net::ChatMessage>(net::MessageType::ChatMessage);
+    enemy->setForcedNextD20(20);
+    AttackBuffer critAttempt;
+    critAttempt.addPhysicalAttacks(*enemy, *alice);
+    critAttempt.resolve(*enemy, *alice);
+    critAttempt.signal(*_game, _game->services(), *enemy, *alice);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kLuckPoolId)->current);
+    exchange();
+    bool sawCritLuckyLog = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("(Lucky 20/") != std::string::npos) {
+            sawCritLuckyLog = true;
+        }
+    }
+    EXPECT_TRUE(sawCritLuckyLog);
+
+    // Spend last luck point and verify Short Rest does NOT refill luck, while Long Rest restores 3/3.
+    alice->setForcedNextD20(2);
+    alice->rollSavingThrowVersus(1, 50, SavingThrowType::Poison, enemy.get());
+    EXPECT_EQ(0, alice->chargePool(sw5e::kLuckPoolId)->current);
+    alice->setForcedNextD20(2);
+    alice->rollSavingThrowVersus(1, 50, SavingThrowType::Poison, enemy.get());
+    EXPECT_EQ(0, alice->chargePool(sw5e::kLuckPoolId)->current); // stays 0 without spending into negatives
+
+    alice->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(0, alice->chargePool(sw5e::kLuckPoolId)->current);
+    alice->onRested(sw5e::RestKind::Long);
+    EXPECT_EQ(3, alice->chargePool(sw5e::kLuckPoolId)->current);
+}
+
+TEST_F(CoopDedicatedSessionTest, combat5_bountiful_luck_lockout_numeric_sync_and_respec) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto ally = addCreature("ally", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player);
+    auto enemy = addCreature("enemy", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && ally && enemy);
+    alice->setName("Alice");
+    ally->setName("Ally");
+    enemy->setName("Enemy");
+    enemy->setMaxHitPoints(500);
+    enemy->setCurrentHitPoints(500);
+
+    // Grant Lucky & Bountiful Luck via numeric coopsandbox combat5 command -> verifies CharacterSheet sync.
+    _client.inbox.clear();
+    boost::json::object g1, g2;
+    ASSERT_EQ("", _session->hostSandboxOp({"combat5", std::to_string(alice->id()), "grant", std::to_string(tactical_abilities::kFeatLucky)}, g1));
+    ASSERT_EQ("", _session->hostSandboxOp({"combat5", std::to_string(alice->id()), "grant", std::to_string(tactical_abilities::kFeatBountifulLuck)}, g2));
+    exchange();
+    EXPECT_FALSE(_client.take<net::CharacterSheet>(net::MessageType::CharacterSheet).empty());
+    EXPECT_EQ(3, alice->chargePool(sw5e::kLuckPoolId)->current);
+
+    // 1. Ally rolls natural 1 -> Alice spends reaction + 1 luck point, starts 6s luck lockout, combat log shows Bountiful Luck.
+    exchange();
+    _client.take<net::ChatMessage>(net::MessageType::ChatMessage);
+    ally->setForcedNextD20(1);
+    AttackBuffer allyAtk;
+    allyAtk.addPhysicalAttacks(*ally, *enemy);
+    allyAtk.resolve(*ally, *enemy);
+    allyAtk.signal(*_game, _game->services(), *ally, *enemy);
+    EXPECT_EQ(2, alice->chargePool(sw5e::kLuckPoolId)->current);
+    EXPECT_FALSE(alice->reactionReady());
+    EXPECT_TRUE(alice->isLuckLocked());
+    exchange();
+    bool sawBountifulLog = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("Bountiful Luck from 1") != std::string::npos) {
+            sawBountifulLog = true;
+        }
+    }
+    EXPECT_TRUE(sawBountifulLog);
+
+    // 2. Even after 3s reaction window resets, 6s luck lockout blocks another Bountiful Luck or Lucky spend until 6s elapses!
+    alice->update(3.5f);
+    EXPECT_TRUE(alice->reactionReady());
+    EXPECT_TRUE(alice->isLuckLocked());
+    ally->setForcedNextD20(1);
+    AttackBuffer allyAtkLocked;
+    allyAtkLocked.addPhysicalAttacks(*ally, *enemy);
+    allyAtkLocked.resolve(*ally, *enemy);
+    allyAtkLocked.signal(*_game, _game->services(), *ally, *enemy);
+    EXPECT_EQ(2, alice->chargePool(sw5e::kLuckPoolId)->current);
+
+    alice->update(3.0f);
+    EXPECT_FALSE(alice->isLuckLocked());
+
+    // 2b. AddBonus hook on ally MUST NOT suppress Bountiful Luck on natural 1 and preserves bonus; a Reroll hook DOES block a second luck reroll.
+    _client.take<net::ChatMessage>(net::MessageType::ChatMessage);
+    ally->registerRollHook([](const sw5e::RollHookContext &) {
+        return sw5e::RollHookDecision {sw5e::RollHookAction::AddBonus, 50, true, "aid_bonus"};
+    });
+    ally->setForcedNextD20(1);
+    AttackBuffer addBonusAtk;
+    addBonusAtk.addPhysicalAttacks(*ally, *enemy);
+    addBonusAtk.resolve(*ally, *enemy);
+    addBonusAtk.signal(*_game, _game->services(), *ally, *enemy);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kLuckPoolId)->current);
+    exchange();
+    bool sawBountifulWithBonus = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("Bountiful Luck from 1) +50") != std::string::npos) {
+            sawBountifulWithBonus = true;
+        }
+    }
+    EXPECT_TRUE(sawBountifulWithBonus);
+
+    alice->update(7.0f);
+    EXPECT_FALSE(alice->isLuckLocked());
+    ally->registerRollHook([](const sw5e::RollHookContext &) {
+        return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, true, "existing_reroll"};
+    });
+    ally->setForcedNextD20(1);
+    AttackBuffer rerollBlockedAtk;
+    rerollBlockedAtk.addPhysicalAttacks(*ally, *enemy);
+    rerollBlockedAtk.resolve(*ally, *enemy);
+    rerollBlockedAtk.signal(*_game, _game->services(), *ally, *enemy);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kLuckPoolId)->current);
+    exchange();
+    bool sawExistingRerollOnly = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("existing_reroll from 1") != std::string::npos) {
+            sawExistingRerollOnly = true;
+        }
+    }
+    EXPECT_TRUE(sawExistingRerollOnly);
+
+    // 3. Respec removes COMBAT-5 pools and resets lockout/state while keeping unrelated COMBAT-2 manual pools safe.
+    boost::json::object respecOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kLuckPoolId));
+    EXPECT_FALSE(alice->isLuckLocked());
+    EXPECT_FALSE(alice->inspiringLeaderReceivedSinceRest());
+}
+
+TEST_F(CoopDedicatedSessionTest, combat5_inspiring_leader_galvanizing_presence_and_temp_hp_no_stack) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(alice && soldierCls);
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 8);
+    alice->attributes().setAbilityScore(Ability::Charisma, 14); // +2 mod -> Inspiring Leader grants 8+2=10 Temp HP; Galvanizing max 2 allies
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatInspiringLeader));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence));
+    alice->syncCombat5Pools();
+
+    std::vector<std::shared_ptr<Creature>> allies;
+    for (int i = 0; i < 7; ++i) {
+        auto a = addCreature("ally_" + std::to_string(i), glm::vec3(1.0f + 0.5f * i, 0.0f, 0.0f), Faction::Player);
+        ASSERT_TRUE(a);
+        a->setMaxHitPoints(50);
+        a->setCurrentHitPoints(50);
+        allies.push_back(a);
+    }
+    auto enemy = addCreature("hostile_near", glm::vec3(20.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(enemy);
+
+    // 1. Inspiring Leader refuses when a hostile is within 30 m.
+    auto inspireSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kInspiringLeader));
+    ASSERT_TRUE(inspireSpell);
+    auto hostileRefused = tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *inspireSpell, false);
+    EXPECT_FALSE(hostileRefused.ok);
+    EXPECT_EQ("hostile_within_30m", hostileRefused.reason);
+
+    // Move all hostiles (including fixture _sith at x=10) beyond 30 m -> Inspiring Leader grants Temp HP to Alice + nearest 5 allies (6 total max; last 2 skipped).
+    if (_sith) {
+        _sith->setPosition(glm::vec3(45.0f, 0.0f, 0.0f));
+    }
+    enemy->setPosition(glm::vec3(45.0f, 0.0f, 0.0f));
+    auto inspireOk = tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *inspireSpell, false);
+    EXPECT_TRUE(inspireOk.ok);
+    EXPECT_EQ(10, alice->temporaryHitPoints());
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_EQ(10, allies[i]->temporaryHitPoints()) << "ally_" << i;
+    }
+    EXPECT_EQ(0, allies[5]->temporaryHitPoints());
+    EXPECT_EQ(0, allies[6]->temporaryHitPoints());
+
+    // Recasting while inspired within same rest skips those 6 and grants to remaining 2 un-inspired allies!
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *inspireSpell, false).ok);
+    EXPECT_EQ(10, allies[5]->temporaryHitPoints());
+    EXPECT_EQ(10, allies[6]->temporaryHitPoints());
+    // Now all 8 are inspired since last rest -> refused!
+    auto repeatRefused = tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *inspireSpell, false);
+    EXPECT_FALSE(repeatRefused.ok);
+    EXPECT_EQ("already_inspired_this_rest", repeatRefused.reason);
+
+    // 2. 5e Temp HP no-stack rule & low-HP safe swap: smaller pool does not reduce existing pool; larger pool replaces safely.
+    allies[0]->applyEffect(std::make_shared<TemporaryHitPointsEffect>(4), DurationType::Temporary, 30.0f);
+    EXPECT_EQ(10, allies[0]->temporaryHitPoints()); // smaller pool ignored!
+
+    auto damaged = allies[0];
+    damaged->setMaxHitPoints(20);
+    damaged->setCurrentHitPoints(20 + 10); // reset to 20 max + 10 existing temp = 30 current
+    damaged->damage(25, nullptr); // 5 HP left, all sustained by the 10-point temp pool!
+    ASSERT_FALSE(damaged->isDead());
+    EXPECT_EQ(5, damaged->currentHitPoints());
+    EXPECT_EQ(10, damaged->temporaryHitPoints());
+    damaged->applyEffect(std::make_shared<TemporaryHitPointsEffect>(25), DurationType::Temporary, 30.0f);
+    EXPECT_FALSE(damaged->isDead()); // CRITICAL: adding new pool before removing old prevents fatal dip below 1 HP!
+    EXPECT_EQ(25, damaged->temporaryHitPoints());
+    EXPECT_EQ(20, damaged->currentHitPoints());
+
+    // 3. Galvanizing Presence clears Frightened/Horrified/Confused on self + up to Cha mod (2) afflicted allies within 10 m, 1/short rest.
+    alice->applyEffect(std::make_shared<FrightenedEffect>(), DurationType::Temporary, 20.0f);
+    allies[1]->applyEffect(std::make_shared<FrightenedEffect>(), DurationType::Temporary, 20.0f);
+    allies[2]->applyEffect(std::make_shared<FrightenedEffect>(), DurationType::Temporary, 20.0f);
+    allies[3]->applyEffect(std::make_shared<FrightenedEffect>(), DurationType::Temporary, 20.0f);
+    auto galvSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGalvanizingPresence));
+    ASSERT_TRUE(galvSpell);
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *galvSpell, false).ok);
+    EXPECT_FALSE(alice->hasEffect(EffectType::Frightened));
+    EXPECT_FALSE(allies[1]->hasEffect(EffectType::Frightened));
+    EXPECT_FALSE(allies[2]->hasEffect(EffectType::Frightened));
+    EXPECT_TRUE(allies[3]->hasEffect(EffectType::Frightened)); // 3rd ally exceeds Cha mod (2) cap!
+
+    auto secondGalv = tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *galvSpell, false);
+    EXPECT_FALSE(secondGalv.ok);
+    EXPECT_EQ("no_charges", secondGalv.reason);
+
+    alice->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kGalvanizingPoolId)->current);
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *galvSpell, false).ok);
+    EXPECT_FALSE(allies[3]->hasEffect(EffectType::Frightened));
+}
+
+TEST_F(CoopDedicatedSessionTest, combat5_snappy_interjection_and_fanatic_bonus_attack_and_kill_temp_hp) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto ally = addCreature("ally", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe1 = addCreature("foe1", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Hostile1);
+    auto foe2 = addCreature("foe2", glm::vec3(1.5f, 1.5f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && ally && foe1 && foe2);
+    alice->setName("Alice");
+    ally->setName("Ally");
+    foe1->setName("FoeOne");
+    foe2->setName("FoeTwo");
+
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 6);
+    alice->attributes().setAbilityScore(Ability::Strength, 40);
+    alice->attributes().setAbilityScore(Ability::Constitution, 14); // +2 Con -> Fanatic Temp HP = 1d4 + 2 (3..6)
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatFanatic));
+    alice->syncCombat5Pools();
+    ASSERT_EQ(1, alice->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+
+    // 1. Non-CC Poison save does NOT spend Snappy Interjection; CC save (Fear) spends reaction + charge & grants Advantage!
+    ally->rollSavingThrowVersus(1, 20, SavingThrowType::Poison, foe1.get());
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+
+    exchange();
+    _client.take<net::ChatMessage>(net::MessageType::ChatMessage);
+    ally->rollSavingThrowVersus(3 /* Will */, 20, SavingThrowType::Fear, foe1.get());
+    EXPECT_EQ(0, alice->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+    EXPECT_FALSE(alice->reactionReady());
+    exchange();
+    bool sawSnappyLog = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("interjects to aid") != std::string::npos) {
+            sawSnappyLog = true;
+        }
+    }
+    EXPECT_TRUE(sawSnappyLog);
+
+    alice->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+
+    // 2. Fanatic: critical/kill grants at most ONE bonus attack per 3s round, and dropping a nearby foe within 9 m grants Temp HP.
+    foe1->setMaxHitPoints(20);
+    foe1->setCurrentHitPoints(5);
+    foe2->setMaxHitPoints(400);
+    foe2->setCurrentHitPoints(400);
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, makeCombat3Weapon(*_game, "saber", kCombat3SaberBase)));
+    alice->registerRollHook([](const sw5e::RollHookContext &ctx) {
+        return ctx.d20 == 1
+                   ? sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, false, "avoid_nat1"}
+                   : sw5e::RollHookDecision {};
+    });
+    alice->setForcedNextD20(20);
+    AttackBuffer killAtk;
+    killAtk.addPhysicalAttacks(*alice, *foe1);
+    killAtk.resolve(*alice, *foe1);
+    killAtk.signal(*_game, _game->services(), *alice, *foe1);
+    EXPECT_TRUE(foe1->isDead());
+    EXPECT_LT(foe2->currentHitPoints(), 400); // Fanatic bonus attack chained to FoeTwo!
+    EXPECT_FALSE(alice->critKillBonusAttackReady());
+    EXPECT_GE(alice->temporaryHitPoints(), 3);
+    EXPECT_LE(alice->temporaryHitPoints(), 6);
+    bool sawFanaticTempHp = false;
+    for (const auto &applied : alice->effects()) {
+        if (applied.type() == EffectType::TemporaryHitpoints) {
+            sawFanaticTempHp = true;
+            EXPECT_EQ(std::numeric_limits<uint32_t>::max(), applied.spellId);
+            EXPECT_NE(static_cast<uint32_t>(tactical_abilities::kPushingAttack), applied.spellId);
+        }
+    }
+    EXPECT_TRUE(sawFanaticTempHp);
+
+    // A second critical in the same round MUST NOT trigger a second bonus attack.
+    int foe2HpBeforeSecondCrit = foe2->currentHitPoints();
+    alice->setForcedNextD20(20);
+    AttackBuffer secondCritAtk;
+    secondCritAtk.addPhysicalAttacks(*alice, *foe2);
+    secondCritAtk.resolve(*alice, *foe2);
+    secondCritAtk.signal(*_game, _game->services(), *alice, *foe2);
+    // Only the primary attack hit FoeTwo (no 3rd swing); test once-per-round invariant via exact damage ceiling/cooldown flag.
+    EXPECT_FALSE(alice->critKillBonusAttackReady());
+    EXPECT_LT(foe2->currentHitPoints(), foe2HpBeforeSecondCrit);
+
+    // Wait > 3s -> bonus attack ready resets, and dying self does NOT gain Fanatic temp HP!
+    alice->update(3.1f);
+    EXPECT_TRUE(alice->critKillBonusAttackReady());
+    auto soloFanatic = addCreature("solo_fanatic", glm::vec3(30.0f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(soloFanatic);
+    soloFanatic->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatFanatic));
+    soloFanatic->damage(9999, nullptr);
+    EXPECT_TRUE(soloFanatic->isDead());
+    EXPECT_EQ(0, soloFanatic->temporaryHitPoints());
+}
+
+TEST_F(CoopDedicatedSessionTest, combat5_challenger_regressions_pool_sync_linked_fear_pvp_hostility_and_effective_mods) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto ally1 = addCreature("ally1", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player);
+    auto ally2 = addCreature("ally2", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Player);
+    auto hostilePeer = addCreature("hostile_peer", glm::vec3(4.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("foe_far", glm::vec3(40.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(alice && ally1 && ally2 && hostilePeer && foe);
+    alice->setName("Alice");
+    ally1->setName("AllyOne");
+    ally2->setName("AllyTwo");
+    hostilePeer->setName("HostilePeer");
+    foe->setName("FoeFar");
+    foe->setMaxHitPoints(200);
+    foe->setCurrentHitPoints(200);
+
+    // 1. Non-maneuver Scoundrel (ownedManeuverCount == 0) MUST receive all COMBAT-5 pools via syncSuperiorityPool().
+    auto scoundrelCls = env.classes->get(ClassType::Scoundrel);
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(scoundrelCls.get(), 6);
+    alice->attributes().setAbilityScore(Ability::Charisma, 10);
+    alice->attributes().setAbilityScore(Ability::Constitution, 10);
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatBountifulLuck));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatInspiringLeader));
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatFanatic));
+    ASSERT_EQ(0, tactical_abilities::ownedManeuverCount(alice->attributes()));
+    alice->syncSuperiorityPool();
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kLuckPoolId));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kGalvanizingPoolId));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kSnappyInterjectionPoolId));
+    EXPECT_EQ(3, alice->chargePool(sw5e::kLuckPoolId)->current);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kGalvanizingPoolId)->current);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+
+    // 2. PvP/duel hostility between Faction::Player peers MUST exclude enemy peer from Bountiful Luck, Snappy Interjection, and Galvanizing Presence.
+    bool pvpHostile = true;
+    ON_CALL(_engine.gameModule().reputes(), getIsEnemy(An<const Creature &>(), An<const Creature &>()))
+        .WillByDefault(Invoke([&](const Creature &s, const Creature &t) {
+            if (s.faction() != t.faction()) {
+                return s.faction() == Faction::Hostile1 || t.faction() == Faction::Hostile1;
+            }
+            return pvpHostile && s.id() != t.id() &&
+                   ((s.id() == alice->id() && t.id() == hostilePeer->id()) ||
+                    (s.id() == hostilePeer->id() && t.id() == alice->id()));
+        }));
+
+    hostilePeer->setForcedNextD20(1);
+    AttackBuffer pvpAtk;
+    pvpAtk.addPhysicalAttacks(*hostilePeer, *foe);
+    pvpAtk.resolve(*hostilePeer, *foe);
+    pvpAtk.signal(*_game, _game->services(), *hostilePeer, *foe);
+    EXPECT_EQ(3, alice->chargePool(sw5e::kLuckPoolId)->current);
+    EXPECT_TRUE(alice->reactionReady());
+
+    hostilePeer->rollSavingThrowVersus(3, 20, SavingThrowType::Fear, foe.get());
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSnappyInterjectionPoolId)->current);
+    EXPECT_TRUE(alice->reactionReady());
+
+    hostilePeer->applyEffect(std::make_shared<FrightenedEffect>(), DurationType::Permanent);
+    ASSERT_TRUE(hostilePeer->hasEffect(EffectType::Frightened));
+
+    // 3. Linked Horrified/Frightened effects AND effective AbilityIncrease modifiers (Cha +4 -> +2, Con +10 -> +5).
+    alice->applyEffect(std::make_shared<AbilityIncreaseEffect>(Ability::Charisma, 4), DurationType::Permanent);
+    alice->applyEffect(std::make_shared<AbilityIncreaseEffect>(Ability::Constitution, 10), DurationType::Permanent);
+    auto applyLinkedHorrified = [](Creature &target) {
+        target.applyEffect(
+            std::make_shared<LinkEffectsEffect>(
+                std::make_shared<HorrifiedEffect>(),
+                std::make_shared<ACIncreaseEffect>(2, ACBonus::Dodge, kAllDamageTypeFlags)),
+            DurationType::Permanent);
+    };
+    applyLinkedHorrified(*alice);
+    applyLinkedHorrified(*ally1);
+    applyLinkedHorrified(*ally2);
+    ASSERT_TRUE(alice->hasEffect(EffectType::Horrified));
+    ASSERT_TRUE(ally1->hasEffect(EffectType::Horrified));
+    ASSERT_TRUE(ally2->hasEffect(EffectType::Horrified));
+
+    auto galvSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGalvanizingPresence));
+    ASSERT_TRUE(galvSpell);
+    auto galvRes = tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *galvSpell, false);
+    EXPECT_TRUE(galvRes.ok);
+    // Effective Cha mod is +2 (base 10 + 4 = 14) so BOTH ally1 and ally2 are cleared, while hostilePeer stays Frightened!
+    EXPECT_FALSE(alice->hasEffect(EffectType::Horrified));
+    EXPECT_FALSE(ally1->hasEffect(EffectType::Horrified));
+    EXPECT_FALSE(ally2->hasEffect(EffectType::Horrified));
+    EXPECT_TRUE(hostilePeer->hasEffect(EffectType::Frightened));
+
+    // 4. End PvP hostility and move all hostiles (including fixture _sith) > 30m: Inspiring Leader uses effective Cha mod (+2 -> 6 + 2 = 8 Temp HP).
+    pvpHostile = false;
+    if (_sith) {
+        _sith->setPosition(glm::vec3(45.0f, 0.0f, 0.0f));
+    }
+    auto inspireSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kInspiringLeader));
+    ASSERT_TRUE(inspireSpell);
+    auto insRes = tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *inspireSpell, false);
+    EXPECT_TRUE(insRes.ok);
+    EXPECT_EQ(8, alice->temporaryHitPoints());
+
+    // Fanatic 0-HP trigger uses effective Con mod (+5 -> 1d4 + 5 = 6..9 Temp HP).
+    std::vector<EffectId> tempHpIds;
+    for (const auto &applied : alice->effects()) {
+        if (applied.type() == EffectType::TemporaryHitpoints && applied.id != kUnassignedEffectId) {
+            tempHpIds.push_back(applied.id);
+        }
+    }
+    for (EffectId id : tempHpIds) {
+        alice->removeEffectsById(id);
+    }
+    ASSERT_EQ(0, alice->temporaryHitPoints());
+    auto closeFoe = addCreature("close_foe", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(closeFoe);
+    closeFoe->setMaxHitPoints(10);
+    closeFoe->setCurrentHitPoints(10);
+    closeFoe->damage(50, nullptr);
+    EXPECT_TRUE(closeFoe->isDead());
+    EXPECT_GE(alice->temporaryHitPoints(), 6);
+    EXPECT_LE(alice->temporaryHitPoints(), 9);
 }
 

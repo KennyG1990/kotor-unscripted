@@ -17,6 +17,9 @@
 
 #include "reone/game/effect/temporaryhitpoints.h"
 
+#include <limits>
+#include <vector>
+
 #include "reone/game/object/creature.h"
 
 namespace reone {
@@ -27,13 +30,39 @@ namespace game {
 // include it, the maximum does not. Damage lowers the current value as usual;
 // when the effect ends the pool is taken away again, and a creature left
 // below 1 hit point dies (design note c08b_effects).
+// COMBAT-5 (5e): Temporary HP pools do not stack; keep the highest single pool
+// (adding the incoming pool BEFORE removing superseded pools so a damaged
+// creature never dips below 1 HP mid-swap).
 
-bool TemporaryHitPointsEffect::onApply(Object &object, const EffectInstance &) {
+bool TemporaryHitPointsEffect::onApply(Object &object, const EffectInstance &instance) {
     auto *creature = dyn_cast<Creature>(&object);
     if (!creature || creature->isDead() || _hitPoints <= 0) {
         return false;
     }
+    constexpr uint32_t kNoSpellId = std::numeric_limits<uint32_t>::max();
+    const int currentTemp = creature->temporaryHitPoints();
+    if (_hitPoints < currentTemp) {
+        return false;
+    }
+    std::vector<EffectId> previousPools;
+    bool matchesSameSpell = false;
+    for (const EffectInstance &applied : creature->effects()) {
+        if (applied.type() == EffectType::TemporaryHitpoints &&
+            applied.id != instance.id &&
+            applied.id != kUnassignedEffectId) {
+            previousPools.push_back(applied.id);
+            if (instance.spellId != kNoSpellId && applied.spellId == instance.spellId) {
+                matchesSameSpell = true;
+            }
+        }
+    }
+    if (_hitPoints == currentTemp && currentTemp > 0 && !matchesSameSpell) {
+        return false;
+    }
     creature->addTemporaryHitPoints(_hitPoints);
+    for (EffectId oldId : previousPools) {
+        creature->removeEffectsById(oldId);
+    }
     return true;
 }
 

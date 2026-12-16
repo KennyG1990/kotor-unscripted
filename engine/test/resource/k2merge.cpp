@@ -305,10 +305,10 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(22u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellWave3StartRow + 10, ownSpellEndRow());
-    EXPECT_EQ(10u, ownFeatRegistry().size());
-    EXPECT_EQ(kOwnFeatStartRow + 10, ownFeatEndRow());
+    EXPECT_EQ(24u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellCombat5StartRow + 2, ownSpellEndRow());
+    EXPECT_EQ(16u, ownFeatRegistry().size());
+    EXPECT_EQ(kOwnFeatCombat5StartRow + 6, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
@@ -327,6 +327,8 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("SW_COMMANDERS_STRIKE", spellRows[312].values[0]);
     EXPECT_EQ("0", spellRows[312].values[6]);
     EXPECT_EQ("SW_PARRY", spellRows[321].values[0]);
+    EXPECT_EQ("SW_INSPIRING_LEADER", spellRows[kOwnSpellCombat5StartRow + 0].values[0]);
+    EXPECT_EQ("SW_GALVANIZING_PRESENCE", spellRows[kOwnSpellCombat5StartRow + 1].values[0]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 
@@ -346,7 +348,7 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
 
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "sol_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
     std::vector<TwoDA::Row> featRows;
     for (int i = 0; i < 60; ++i) {
         featRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(featCols.size(), "0")));
@@ -354,12 +356,22 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     appendOwnFeatRows(featCols, featRows);
     ASSERT_EQ(ownFeatEndRow(), static_cast<int>(featRows.size()));
     EXPECT_EQ("SW_MANEUVER_COMMANDER", featRows[kOwnFeatStartRow].values[0]);
-    EXPECT_EQ("0", featRows[kOwnFeatStartRow].values[5]); // allclassescanuse
-    EXPECT_EQ("1", featRows[kOwnFeatStartRow].values[6]); // sol_list
-    EXPECT_EQ("2", featRows[kOwnFeatStartRow].values[9]); // mincharlevel
+    EXPECT_EQ("0", featRows[kOwnFeatStartRow].values[5]);   // allclassescanuse
+    EXPECT_EQ("1", featRows[kOwnFeatStartRow].values[6]);   // sol_list
+    EXPECT_EQ("****", featRows[kOwnFeatStartRow].values[7]); // sct_list stays blank for Soldier/Commando maneuvers
+    EXPECT_EQ("2", featRows[kOwnFeatStartRow].values[11]);  // mincharlevel
     EXPECT_EQ("SW_MANEUVER_PARRY", featRows[kOwnFeatStartRow + 9].values[0]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), featRows[kOwnFeatStartRow].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), featRows[kOwnFeatStartRow + 9].values[2]);
+    // COMBAT-5 feats propagate all *_list columns (sol_list, sct_list, scd_list) when allclassescanuse == "1".
+    EXPECT_EQ("SW_FEAT_LUCKY", featRows[kOwnFeatCombat5StartRow + 0].values[0]);
+    EXPECT_EQ("1", featRows[kOwnFeatCombat5StartRow + 0].values[5]);
+    EXPECT_EQ("1", featRows[kOwnFeatCombat5StartRow + 0].values[6]); // sol_list
+    EXPECT_EQ("1", featRows[kOwnFeatCombat5StartRow + 0].values[7]); // sct_list
+    EXPECT_EQ("1", featRows[kOwnFeatCombat5StartRow + 0].values[8]); // scd_list
+    EXPECT_EQ("4", featRows[kOwnFeatCombat5StartRow + 0].values[11]); // mincharlevel
+    EXPECT_EQ("310", featRows[kOwnFeatCombat5StartRow + 1].values[9]); // Bountiful Luck requires Lucky (310)
+    EXPECT_EQ("SW_FEAT_FANATIC", featRows[kOwnFeatCombat5StartRow + 5].values[0]);
 
     std::vector<OwnFeatRowDef> extraFeats {
         {ownFeatEndRow(), "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1", nullptr},

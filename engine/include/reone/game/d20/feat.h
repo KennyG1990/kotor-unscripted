@@ -37,6 +37,7 @@ struct Feat {
     std::string description;
     std::shared_ptr<graphics::Texture> icon;
     uint32_t minCharLevel {0};
+    uint32_t minCharisma {0};
     FeatType preReqFeat1 {FeatType::Invalid};
     FeatType preReqFeat2 {FeatType::Invalid};
     FeatType successor {FeatType::Invalid};

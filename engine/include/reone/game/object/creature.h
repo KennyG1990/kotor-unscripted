@@ -42,6 +42,7 @@
 #include "../d20/attributes.h"
 #include "../d20/itemattributes.h"
 #include "../d20/sw5erules.h"
+#include "../d20/tacticalabilities.h"
 #include "../object.h"
 #include <unordered_map>
 
@@ -820,7 +821,9 @@ public:
         int savingThrow = 0,
         int modifier = 0,
         int targetNumber = 0,
-        bool currentlyPassing = false) const;
+        bool currentlyPassing = false,
+        bool criticalThreat = false,
+        bool hostileRoll = true) const;
 
     // COMBAT-2: single-slot caster concentration.
     void beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds = {});
@@ -835,7 +838,7 @@ public:
     // debilitated (stunned), when dead, when the trigger was itself a
     // reaction, and for a dead or plot-flagged trigger.
     bool reactionReady() const;
-    bool tryConsumeReaction(const Object *trigger = nullptr, bool triggerFromReaction = false);
+    bool tryConsumeReaction(const Object *trigger = nullptr, bool triggerFromReaction = false) const;
     float reactionCooldown() const { return _reactionCooldown; }
 
     // COND-1 slowed levels (SW5e): every live slowed source adds its levels,
@@ -906,9 +909,23 @@ public:
 
     /** COMBAT-3: Parry reaction reduction; runs after immunity/resistance/reduction. */
     int tryApplyParryReaction(int incomingDamage, const Object *attacker);
-    bool spendCharge(const std::string &id, int count = 1);
+    bool spendCharge(const std::string &id, int count = 1) const;
     bool removeChargePool(const std::string &id);
     const sw5e::ChargePool *chargePool(const std::string &id) const;
+
+    /** COMBAT-5: SW5e Luck, Inspiring Leader, and Fanatic bonus attack state. */
+    void syncCombat5Pools();
+    void resetCombat5State();
+    float luckLockoutRemaining() const { return _luckLockoutSeconds; }
+    bool isLuckLocked() const { return _luckLockoutSeconds > 0.0f; }
+    void startLuckLockout(float seconds) const { _luckLockoutSeconds = std::max(_luckLockoutSeconds, std::max(0.0f, seconds)); }
+    bool inspiringLeaderReceivedSinceRest() const { return _inspiringLeaderReceivedSinceRest; }
+    void setInspiringLeaderReceivedSinceRest(bool used) { _inspiringLeaderReceivedSinceRest = used; }
+    bool critKillBonusAttackReady() const { return _critKillBonusAttackCooldown <= 0.0f; }
+    bool tryConsumeCritKillBonusAttack();
+    void setForcedNextD20(int d20) const { _forcedNextD20 = (d20 >= 1 && d20 <= 20) ? d20 : 0; }
+    int forcedNextD20() const { return _forcedNextD20; }
+    sw5e::D20Roll rollD20ForCombat(sw5e::Edge edge) const;
     const std::vector<sw5e::ChargePool> &chargePools() const { return _chargePools; }
     /** Restore pools as saved: invalid entries are dropped, current is clamped to max. */
     void setChargePools(const std::vector<sw5e::ChargePool> &pools);
@@ -1061,10 +1078,19 @@ public:
     int getFortitudeSave(SavingThrowType savingThrowType = SavingThrowType::All) const;
     // savingThrow: 1 = Fortitude, 2 = Reflex, 3 = Will (nwscript SAVING_THROW_*).
     int getSavingThrow(int savingThrow, SavingThrowType savingThrowType = SavingThrowType::All) const;
-    bool rollSavingThrow(int savingThrow, int difficultyClass, SavingThrowType savingThrowType = SavingThrowType::All) const;
+    bool rollSavingThrow(
+        int savingThrow,
+        int difficultyClass,
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None) const;
     /// A save against a Force power (or anything) cast by `versus`, whose
     /// active form can lower it (Force Mastery).
-    bool rollSavingThrowVersus(int savingThrow, int difficultyClass, SavingThrowType savingThrowType, const Creature *versus) const;
+    bool rollSavingThrowVersus(
+        int savingThrow,
+        int difficultyClass,
+        SavingThrowType savingThrowType,
+        const Creature *versus,
+        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None) const;
     /// RAID-3: spends a Legendary Resistance charge on a failed save against
     /// an enemy `versus`, so the save succeeds. Nothing is spent, and false is
     /// returned, with no charge left or for a missing or friendly source.
@@ -1509,7 +1535,11 @@ private:
         std::vector<uint32_t> targetIds;
         bool observedActiveEffect {false};
     } _concentration;
-    float _reactionCooldown {0.0f};
+    mutable float _reactionCooldown {0.0f};
+    mutable float _luckLockoutSeconds {0.0f};
+    bool _inspiringLeaderReceivedSinceRest {false};
+    float _critKillBonusAttackCooldown {0.0f};
+    mutable int _forcedNextD20 {0};
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
     float _shortRestSeconds {0.0f};
@@ -1526,7 +1556,7 @@ private:
     bool _shortRestQuiet {false};
     int _shortRests {0};
     int _longRests {0};
-    std::vector<sw5e::ChargePool> _chargePools;
+    mutable std::vector<sw5e::ChargePool> _chargePools;
     int _sunderPenalty {0};
     float _sunderTimer {0.0f};
     uint32_t _tauntTargetId {0};

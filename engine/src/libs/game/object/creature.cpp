@@ -2825,6 +2825,7 @@ void Creature::damage(
         if (auto *killer = damager ? dyn_cast<Creature>(damager.get()) : nullptr) {
             killer->addFuryKill();
         }
+        tactical_abilities::onCreatureDroppedToZeroHp(_game, *this);
     }
     awardKillExperience();
     {
@@ -5548,15 +5549,101 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
 // COMBAT-2: a save's d20 goes through the creature's edge. With no edge it
 // draws one die exactly as randomInt(1, 20) did; with one, the host combat
 // log shows both dice.
+static bool isHostileCombatSave(
+    const Creature &creature,
+    SavingThrowType type,
+    const Creature *versus) {
+    if (creature.plotFlag() || (versus && versus->plotFlag())) {
+        return false;
+    }
+    if (versus && versus != &creature && creature.game().services().game.reputes.getIsEnemy(*versus, creature)) {
+        return true;
+    }
+    if (!versus) {
+        switch (type) {
+        case SavingThrowType::Poison:
+        case SavingThrowType::Fear:
+        case SavingThrowType::Disease:
+        case SavingThrowType::MindAffecting:
+        case SavingThrowType::Paralysis:
+        case SavingThrowType::Trap:
+        case SavingThrowType::ForcePower:
+        case SavingThrowType::Death:
+            return true;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+static bool isCrowdControlSave(
+    SavingThrowType type,
+    tactical_abilities::CcCategory explicitCategory) {
+    if (explicitCategory != tactical_abilities::CcCategory::None) {
+        return true;
+    }
+    return type == SavingThrowType::Fear ||
+           type == SavingThrowType::MindAffecting ||
+           type == SavingThrowType::Paralysis;
+}
+
 static bool resolveSaveRoll(
     const Creature &creature,
     int savingThrow,
     int totalModifier,
     int difficultyClass,
-    const Object *versus) {
+    SavingThrowType savingThrowType,
+    const Creature *versus,
+    tactical_abilities::CcCategory ccCategory) {
 
+    const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus);
     auto edge = creature.edgeFor(sw5e::RollKind::Save, versus);
-    auto d20 = sw5e::rollD20(edge);
+    if (hostileSave &&
+        isCrowdControlSave(savingThrowType, ccCategory) &&
+        edge != sw5e::Edge::Advantage &&
+        !creature.isDead()) {
+        auto module = creature.game().module();
+        auto area = module ? module->area() : nullptr;
+        if (area) {
+            std::shared_ptr<Creature> helper;
+            uint32_t bestId = std::numeric_limits<uint32_t>::max();
+            const float maxDist2 = sw5e::kSnappyInterjectionRangeMeters * sw5e::kSnappyInterjectionRangeMeters;
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto ally = std::static_pointer_cast<Creature>(obj);
+                if (!ally || ally.get() == &creature || ally->isDead() ||
+                    ally->faction() != creature.faction() ||
+                    creature.game().services().game.reputes.getIsEnemy(*ally, creature)) {
+                    continue;
+                }
+                if (creature.getSquareDistanceTo(*ally) > maxDist2) {
+                    continue;
+                }
+                if (!ally->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection)) ||
+                    !ally->reactionReady()) {
+                    continue;
+                }
+                const auto *pool = ally->chargePool(sw5e::kSnappyInterjectionPoolId);
+                if (!pool || pool->current < 1) {
+                    continue;
+                }
+                if (ally->id() < bestId) {
+                    bestId = ally->id();
+                    helper = std::move(ally);
+                }
+            }
+            if (helper && helper->tryConsumeReaction(&creature, false) &&
+                helper->spendCharge(sw5e::kSnappyInterjectionPoolId, 1)) {
+                edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+                creature.game().floatingText().addMessage(*helper, "SNAPPY INTERJECTION!");
+                if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(&*helper, &creature,
+                                            helper->name() + " interjects to aid " + creature.name() + "'s save (Advantage)");
+                }
+            }
+        }
+    }
+    auto d20 = creature.rollD20ForCombat(edge);
     bool initialPassing = (d20.kept + totalModifier) >= difficultyClass;
     auto hooked = creature.applyRollHooks(
         sw5e::RollKind::Save,
@@ -5565,7 +5652,9 @@ static bool resolveSaveRoll(
         savingThrow,
         totalModifier,
         difficultyClass,
-        initialPassing);
+        initialPassing,
+        false,
+        hostileSave);
     bool passing = (hooked.roll.kept + totalModifier + hooked.bonus) >= difficultyClass;
     if (hooked.turnedOutcome) {
         passing = !passing;
@@ -5595,16 +5684,18 @@ bool Creature::rollFortitudeSave(
 bool Creature::rollSavingThrow(
     int savingThrow,
     int difficultyClass,
-    SavingThrowType savingThrowType) const {
+    SavingThrowType savingThrowType,
+    tactical_abilities::CcCategory ccCategory) const {
 
-    return resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType), difficultyClass, nullptr);
+    return resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType), difficultyClass, savingThrowType, nullptr, ccCategory);
 }
 
 bool Creature::rollSavingThrowVersus(
     int savingThrow,
     int difficultyClass,
     SavingThrowType savingThrowType,
-    const Creature *versus) const {
+    const Creature *versus,
+    tactical_abilities::CcCategory ccCategory) const {
 
     int modifier = 0;
     if (versus && savingThrowType == SavingThrowType::ForcePower) {
@@ -5615,7 +5706,7 @@ bool Creature::rollSavingThrowVersus(
         (_faction == Faction::Player || _puppet)) {
         modifier += 4 + (_attributes.getAggregateLevel() / 4);
     }
-    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, versus)) {
+    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, savingThrowType, versus, ccCategory)) {
         return true;
     }
     return spendLegendaryResistance(savingThrow, versus);
@@ -8149,6 +8240,15 @@ void Creature::clearRollHooks() {
     _rollHooks.clear();
 }
 
+sw5e::D20Roll Creature::rollD20ForCombat(sw5e::Edge edge) const {
+    if (_forcedNextD20 >= 1 && _forcedNextD20 <= 20) {
+        int val = _forcedNextD20;
+        _forcedNextD20 = 0;
+        return sw5e::D20Roll {val, val, edge == sw5e::Edge::None ? 0 : val, edge};
+    }
+    return sw5e::rollD20(edge);
+}
+
 sw5e::RollHookResult Creature::applyRollHooks(
     sw5e::RollKind kind,
     const sw5e::D20Roll &initialRoll,
@@ -8156,16 +8256,10 @@ sw5e::RollHookResult Creature::applyRollHooks(
     int savingThrow,
     int modifier,
     int targetNumber,
-    bool currentlyPassing) const {
+    bool currentlyPassing,
+    bool criticalThreat,
+    bool hostileRoll) const {
 
-    if (_rollHooks.empty()) {
-        sw5e::RollHookResult plain;
-        plain.roll = initialRoll;
-        plain.originalKept = initialRoll.kept;
-        return plain;
-    }
-    // Snapshot first so a hook may safely unregister itself inside its callback.
-    auto snapshot = _rollHooks;
     sw5e::RollHookContext ctx;
     ctx.kind = kind;
     ctx.roller = this;
@@ -8176,16 +8270,126 @@ sw5e::RollHookResult Creature::applyRollHooks(
     ctx.targetNumber = targetNumber;
     ctx.currentlyPassing = currentlyPassing;
     ctx.rerollCount = 0;
+    ctx.criticalThreat = criticalThreat;
+    ctx.hostileRoll = hostileRoll;
 
-    auto result = sw5e::applyRollHooks(snapshot, initialRoll, ctx);
-    if (result.hookApplied && result.consumed && result.appliedHookId > 0) {
-        int removeId = result.appliedHookId;
-        _rollHooks.erase(
-            std::remove_if(_rollHooks.begin(), _rollHooks.end(),
-                           [removeId](const sw5e::RegisteredRollHook &entry) { return entry.id == removeId; }),
-            _rollHooks.end());
+    sw5e::RollHookResult registeredResult;
+    if (!_rollHooks.empty()) {
+        // Snapshot first so a hook may safely unregister itself inside its callback.
+        auto snapshot = _rollHooks;
+        registeredResult = sw5e::applyRollHooks(snapshot, initialRoll, ctx);
+        if (registeredResult.hookApplied) {
+            if (registeredResult.consumed && registeredResult.appliedHookId > 0) {
+                int removeId = registeredResult.appliedHookId;
+                _rollHooks.erase(
+                    std::remove_if(_rollHooks.begin(), _rollHooks.end(),
+                                   [removeId](const sw5e::RegisteredRollHook &entry) { return entry.id == removeId; }),
+                    _rollHooks.end());
+            }
+            if (registeredResult.action != sw5e::RollHookAction::AddBonus) {
+                return registeredResult;
+            }
+        }
     }
-    return result;
+
+    const int carriedBonus =
+        (registeredResult.hookApplied && registeredResult.action == sw5e::RollHookAction::AddBonus)
+            ? registeredResult.bonus
+            : 0;
+
+    // COMBAT-5: passive automatic Luck & Bountiful Luck (at most one die hook per roll, never on plot rolls).
+    if (hostileRoll && !isDead()) {
+        const bool saveCurrentlyPassing = (carriedBonus != 0)
+                                              ? ((initialRoll.kept + modifier + carriedBonus) >= targetNumber)
+                                              : currentlyPassing;
+        if (kind == sw5e::RollKind::Save &&
+            !saveCurrentlyPassing &&
+            !isLuckLocked() &&
+            hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky)) &&
+            spendCharge(sw5e::kLuckPoolId, 1)) {
+            std::vector<sw5e::RegisteredRollHook> luckyHook {
+                sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                    return sw5e::RollHookDecision {sw5e::RollHookAction::ExtraDieKeepHigher, 0, false, "Lucky"};
+                }}};
+            auto luckyRes = sw5e::applyRollHooks(luckyHook, initialRoll, ctx);
+            luckyRes.bonus += carriedBonus;
+            _game.floatingText().addMessage(*this, "Lucky!");
+            return luckyRes;
+        }
+
+        if (initialRoll.kept == 1) {
+            auto module = _game.module();
+            auto area = module ? module->area() : nullptr;
+            if (area) {
+                std::shared_ptr<Creature> helper;
+                uint32_t bestId = std::numeric_limits<uint32_t>::max();
+                const float maxDist2 = sw5e::kBountifulLuckRangeMeters * sw5e::kBountifulLuckRangeMeters;
+                for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                    auto ally = std::static_pointer_cast<Creature>(obj);
+                    if (!ally || ally.get() == this || ally->isDead() ||
+                        ally->faction() != _faction ||
+                        _services.game.reputes.getIsEnemy(*ally, *this)) {
+                        continue;
+                    }
+                    if (getSquareDistanceTo(*ally) > maxDist2) {
+                        continue;
+                    }
+                    if (!ally->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatBountifulLuck)) ||
+                        ally->isLuckLocked() ||
+                        !ally->reactionReady()) {
+                        continue;
+                    }
+                    const auto *pool = ally->chargePool(sw5e::kLuckPoolId);
+                    if (!pool || pool->current < 1) {
+                        continue;
+                    }
+                    if (ally->id() < bestId) {
+                        bestId = ally->id();
+                        helper = std::move(ally);
+                    }
+                }
+                if (helper &&
+                    helper->tryConsumeReaction(this, false) &&
+                    helper->spendCharge(sw5e::kLuckPoolId, 1)) {
+                    helper->startLuckLockout(sw5e::kBountifulLuckLockoutSeconds);
+                    std::vector<sw5e::RegisteredRollHook> bHook {
+                        sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                            return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Bountiful Luck"};
+                        }}};
+                    auto bRes = sw5e::applyRollHooks(bHook, initialRoll, ctx);
+                    bRes.bonus += carriedBonus;
+                    _game.floatingText().addMessage(*helper, "Lucky!");
+                    _game.floatingText().addMessage(*this, "Lucky!");
+                    return bRes;
+                }
+            }
+        }
+
+        if (kind == sw5e::RollKind::Attack && criticalThreat) {
+            if (const auto *defender = dynamic_cast<const Creature *>(opponent);
+                defender && !defender->isDead() && !defender->plotFlag() &&
+                !defender->isLuckLocked() &&
+                defender->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky)) &&
+                defender->spendCharge(sw5e::kLuckPoolId, 1)) {
+                std::vector<sw5e::RegisteredRollHook> defHook {
+                    sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::ExtraDieKeepLower, 0, false, "Lucky"};
+                    }}};
+                auto defRes = sw5e::applyRollHooks(defHook, initialRoll, ctx);
+                defRes.bonus += carriedBonus;
+                _game.floatingText().addMessage(*defender, "Lucky!");
+                return defRes;
+            }
+        }
+    }
+
+    if (registeredResult.hookApplied) {
+        return registeredResult;
+    }
+    sw5e::RollHookResult plain;
+    plain.roll = initialRoll;
+    plain.originalKept = initialRoll.kept;
+    return plain;
 }
 
 void Creature::beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds) {
@@ -8357,7 +8561,7 @@ bool Creature::reactionReady() const {
     return _reactionCooldown <= 0.0f && !isDead() && !isDebilitated() && !isShocked();
 }
 
-bool Creature::tryConsumeReaction(const Object *trigger, bool triggerFromReaction) {
+bool Creature::tryConsumeReaction(const Object *trigger, bool triggerFromReaction) const {
     if (triggerFromReaction || !reactionReady()) {
         return false;
     }
@@ -8381,6 +8585,8 @@ void Creature::onRested(sw5e::RestKind kind) {
     }
     _shortRestSeconds = 0.0f;
     _commanderAttackForfeit = false;
+    _inspiringLeaderReceivedSinceRest = false;
+    _critKillBonusAttackCooldown = 0.0f;
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -8415,7 +8621,7 @@ void Creature::setChargePool(const std::string &id, int max, sw5e::RestKind refi
     _chargePools.push_back(sw5e::ChargePool {id, max, max, refill, refillAmount});
 }
 
-bool Creature::spendCharge(const std::string &id, int count) {
+bool Creature::spendCharge(const std::string &id, int count) const {
     for (auto &pool : _chargePools) {
         if (pool.id == id) {
             return sw5e::spendCharges(pool, count);
@@ -8434,6 +8640,7 @@ bool Creature::removeChargePool(const std::string &id) {
 }
 
 void Creature::syncSuperiorityPool() {
+    syncCombat5Pools();
     if (tactical_abilities::ownedManeuverCount(_attributes) <= 0) {
         const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
         if (existing && existing->refill == sw5e::RestKind::Short &&
@@ -8461,6 +8668,37 @@ void Creature::syncSuperiorityPool() {
             }
         }
     }
+}
+
+void Creature::syncCombat5Pools() {
+    auto syncPool = [&](FeatType feat, const char *id, int maxVal, sw5e::RestKind refill) {
+        if (hasEffectiveFeat(feat)) {
+            setChargePool(id, maxVal, refill, maxVal);
+        } else {
+            const auto *existing = chargePool(id);
+            if (existing && existing->refill == refill && existing->refillAmount == maxVal) {
+                removeChargePool(id);
+            }
+        }
+    };
+    syncPool(static_cast<FeatType>(tactical_abilities::kFeatLucky), sw5e::kLuckPoolId, sw5e::kLuckyMaxPoints, sw5e::RestKind::Long);
+    syncPool(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence), sw5e::kGalvanizingPoolId, 1, sw5e::RestKind::Short);
+    syncPool(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection), sw5e::kSnappyInterjectionPoolId, 1, sw5e::RestKind::Short);
+}
+
+void Creature::resetCombat5State() {
+    _luckLockoutSeconds = 0.0f;
+    _inspiringLeaderReceivedSinceRest = false;
+    _critKillBonusAttackCooldown = 0.0f;
+    _forcedNextD20 = 0;
+}
+
+bool Creature::tryConsumeCritKillBonusAttack() {
+    if (isDead() || isDebilitated() || _critKillBonusAttackCooldown > 0.0f) {
+        return false;
+    }
+    _critKillBonusAttackCooldown = sw5e::kRoundSeconds;
+    return true;
 }
 
 int Creature::superiorityMartialLevel() const {
@@ -8656,6 +8894,12 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     }
     if (_reactionCooldown > 0.0f) {
         _reactionCooldown = std::max(0.0f, _reactionCooldown - step);
+    }
+    if (_luckLockoutSeconds > 0.0f) {
+        _luckLockoutSeconds = std::max(0.0f, _luckLockoutSeconds - step);
+    }
+    if (_critKillBonusAttackCooldown > 0.0f) {
+        _critKillBonusAttackCooldown = std::max(0.0f, _critKillBonusAttackCooldown - step);
     }
     if (_shockedSeconds > 0.0f) {
         _shockedSeconds = std::max(0.0f, _shockedSeconds - step);

@@ -358,10 +358,14 @@ static AttackResolution computeAttack(
         targetCreature->consumeDistractedFor(attacker);
     }
     {
-        auto d20 = sw5e::rollD20(resolution.edge);
+        auto d20 = attacker.rollD20ForCombat(resolution.edge);
         bool initialPassing = attacker.hasAssuredHit() ||
                               d20.kept == 20 ||
                               (d20.kept != 1 && (d20.kept + attackBonus) >= resolution.defense);
+        bool initialCriticalThreat = !attacker.hasAssuredHit() &&
+                                     initialPassing &&
+                                     (d20.kept >= (21 - criticalThreat));
+        bool hostileAttack = !attacker.plotFlag() && !target.plotFlag();
         resolution.d20Hook = attacker.applyRollHooks(
             sw5e::RollKind::Attack,
             d20,
@@ -369,7 +373,9 @@ static AttackResolution computeAttack(
             0,
             attackBonus,
             resolution.defense,
-            initialPassing);
+            initialPassing,
+            initialCriticalThreat,
+            hostileAttack);
         resolution.roll = resolution.d20Hook.roll.kept;
         resolution.firstDie = resolution.d20Hook.roll.first;
         resolution.secondDie = resolution.d20Hook.roll.second;
@@ -738,7 +744,12 @@ void AttackBuffer::resolveMeleeSpecialAttack(
         attacker.attributes().getAggregateLevel() +
         attacker.getEffectiveAbilityModifier(Ability::Strength);
     // Versus the attacker, so a tuned boss's Legendary Resistance (RAID-3) can answer it.
-    if (!targetCreature->rollSavingThrowVersus(1, difficultyClass, SavingThrowType::All, &attacker)) {
+    if (!targetCreature->rollSavingThrowVersus(
+            1,
+            difficultyClass,
+            SavingThrowType::All,
+            &attacker,
+            tactical_abilities::CcCategory::Stun)) {
         _attacks.front().stunTarget = true;
     }
 }
@@ -861,6 +872,12 @@ void AttackBuffer::addReactionAttack(
         0,
         std::max(0, extraDamage));
     _attacks.back().fromReaction = true;
+}
+
+void AttackBuffer::addBonusAttack(const Creature &attacker, const Object &target) {
+    auto weapon = attacker.getEquippedItem(InventorySlots::rightWeapon);
+    addPhysicalAttack(attacker, target, weapon.get(), Source::Main, 0, 0, 0);
+    _attacks.back().fromBonusAttack = true;
 }
 
 void AttackBuffer::resolveDamage(Creature &attacker, Object &target) {
@@ -1038,9 +1055,10 @@ void AttackBuffer::signalAttack(
             attacker.onSaberParryClash(*targetCreature);
         }
     }
+    auto *targetCreature = dyn_cast<Creature>(&target);
+    bool targetWasAlive = targetCreature && !targetCreature->isDead();
     applyEffects(attack, attacker, target, game);
     // Weapon on-hit properties (design note c11_data, "Item properties").
-    auto *targetCreature = dyn_cast<Creature>(&target);
     if (isAttackSuccessful(attack.result) && targetCreature && !targetCreature->isDead() && !attack.fromReaction) {
         auto weapon = attacker.getEquippedItem(
             attack.source == Source::Offhand ? InventorySlots::leftWeapon : InventorySlots::rightWeapon);
@@ -1064,6 +1082,12 @@ void AttackBuffer::signalAttack(
                     (!attack.ranged && attack.result == AttackResultType::Parried))) {
             tactical_abilities::tryTriggerMissReaction(game, attacker, *targetCreature, attack.ranged);
         }
+    }
+    bool targetKilledByHit = targetWasAlive && targetCreature->isDead();
+    if (!attack.fromReaction && !attack.fromBonusAttack && targetCreature != nullptr &&
+        (crit || targetKilledByHit) &&
+        attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatFanatic))) {
+        tactical_abilities::grantBonusAttackOnCritOrKill(game, attacker, target, false, "FANATIC");
     }
 }
 

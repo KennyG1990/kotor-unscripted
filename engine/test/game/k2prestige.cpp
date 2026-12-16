@@ -698,7 +698,7 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
         EXPECT_EQ(def.label, s1Feats->getString(def.rowId, "label"));
         EXPECT_EQ(def.label, s2Feats->getString(def.rowId, "label"));
         EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
-        EXPECT_EQ("0", mFeats->getString(def.rowId, "allclassescanuse"));
+        EXPECT_EQ(def.allClassesCanUse, mFeats->getString(def.rowId, "allclassescanuse"));
     }
 }
 

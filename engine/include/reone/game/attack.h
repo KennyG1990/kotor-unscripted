@@ -168,6 +168,8 @@ public:
                             FeatType feat = FeatType::Invalid);
     /** COMBAT-3 / FORMS-4: queue one weapon attack flagged `fromReaction`. */
     void addReactionAttack(const Creature &attacker, const Object &target, int extraDamage = 0);
+    /** COMBAT-5 / COMBAT-4: queue one bonus weapon attack flagged `fromBonusAttack` (cannot re-trigger crit/kill bonus). */
+    void addBonusAttack(const Creature &attacker, const Object &target);
 
     /**
      * Apply the once-per-action effects of a melee combat feat.
@@ -242,6 +244,7 @@ private:
         int edge {0}; // sw5e::Edge as int: 0 none, 1 advantage, 2 disadvantage
         sw5e::RollHookResult d20Hook;
         bool fromReaction {false}; // COMBAT-2: made as a reaction; no reaction or on-hit proc fires on it
+        bool fromBonusAttack {false}; // COMBAT-5 / COMBAT-4: shared once-per-round bonus attack on crit or kill
         int damageFlags {static_cast<int>(DamageType::Bludgeoning)};
         int pureNonForceHeroBonus {0};
         DamagePacket damage;
