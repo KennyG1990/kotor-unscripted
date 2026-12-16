@@ -1139,6 +1139,28 @@ std::vector<ContextAction> Module::getContextActions(const std::shared_ptr<Objec
             for (const auto &[item, spell] : _game.party().usableItemSpells(*leader, ItemAttributes::Kind::Attacking)) {
                 actions.push_back(ContextAction(item, spell));
             }
+        } else if (leader && creature.get() != leader.get() && !creature->plotFlag() &&
+                   !(_game.coop() && _game.coop()->isDedicatedHostDummy(*creature)) &&
+                   !_services.game.reputes.phasesConflict(leader->id(), creature->id()) &&
+                   !_services.game.reputes.getIsEnemy(*leader, *creature) &&
+                   (!(_services.game.reputes.isPvpGuest(leader->id()) &&
+                      _services.game.reputes.isPvpGuest(creature->id())) ||
+                    _services.game.reputes.sameCustomParty(leader->id(), creature->id())) &&
+                   (creature->faction() == leader->faction() || _game.isRevivableAlly(*creature))) {
+            const SpellType rescueId = static_cast<SpellType>(tactical_abilities::kRescue);
+            if (leader->attributes().hasSpell(rescueId) &&
+                (!creature->isDead() || _game.isRevivableAlly(*creature))) {
+                if (auto spell = _services.game.spells.get(rescueId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
+            const SpellType shareLifeId = static_cast<SpellType>(tactical_abilities::kShareLife);
+            if (leader->attributes().hasSpell(shareLifeId) &&
+                !creature->isDead() && creature->racialType() != RacialType::Droid) {
+                if (auto spell = _services.game.spells.get(shareLifeId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
         }
         break;
     }

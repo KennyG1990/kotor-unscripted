@@ -422,3 +422,34 @@ TEST(Sw5eRules, combat4_minimum_damage_die_threshold_table) {
     EXPECT_EQ(5, minimumDamageDieThreshold(12));
     EXPECT_EQ(9, minimumDamageDieThreshold(20));
 }
+
+TEST(Sw5eRules, force2_share_life_and_maximized_healing_math) {
+    EXPECT_EQ(4, rollShareLifeDamage([](int lo, int hi) {
+                  EXPECT_EQ(lo, 1);
+                  EXPECT_EQ(hi, 8);
+                  return lo;
+              }));
+    EXPECT_EQ(32, rollShareLifeDamage([](int, int hi) { return hi; }));
+
+    auto normal = computeShareLife(40, 14);
+    EXPECT_EQ(14, normal.selfDamage);
+    EXPECT_EQ(28, normal.allyHeal);
+    EXPECT_EQ(64, normal.maxAllyHeal);
+
+    auto capped = computeShareLife(10, 24);
+    EXPECT_EQ(9, capped.selfDamage); // stops at 1 HP
+    EXPECT_EQ(18, capped.allyHeal);
+    EXPECT_EQ(18, capped.maxAllyHeal); // capped by caster's max legal sacrifice (9) * 2
+
+    auto atOne = computeShareLife(1, 15);
+    EXPECT_EQ(0, atOne.selfDamage);
+    EXPECT_EQ(0, atOne.allyHeal);
+    EXPECT_EQ(0, atOne.maxAllyHeal);
+
+    EXPECT_EQ(0, maximizedHealAmount(0));
+    EXPECT_EQ(0, maximizedHealAmount(-5));
+    EXPECT_EQ(64, maximizedHealAmount(28, 64)); // explicit rolled max wins
+    EXPECT_EQ(18, maximizedHealAmount(18, 18)); // already maxed rolled heal stays capped
+    EXPECT_EQ(15, maximizedHealAmount(10));     // flat +50% rounded up
+    EXPECT_EQ(2, maximizedHealAmount(1));       // minimum +1 on flat heals
+}

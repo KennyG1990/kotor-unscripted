@@ -20,6 +20,7 @@
 #include <algorithm>
 
 #include "reone/game/combatfeedback.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/object/creature.h"
 
 namespace reone {
@@ -27,7 +28,11 @@ namespace reone {
 namespace game {
 
 void HealEffect::applyTo(Object &object) {
-    object.heal(_damageToHeal);
+    int amount = _damageToHeal;
+    if (auto *creature = dyn_cast<Creature>(&object); creature && creature->hasBeaconOfHope()) {
+        amount = sw5e::maximizedHealAmount(amount, _maxHeal);
+    }
+    object.heal(amount);
 }
 
 bool HealEffect::onApply(Object &object, const EffectInstance &instance) {

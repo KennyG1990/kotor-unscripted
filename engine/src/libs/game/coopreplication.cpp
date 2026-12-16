@@ -234,6 +234,13 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
         object._maxHitPoints = state.maxHp;
         object._dead = state.dead;
     }
+    if ((fields & (kFieldFlags | kFieldVitals)) != 0 && object.type() == ObjectType::Creature) {
+        auto &creature = static_cast<Creature &>(object);
+        creature.setDestroyable(
+            creature.isDestroyable(),
+            creature.isRaiseable(),
+            object._dead && (state.flags & kFlagSelectable) != 0);
+    }
     if (fields & kFieldOpenLock) {
         object._open = state.open;
         if (auto *door = dynamic_cast<Door *>(&object)) {

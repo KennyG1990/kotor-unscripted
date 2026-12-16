@@ -81,6 +81,15 @@ constexpr int kDuelistFeint = 324;
 constexpr int kDefenseMark = 325;
 constexpr int kEquilibriumMark = 326;
 
+// FORCE-2: SW5e Co-op Force Powers (`spells.2da` rows 327..331).
+constexpr int kRescue = 327;
+constexpr int kShareLife = 328;
+constexpr int kSenseShatterpoint = 329;
+constexpr int kRevealShatterpoint = 330;
+constexpr int kBeaconOfHope = 331;
+constexpr int kFirstForce2Spell = kRescue;
+constexpr int kLastForce2Spell = kBeaconOfHope;
+
 constexpr int kFeatCommandersStrike = 300;
 constexpr int kFeatDistractingBlow = 301;
 constexpr int kFeatTripAttack = 302;
@@ -124,7 +133,7 @@ constexpr int kFirstCombat4Feat = kFeatStyleGreatWeapon;
 constexpr int kLastCombat4Feat = kFeatMasteryEquilibrium;
 
 constexpr int kFirstAbility = kTacticalRoll;
-constexpr int kLastAbility = kEquilibriumMark;
+constexpr int kLastAbility = kBeaconOfHope;
 
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
@@ -141,8 +150,12 @@ inline bool isCustomAbility(int spellId) {
     return spellId >= kFirstAbility && spellId <= kLastAbility;
 }
 
+inline bool isForce2Spell(int spellId) {
+    return spellId >= kFirstForce2Spell && spellId <= kLastForce2Spell;
+}
+
 inline bool isForceAbility(int spellId) {
-    return spellId >= kTutaminis && spellId <= kVoidDrain;
+    return (spellId >= kTutaminis && spellId <= kVoidDrain) || isForce2Spell(spellId);
 }
 
 inline bool isManeuverSpell(int spellId) {
@@ -274,6 +287,8 @@ std::string resolveForceBladeModelName(const Creature &creature);
 
 /** Remove all runtime-tagged effects belonging to `spellId` from `object`. */
 void removeEffectsBySpellId(Object &object, int32_t spellId);
+/** Remove runtime-tagged effects belonging to `spellId` cast by `creatorId` (or unowned when `creatorId == 0`). */
+void removeEffectsBySpellIdFromCreator(Object &object, int32_t spellId, uint32_t creatorId);
 
 AbilityExecResult executeCustomAbility(
     Game &game,

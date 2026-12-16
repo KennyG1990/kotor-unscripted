@@ -31,6 +31,7 @@
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/effect.h"
 #include "reone/game/game.h"
@@ -147,6 +148,10 @@ void fillActor(Actor &actor, const Creature &creature, ISpells &spells) {
 
 void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
     for (SpellType type : creature.attributes().spells()) {
+        const int sid = static_cast<int>(type);
+        if (sid == tactical_abilities::kRescue || sid == tactical_abilities::kShareLife) {
+            continue;
+        }
         auto spell = spells.get(type);
         if (!spell) {
             continue;
@@ -215,6 +220,10 @@ std::optional<Talent> spellTalent(const Creature &creature, ISpells &spells, con
 void collectTalents(CompanionView &view, Game &game, const Creature &creature, ServicesView &services) {
     auto &spells = services.game.spells;
     for (SpellType type : creature.attributes().spells()) {
+        const int sid = static_cast<int>(type);
+        if (sid == tactical_abilities::kRescue || sid == tactical_abilities::kShareLife) {
+            continue;
+        }
         auto spell = spells.get(type);
         if (!spell || !creature.canAffordForcePower(*spell)) {
             continue;

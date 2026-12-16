@@ -4518,6 +4518,123 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "coopsandbox combat4: expected status, grant, or cast";
     }
 
+    // FORCE-2: SW5e Co-op Force Powers inspection, granting, and casting.
+    if (op == "force2") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox force2 <obj_id|player> [status [target_obj] | grant <spell_327_331> | cast <spell> [target_obj]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto writeStatus = [&](const Object *tgtObj) {
+            const auto &sp = creature->shatterpointState();
+            out["id"] = creature->id();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["fp"] = creature->currentForce();
+            out["max_fp"] = creature->maxForcePoints();
+            out["concentrating"] = creature->isConcentrating();
+            out["concentration_spell"] = creature->concentrationSpellId();
+            out["beacon_active"] = creature->hasBeaconOfHope();
+            out["shatterpoint_kind"] = static_cast<int>(sp.kind);
+            out["shatterpoint_target"] = sp.targetId;
+            out["shatterpoint_attacks"] = sp.remainingAttacks;
+            out["shatterpoint_seconds"] = sp.seconds;
+            out["shatterpoint_adv"] = tgtObj ? creature->hasShatterpointAdvantageOn(tgtObj) : false;
+            out["reaction_ready"] = creature->reactionReady();
+            out["x"] = creature->position().x;
+            out["y"] = creature->position().y;
+            out["z"] = creature->position().z;
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+                hostSyncGuest(*owner, true);
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            std::shared_ptr<Object> tgtHolder;
+            const Object *tgtPtr = nullptr;
+            if (args.size() >= 4 && !args[3].empty() && args[3] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[3], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgtHolder = tgtCreature;
+                tgtPtr = tgtHolder.get();
+            } else if (auto currentTgt = creature->getAttackTarget()) {
+                tgtHolder = currentTgt;
+                tgtPtr = tgtHolder.get();
+            }
+            out["ok"] = true;
+            writeStatus(tgtPtr);
+            return "";
+        }
+        if (verb == "grant") {
+            int sid = 0;
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force2 <obj_id|player> grant <spell_327_331>";
+            }
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isForce2Spell(sid)) {
+                return "coopsandbox force2 grant: spell must be 327..331";
+            }
+            creature->attributes().addSpell(static_cast<SpellType>(sid));
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["spell"] = sid;
+            writeStatus(creature->getAttackTarget().get());
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force2 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isForce2Spell(sid)) {
+                return "coopsandbox force2 cast: spell must be 327..331";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox force2 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus(tgt.get());
+            return "";
+        }
+        return "coopsandbox force2: expected status, grant, or cast";
+    }
+
     // COMBAT-2: caster concentration inspection and verification harness.
     if (op == "concentration") {
         if (args.size() < 2) {
@@ -7980,6 +8097,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->recordLandedManeuver(0, 0);
             creature->resetCombat5State();
             creature->resetCombat4State();
+            creature->endConcentration(nullptr);
+            creature->resetForce2State();
             creature->syncSuperiorityPool();
         }
         guest.chargePools.erase(

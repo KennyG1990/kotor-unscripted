@@ -305,14 +305,15 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(27u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellCombat4StartRow + 3, ownSpellEndRow());
+    EXPECT_EQ(32u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellForce2StartRow + 5, ownSpellEndRow());
     EXPECT_EQ(26u, ownFeatRegistry().size());
     EXPECT_EQ(kOwnFeatCombat4StartRow + 10, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
-        "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime"};
+        "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
+        "goodevil", "guardian", "consular", "sentinel", "weapmstr", "jedimaster", "watchman", "marauder", "sithlord", "assassin"};
     std::vector<TwoDA::Row> spellRows;
     for (int i = 0; i < 60; ++i) {
         spellRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
@@ -322,6 +323,7 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     ASSERT_EQ(ownSpellEndRow(), static_cast<int>(spellRows.size()));
     EXPECT_EQ("SW_TACTICAL_ROLL", spellRows[kOwnSpellStartRow].values[0]);
     EXPECT_EQ("0x1101", spellRows[kOwnSpellStartRow].values[5]);
+    EXPECT_EQ("****", spellRows[kOwnSpellStartRow].values[14]);
     EXPECT_EQ("SW_VOID_DRAIN", spellRows[311].values[0]);
     EXPECT_EQ("0x1102", spellRows[311].values[5]);
     EXPECT_EQ("SW_COMMANDERS_STRIKE", spellRows[312].values[0]);
@@ -336,6 +338,43 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("S", spellRows[kOwnSpellCombat4StartRow + 1].values[10]);
     EXPECT_EQ("SW_EQUILIBRIUM_MARK", spellRows[kOwnSpellCombat4StartRow + 2].values[0]);
     EXPECT_EQ("S", spellRows[kOwnSpellCombat4StartRow + 2].values[10]);
+    EXPECT_EQ("SW_RESCUE", spellRows[kOwnSpellForce2StartRow + 0].values[0]);
+    EXPECT_EQ("ip_push", spellRows[kOwnSpellForce2StartRow + 0].values[3]);
+    EXPECT_EQ("15", spellRows[kOwnSpellForce2StartRow + 0].values[6]);
+    EXPECT_EQ("2", spellRows[kOwnSpellForce2StartRow + 0].values[7]);
+    EXPECT_EQ("0", spellRows[kOwnSpellForce2StartRow + 0].values[9]);
+    EXPECT_EQ("S", spellRows[kOwnSpellForce2StartRow + 0].values[10]);
+    EXPECT_EQ("-", spellRows[kOwnSpellForce2StartRow + 0].values[13]);
+    EXPECT_EQ("5", spellRows[kOwnSpellForce2StartRow + 0].values[14]);
+    EXPECT_EQ("3", spellRows[kOwnSpellForce2StartRow + 0].values[15]);
+    EXPECT_EQ("3", spellRows[kOwnSpellForce2StartRow + 0].values[16]);
+    EXPECT_EQ("SW_SHARE_LIFE", spellRows[kOwnSpellForce2StartRow + 1].values[0]);
+    EXPECT_EQ("0x1401", spellRows[kOwnSpellForce2StartRow + 1].values[5]);
+    EXPECT_EQ("ip_heal", spellRows[kOwnSpellForce2StartRow + 1].values[3]);
+    EXPECT_EQ("20", spellRows[kOwnSpellForce2StartRow + 1].values[6]);
+    EXPECT_EQ("3", spellRows[kOwnSpellForce2StartRow + 1].values[7]);
+    EXPECT_EQ("G", spellRows[kOwnSpellForce2StartRow + 1].values[13]);
+    EXPECT_EQ("9", spellRows[kOwnSpellForce2StartRow + 1].values[14]);
+    EXPECT_EQ("5", spellRows[kOwnSpellForce2StartRow + 1].values[15]);
+    EXPECT_EQ("6", spellRows[kOwnSpellForce2StartRow + 1].values[16]);
+    EXPECT_EQ("SW_SENSE_SHATTERPOINT", spellRows[kOwnSpellForce2StartRow + 2].values[0]);
+    EXPECT_EQ("0x1012", spellRows[kOwnSpellForce2StartRow + 2].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellForce2StartRow + 2].values[9]);
+    EXPECT_EQ("SW_REVEAL_SHATTERPOINT", spellRows[kOwnSpellForce2StartRow + 3].values[0]);
+    EXPECT_EQ("0x1012", spellRows[kOwnSpellForce2StartRow + 3].values[5]);
+    EXPECT_EQ("30", spellRows[kOwnSpellForce2StartRow + 3].values[6]);
+    EXPECT_EQ("5", spellRows[kOwnSpellForce2StartRow + 3].values[7]);
+    EXPECT_EQ("1", spellRows[kOwnSpellForce2StartRow + 3].values[9]);
+    EXPECT_EQ("L", spellRows[kOwnSpellForce2StartRow + 3].values[10]);
+    EXPECT_EQ("17", spellRows[kOwnSpellForce2StartRow + 3].values[14]);
+    EXPECT_EQ("9", spellRows[kOwnSpellForce2StartRow + 3].values[15]);
+    EXPECT_EQ("11", spellRows[kOwnSpellForce2StartRow + 3].values[16]);
+    EXPECT_EQ("SW_BEACON_OF_HOPE", spellRows[kOwnSpellForce2StartRow + 4].values[0]);
+    EXPECT_EQ("G", spellRows[kOwnSpellForce2StartRow + 4].values[13]);
+    EXPECT_EQ("P", spellRows[kOwnSpellForce2StartRow + 4].values[10]);
+    EXPECT_EQ("9", spellRows[kOwnSpellForce2StartRow + 4].values[20]); // marauder = guardian (9)
+    EXPECT_EQ("5", spellRows[kOwnSpellForce2StartRow + 4].values[21]); // sithlord = consular (5)
+    EXPECT_EQ("6", spellRows[kOwnSpellForce2StartRow + 4].values[22]); // assassin = sentinel (6)
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 

@@ -955,6 +955,22 @@ public:
     void validateStyleStateForEquipment();
     void resetCombat4State();
 
+    /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
+    struct ShatterpointState {
+        sw5e::ShatterpointKind kind {sw5e::ShatterpointKind::None};
+        uint32_t targetId {0};
+        int remainingAttacks {0};
+        float seconds {0.0f};
+    };
+    void setShatterpoint(sw5e::ShatterpointKind kind, uint32_t targetId, int remainingAttacks, float seconds);
+    void clearShatterpoint();
+    const ShatterpointState &shatterpointState() const { return _shatterpoint; }
+    bool hasShatterpointAdvantageOn(const Object *opponent) const;
+    bool hasRevealShatterpointDebuffOn(const Creature &attacker) const;
+    bool consumeShatterpointAttackOn(const Object *opponent) const;
+    bool hasBeaconOfHope() const;
+    void resetForce2State();
+
     // Wave 2 COMBAT-1 & FORCE-1 state
     float abilityCooldownRemaining(int spellId) const;
     void startAbilityCooldown(int spellId, float seconds);
@@ -1572,6 +1588,7 @@ private:
     mutable float _duelistFeintSeconds {0.0f};
     mutable float _duelistRerollCooldown {0.0f};
     float _gwmRepeatCooldown {0.0f};
+    mutable ShatterpointState _shatterpoint;
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
     float _shortRestSeconds {0.0f};

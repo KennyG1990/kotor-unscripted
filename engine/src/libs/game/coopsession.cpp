@@ -2264,6 +2264,9 @@ void CoopSession::hostPushReviveEvents(const std::vector<ReviveEventOut> &events
 }
 
 bool CoopSession::isRevivableCoopAlly(const Creature &creature) const {
+    if (isDedicatedHostDummy(creature)) {
+        return false;
+    }
     if (_game.party().isMember(creature)) {
         return true;
     }

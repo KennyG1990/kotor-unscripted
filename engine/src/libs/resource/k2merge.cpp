@@ -210,7 +210,18 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Defense Mark",
         "Mark an enemy within 9m for 6s (medium/heavy armor): reduce damage from that enemy by half better of Str/Con mod (min 1).",
         "Equilibrium Mark",
-        "Mark an enemy within 9m for 6s (light/no armor): gain +half Dex mod (min +1) Defense and Reflex saves against that enemy."};
+        "Mark an enemy within 9m for 6s (light/no armor): gain +half Dex mod (min +1) Defense and Reflex saves against that enemy.",
+        // FORCE-2: SW5e Co-op Force Powers (indices 106..115)
+        "Rescue",
+        "Universal Power (Lv 2, 15 FP): Pull one ally within 9m to a free spot within 1.5m of you along a clear walkable path. Living allies spend their reaction; downed allies may be pulled without a reaction.",
+        "Share Life",
+        "Light Side Power (Lv 3, 20 FP): Take 4d8 unreduced damage (stopping at 1 HP) to heal a non-droid ally within 9m for twice the damage you took.",
+        "Sense Shatterpoint",
+        "Universal Power (Lv 2, 15 FP, Concentration 6s): Focus on one enemy within 9m; your next two attacks against them have Advantage.",
+        "Reveal Shatterpoint",
+        "Universal Power (Lv 5, 30 FP, Concentration 30s): Target within 18m makes a Will save. On failure, you gain Advantage vs it and it has Disadvantage vs you; on success, Advantage on your next attack only.",
+        "Beacon of Hope",
+        "Light Side Power (Lv 3, 20 FP, Concentration 30s): Allies within 9m gain Advantage on Will saves and receive maximum healing from Force healing, Share Life, and medpacs."};
     return kStrings;
 }
 
@@ -535,6 +546,12 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellCombat4StartRow + 0, "SW_DUELIST_FEINT", 100, 101, "ip_f_spd_01", "1", "0", "1", "S", "0", "0", nullptr},
         {kOwnSpellCombat4StartRow + 1, "SW_DEFENSE_MARK", 102, 103, "ip_f_shld_01", "1", "0", "1", "S", "0", "0", nullptr},
         {kOwnSpellCombat4StartRow + 2, "SW_EQUILIBRIUM_MARK", 104, 105, "ip_f_aura_01", "1", "0", "1", "S", "0", "0", nullptr},
+        // FORCE-2: SW5e Co-op Force Powers (rows 327..331)
+        {kOwnSpellForce2StartRow + 0, "SW_RESCUE", 106, 107, "ip_push", "1", "15", "0", "S", "0", "0", "0x1101", "2", "-", "5", "3", "3"},
+        {kOwnSpellForce2StartRow + 1, "SW_SHARE_LIFE", 108, 109, "ip_heal", "1", "20", "0", "S", "0", "0", "0x1401", "3", "G", "9", "5", "6"},
+        {kOwnSpellForce2StartRow + 2, "SW_SENSE_SHATTERPOINT", 110, 111, "ip_mind", "1", "15", "1", "S", "0", "0", "0x1012", "2", "-", "5", "3", "3"},
+        {kOwnSpellForce2StartRow + 3, "SW_REVEAL_SHATTERPOINT", 112, 113, "ip_mastermind", "1", "30", "1", "L", "0", "0", "0x1012", "5", "-", "17", "9", "11"},
+        {kOwnSpellForce2StartRow + 4, "SW_BEACON_OF_HOPE", 114, 115, "ip_aura", "1", "20", "0", "P", "0", "0", "0x2301", "3", "G", "9", "5", "6"},
     };
     return kSpells;
 }
@@ -628,6 +645,22 @@ void appendOwnSpellRows(
         }
         setCol(cells, "forcepoints", def.forcePoints ? def.forcePoints : "0");
         setCol(cells, "pips", def.pips ? def.pips : "1");
+        setCol(cells, "goodevil", def.goodEvil ? def.goodEvil : "-");
+        if (def.guardian && *def.guardian) {
+            setCol(cells, "guardian", def.guardian);
+            setCol(cells, "weapmstr", def.guardian);
+            setCol(cells, "marauder", def.guardian);
+        }
+        if (def.consular && *def.consular) {
+            setCol(cells, "consular", def.consular);
+            setCol(cells, "jedimaster", def.consular);
+            setCol(cells, "sithlord", def.consular);
+        }
+        if (def.sentinel && *def.sentinel) {
+            setCol(cells, "sentinel", def.sentinel);
+            setCol(cells, "watchman", def.sentinel);
+            setCol(cells, "assassin", def.sentinel);
+        }
         setCol(cells, "prerequisites", kDeletedCell);
         setCol(cells, "hostilesetting", def.hostile ? def.hostile : "0");
         setCol(cells, "range", def.range ? def.range : "P");

@@ -392,6 +392,32 @@ int minimumDamageDieThreshold(int dieSides) {
     return dieSides / 2 - 1;
 }
 
+int rollShareLifeDamage(const RandomIntFn &random) {
+    int total = 0;
+    for (int i = 0; i < kShareLifeDiceCount; ++i) {
+        int roll = random ? random(1, kShareLifeDieSides) : randomInt(1, kShareLifeDieSides);
+        total += std::clamp(roll, 1, kShareLifeDieSides);
+    }
+    return total;
+}
+
+ShareLifeResult computeShareLife(int casterCurrentHp, int rolled4d8) {
+    int maxSacrifice = std::max(0, casterCurrentHp - 1);
+    int selfDamage = std::min(std::max(0, rolled4d8), maxSacrifice);
+    int maxRollCap = std::min(kShareLifeDiceCount * kShareLifeDieSides, maxSacrifice);
+    return ShareLifeResult {selfDamage, selfDamage * 2, maxRollCap * 2};
+}
+
+int maximizedHealAmount(int amount, int explicitMax) {
+    if (amount <= 0) {
+        return 0;
+    }
+    if (explicitMax > 0) {
+        return std::max(amount, explicitMax);
+    }
+    return std::max(amount + 1, (amount * 3 + 1) / 2);
+}
+
 } // namespace sw5e
 
 } // namespace game

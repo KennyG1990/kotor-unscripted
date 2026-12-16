@@ -47,6 +47,8 @@
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/immunity.h"
 #include "reone/game/effect/forceresistanceincrease.h"
+#include "reone/game/effect/forcebody.h"
+#include "reone/game/effect/heal.h"
 #include "reone/game/effect/stunned.h"
 #include "reone/game/effect/temporaryhitpoints.h"
 #include "reone/game/coopreplication.h"
@@ -103,6 +105,7 @@
 #include "reone/game/object/placeable.h"
 #include "reone/game/object/trigger.h"
 #include "reone/game/party.h"
+#include "reone/game/reputes.h"
 #include "reone/game/script/runner.h"
 #include "reone/net/protocol.h"
 #include "reone/resource/gff.h"
@@ -669,7 +672,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp5";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp6";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -703,7 +706,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp5",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp6",
               coopBuildVersion({}));
 }
 
@@ -11414,7 +11417,8 @@ Combat3Env installCombat3Environment(
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
-        "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime"};
+        "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
+        "goodevil"};
     std::vector<resource::TwoDA::Row> spellRows;
     for (int i = 0; i < 60; ++i) {
         spellRows.push_back(resource::TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
@@ -11470,7 +11474,15 @@ Combat3Env installCombat3Environment(
         auto sp = std::make_shared<Spell>();
         sp->type = static_cast<SpellType>(sid);
         sp->name = tactical_abilities::abilityName(sid);
-        sp->forcePoints = 0;
+        if (sid < spells2da->getRowCount()) {
+            sp->forcePoints = std::max(0, spells2da->getInt(sid, "forcepoints", 0));
+            sp->hostile = spells2da->getBool(sid, "hostilesetting", false);
+            std::string ge = spells2da->getString(sid, "goodevil");
+            if (!ge.empty()) {
+                char tag = static_cast<char>(std::toupper(static_cast<unsigned char>(ge[0])));
+                sp->goodEvil = (tag == 'G' || tag == 'E') ? tag : 0;
+            }
+        }
         sp->range = 20.0f;
         env.keepSpells.push_back(sp);
         ON_CALL(engine.gameModule().spells(), get(static_cast<SpellType>(sid))).WillByDefault(Return(sp));
@@ -13972,5 +13984,589 @@ TEST_F(CoopDedicatedSessionTest, combat4_challenger_fixes_redirect_trip_range_si
     assuredBuf.addPhysicalAttacks(*alice, *foe2);
     EXPECT_TRUE(isAttackSuccessful(assuredBuf.result()));
     EXPECT_TRUE(alice->duelistRerollReady());
+}
+
+TEST_F(CoopDedicatedSessionTest, force2_rescue_and_share_life_contracts_and_negative_gates) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    {
+        graphics::Walkmesh walkmesh;
+        walkmesh.vertices = {
+            glm::vec3(-25.0f, -25.0f, 0.0f),
+            glm::vec3(25.0f, -25.0f, 0.0f),
+            glm::vec3(25.0f, 25.0f, 0.0f),
+            glm::vec3(-25.0f, 25.0f, 0.0f)};
+        walkmesh.faces = {{0, 1, 2}, {0, 2, 3}};
+        walkmesh.materials = {0, 0};
+        std::set<uint32_t> walkable {0};
+        auto &pf = _area->pathfinder();
+        uniwalkLoadRoom(pf.uni, walkmesh, walkable);
+        uniwalkFinalize(pf.uni);
+        pf.paths.resize(64);
+    }
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto ally = addCreature("f2_ally", glm::vec3(6.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("f2_foe", glm::vec3(5.0f, 0.0f, 0.0f), Faction::Hostile1);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(alice && ally && foe && soldierCls);
+
+    alice->setName("Alice");
+    alice->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 8);
+    alice->attributes().addFeat(FeatType::ForceSensitive);
+    alice->attributes().setAbilityScore(Ability::Wisdom, 10);
+    alice->addBaseForcePoints(200);
+    alice->setCurrentForcePoints(200);
+    alice->setMaxHitPoints(100);
+    alice->setCurrentHitPoints(100);
+
+    ally->setName("Carth");
+    ally->attributes() = CreatureAttributes();
+    ally->attributes().addClassLevels(soldierCls.get(), 8);
+    ally->setMaxHitPoints(120);
+    ally->setCurrentHitPoints(20);
+    _game->party().addAvailableMember(0, ally);
+    ASSERT_TRUE(_game->party().addMember(0, ally));
+
+    foe->setName("SithTrooper");
+
+    auto rescueSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kRescue));
+    auto shareSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kShareLife));
+    ASSERT_TRUE(rescueSpell && shareSpell);
+    EXPECT_EQ(15, rescueSpell->forcePoints);
+    EXPECT_EQ(20, shareSpell->forcePoints);
+    EXPECT_EQ('G', shareSpell->goodEvil);
+
+    // Negative: unlearned power fails without spending FP or moving ally.
+    EXPECT_EQ("not_learned", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false).reason);
+    EXPECT_EQ(200, alice->currentForce());
+
+    alice->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kRescue));
+    alice->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kShareLife));
+
+    // Negative gates for Rescue: enemy, plot, out of range (>9m), closed door -> FP refunded / not spent!
+    EXPECT_EQ("invalid_target", tactical_abilities::executeCustomAbility(*_game, *alice, foe, *rescueSpell, false).reason);
+    EXPECT_EQ(200, alice->currentForce());
+
+    ally->setPlotFlag(true);
+    EXPECT_EQ("plot_target", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false).reason);
+    ally->setPlotFlag(false);
+    EXPECT_EQ(200, alice->currentForce());
+
+    ally->setPosition(glm::vec3(11.0f, 0.0f, 0.0f));
+    EXPECT_EQ("out_of_range", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false).reason);
+    EXPECT_EQ(200, alice->currentForce());
+
+    ally->setPosition(glm::vec3(2.0f, 0.0f, 3.0f));
+    EXPECT_EQ("out_of_range", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false).reason);
+    EXPECT_EQ(200, alice->currentForce());
+
+    ally->setPosition(glm::vec3(6.0f, 0.0f, 0.0f));
+    auto closedDoor = _game->newDoor();
+    closedDoor->setPosition(glm::vec3(3.0f, 0.0f, 0.0f));
+    _area->add(closedDoor);
+    EXPECT_EQ("blocked_by_door", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false).reason);
+    EXPECT_EQ(200, alice->currentForce());
+    closedDoor->open();
+
+    // Positive: Rescue pulls living ally within 9m to <=1.5m and consumes ally reaction + 15 FP.
+    ASSERT_TRUE(ally->reactionReady());
+    auto rescueOk = tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false);
+    ASSERT_TRUE(rescueOk.ok) << rescueOk.reason;
+    EXPECT_LE(glm::distance(alice->position(), ally->position()), sw5e::kRescueLandingRadiusMeters + 1e-4f);
+    EXPECT_FALSE(ally->reactionReady());
+    EXPECT_EQ(185, alice->currentForce());
+
+    // Negative: living ally without reaction refuses cleanly with FP unchanged.
+    ally->setPosition(glm::vec3(6.0f, 0.0f, 0.0f));
+    EXPECT_EQ("no_reaction", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false).reason);
+    EXPECT_EQ(185, alice->currentForce());
+
+    // Positive (#182 ruling): downed REVIVE-1 ally IS pulled without reaction!
+    ally->damage(std::numeric_limits<int>::max(), nullptr);
+    ASSERT_TRUE(ally->isDead());
+    EXPECT_FALSE(ally->reactionReady());
+    auto rescueDowned = tactical_abilities::executeCustomAbility(*_game, *alice, ally, *rescueSpell, false);
+    ASSERT_TRUE(rescueDowned.ok) << rescueDowned.reason;
+    EXPECT_LE(glm::distance(alice->position(), ally->position()), sw5e::kRescueLandingRadiusMeters + 1e-4f);
+    EXPECT_EQ(170, alice->currentForce());
+
+    // Revive ally and test Share Life exact 2x ratio, unreduced self-damage, 1 HP stop, and droid rejection.
+    ally->setRaiseable(true);
+    ASSERT_TRUE(ally->resurrect(50));
+    ally->setMaxHitPoints(200);
+    ally->setCurrentHitPoints(30);
+    alice->applyEffect(std::make_shared<DamageResistanceEffect>(static_cast<DamageType>(kAllDamageTypeFlags), 50, 0), DurationType::Permanent);
+
+    const int casterBefore = alice->currentHitPoints();
+    const int allyBefore = ally->currentHitPoints();
+    auto shareOk = tactical_abilities::executeCustomAbility(*_game, *alice, ally, *shareSpell, false);
+    ASSERT_TRUE(shareOk.ok) << shareOk.reason;
+    const int taken = casterBefore - alice->currentHitPoints();
+    EXPECT_GE(taken, 4);
+    EXPECT_LE(taken, 32);
+    EXPECT_GE(alice->currentHitPoints(), 1);
+    EXPECT_EQ(allyBefore + taken * 2, ally->currentHitPoints());
+    EXPECT_EQ(150, alice->currentForce());
+
+    // #182 ruling: Share Life stops caster at 1 HP and heals exact 2 * actualTaken.
+    alice->setCurrentHitPoints(3);
+    ally->setCurrentHitPoints(10);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, ally, *shareSpell, false).ok);
+    EXPECT_EQ(1, alice->currentHitPoints());
+    EXPECT_EQ(14, ally->currentHitPoints()); // 10 + 2 * (3 - 1)
+    EXPECT_EQ(130, alice->currentForce());
+
+    // Already at 1 HP rejects before spending FP.
+    EXPECT_EQ("caster_low_hp", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *shareSpell, false).reason);
+    EXPECT_EQ(130, alice->currentForce());
+
+    // Droid target rejects cleanly and spends nothing.
+    alice->setCurrentHitPoints(80);
+    auto droid = addCreature("f2_t3m4", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Player);
+    droid->setRacialType(RacialType::Droid);
+    _game->party().addAvailableMember(1, droid);
+    ASSERT_TRUE(_game->party().addMember(1, droid));
+    EXPECT_EQ("droid_target", tactical_abilities::executeCustomAbility(*_game, *alice, droid, *shareSpell, false).reason);
+    EXPECT_EQ(130, alice->currentForce());
+
+    // Module context actions on friendly target expose Rescue & Share Life, but omit Share Life for droids.
+    auto leader = _game->party().getLeader();
+    ASSERT_TRUE(leader);
+    leader->setFaction(Faction::Player);
+    leader->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kRescue));
+    leader->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kShareLife));
+    auto allyActions = _game->module()->getContextActions(ally);
+    EXPECT_TRUE(std::any_of(allyActions.begin(), allyActions.end(), [](const ContextAction &a) {
+        return a.type == ActionType::CastSpellAtObject && a.spell &&
+               static_cast<int>(a.spell->type) == tactical_abilities::kShareLife;
+    }));
+    auto droidActions = _game->module()->getContextActions(droid);
+    EXPECT_FALSE(std::any_of(droidActions.begin(), droidActions.end(), [](const ContextAction &a) {
+        return a.type == ActionType::CastSpellAtObject && a.spell &&
+               static_cast<int>(a.spell->type) == tactical_abilities::kShareLife;
+    }));
+}
+
+TEST_F(CoopDedicatedSessionTest, force2_shatterpoint_beacon_concentration_and_coopsandbox_op) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto jedi2 = addCreature("f2_jedi2", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player);
+    auto ally = addCreature("f2_ally2", glm::vec3(3.0f, 0.0f, 0.0f), Faction::Player);
+    auto farAlly = addCreature("f2_far_ally", glm::vec3(15.0f, 0.0f, 0.0f), Faction::Player);
+    auto boss = addCreature("f2_boss", glm::vec3(6.0f, 0.0f, 0.0f), Faction::Hostile1);
+    auto otherFoe = addCreature("f2_foe_b", glm::vec3(5.0f, 2.0f, 0.0f), Faction::Hostile1);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(alice && jedi2 && ally && farAlly && boss && otherFoe && soldierCls);
+
+    auto initJedi = [&](const std::shared_ptr<Creature> &c, const std::string &name) {
+        c->setName(name);
+        c->attributes() = CreatureAttributes();
+        c->attributes().addClassLevels(soldierCls.get(), 12);
+        c->attributes().addFeat(FeatType::ForceSensitive);
+        c->attributes().setAbilityScore(Ability::Wisdom, 22); // +6 -> high DC
+        c->addBaseForcePoints(200);
+        c->setCurrentForcePoints(200);
+        c->setMaxHitPoints(200);
+        c->setCurrentHitPoints(200);
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint));
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint));
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    };
+    initJedi(alice, "Alice");
+    initJedi(jedi2, "Bastila");
+    ally->setName("Carth");
+    ally->setMaxHitPoints(200);
+    ally->setCurrentHitPoints(50);
+    farAlly->setName("Jolee");
+    farAlly->setMaxHitPoints(200);
+    farAlly->setCurrentHitPoints(50);
+    boss->setName("DarthBoss");
+    boss->setMaxHitPoints(1500);
+    boss->setCurrentHitPoints(1500);
+    boss->attributes().modifyBaseSavingThrow(3, 4);
+
+    auto senseSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint));
+    auto revealSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint));
+    auto beaconSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    ASSERT_TRUE(senseSpell && revealSpell && beaconSpell);
+
+    // 1. Sense Shatterpoint grants Advantage on next 2 attacks against boss only, then ends silently.
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, boss, *senseSpell, false).ok);
+    EXPECT_TRUE(alice->isConcentrating());
+    EXPECT_EQ(tactical_abilities::kSenseShatterpoint, alice->concentrationSpellId());
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, boss.get()));
+    EXPECT_EQ(sw5e::Edge::None, alice->edgeFor(sw5e::RollKind::Attack, otherFoe.get()));
+
+    // Attacking another foe does not consume Sense charges; attacking boss consumes 1 then 2 -> clears concentration.
+    {
+        AttackBuffer bOther;
+        bOther.addPhysicalAttacks(*alice, *otherFoe);
+        bOther.resolve(*alice, *otherFoe);
+    }
+    EXPECT_TRUE(alice->hasShatterpointAdvantageOn(boss.get()));
+    {
+        AttackBuffer b1;
+        b1.addPhysicalAttacks(*alice, *boss);
+        b1.resolve(*alice, *boss);
+    }
+    EXPECT_TRUE(alice->hasShatterpointAdvantageOn(boss.get()));
+    {
+        AttackBuffer b2;
+        b2.addPhysicalAttacks(*alice, *boss);
+        b2.resolve(*alice, *boss);
+    }
+    EXPECT_FALSE(alice->hasShatterpointAdvantageOn(boss.get()));
+    EXPECT_FALSE(alice->isConcentrating());
+
+    // 2. Reveal Shatterpoint: fail vs boss gives caster Adv + boss Disadv and does NOT add COND-1 DR!
+    boss->setForcedNextD20(2);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, boss, *revealSpell, false).ok);
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, boss.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, boss->edgeFor(sw5e::RollKind::Attack, alice.get()));
+    for (int cat = 0; cat < tactical_abilities::kCcCategoryCount; ++cat) {
+        EXPECT_EQ(0, boss->ccRecentCount(cat));
+    }
+    // Ending concentration immediately strips both Reveal Advantage and Disadvantage.
+    alice->endConcentration("test");
+    EXPECT_EQ(sw5e::Edge::None, alice->edgeFor(sw5e::RollKind::Attack, boss.get()));
+    EXPECT_EQ(sw5e::Edge::None, boss->edgeFor(sw5e::RollKind::Attack, alice.get()));
+
+    // On a successful Will save, Reveal gives Advantage on next 1 attack only and NO Disadvantage on boss.
+    boss->setForcedNextD20(20);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, boss, *revealSpell, false).ok);
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, boss.get()));
+    EXPECT_EQ(sw5e::Edge::None, boss->edgeFor(sw5e::RollKind::Attack, alice.get()));
+    {
+        AttackBuffer bSav;
+        bSav.addPhysicalAttacks(*alice, *boss);
+        bSav.resolve(*alice, *boss);
+    }
+    EXPECT_EQ(sw5e::Edge::None, alice->edgeFor(sw5e::RollKind::Attack, boss.get()));
+    EXPECT_FALSE(alice->isConcentrating());
+
+    // 3. Beacon of Hope: concentration replacement, Will save advantage, max healing, multi-caster isolation.
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, boss, *senseSpell, false).ok);
+    EXPECT_EQ(tactical_abilities::kSenseShatterpoint, alice->concentrationSpellId());
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *beaconSpell, false).ok);
+    EXPECT_EQ(tactical_abilities::kBeaconOfHope, alice->concentrationSpellId());
+    EXPECT_FALSE(alice->hasShatterpointAdvantageOn(boss.get()));
+    EXPECT_TRUE(alice->hasBeaconOfHope());
+    EXPECT_TRUE(ally->hasBeaconOfHope());
+    EXPECT_FALSE(farAlly->hasBeaconOfHope());
+    EXPECT_FALSE(boss->hasBeaconOfHope());
+
+    // Will save advantage verified via roll log; Reflex/Fortitude have no Beacon Advantage.
+    auto drainSaveLogs = [&]() {
+        exchange();
+        std::vector<std::string> out;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                out.push_back(msg.text);
+            }
+        }
+        _client.inbox.clear();
+        return out;
+    };
+    drainSaveLogs();
+    ally->rollSavingThrow(3 /* Will */, 10, SavingThrowType::MindAffecting);
+    auto willLogs = drainSaveLogs();
+    EXPECT_TRUE(std::any_of(willLogs.begin(), willLogs.end(), [](const std::string &l) {
+        return l.find("Will save (d20 ") != std::string::npos && l.find("(adv ") != std::string::npos;
+    }));
+    ally->rollSavingThrow(2 /* Reflex */, 10, SavingThrowType::All);
+    auto refLogs = drainSaveLogs();
+    EXPECT_FALSE(std::any_of(refLogs.begin(), refLogs.end(), [](const std::string &l) {
+        return l.find("Reflex save") != std::string::npos || l.find("Carth") != std::string::npos;
+    }));
+
+    // Maximized flat HealEffect (medpac/Cure/Heal) and rolled Share Life HealEffect.
+    ally->setCurrentHitPoints(50);
+    ally->applyEffect(std::make_shared<HealEffect>(10), DurationType::Instant);
+    EXPECT_EQ(65, ally->currentHitPoints()); // 50 + maximized(10 -> 15)
+    ally->applyEffect(std::make_shared<HealEffect>(12, 40), DurationType::Instant);
+    EXPECT_EQ(105, ally->currentHitPoints()); // 65 + 40
+    farAlly->setCurrentHitPoints(50);
+    farAlly->applyEffect(std::make_shared<HealEffect>(10), DurationType::Instant);
+    EXPECT_EQ(60, farAlly->currentHitPoints()); // outside 9m -> plain 10
+
+    // Two Jedi cast Beacon of Hope: first losing concentration keeps second's Beacon intact on ally!
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *jedi2, jedi2, *beaconSpell, false).ok);
+    alice->endConcentration("replaced");
+    EXPECT_TRUE(ally->hasBeaconOfHope());
+    jedi2->endConcentration("damage");
+    EXPECT_FALSE(ally->hasBeaconOfHope());
+    ally->setCurrentHitPoints(105);
+    ally->applyEffect(std::make_shared<HealEffect>(10), DurationType::Instant);
+    EXPECT_EQ(115, ally->currentHitPoints()); // back to plain 10
+
+    // 4. coopsandbox force2 grant/status/cast & respec clears concentration/Force2 state.
+    boost::json::object f2Out;
+    ASSERT_EQ("", _session->hostSandboxOp({"force2", "Alice", "grant", "beacon_of_hope"}, f2Out));
+    EXPECT_TRUE(f2Out["ok"].as_bool());
+    ASSERT_EQ("", _session->hostSandboxOp({"force2", "Alice", "cast", "beacon_of_hope"}, f2Out));
+    EXPECT_TRUE(f2Out["ok"].as_bool());
+    EXPECT_TRUE(f2Out["beacon_active"].as_bool());
+    EXPECT_EQ(tactical_abilities::kBeaconOfHope, f2Out["concentration_spell"].as_int64());
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, f2Out));
+    EXPECT_FALSE(alice->isConcentrating());
+    EXPECT_FALSE(alice->hasBeaconOfHope());
+}
+
+TEST_F(CoopDedicatedSessionTest, force2_downed_selectability_client_usepower_forcebody_and_isolation) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    auto &mockRep = static_cast<MockReputes &>(_engine.gameModule().reputes());
+    Reputes realReputes(_engine.services().resource.twoDas);
+    struct PvpDelegateGuard {
+        MockReputes &r;
+        ~PvpDelegateGuard() { r.pvpDelegate = nullptr; }
+    } pvpGuard {mockRep};
+    mockRep.pvpDelegate = &realReputes;
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    {
+        graphics::Walkmesh walkmesh;
+        walkmesh.vertices = {
+            glm::vec3(-25.0f, -25.0f, 0.0f),
+            glm::vec3(25.0f, -25.0f, 0.0f),
+            glm::vec3(25.0f, 25.0f, 0.0f),
+            glm::vec3(-25.0f, 25.0f, 0.0f)};
+        walkmesh.faces = {{0, 1, 2}, {0, 2, 3}};
+        walkmesh.materials = {0, 0};
+        std::set<uint32_t> walkable {0};
+        auto &pf = _area->pathfinder();
+        uniwalkLoadRoom(pf.uni, walkmesh, walkable);
+        uniwalkFinalize(pf.uni);
+        pf.paths.resize(64);
+    }
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto bob = addCreature("f2_bob_guest", glm::vec3(5.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("f2_sith_foe", glm::vec3(6.0f, 0.0f, 0.0f), Faction::Hostile1);
+    auto rep = addCreature("f2_rep", glm::vec3(2.0f, 2.0f, 0.0f), Faction::Player);
+    auto companion = addCreature("f2_npc_companion", glm::vec3(1.5f, 1.5f, 0.0f), Faction::Player);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(alice && bob && foe && rep && companion && soldierCls);
+
+    auto setupCaster = [&](const std::shared_ptr<Creature> &c, const std::string &name) {
+        c->setName(name);
+        c->attributes() = CreatureAttributes();
+        c->attributes().addClassLevels(soldierCls.get(), 12);
+        c->attributes().addFeat(FeatType::ForceSensitive);
+        c->attributes().setAbilityScore(Ability::Wisdom, 18); // +4 -> DC 20
+        c->addBaseForcePoints(200);
+        c->setCurrentForcePoints(200);
+        c->setMaxHitPoints(100);
+        c->setCurrentHitPoints(100);
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kRescue));
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kShareLife));
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint));
+        c->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint));
+    };
+    setupCaster(alice, "Alice");
+    bob->setName("Bob");
+    bob->setMaxHitPoints(200);
+    bob->setCurrentHitPoints(40);
+    realReputes.setPvpGuest(alice->id(), true);
+    realReputes.setPvpGuest(bob->id(), true);
+
+    auto rescueSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kRescue));
+    auto shareSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kShareLife));
+    auto revealSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint));
+    auto beaconSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    ASSERT_TRUE(rescueSpell && shareSpell && revealSpell && beaconSpell);
+
+    // 1. Finding #1: Downed client replica (empty inventory) & downed Story party member are selectable; dedicated dummy is NOT.
+    EXPECT_FALSE(_player->isSelectable());
+    foe->damage(std::numeric_limits<int>::max(), nullptr);
+    ASSERT_TRUE(foe->isDead());
+    EXPECT_FALSE(foe->isSelectable());
+    foe->setRaiseable(true);
+    ASSERT_TRUE(foe->resurrect(100));
+
+    net::EntityState repState;
+    repState.hp = 0;
+    repState.maxHp = 80;
+    repState.dead = true;
+    repState.flags = net::kFlagVisible | net::kFlagSelectable;
+    repState.progress = net::kProgressDowned;
+    CoopReplication::apply(*_game, *rep, repState, net::kFieldFlags | net::kFieldVitals | net::kFieldProgress);
+    EXPECT_TRUE(rep->isDead());
+    EXPECT_TRUE(rep->isReplicaDowned());
+    EXPECT_TRUE(rep->isSelectableWhenDead());
+    EXPECT_TRUE(rep->isSelectable());
+    repState.dead = false;
+    repState.hp = 40;
+    repState.progress = 0;
+    CoopReplication::apply(*_game, *rep, repState, net::kFieldFlags | net::kFieldVitals | net::kFieldProgress);
+    EXPECT_FALSE(rep->isSelectableWhenDead());
+
+    _game->party().addAvailableMember(0, companion);
+    ASSERT_TRUE(_game->party().addMember(0, companion));
+    companion->damage(std::numeric_limits<int>::max(), nullptr);
+    ASSERT_TRUE(companion->isDead());
+    EXPECT_TRUE(companion->items().empty());
+    EXPECT_TRUE(companion->isSelectable());
+    companion->setRaiseable(true);
+    ASSERT_TRUE(companion->resurrect(50));
+
+    // 2. Finding #2: Dedicated host dummy (_player) is NEVER targeted/buffed by Beacon, Rescue, or Share Life.
+    _player->setPosition(glm::vec3(0.5f, 0.0f, 0.0f));
+    _player->setMaxHitPoints(100);
+    _player->setCurrentHitPoints(1);
+    companion->setCurrentHitPoints(90);
+    alice->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *beaconSpell, false).ok);
+    EXPECT_FALSE(_player->hasBeaconOfHope());
+    EXPECT_TRUE(companion->hasBeaconOfHope());
+    alice->endConcentration("test");
+    rep->setCurrentHitPoints(80);
+    companion->setMaxHitPoints(200);
+    companion->setCurrentHitPoints(20);
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, nullptr, *shareSpell, false).ok);
+    EXPECT_EQ(1, _player->currentHitPoints()); // dummy stayed untouched!
+    EXPECT_GT(companion->currentHitPoints(), 20);
+
+    // 3. Finding #2: Non-party neutral PvP guests are NOT treated as allies until sharing customParty; phasesConflict blocks them.
+    EXPECT_EQ("invalid_target", tactical_abilities::executeCustomAbility(*_game, *alice, bob, *rescueSpell, false).reason);
+    EXPECT_EQ("invalid_target", tactical_abilities::executeCustomAbility(*_game, *alice, bob, *shareSpell, false).reason);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *beaconSpell, false).ok);
+    EXPECT_FALSE(bob->hasBeaconOfHope());
+    alice->endConcentration("test");
+
+    auto leader = _game->party().getLeader();
+    ASSERT_TRUE(leader);
+    leader->setFaction(Faction::Player);
+    leader->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kShareLife));
+    realReputes.setPvpGuest(leader->id(), true);
+    auto nonPartyCtx = _game->module()->getContextActions(bob);
+    EXPECT_FALSE(std::any_of(nonPartyCtx.begin(), nonPartyCtx.end(), [](const ContextAction &a) {
+        return a.type == ActionType::CastSpellAtObject && a.spell &&
+               static_cast<int>(a.spell->type) == tactical_abilities::kShareLife;
+    }));
+    realReputes.setCustomParty(leader->id(), 7);
+    realReputes.setCustomParty(bob->id(), 7);
+    realReputes.setCustomParty(alice->id(), 7);
+    auto partyCtx = _game->module()->getContextActions(bob);
+    EXPECT_TRUE(std::any_of(partyCtx.begin(), partyCtx.end(), [](const ContextAction &a) {
+        return a.type == ActionType::CastSpellAtObject && a.spell &&
+               static_cast<int>(a.spell->type) == tactical_abilities::kShareLife;
+    }));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *beaconSpell, false).ok);
+    EXPECT_TRUE(bob->hasBeaconOfHope());
+    alice->endConcentration("test");
+
+    realReputes.setPhase(alice->id(), 1);
+    realReputes.setPhase(bob->id(), 2);
+    realReputes.setPhase(leader->id(), 1);
+    EXPECT_EQ("invalid_target", tactical_abilities::executeCustomAbility(*_game, *alice, bob, *rescueSpell, false).reason);
+    EXPECT_EQ("invalid_target", tactical_abilities::executeCustomAbility(*_game, *alice, bob, *shareSpell, false).reason);
+    auto phaseCtx = _game->module()->getContextActions(bob);
+    EXPECT_FALSE(std::any_of(phaseCtx.begin(), phaseCtx.end(), [](const ContextAction &a) {
+        return a.type == ActionType::CastSpellAtObject && a.spell &&
+               static_cast<int>(a.spell->type) == tactical_abilities::kShareLife;
+    }));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *beaconSpell, false).ok);
+    EXPECT_FALSE(bob->hasBeaconOfHope());
+    alice->endConcentration("test");
+    realReputes.setPhase(alice->id(), 0);
+    realReputes.setPhase(bob->id(), 0);
+    realReputes.setPhase(leader->id(), 0);
+
+    // 4. Finding #3: Force Body (Lv 0 = 50% FP -> 10 FP & 10 HP cost) + Share Life preserves Force Body cost and checks post-cost HP.
+    alice->applyEffect(std::make_shared<ForceBodyEffect>(0), DurationType::Permanent);
+    alice->setCurrentForcePoints(150);
+    alice->setCurrentHitPoints(11); // 11 - 10 = 1 <= 1 -> rejects cleanly before spending FP/HP
+    EXPECT_EQ("caster_low_hp", tactical_abilities::executeCustomAbility(*_game, *alice, bob, *shareSpell, false).reason);
+    EXPECT_EQ(11, alice->currentHitPoints());
+    EXPECT_EQ(150, alice->currentForce());
+
+    alice->setCurrentHitPoints(40);
+    bob->setCurrentHitPoints(20);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, bob, *shareSpell, false).ok);
+    EXPECT_EQ(140, alice->currentForce()); // 50% of 20 FP under Force Body
+    const int totalCasterDrop = 40 - alice->currentHitPoints();
+    ASSERT_GE(totalCasterDrop, 14); // 10 Force Body + [4..32] sacrifice (capped at 29)
+    const int sacrificeOnly = totalCasterDrop - 10;
+    EXPECT_GE(alice->currentHitPoints(), 1);
+    EXPECT_EQ(20 + sacrificeOnly * 2, bob->currentHitPoints());
+
+    // 5. Finding #5: Wounded CompanionBrain with Rescue + Share Life never auto-sacrifices or auto-yanks party members.
+    companion->attributes() = CreatureAttributes();
+    companion->attributes().addClassLevels(soldierCls.get(), 8);
+    companion->attributes().addFeat(FeatType::ForceSensitive);
+    companion->addBaseForcePoints(200);
+    companion->setCurrentForcePoints(200);
+    companion->setMaxHitPoints(200);
+    companion->setCurrentHitPoints(20); // critically hurt, no medpacs
+    companion->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kRescue));
+    companion->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kShareLife));
+    companion->clearAllActions();
+    companion::runCompanionBrainRound(*_game, *companion);
+    EXPECT_TRUE(companion->actions().empty());
+
+    // 6. Finding #6 & #7: coopsandbox force2 grant immediately persists into _guests snapshot, client CommandType::UsePower works via tick(), and 30s timers expire cleanly.
+    alice->attributes().removeSpell(static_cast<SpellType>(tactical_abilities::kBeaconOfHope));
+    exchange();
+    _client.inbox.clear();
+    boost::json::object grantOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"force2", "Alice", "grant", "beacon_of_hope"}, grantOut));
+    exchange();
+    auto saved = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+    ASSERT_FALSE(saved.empty());
+    EXPECT_NE(saved.back().spells.end(),
+              std::find(saved.back().spells.begin(), saved.back().spells.end(), static_cast<uint16_t>(tactical_abilities::kBeaconOfHope)));
+
+    alice->setCurrentHitPoints(100);
+    alice->setCurrentForcePoints(150);
+    alice->clearAllActions();
+    net::Command useBeacon;
+    useBeacon.type = net::CommandType::UsePower;
+    useBeacon.actor = alice->id();
+    useBeacon.param = tactical_abilities::kBeaconOfHope;
+    useBeacon.target = alice->id();
+    _client.send(useBeacon);
+    tick();
+    alice->update(0.1f);
+    EXPECT_TRUE(alice->hasBeaconOfHope());
+    EXPECT_TRUE(bob->hasBeaconOfHope());
+    EXPECT_EQ(static_cast<uint32_t>(tactical_abilities::kBeaconOfHope), static_cast<uint32_t>(alice->concentrationSpellId()));
+    EXPECT_EQ(tactical_abilities::kBeaconOfHope, alice->getLastForcePower());
+    EXPECT_TRUE(alice->wasLastForcePowerSuccessful());
+
+    foe->setMaxHitPoints(500);
+    foe->setCurrentHitPoints(500);
+    foe->setForcedNextD20(2);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *revealSpell, false).ok);
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, foe->edgeFor(sw5e::RollKind::Attack, alice.get()));
+    alice->update(0.1f);
+    foe->update(31.0f);
+    alice->update(31.0f);
+    EXPECT_FALSE(alice->isConcentrating());
+    EXPECT_EQ(sw5e::Edge::None, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
+    EXPECT_EQ(sw5e::Edge::None, foe->edgeFor(sw5e::RollKind::Attack, alice.get()));
 }
 

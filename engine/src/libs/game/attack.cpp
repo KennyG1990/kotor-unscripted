@@ -362,6 +362,7 @@ static AttackResolution computeAttack(
         targetCreature->consumeDistractedFor(attacker);
     }
     attacker.consumeDuelistFeintFor(&target);
+    attacker.consumeShatterpointAttackOn(&target);
     {
         auto d20 = attacker.rollD20ForCombat(resolution.edge);
         bool initialPassing = attacker.hasAssuredHit() ||

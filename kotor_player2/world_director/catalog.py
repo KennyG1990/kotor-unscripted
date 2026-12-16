@@ -247,7 +247,7 @@ HUB_NPCS = (
          class_slot=0, alignment=50, armor_tpl='g_a_class6001', weapon_tpl='g_w_blstrrfl001'),
 )
 
-FORCE_PRIMER_SPELLS = frozenset({9, 23, 26, 27, 29, 31, 32, 38, 45, 46, 47, 50})
+FORCE_PRIMER_SPELLS = frozenset({9, 23, 26, 27, 29, 31, 32, 38, 45, 46, 47, 50, 329, 330})
 
 PRIMER_SPELL_LABELS = {
     9: 'FORCE CHOKE',
@@ -262,6 +262,8 @@ PRIMER_SPELL_LABELS = {
     46: 'FORCE STUN',
     47: 'STASIS',
     50: 'FORCE WOUND',
+    329: 'SENSE SHATTERPOINT',
+    330: 'REVEAL SHATTERPOINT',
 }
 
 SABER_DETONATOR_SPELLS = frozenset({4, 49})

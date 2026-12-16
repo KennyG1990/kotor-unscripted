@@ -1996,6 +1996,9 @@ bool Creature::isSelectable() const {
     if (!_visible || (_game.coop() && _game.coop()->isDedicatedHostDummy(*this))) {
         return false;
     }
+    if (_replicaDowned || (_dead && _game.party().isMember(*this))) {
+        return true;
+    }
     bool hasDropableItems = false;
     for (auto &item : _items) {
         if (item->isDropable()) {
@@ -5608,6 +5611,9 @@ static bool resolveSaveRoll(
     if (forcedMovement && creature.hasForcedMovementSaveAdvantage()) {
         edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
     }
+    if (savingThrow == kWillSavingThrow && creature.hasBeaconOfHope()) {
+        edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+    }
     if (hostileSave &&
         isCrowdControlSave(savingThrowType, ccCategory) &&
         edge != sw5e::Edge::Advantage &&
@@ -8220,13 +8226,21 @@ void Creature::clearForceBlades() {
     }
 }
 
-static bool hasActiveSpellEffect(const Object &object, int32_t spellId) {
+static bool hasActiveSpellEffect(const Object &object, int32_t spellId, uint32_t creatorId = 0) {
     if (spellId < 0) {
         return false;
     }
     const uint32_t targetId = static_cast<uint32_t>(spellId);
     for (const auto &applied : object.effects()) {
-        if (applied.spellId == targetId && applied.id != kUnassignedEffectId) {
+        if (applied.spellId != targetId || applied.id == kUnassignedEffectId) {
+            continue;
+        }
+        if (creatorId == 0 || creatorId == kSavedEffectInvalidObjectId) {
+            return true;
+        }
+        auto bound = applied.boundCreator();
+        uint32_t effCreator = bound ? bound->id() : applied.creatorId;
+        if (effCreator == 0 || effCreator == kSavedEffectInvalidObjectId || effCreator == creatorId) {
             return true;
         }
     }
@@ -8451,13 +8465,13 @@ void Creature::beginConcentration(int32_t spellId, std::vector<uint32_t> targetI
         }
     }
     if (_concentration.targetIds.empty()) {
-        if (hasActiveSpellEffect(*this, spellId)) {
+        if (hasActiveSpellEffect(*this, spellId, _id)) {
             _concentration.observedActiveEffect = true;
         }
     } else {
         for (uint32_t targetId : _concentration.targetIds) {
             if (auto target = _game.getObjectById(targetId)) {
-                if (hasActiveSpellEffect(*target, spellId)) {
+                if (hasActiveSpellEffect(*target, spellId, _id)) {
                     _concentration.observedActiveEffect = true;
                     break;
                 }
@@ -8475,7 +8489,7 @@ void Creature::addConcentrationTarget(uint32_t targetId) {
     }
     if (!_concentration.observedActiveEffect) {
         if (auto target = _game.getObjectById(targetId)) {
-            if (hasActiveSpellEffect(*target, _concentration.spellId)) {
+            if (hasActiveSpellEffect(*target, _concentration.spellId, _id)) {
                 _concentration.observedActiveEffect = true;
             }
         }
@@ -8490,6 +8504,10 @@ void Creature::endConcentration(const char *reason) {
     auto targets = std::move(_concentration.targetIds);
     // Reset before effect removal so re-entrant removals cannot recurse.
     _concentration = {};
+    if (spellId == tactical_abilities::kSenseShatterpoint ||
+        spellId == tactical_abilities::kRevealShatterpoint) {
+        clearShatterpoint();
+    }
 
     bool strippedSelf = false;
     for (uint32_t targetId : targets) {
@@ -8497,11 +8515,11 @@ void Creature::endConcentration(const char *reason) {
             strippedSelf = true;
         }
         if (auto target = _game.getObjectById(targetId)) {
-            tactical_abilities::removeEffectsBySpellId(*target, spellId);
+            tactical_abilities::removeEffectsBySpellIdFromCreator(*target, spellId, _id);
         }
     }
     if (!strippedSelf) {
-        tactical_abilities::removeEffectsBySpellId(*this, spellId);
+        tactical_abilities::removeEffectsBySpellIdFromCreator(*this, spellId, _id);
     }
     if (reason && *reason) {
         if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
@@ -8536,11 +8554,11 @@ void Creature::updateConcentrationState() {
     }
     bool anyActive = false;
     if (_concentration.targetIds.empty()) {
-        anyActive = hasActiveSpellEffect(*this, _concentration.spellId);
+        anyActive = hasActiveSpellEffect(*this, _concentration.spellId, _id);
     } else {
         for (uint32_t targetId : _concentration.targetIds) {
             if (auto target = _game.getObjectById(targetId)) {
-                if (hasActiveSpellEffect(*target, _concentration.spellId)) {
+                if (hasActiveSpellEffect(*target, _concentration.spellId, _id)) {
                     anyActive = true;
                     break;
                 }
@@ -8551,7 +8569,12 @@ void Creature::updateConcentrationState() {
         _concentration.observedActiveEffect = true;
     } else if (_concentration.observedActiveEffect) {
         // Natural effect expiry: clear silently with no break combat-log line.
+        const int32_t prevSpellId = _concentration.spellId;
         _concentration = {};
+        if (prevSpellId == tactical_abilities::kSenseShatterpoint ||
+            prevSpellId == tactical_abilities::kRevealShatterpoint) {
+            clearShatterpoint();
+        }
     }
 }
 
@@ -8568,9 +8591,15 @@ sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const 
         if (isSingleWeaponWield() && duelistFeintActiveFor(opponent)) {
             anyAdv = true;
         }
+        if (hasShatterpointAdvantageOn(opponent)) {
+            anyAdv = true;
+        }
         if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
             if (tgt->isDistractedFor(*this)) {
                 anyAdv = true;
+            }
+            if (tgt->hasRevealShatterpointDebuffOn(*this)) {
+                anyDis = true;
             }
         }
     }
@@ -8945,6 +8974,79 @@ void Creature::resetCombat4State() {
     _gwmRepeatCooldown = 0.0f;
 }
 
+void Creature::setShatterpoint(sw5e::ShatterpointKind kind, uint32_t targetId, int remainingAttacks, float seconds) {
+    if (kind == sw5e::ShatterpointKind::None || targetId == 0 || seconds <= 0.0f) {
+        clearShatterpoint();
+        return;
+    }
+    _shatterpoint.kind = kind;
+    _shatterpoint.targetId = targetId;
+    _shatterpoint.remainingAttacks = remainingAttacks;
+    _shatterpoint.seconds = seconds;
+}
+
+void Creature::clearShatterpoint() {
+    _shatterpoint = {};
+}
+
+bool Creature::hasShatterpointAdvantageOn(const Object *opponent) const {
+    if (!opponent || isDead() || _shatterpoint.kind == sw5e::ShatterpointKind::None ||
+        _shatterpoint.targetId != opponent->id() || _shatterpoint.seconds <= 0.0f || !isConcentrating()) {
+        return false;
+    }
+    if (_shatterpoint.kind == sw5e::ShatterpointKind::Sense) {
+        return _concentration.spellId == tactical_abilities::kSenseShatterpoint &&
+               _shatterpoint.remainingAttacks > 0;
+    }
+    if (_shatterpoint.kind == sw5e::ShatterpointKind::RevealFull) {
+        return _concentration.spellId == tactical_abilities::kRevealShatterpoint;
+    }
+    if (_shatterpoint.kind == sw5e::ShatterpointKind::RevealSaved) {
+        return _concentration.spellId == tactical_abilities::kRevealShatterpoint &&
+               _shatterpoint.remainingAttacks > 0;
+    }
+    return false;
+}
+
+bool Creature::hasRevealShatterpointDebuffOn(const Creature &attacker) const {
+    return !isDead() &&
+           _shatterpoint.kind == sw5e::ShatterpointKind::RevealFull &&
+           _shatterpoint.targetId == attacker.id() &&
+           _shatterpoint.seconds > 0.0f &&
+           isConcentrating() &&
+           _concentration.spellId == tactical_abilities::kRevealShatterpoint;
+}
+
+bool Creature::consumeShatterpointAttackOn(const Object *opponent) const {
+    if (!hasShatterpointAdvantageOn(opponent)) {
+        return false;
+    }
+    if (_shatterpoint.kind == sw5e::ShatterpointKind::Sense ||
+        _shatterpoint.kind == sw5e::ShatterpointKind::RevealSaved) {
+        --_shatterpoint.remainingAttacks;
+        if (_shatterpoint.remainingAttacks <= 0) {
+            _shatterpoint = {};
+            const_cast<Creature *>(this)->endConcentration(nullptr);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool Creature::hasBeaconOfHope() const {
+    return !isDead() && hasActiveSpellEffect(*this, tactical_abilities::kBeaconOfHope);
+}
+
+void Creature::resetForce2State() {
+    clearShatterpoint();
+    if (_concentration.spellId == tactical_abilities::kSenseShatterpoint ||
+        _concentration.spellId == tactical_abilities::kRevealShatterpoint ||
+        _concentration.spellId == tactical_abilities::kBeaconOfHope) {
+        endConcentration(nullptr);
+    }
+    tactical_abilities::removeEffectsBySpellId(*this, tactical_abilities::kBeaconOfHope);
+}
+
 int Creature::superiorityMartialLevel() const {
     return tactical_abilities::martialClassLevel(_attributes);
 }
@@ -9160,6 +9262,7 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     if (isDead()) {
         _commanderAttackForfeit = false;
         clearStyleMark();
+        clearShatterpoint();
         _duelistFeintTargetId = 0;
         _duelistFeintSeconds = 0.0f;
         _armedManeuverSpellId = 0;
@@ -9200,6 +9303,12 @@ void Creature::updateTacticalAbilityTimers(float dt) {
             _duelistFeintSeconds = std::max(0.0f, _duelistFeintSeconds - step);
             if (_duelistFeintSeconds <= 0.0f) {
                 _duelistFeintTargetId = 0;
+            }
+        }
+        if (_shatterpoint.kind != sw5e::ShatterpointKind::None) {
+            _shatterpoint.seconds = std::max(0.0f, _shatterpoint.seconds - step);
+            if (_shatterpoint.seconds <= 0.0f || !isConcentrating()) {
+                clearShatterpoint();
             }
         }
     }

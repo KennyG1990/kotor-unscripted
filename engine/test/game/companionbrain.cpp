@@ -138,10 +138,13 @@ Random last() {
 
 TEST(CompanionBrain, classifies_spells_by_category) {
     EXPECT_EQ(TalentRole::Heal, classifySpell(0x2441, false, false));   // Cure / Heal
+    EXPECT_EQ(TalentRole::Heal, classifySpell(0x1401, false, false));   // Share Life (single-target heal)
     EXPECT_EQ(TalentRole::Heal, classifySpell(0x1408, false, true));    // medpac
     EXPECT_EQ(TalentRole::Buff, classifySpell(0x1808, false, false));   // Force Armor
     EXPECT_EQ(TalentRole::Buff, classifySpell(0x2301, false, false));   // Force Valor
     EXPECT_EQ(TalentRole::AttackSingle, classifySpell(0x1201, true, false)); // Stun
+    EXPECT_EQ(TalentRole::AttackSingle, classifySpell(0x1012, true, false)); // Sense / Reveal Shatterpoint
+    EXPECT_EQ(kEffectDebuff, describeSpell(0x1012, true, false, "SW_SENSE_SHATTERPOINT", 0, 2).effects);
     EXPECT_EQ(TalentRole::AttackArea, classifySpell(0x2302, true, false));   // Force Wave
     EXPECT_EQ(TalentRole::Grenade, classifySpell(0, true, true));
     EXPECT_FALSE(classifySpell(0, true, false).has_value());

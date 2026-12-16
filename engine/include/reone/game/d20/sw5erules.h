@@ -315,6 +315,36 @@ constexpr float kDefenseMasteryShoveMeters = 3.0f;
 
 int minimumDamageDieThreshold(int dieSides);
 
+/**
+ * FORCE-2: SW5e Co-op Force Powers (`Rescue`, `Share Life`,
+ * `Sense Shatterpoint`, `Reveal Shatterpoint`, `Beacon of Hope`).
+ */
+constexpr float kForce2ShortRangeMeters = 9.0f;
+constexpr float kForce2LongRangeMeters = 18.0f;
+constexpr float kRescueLandingRadiusMeters = 1.5f;
+constexpr float kSenseShatterpointSeconds = 6.0f;
+constexpr float kRevealShatterpointSeconds = 30.0f;
+constexpr float kBeaconOfHopeSeconds = 30.0f;
+constexpr int kShareLifeDiceCount = 4;
+constexpr int kShareLifeDieSides = 8;
+
+enum class ShatterpointKind {
+    None = 0,
+    Sense,
+    RevealFull,
+    RevealSaved,
+};
+
+struct ShareLifeResult {
+    int selfDamage {0};
+    int allyHeal {0};
+    int maxAllyHeal {0};
+};
+
+int rollShareLifeDamage(const RandomIntFn &random = {});
+ShareLifeResult computeShareLife(int casterCurrentHp, int rolled4d8);
+int maximizedHealAmount(int amount, int explicitMax = 0);
+
 } // namespace sw5e
 
 } // namespace game

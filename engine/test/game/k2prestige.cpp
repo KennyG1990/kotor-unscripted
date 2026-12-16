@@ -20,7 +20,10 @@
  * forms and the level-50 table.
  */
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include "../fixtures/resource.h"
 
 #include "reone/game/crafting.h"
 #include "reone/game/d20/attributes.h"
@@ -29,6 +32,7 @@
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/prestige.h"
 #include "reone/game/d20/spell.h"
+#include "reone/game/d20/spells.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/experience.h"
 #include "reone/game/keymap.h"
@@ -1052,4 +1056,155 @@ TEST(Wave3Combat4, abilities_due_and_style_class_level_helpers) {
     EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kDefenseMark));
     attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium));
     EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kEquilibriumMark));
+}
+
+TEST(K2Forms, force2_powers_class_level_gates_and_costs) {
+    EXPECT_EQ(tactical_abilities::kRescue, tactical_abilities::abilityFromName("rescue"));
+    EXPECT_EQ(tactical_abilities::kShareLife, tactical_abilities::abilityFromName("share_life"));
+    EXPECT_EQ(tactical_abilities::kSenseShatterpoint, tactical_abilities::abilityFromName("sense_shatterpoint"));
+    EXPECT_EQ(tactical_abilities::kRevealShatterpoint, tactical_abilities::abilityFromName("reveal_shatterpoint"));
+    EXPECT_EQ(tactical_abilities::kBeaconOfHope, tactical_abilities::abilityFromName("beacon_of_hope"));
+    EXPECT_STREQ("Rescue", tactical_abilities::abilityName(tactical_abilities::kRescue));
+    EXPECT_STREQ("Share Life", tactical_abilities::abilityName(tactical_abilities::kShareLife));
+    EXPECT_STREQ("Sense Shatterpoint", tactical_abilities::abilityName(tactical_abilities::kSenseShatterpoint));
+    EXPECT_STREQ("Reveal Shatterpoint", tactical_abilities::abilityName(tactical_abilities::kRevealShatterpoint));
+    EXPECT_STREQ("Beacon of Hope", tactical_abilities::abilityName(tactical_abilities::kBeaconOfHope));
+    EXPECT_TRUE(tactical_abilities::isForceAbility(tactical_abilities::kRescue));
+    EXPECT_TRUE(tactical_abilities::isForceAbility(tactical_abilities::kBeaconOfHope));
+    EXPECT_TRUE(tactical_abilities::isForce2Spell(tactical_abilities::kShareLife));
+    EXPECT_FALSE(tactical_abilities::isForce2Spell(tactical_abilities::kEquilibriumMark));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kRescue, 10.0f));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kShareLife, 10.0f));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kSenseShatterpoint, 10.0f));
+    EXPECT_FLOAT_EQ(17.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kRevealShatterpoint, 28.0f));
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::customAbilityCastRange(tactical_abilities::kBeaconOfHope, 0.0f));
+
+    // Verify vanilla power picker gates across Consular (3/5/9), Sentinel (3/6/11), Guardian (5/9/17).
+    testing::NiceMock<resource::MockStrings> strings;
+    ON_CALL(strings, getText(testing::_)).WillByDefault(testing::Invoke([](int s) { return std::to_string(s); }));
+    struct MapTwoDAs : public resource::ITwoDAs {
+        void clear() override {}
+        std::shared_ptr<resource::TwoDA> get(const std::string &key) override {
+            auto it = tables.find(key);
+            return it != tables.end() ? it->second : nullptr;
+        }
+        std::map<std::string, std::shared_ptr<resource::TwoDA>> tables;
+    } twoDas;
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+                   "primaryabil", "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain",
+                   "spellgaintable", "forcedie", "spellcaster", "armorclasscolumn"});
+        for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+            bool isForce = (i >= static_cast<int>(ClassType::JediGuardian) && i <= static_cast<int>(ClassType::JediSentinel)) ||
+                           (i >= static_cast<int>(ClassType::JediWeaponMaster) && i <= static_cast<int>(ClassType::SithAssassin));
+            std::string caster = isForce ? "1" : "0";
+            b.row({"1", "2", "10", "2", "12", "12", "12", "12", "12", "12", "WIS", "sol", "save", "attack", "sol", "", "", "8", caster, "SOL"});
+        }
+        twoDas.tables["classes"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"level", "fortsave", "refsave", "willsave"});
+        b.row({"1", "0", "0", "0"});
+        twoDas.tables["save"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"bab"});
+        b.row({"0"});
+        twoDas.tables["attack"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"SOL"});
+        b.row({"0"});
+        twoDas.tables["acbonus"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"label"});
+        std::shared_ptr<resource::TwoDA> empty = b.build();
+        twoDas.tables["skills"] = empty;
+        twoDas.tables["feat"] = empty;
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"label", "name", "spelldesc", "iconresref", "usertype", "category", "forcepoints", "pips",
+                   "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
+                   "goodevil", "guardian", "consular", "sentinel", "weapmstr", "jedimaster", "watchman", "marauder", "sithlord", "assassin"});
+        for (int i = 0; i < 140; ++i) {
+            b.row({"VAN_" + std::to_string(i), "0", "0", "", "-1", "0", "0", "1", "****", "0", "P", "0", "0",
+                   "-", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1"});
+        }
+        twoDas.tables["spells"] = b.build();
+    }
+    resource::StandaloneFormsTwoDAs standalone(twoDas);
+    Classes classes(strings, twoDas);
+    testing::NiceMock<resource::MockTextures> textures;
+    testing::NiceMock<resource::MockAudioClips> audioClips;
+    testing::NiceMock<resource::MockModels> models;
+    Spells spells(textures, audioClips, models, strings, standalone);
+    spells.init();
+
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto consular = classes.get(ClassType::JediConsular);
+    auto sentinel = classes.get(ClassType::JediSentinel);
+    auto master = classes.get(ClassType::JediMaster);
+    ASSERT_TRUE(guardian && consular && sentinel && master);
+
+    CreatureAttributes conAttrs;
+    conAttrs.addClassLevels(consular.get(), 1); // levelling to 2: locked for Rescue (needs 3)
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), conAttrs, *consular, {}));
+    conAttrs.addClassLevels(consular.get(), 1); // levelling to 3: Rescue & Sense unlocked
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), conAttrs, *consular, {}));
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint), conAttrs, *consular, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), conAttrs, *consular, {}));
+    conAttrs.addClassLevels(consular.get(), 2); // levelling to 5: Share Life & Beacon unlocked
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), conAttrs, *consular, {}));
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kBeaconOfHope), conAttrs, *consular, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), conAttrs, *consular, {}));
+    conAttrs.addClassLevels(consular.get(), 4); // levelling to 9: Reveal Shatterpoint unlocked
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), conAttrs, *consular, {}));
+    // Auto-abilities (300..326) must remain absent from power picker and FORCE-2 excluded from abilitiesDue.
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kForcePull), conAttrs, *consular, {}));
+    EXPECT_FALSE(hasAbility(tactical_abilities::abilitiesDue(conAttrs, 50), tactical_abilities::kRescue));
+
+    CreatureAttributes senAttrs;
+    senAttrs.addClassLevels(sentinel.get(), 4); // levelling to 5: Rescue OK, Share Life needs 6
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), senAttrs, *sentinel, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), senAttrs, *sentinel, {}));
+    senAttrs.addClassLevels(sentinel.get(), 1); // levelling to 6: Share Life OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), senAttrs, *sentinel, {}));
+    senAttrs.addClassLevels(sentinel.get(), 5); // levelling to 11: Reveal Shatterpoint OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), senAttrs, *sentinel, {}));
+
+    CreatureAttributes grdAttrs;
+    grdAttrs.addClassLevels(guardian.get(), 4); // levelling to 5: Rescue OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), grdAttrs, *guardian, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), grdAttrs, *guardian, {}));
+    grdAttrs.addClassLevels(guardian.get(), 11); // levelling to 16: Reveal needs 17
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), grdAttrs, *guardian, {}));
+    grdAttrs.addClassLevels(guardian.get(), 1); // levelling to 17: Reveal OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), grdAttrs, *guardian, {}));
+
+    CreatureAttributes mstAttrs;
+    mstAttrs.addClassLevels(master.get(), 8); // Jedi Master inherits Consular requirement (9)
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), mstAttrs, *master, {}));
+
+    // Check Force point costs & opposite-alignment surcharge (Share Life & Beacon are Light 'G').
+    resource::TwoDA::Builder fa;
+    fa.columns({"goodcost", "evilcost"});
+    for (int r = 0; r <= 10; ++r) {
+        fa.row({r <= 3 ? "2.0" : "1.0", r >= 7 ? "2.0" : "1.0"});
+    }
+    auto forceAdjust = fa.build();
+    ForcePowerPayer darkPayer {true, 10, 0, false, 1.0f};
+    ForcePowerPayer lightPayer {true, 90, 0, false, 1.0f};
+    EXPECT_EQ(15, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kRescue)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(15, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(30, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(20, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kShareLife)), lightPayer, forceAdjust.get()));
+    EXPECT_EQ(40, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kShareLife)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(40, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kBeaconOfHope)), darkPayer, forceAdjust.get()));
 }
