@@ -23,6 +23,7 @@
 #include "reone/game/effect/linkeffects.h"
 #include "reone/game/effect/movementspeeddecrease.h"
 #include "reone/game/object/creature.h"
+#include "reone/resource/k2merge.h"
 
 namespace reone::game::tactical_abilities {
 
@@ -171,6 +172,17 @@ private:
 };
 
 } // namespace
+
+bool isSw5eDerivedEffect(const EffectInstance &applied) {
+    if (applied.sw5eDerived) {
+        return true;
+    }
+    if (applied.spellId == std::numeric_limits<uint32_t>::max()) {
+        return false;
+    }
+    const int sid = static_cast<int>(applied.spellId);
+    return sid >= resource::kOwnSpellStartRow && sid < resource::ownSpellEndRow();
+}
 
 bool applyDiminishingEffect(Creature &target, EffectInstance instance) {
     return ControlApplication(target, instance).apply();

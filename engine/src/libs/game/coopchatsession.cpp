@@ -157,10 +157,18 @@ void CoopSession::hostSendCombatLog(const Creature *attacker, const Object *targ
     };
     resolveCreatureMeta(attacker, attackerParty);
     resolveCreatureMeta(target, targetParty);
+    if (subjectPhase == 0) {
+        if (target) {
+            subjectPhase = _game.services().game.reputes.phaseOf(target->id());
+        }
+        if (subjectPhase == 0 && attacker) {
+            subjectPhase = _game.services().game.reputes.phaseOf(attacker->id());
+        }
+    }
 
     // Use only the recipients of this combat event. Never broadcast as speech.
     std::vector<uint8_t> cue;
-    if (label != conditionfeedback::Label::None && isSandboxHost() && target &&
+    if (label != conditionfeedback::Label::None && freeMode() && target &&
         _game.services().game.reputes.phaseOf(target->id()) == subjectPhase) {
         auto payload = conditionfeedback::encode(_generation, target->id(), label);
         if (!payload.empty()) {

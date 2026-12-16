@@ -27,6 +27,7 @@
 #include "reone/game/action/usefeat.h"
 #include "reone/game/action/usetalentonobject.h"
 #include "reone/game/effect.h"
+#include "reone/game/effect/blind.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
 #include "reone/game/game.h"
@@ -2664,6 +2665,98 @@ TEST_F(SnapshotFixture, creature_records_carry_the_creation_script_flag) {
     ASSERT_TRUE(unspawnedRecord);
     EXPECT_EQ(1, spawnedRecord->getInt("CreatnScrptFird"));
     EXPECT_EQ(0, unspawnedRecord->getInt("CreatnScrptFird"));
+}
+
+TEST_F(SnapshotFixture, exhaustion_and_sw5e_effect_metadata_roundtrip_across_save_and_load) {
+    auto afflicted = game.newCreature();
+    afflicted->setTag("exhausted_npc");
+    afflicted->setMaxHitPoints(80);
+    afflicted->setCurrentHitPoints(80);
+    ASSERT_TRUE(afflicted->applyExhaustionLevels(4));
+    ASSERT_EQ(40, afflicted->maxHitPoints());
+    afflicted->setCurrentHitPoints(30); // 10 HP damaged below halved max
+
+    auto blind = game.newEffect<BlindEffect>();
+    blind->setSw5eDerived(true);
+    blind->setRepeatSave(static_cast<int>(sw5e::SaveKind::Will), 14, SavingThrowType::MindAffecting, 3.0f);
+    afflicted->applyEffect(blind, DurationType::Temporary, 9.0f);
+    afflicted->update(1.25f);
+
+    auto plain = game.newCreature();
+    plain->setTag("plain_npc");
+    plain->applyEffect(game.newEffect<BlindEffect>(), DurationType::Temporary, 9.0f);
+    RepeatSaveSpec linkRep {static_cast<int>(sw5e::SaveKind::Reflex), 12, SavingThrowType::None, 3.0f, 0.0f};
+    ASSERT_TRUE(plain->applyRestrained(9.0f, nullptr, -1, &linkRep));
+
+    TestGameModule::addSnapshotObject(*area, afflicted);
+    TestGameModule::addSnapshotObject(*area, plain);
+
+    auto saved = ModuleSnapshotBuilder(game, "module_cond1").build();
+    ASSERT_TRUE(saved) << saved.message;
+    auto git = readGff(saved.snapshot->gitBytes);
+    auto affRecord = recordById(*git, "Creature List", afflicted->id());
+    auto plainRecord = recordById(*git, "Creature List", plain->id());
+    ASSERT_TRUE(affRecord);
+    ASSERT_TRUE(plainRecord);
+
+    EXPECT_EQ(4u, affRecord->getUint("COOPExhaustion"));
+    EXPECT_FALSE(plainRecord->has("COOPExhaustion"));
+
+    auto affEffects = affRecord->getList("EffectList");
+    auto plainEffects = plainRecord->getList("EffectList");
+    ASSERT_EQ(1u, affEffects.size());
+    ASSERT_EQ(2u, plainEffects.size());
+    EXPECT_TRUE(affEffects[0]->getBool("Sw5eDerived", false));
+    EXPECT_EQ(static_cast<int32_t>(sw5e::SaveKind::Will), affEffects[0]->getInt("RepSaveThrow", 0));
+    EXPECT_EQ(14, affEffects[0]->getInt("RepSaveDC", 0));
+    EXPECT_FLOAT_EQ(3.0f, affEffects[0]->getFloat("RepSaveInt", 0.0f));
+    EXPECT_NEAR(1.25f, affEffects[0]->getFloat("RepSaveElap", 0.0f), 1e-4f);
+    EXPECT_FALSE(plainEffects[0]->has("Sw5eDerived"));
+    EXPECT_FALSE(plainEffects[0]->has("RepSaveThrow"));
+    EXPECT_FALSE(plainEffects[1]->has("RepSaveThrow")) << "LinkEffects must not persist phantom RepSave";
+
+    TwoDA::Builder appearance;
+    appearance.columns({"label", "modeltype"});
+    appearance.row({"row0", "B"});
+    auto appearanceTwoDa = std::shared_ptr<TwoDA>(appearance.build());
+    ON_CALL(engine.resourceModule().twoDas(), get(std::string("appearance")))
+        .WillByDefault(Return(appearanceTwoDa));
+
+    StubConsole restoredConsole;
+    Game restoredGame(GameID::KotOR, "", engine.options(), engine.services(), restoredConsole);
+    const auto context = SerializedIdentityContext::moduleGraph("module_cond1");
+    auto restored = restoredGame.newCreature();
+    restored->deserialize(*affRecord, context);
+    EXPECT_EQ(4, restored->exhaustionLevel());
+    EXPECT_EQ(40, restored->maxHitPoints());
+    EXPECT_EQ(30, restored->currentHitPoints());
+
+    ASSERT_EQ(1u, restored->savedEffects().size());
+    const EffectInstance &reloadedEff = restored->savedEffects().front();
+    EXPECT_TRUE(reloadedEff.sw5eDerived);
+    EXPECT_EQ(static_cast<int>(sw5e::SaveKind::Will), reloadedEff.repeatSave.savingThrow);
+    EXPECT_EQ(14, reloadedEff.repeatSave.dc);
+    EXPECT_EQ(SavingThrowType::MindAffecting, reloadedEff.repeatSave.saveType);
+    EXPECT_FLOAT_EQ(3.0f, reloadedEff.repeatSave.intervalSeconds);
+    EXPECT_NEAR(1.25f, reloadedEff.repeatSave.elapsedSeconds, 1e-4f);
+    ASSERT_TRUE(reloadedEff.effect);
+    EXPECT_TRUE(reloadedEff.effect->isSw5eDerived());
+    EXPECT_EQ(14, reloadedEff.effect->repeatSave().dc);
+    EXPECT_NEAR(1.25f, reloadedEff.effect->repeatSave().elapsedSeconds, 1e-4f);
+
+    // Legacy save guard: childless LinkEffects GFF with RepSave* clears repeatSave on load.
+    auto inertLinkGff = Gff::Builder().type(2)
+        .field(Gff::Field::newDword64("Id", 77))
+        .field(Gff::Field::newWord("Type", static_cast<uint16_t>(EffectType::LinkEffects)))
+        .field(Gff::Field::newWord("SubType", 1))
+        .field(Gff::Field::newFloat("Duration", 9.0f))
+        .field(Gff::Field::newByte("RepSaveThrow", 1))
+        .field(Gff::Field::newInt("RepSaveDC", 10))
+        .field(Gff::Field::newFloat("RepSaveInt", 3.0f))
+        .build();
+    EffectInstance inertLoaded = EffectInstance::fromGff(*inertLinkGff, context);
+    EXPECT_FALSE(inertLoaded.effect);
+    EXPECT_EQ(0, inertLoaded.repeatSave.savingThrow);
 }
 
 } // namespace

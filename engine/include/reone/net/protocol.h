@@ -831,6 +831,7 @@ struct GuestCharacter {
     int32_t chemicals {0};
     SpeciesLookData species;
     std::vector<GuestChargePool> chargePools; // tag 4, written only when there are any
+    uint8_t exhaustionLevel {0}; // tag 5, written only when > 0
 };
 
 struct StoreEntry {

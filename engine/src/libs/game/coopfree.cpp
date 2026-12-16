@@ -35,6 +35,7 @@
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/spells.h"
 #include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/effect/blind.h"
 #include "reone/game/effect/damage.h"
 #include "reone/game/effect/entangle.h"
 #include "reone/game/effect/frightened.h"
@@ -643,6 +644,8 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
                 creature->setSpeciesLook(look);
             }
         }
+        creature->restoreExhaustionLevel(
+            std::min<int>(guest.exhaustionLevel, Creature::kMaxExhaustionLevel - 1));
         creature->setMaxHitPoints(guest.baseHp);
         int maximum = creature->maxHitPoints();
         creature->setCurrentHitPoints(guest.currentHp > 0 ? std::min<int>(guest.currentHp, maximum) : maximum);
@@ -870,6 +873,10 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         guest.currentHp = creature->isDead() ? 1 : static_cast<int16_t>(std::clamp(realHp, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(creature->forcePoints(), 0, 32767));
         guest.goodEvil = static_cast<uint8_t>(creature->goodEvil());
+        const int syncedEx = creature->isDead()
+                                 ? std::min(creature->exhaustionLevel(), Creature::kMaxExhaustionLevel - 1)
+                                 : creature->exhaustionLevel();
+        guest.exhaustionLevel = static_cast<uint8_t>(std::clamp(syncedEx, 0, Creature::kMaxExhaustionLevel));
         // COMBAT-2: pools ride in the record, so a reconnect does not refill them.
         guest.chargePools.clear();
         for (const auto &pool : creature->chargePools()) {
@@ -3034,6 +3041,9 @@ std::string parseAoeEffects(const std::string &spec, std::vector<AoeEffectPart> 
             // COND-1: slowed:<levels 1..4>[:<seconds>], default 6 s.
             ok = fields.size() >= 2 && fields.size() <= 3 && number(1, 1.0f, 1.0f, 4.0f, part.first) &&
                  number(2, 6.0f, 0.5f, 60.0f, part.second);
+        } else if (part.kind == "exhaustion") {
+            // COND-1: exhaustion[:<levels 1..6>], default 1.
+            ok = fields.size() <= 2 && number(1, 1.0f, 1.0f, 6.0f, part.first);
         } else if (part.kind == "check") {
             // GEARCHECK-1: applies nothing; reports who is protected by the named immunity,
             // or (check:force_resistance:<dc>, the Void check) by Force resistance of at least dc.
@@ -3164,6 +3174,27 @@ std::string CoopSession::hostVendorCredits(const std::vector<std::string> &args,
         return "";
     }
     return "vendor_credits: guest unavailable";
+}
+
+static void restoreLiveGuestVitalityAfterBuildChange(
+    Creature &creature,
+    int16_t baseHp,
+    const std::string &fallbackName = std::string()) {
+    const bool wasDead = creature.isDead();
+    if (wasDead && creature.exhaustionLevel() >= Creature::kMaxExhaustionLevel) {
+        creature.restoreExhaustionLevel(Creature::kMaxExhaustionLevel - 1);
+    }
+    creature.setMaxHitPoints(baseHp);
+    if (wasDead) {
+        creature.setRaiseable(true);
+        if (!creature.resurrect(100)) {
+            creature.setCurrentHitPoints(creature.maxHitPoints());
+        }
+        if (creature.name().empty() && !fallbackName.empty()) {
+            creature.setName(fallbackName);
+        }
+    }
+    creature.setCurrentHitPoints(creature.maxHitPoints() + creature.temporaryHitPoints());
 }
 
 std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boost::json::object &out) {
@@ -4088,15 +4119,17 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     // save rolls. Does nothing unless called.
     if (op == "grant_edge") {
         if (args.size() < 5) {
-            return "Usage: coopsandbox grant_edge <obj_id|player> <attack|save> <adv|dis|none> <seconds>";
+            return "Usage: coopsandbox grant_edge <obj_id|player> <attack|save|skill> <adv|dis|none> <seconds>";
         }
         sw5e::RollKind kind;
         if (args[2] == "attack") {
             kind = sw5e::RollKind::Attack;
         } else if (args[2] == "save") {
             kind = sw5e::RollKind::Save;
+        } else if (args[2] == "skill") {
+            kind = sw5e::RollKind::Skill;
         } else {
-            return "coopsandbox grant_edge: expected attack or save";
+            return "coopsandbox grant_edge: expected attack, save or skill";
         }
         float seconds = 0.0f;
         try {
@@ -5165,8 +5198,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     // unless a host feature does.
     if (op == "condition") {
         if (args.size() < 5) {
-            return "Usage: coopsandbox condition <who_or_id> <slowed|shocked|stunned|knockdown|frightened|entangle> "
-                   "<levels|-> <seconds> [from_id]";
+            return "Usage: coopsandbox condition <who_or_id> "
+                   "<slowed|shocked|stunned|knockdown|frightened|entangle|blinded|restrained|exhaustion> "
+                   "<levels|clear|-> <seconds|-> [from_id|-] [sw5e] [repeat:<fort|ref|will>:<dc>]";
         }
         auto *client = findClient(args[1]);
         std::shared_ptr<Creature> creature;
@@ -5183,11 +5217,15 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         const std::string kind = boost::to_lower_copy(args[2]);
         float seconds = 0.0f;
-        if (!parseFloat(args[4], seconds) || !(seconds > 0.0f) || seconds > 600.0f) {
+        if (kind == "exhaustion") {
+            if (args[4] != "-" && (!parseFloat(args[4], seconds) || !std::isfinite(seconds) || seconds < 0.0f || seconds > 600.0f)) {
+                return "coopsandbox condition: invalid seconds (0..600 or -)";
+            }
+        } else if (!parseFloat(args[4], seconds) || !std::isfinite(seconds) || !(seconds > 0.0f) || seconds > 600.0f) {
             return "coopsandbox condition: invalid seconds (0..600)";
         }
         std::shared_ptr<Creature> source;
-        if (args.size() >= 6) {
+        if (args.size() >= 6 && args[5] != "-") {
             int fromId = 0;
             if (!parseInt(args[5], fromId) || fromId <= 0) {
                 return "coopsandbox condition: invalid from_id";
@@ -5196,6 +5234,46 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             if (!source || !source->isRuntimeLive()) {
                 return "coopsandbox condition: unknown source";
             }
+        }
+        bool sw5eDerived = false;
+        RepeatSaveSpec repeatSave;
+        for (size_t i = 6; i < args.size(); ++i) {
+            std::string opt = boost::to_lower_copy(boost::trim_copy(args[i]));
+            if (opt == "sw5e") {
+                sw5eDerived = true;
+            } else if (boost::starts_with(opt, "repeat:")) {
+                std::vector<std::string> fields;
+                boost::split(fields, opt, boost::is_any_of(":"));
+                if (fields.size() != 3) {
+                    return "coopsandbox condition: expected repeat:<fort|ref|will>:<dc>";
+                }
+                int saveKind = 0;
+                if (fields[1] == "fort" || fields[1] == "fortitude") {
+                    saveKind = static_cast<int>(sw5e::SaveKind::Fortitude);
+                } else if (fields[1] == "ref" || fields[1] == "reflex") {
+                    saveKind = static_cast<int>(sw5e::SaveKind::Reflex);
+                } else if (fields[1] == "will") {
+                    saveKind = static_cast<int>(sw5e::SaveKind::Will);
+                } else {
+                    return "coopsandbox condition: repeat save must be fort, ref or will";
+                }
+                int dc = 0;
+                if (!parseInt(fields[2], dc) || dc < 1 || dc > 99) {
+                    return "coopsandbox condition: repeat save DC must be 1..99";
+                }
+                repeatSave.savingThrow = saveKind;
+                repeatSave.dc = dc;
+                repeatSave.saveType = (kind == "frightened") ? SavingThrowType::Fear : SavingThrowType::None;
+                repeatSave.intervalSeconds = sw5e::kRoundSeconds;
+                sw5eDerived = true;
+            } else {
+                return "coopsandbox condition: unknown option '" + args[i] + "'";
+            }
+        }
+        if (!(kind == "stunned" || kind == "knockdown" || kind == "frightened" ||
+              kind == "entangle" || kind == "blinded" || kind == "restrained") &&
+            (sw5eDerived || repeatSave.savingThrow > 0)) {
+            return "coopsandbox condition: sw5e/repeat options are not supported for " + kind;
         }
         bool applied = false;
         float appliedSeconds = 0.0f;
@@ -5208,9 +5286,21 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             ccEffect = _game.newEffect<FrightenedEffect>();
         } else if (kind == "entangle") {
             ccEffect = _game.newEffect<EntangleEffect>();
+        } else if (kind == "blinded") {
+            ccEffect = _game.newEffect<BlindEffect>();
         }
         if (ccEffect) {
             ccEffect->setSaveFacingCreator(source);
+            if (sw5eDerived) {
+                ccEffect->setSw5eDerived(true);
+            }
+            if (repeatSave.savingThrow > 0) {
+                ccEffect->setRepeatSave(
+                    repeatSave.savingThrow,
+                    repeatSave.dc,
+                    repeatSave.saveType,
+                    repeatSave.intervalSeconds);
+            }
             const size_t count = creature->effects().size();
             creature->applyEffect(ccEffect, DurationType::Temporary, seconds);
             applied = creature->effects().size() > count;
@@ -5222,6 +5312,24 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     }
                 }
             }
+        } else if (kind == "restrained") {
+            applied = creature->applyRestrained(
+                seconds,
+                source,
+                -1,
+                repeatSave.savingThrow > 0 ? &repeatSave : nullptr);
+            if (applied && !creature->effects().empty()) {
+                const EffectId linkId = creature->effects().back().id;
+                float effectiveSeconds = 0.0f;
+                for (const EffectInstance *child : creature->flatEffects()) {
+                    if (child && child->id == linkId && child->remainingDuration) {
+                        effectiveSeconds = std::max(effectiveSeconds, *child->remainingDuration);
+                    }
+                }
+                appliedSeconds = effectiveSeconds > 0.0f
+                                     ? effectiveSeconds
+                                     : creature->effects().back().remainingDuration.value_or(0.0f);
+            }
         } else if (kind == "slowed") {
             int levels = 0;
             if (!parseInt(args[3], levels) || levels < 1 || levels > 4) {
@@ -5230,14 +5338,30 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             applied = creature->applySlowedLevels(levels, seconds, source);
         } else if (kind == "shocked") {
             applied = creature->applyShocked(seconds);
+        } else if (kind == "exhaustion") {
+            const std::string arg = boost::to_lower_copy(boost::trim_copy(args[3]));
+            if (arg == "clear") {
+                applied = creature->removeExhaustionLevels(creature->exhaustionLevel());
+            } else {
+                int levels = 0;
+                if (!parseInt(arg, levels) || levels == 0 || levels < -6 || levels > 6) {
+                    return "coopsandbox condition: invalid exhaustion levels (-6..-1, 1..6 or clear)";
+                }
+                applied = levels > 0
+                              ? creature->applyExhaustionLevels(levels)
+                              : creature->removeExhaustionLevels(-levels);
+            }
         } else {
             return "coopsandbox condition: unknown condition (slowed, shocked, stunned, knockdown, frightened, "
-                   "entangle)";
+                   "entangle, blinded, restrained, exhaustion)";
         }
+        auto edgeStr = [](sw5e::Edge e) {
+            return e == sw5e::Edge::Advantage ? "adv" : e == sw5e::Edge::Disadvantage ? "dis" : "none";
+        };
         out["ok"] = true;
         out["id"] = creature->id();
         out["applied"] = applied;
-        if (ccEffect) {
+        if (ccEffect || kind == "restrained") {
             out["appliedSeconds"] = appliedSeconds;
         }
         {
@@ -5252,6 +5376,17 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["shocked"] = creature->isShocked();
         out["shockedSeconds"] = creature->shockedSecondsLeft();
         out["speedFactor"] = creature->getMovementSpeedFactor();
+        out["exhaustionLevel"] = creature->exhaustionLevel();
+        out["maxhp"] = creature->maxHitPoints();
+        out["hp"] = creature->currentHitPoints();
+        out["dead"] = creature->isDead();
+        out["revivable_downed"] = creature->isDead() && isRevivableCoopAlly(*creature);
+        out["attackEdge"] = edgeStr(creature->edgeFor(sw5e::RollKind::Attack, source.get()));
+        out["saveEdge"] = edgeStr(creature->edgeFor(
+            sw5e::RollKind::Save, source.get(), static_cast<int>(sw5e::SaveKind::Fortitude)));
+        out["reflexSaveEdge"] = edgeStr(creature->edgeFor(
+            sw5e::RollKind::Save, source.get(), static_cast<int>(sw5e::SaveKind::Reflex)));
+        out["skillEdge"] = edgeStr(creature->edgeFor(sw5e::RollKind::Skill, source.get()));
         return "";
     }
 
@@ -5300,6 +5435,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["slowedLevel"] = creature->slowedLevel();      // COND-1
         out["shocked"] = creature->isShocked();
         out["speedFactor"] = creature->getMovementSpeedFactor();
+        out["exhaustionLevel"] = creature->exhaustionLevel();
+        out["revivable_downed"] = creature->isDead() && isRevivableCoopAlly(*creature);
         {
             boost::json::object cc;   // COND-1 diminishing returns: landed in the window, per category
             cc["stun"] = creature->ccRecentCount(0);
@@ -7356,8 +7493,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
 
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
-            creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
+            restoreLiveGuestVitalityAfterBuildChange(*creature, guest.baseHp, guest.name);
             if (fpDelta > 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
@@ -7508,8 +7644,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
 
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
-            creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
+            restoreLiveGuestVitalityAfterBuildChange(*creature, guest.baseHp, guest.name);
             if (fpDelta != 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
@@ -7903,6 +8038,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 } else if (part.kind == "slowed") {
                     if (!creature->isDead()) {
                         creature->applySlowedLevels(static_cast<int>(part.first), part.second); // COND-1
+                    }
+                    hit = true;
+                } else if (part.kind == "exhaustion") {
+                    if (!creature->isDead()) {
+                        creature->applyExhaustionLevels(static_cast<int>(part.first)); // COND-1
                     }
                     hit = true;
                 } else if (part.kind == "check") {
@@ -8723,8 +8863,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             creature->recalculateForcePoints();
             creature->setCurrentForcePoints(creature->maxForcePoints());
-            creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
+            restoreLiveGuestVitalityAfterBuildChange(*creature, guest.baseHp, guest.name);
             creature->setXP(guest.xp);
             creature->removeChargePool(sw5e::kSuperiorityPoolId);
             creature->removeChargePool(sw5e::kLuckPoolId);

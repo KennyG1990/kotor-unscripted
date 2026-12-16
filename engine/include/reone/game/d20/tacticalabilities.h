@@ -390,6 +390,17 @@ CcCategory ccCategoryOf(const Effect &effect);
 float ccDuration(float baseSec, int recentCount);
 const char *ccCategoryName(CcCategory category);
 
+/** COND-1: KotOR's Will-save mind effects that map to SW5e charmed/frightened. */
+inline bool isCharmedOrFrightenedEffect(EffectType type) {
+    return type == EffectType::Frightened ||
+           type == EffectType::Horrified ||
+           type == EffectType::Confused ||
+           type == EffectType::DroidConfused;
+}
+
+/** COND-1: True when an applied effect came from an SW5e-derived source (ownSpellRegistry or flagged). */
+bool isSw5eDerivedEffect(const EffectInstance &applied);
+
 /** Wave 2 abilities due to `attributes` based on class, level, and alignment. */
 std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil);
 

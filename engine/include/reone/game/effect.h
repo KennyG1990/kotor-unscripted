@@ -81,6 +81,14 @@ private:
     std::set<EffectId> _ids;
 };
 
+struct RepeatSaveSpec {
+    int savingThrow {0}; // 1 Fortitude, 2 Reflex, 3 Will; 0 = disabled
+    int dc {0};
+    SavingThrowType saveType {SavingThrowType::None};
+    float intervalSeconds {3.0f};
+    float elapsedSeconds {0.0f};
+};
+
 struct EffectInstance;
 
 class Effect : public script::EngineType {
@@ -137,6 +145,12 @@ public:
     int effectIcon() const { return _effectIcon; }
     void setEffectIcon(int icon) { _effectIcon = icon; }
 
+    /** COND-1: SW5e-derived conditions (edge riders) and per-round repeat saves. */
+    void setSw5eDerived(bool sw5eDerived = true) { _sw5eDerived = sw5eDerived; }
+    bool isSw5eDerived() const { return _sw5eDerived; }
+    void setRepeatSave(int savingThrow, int dc, SavingThrowType saveType = SavingThrowType::None, float intervalSeconds = 3.0f, float elapsedSeconds = 0.0f);
+    const RepeatSaveSpec &repeatSave() const { return _repeatSave; }
+
 protected:
     void setSaveFacingInteger(size_t index, int32_t value);
     void setSaveFacingFloat(size_t index, float value);
@@ -158,6 +172,8 @@ private:
     uint32_t _saveFacingSpellId {std::numeric_limits<uint32_t>::max()};
     uint32_t _saveFacingCastSerial {0};
     bool _saveFacingRepresentable {true};
+    bool _sw5eDerived {false};
+    RepeatSaveSpec _repeatSave;
 };
 
 /**
@@ -186,6 +202,8 @@ struct EffectInstance {
     uint32_t castSerial {0};
     int32_t exposed {0};
     bool skipOnLoad {false};
+    bool sw5eDerived {false};
+    RepeatSaveSpec repeatSave;
     std::vector<int32_t> integerParameters;
     std::array<float, 4> floatParameters {};
     std::array<std::string, 6> stringParameters {};

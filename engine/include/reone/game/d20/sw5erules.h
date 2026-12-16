@@ -53,7 +53,8 @@ Edge combineEdge(bool anyAdvantage, bool anyDisadvantage);
 /** Which d20 roll an edge applies to. */
 enum class RollKind {
     Attack,
-    Save
+    Save,
+    Skill
 };
 
 /**

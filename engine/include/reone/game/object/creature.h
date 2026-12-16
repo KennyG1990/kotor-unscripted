@@ -891,6 +891,22 @@ public:
     bool consumeAttackRoundForfeit() const;
     void setCommanderAttackForfeit(bool forfeit = true) { _commanderAttackForfeit = forfeit; }
 
+    // COND-1 Exhaustion (SW5e Player's Handbook, 6 cumulative levels) & Restrained:
+    // L1 skill dis, L2 +1 slowed level, L3 attack/save dis, L4 max HP halved,
+    // L5 4 slowed levels, L6 downed (co-op allies) or death. Long Rest -1 level.
+    static constexpr int kMaxExhaustionLevel = 6;
+    int exhaustionLevel() const { return _exhaustionLevel; }
+    int exhaustionSlowedLevels() const;
+    bool applyExhaustionLevels(int levels);
+    bool removeExhaustionLevels(int levels);
+    void clearExhaustion();
+    void restoreExhaustionLevel(int level);
+    bool applyRestrained(
+        float seconds,
+        const std::shared_ptr<Object> &source = nullptr,
+        int32_t spellId = -1,
+        const RepeatSaveSpec *repeatSave = nullptr);
+
     // COND-1 crowd-control diminishing returns. On the Persistent Galaxy (sandbox) host,
     // a boss-like creature, or a guest player hit by another guest player,
     // takes each category in full, then for half, then not at all until 18 s
@@ -1707,6 +1723,7 @@ private:
     mutable uint64_t _lastSpellSaveHalvedTick {0};
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
+    int _exhaustionLevel {0};               // COND-1: SW5e Exhaustion 0..6
     float _shortRestSeconds {0.0f};
     mutable bool _commanderAttackForfeit {false}; // COMBAT-3: Commander's Strike next-attack forfeit
     int _armedManeuverSpellId {0};                // COMBAT-3: armed hit-rider maneuver

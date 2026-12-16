@@ -1795,8 +1795,10 @@ void CoopSession::clientHandleCreatureBark(const std::string &payload) {
         if (cue) {
             auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(cue->target));
             if (target && target->isRuntimeLive()) {
-                _game.floatingText().addCondition(*target,
-                    cue->label == conditionfeedback::Label::Immune ? "Immune" : "Diminished");
+                const char *text = conditionfeedback::labelText(cue->label);
+                if (text && *text) {
+                    _game.floatingText().addCondition(*target, text);
+                }
             }
         }
         return;

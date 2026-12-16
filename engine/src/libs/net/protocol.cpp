@@ -2031,6 +2031,11 @@ std::vector<uint8_t> encode(const GuestCharacter &m) {
             w.u8(pool.amount);
         }
     }
+    if (m.exhaustionLevel > 0) {
+        // COND-1: preserve guest exhaustion across despawn/reconnects (tag 5).
+        w.u8(5);
+        w.u8(std::min<uint8_t>(m.exhaustionLevel, 6));
+    }
     return w.take();
 }
 
@@ -2121,6 +2126,7 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
         bool sawCraft = false;
         bool sawSpecies = false;
         bool sawPools = false;
+        bool sawExhaustion = false;
         while (r.ok() && r.remaining() > 0) {
             uint8_t tag = r.u8();
             if (tag == 2 && !sawCraft) {
@@ -2181,6 +2187,13 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
                     }
                     out.chargePools.push_back(std::move(pool));
                 }
+            } else if (tag == 5 && !sawExhaustion) {
+                sawExhaustion = true;
+                uint8_t lvl = r.u8();
+                if (!r.ok() || lvl == 0 || lvl > 6) {
+                    return false;
+                }
+                out.exhaustionLevel = lvl;
             } else {
                 return false;
             }

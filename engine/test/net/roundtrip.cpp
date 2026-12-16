@@ -1412,6 +1412,30 @@ TEST(NetRoundTrip, guest_charge_pools_roundtrip_and_bounds) {
     GuestCharacter manyBack;
     ASSERT_TRUE(decode(encode(many), manyBack));
     EXPECT_EQ(kMaxGuestChargePools, manyBack.chargePools.size());
+
+    // COND-1 tag 5: exhaustionLevel omitted when 0, clamped to 6 on encode, and validated on decode.
+    GuestCharacter plainNoEx = g;
+    plainNoEx.exhaustionLevel = 0;
+    EXPECT_EQ(encode(g).size(), encode(plainNoEx).size());
+
+    GuestCharacter ex4 = g;
+    ex4.exhaustionLevel = 4;
+    GuestCharacter ex4Back;
+    ASSERT_TRUE(decode(encode(ex4), ex4Back));
+    EXPECT_EQ(4u, ex4Back.exhaustionLevel);
+
+    GuestCharacter exClamp = g;
+    exClamp.exhaustionLevel = 9;
+    GuestCharacter exClampBack;
+    ASSERT_TRUE(decode(encode(exClamp), exClampBack));
+    EXPECT_EQ(6u, exClampBack.exhaustionLevel);
+
+    auto badExBytes = encode(ex4);
+    badExBytes.back() = 7;
+    GuestCharacter badOut;
+    EXPECT_FALSE(decode(badExBytes, badOut));
+    badExBytes.back() = 0;
+    EXPECT_FALSE(decode(badExBytes, badOut));
 }
 
 TEST(NetRoundTrip, entity_look_species_and_good_evil_roundtrip_and_bounds) {

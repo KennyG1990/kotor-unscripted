@@ -7,7 +7,7 @@ status: In Progress
 labels: enhancement, combat, d20, pvp, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{effect/{movementspeeddecrease.h,frightened.h,stunned.h,paralyze.h,knockdown.h,entangle.h,blind.h,sleep.h,poison.h},d20/tacticalabilities.h,object/creature.h},src/libs/game/{d20/tacticalabilities.cpp,onhit.cpp,attack.cpp,object/creature.cpp}}; SW5e (sw5e.com), Player's Handbook: Conditions (Shocked, Slowed, Exhaustion) and the standard condition list, as inspiration
 commits: 885d70f, 480badc
-validation: Partial, see #286 and #190
+validation: Slice 1 verified (885d70f); Slice 2 see #286; Slices 3-4 (Exhaustion L1-L6/Long Rest, SW5e edge riders & stealth, repeat saves, LinkEffects duration, GuestCharacter tag 5 mp10->mp11, GFF round-trip, coopsandbox condition, conditionfeedback cues) VERIFIED on codex/galaxy-stability (focused GTest 82/82, full GTest 4368 passed/13 skipped/0 failed across 638 suites, verify_cond1_full_live.py 5/5 with 3x 1280x720 screenshots, SMOKE_FREE 32/32, SMOKE_STORY 24/24, FRIEND_SEAT 9/9, Challenger R4 VERDICT: CLEAN)
 ---
 
 # [COND-1] SW5e Conditions on KotOR Effects and General Crowd-Control Diminishing Returns
@@ -94,7 +94,14 @@ A long rest (COMBAT-2) removes 1 level, as in SW5e. **Flag for Ken:** level 6 co
   - The host checks the effect creator and applies the per-target curve to each accepted category.
   - Linked effects retain their other children when control expires or is refused.
   - Both clients reported diminished and immune effects. The capture shows the combat log. Floating text still needs visual verification.
-- **Next** are exhaustion and repeat saves. Independent acceptance remains pending.
+- **Slices 3 & 4: Exhaustion L1-L6, SW5e edge riders, repeat saves, and guest condition feedback (VERIFIED on `codex/galaxy-stability`).**
+  - **Exhaustion (L1-L6) & Long Rest:** `applyExhaustionLevels` / `removeExhaustionLevels` / `clearExhaustion` implement L1 skill disadvantage, L2 1 slowed level, L3 attack/save disadvantage, L4 halved `derivePermanentMaxHitPoints` (clamped cap without subtracting from injured current HP), L5 4 slowed levels (`0.0f` speed), and L6 downed (`setRaiseable(true)` via `isRevivableCoopAlly`) or death (`damage(INT_MAX)`), while capping `_immortal`/`_minOneHP` targets at L5 and rejecting `plotFlag`. `RestAction` and `coopsandbox rest` refuse rest within 30 m of hostiles and step Exhaustion down by 1 per Long Rest before healing (`4 -> 3` un-halves max HP prior to full heal). Build changes (`promote_class`, `set_level`, `respec`) preserve exhaustion via `restoreLiveGuestVitalityAfterBuildChange` without false death on live-damaged HP drops and revive L6-downed `"Remains"` back to L5 with restored name via `Creature::resurrect`.
+  - **SW5e Edge Riders, Stealth & Repeat Saves:** SW5e-derived `Blindness`, `Knockdown` (prone distance Advantage/Disadvantage + self Disadvantage), `Entangle` (`applyRestrained` with Entangle immunity check and `LinkEffectsEffect` `anyActive` cleanup), and live seen non-stealthed `Frightened` attach Advantage/Disadvantage riders without changing vanilla effects. `Area::runStealthCheck` routes Awareness and Stealth + Exalted Awareness through `rollD20ForCombat` + `edgeFor`/`edgeSourcesFor`. Repeat saves execute via `Object::updateEffects` every 3 s (`RepSave*` + `Sw5eDerived` GFF serialization, omitted on `LinkEffects`), `GuestCharacter::exhaustionLevel` tag 5 syncs across `protocol.cpp` (`mp10 -> mp11`) and `COOPExhaustion` snapshot serialization, `hostSendCombatLog` (`freeMode()`) + `conditionfeedback` deliver guest cues, and `coopsandbox condition` validates parameters strictly.
+  - **Evidence (post final edit):**
+    - Focused GTest filter (`82 tests from 9 test suites`): `82 passed, 0 failed` (125 ms).
+    - Full GTest suite (`tests.exe --gmock_verbose=error --gtest_brief=1`): `4368 passed, 13 skipped` (platform/K2), `0 failed` across `638` test suites (47.4 s).
+    - Live K1 verification (`verify_cond1_full_live.py`): `5/5 passed` (`CLEANUP_DONE`) with 3 inspected `1280x720` PNG screenshots; friend-protection checks: `SMOKE_FREE 32/32`, `SMOKE_STORY 24/24`, `FRIEND_SEAT 9/9` (`STRAY_ENGINE=0`).
+    - Independent Challenger R4 audit across all 27 modified engine/test files: `VERDICT: CLEAN` (0 `[BLOCKING]`, 0 `[MINOR]`).
 
 ## Acceptance Criteria
 

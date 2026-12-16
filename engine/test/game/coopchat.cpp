@@ -454,7 +454,11 @@ TEST(CoopChatPolicy, slash_whisper_commands_use_command_rate_limit_allowance) {
 
 TEST(ConditionFeedback, labels_round_trip_only_on_the_original_visit) {
     using namespace conditionfeedback;
-    for (auto label : {Label::Diminished, Label::Immune}) {
+    for (auto label : {Label::Diminished, Label::Immune,
+                       Label::Slowed1, Label::Slowed2, Label::Slowed3, Label::Slowed4,
+                       Label::Shocked,
+                       Label::Exhausted1, Label::Exhausted2, Label::Exhausted3,
+                       Label::Exhausted4, Label::Exhausted5, Label::Exhausted6}) {
         Notice notice{NoticeKind::CreatureBark, conditionfeedback::encode(7, 4294967295u, label)};
         Notice received;
         ASSERT_TRUE(net::decode(net::encode(notice), received));
@@ -463,10 +467,15 @@ TEST(ConditionFeedback, labels_round_trip_only_on_the_original_visit) {
         ASSERT_TRUE(cue);
         EXPECT_EQ(4294967295u, cue->target);
         EXPECT_EQ(label, cue->label);
+        EXPECT_STRNE("", conditionfeedback::labelText(label));
         EXPECT_FALSE(conditionfeedback::decode(received.text, 8));
         EXPECT_FALSE(conditionfeedback::decode(received.text, 0));
         EXPECT_EQ(3, std::count(received.text.begin(), received.text.end(), '|'));
     }
+    EXPECT_EQ(Label::Slowed4, conditionfeedback::slowedLabel(4));
+    EXPECT_EQ(Label::None, conditionfeedback::slowedLabel(5));
+    EXPECT_EQ(Label::Exhausted6, conditionfeedback::exhaustedLabel(6));
+    EXPECT_EQ(Label::None, conditionfeedback::exhaustedLabel(7));
     EXPECT_TRUE(conditionfeedback::encode(0, 7, Label::Immune).empty());
     EXPECT_TRUE(conditionfeedback::encode(7, 0, Label::Immune).empty());
     EXPECT_TRUE(conditionfeedback::encode(7, 8, Label::None).empty());

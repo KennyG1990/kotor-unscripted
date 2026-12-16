@@ -30,6 +30,7 @@
 #include "reone/game/effect/acincrease.h"
 #include "reone/game/effect/bonusfeat.h"
 #include "reone/game/effect/heal.h"
+#include "reone/game/effect/knockdown.h"
 #include "reone/game/effect/visual.h"
 #include "reone/game/game.h"
 #include "reone/game/gui/chargen/abilities.h"
@@ -1191,4 +1192,67 @@ TEST_F(Prog1TestFixture, challenger_r2_coop_options_capstone_limit_and_empty_zer
         EXPECT_TRUE(post.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneBlindingAgility)));
         EXPECT_TRUE(post.hasFeat(static_cast<FeatType>(regularFeat)));
     }
+}
+
+TEST_F(Prog1TestFixture, stealth_awareness_checks_use_skill_edge_and_ranged_prone_uses_five_feet) {
+    auto resetTrialArea = [&]() {
+        _area = _game->newArea();
+        TestGameModule::setActiveModuleArea(*_game, _area);
+    };
+
+    // 1. Exhaustion L1 gives Disadvantage on observer Awareness and target Stealth; Skill Advantage cancels Exalted Awareness.
+    int plainDetections = 0;
+    int obsExhaustedDetections = 0;
+    int targetExhaustedDetections = 0;
+    int targetAdvExaltedDetections = 0;
+    int plainExaltedDetections = 0;
+    for (uint32_t seed = 2001; seed <= 2120; ++seed) {
+        for (int mode = 0; mode < 5; ++mode) {
+            resetTrialArea();
+            setRandomSeed(seed);
+            auto obs = makeCreature("obs", ClassType::Soldier, 38, glm::vec3(5.0f, 0.0f, 0.0f), Faction::Hostile1);
+            auto target = makeCreature("sneak", ClassType::Scoundrel, 10, glm::vec3(0.0f), Faction::Player);
+            obs->face(*target);
+            TestGameModule::setPerceptionRanges(*obs, 20.0f, 20.0f);
+            TestGameModule::setPerceptionRanges(*target, 20.0f, 20.0f);
+            obs->attributes().setSkillRank(SkillType::Awareness, 10);
+            target->attributes().setSkillRank(SkillType::Stealth, 10);
+            if (mode == 1) {
+                ASSERT_TRUE(obs->applyExhaustionLevels(1));
+            } else if (mode == 2) {
+                ASSERT_TRUE(target->applyExhaustionLevels(1));
+            } else if (mode == 3) {
+                obs->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneExaltedAwareness));
+            } else if (mode == 4) {
+                obs->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneExaltedAwareness));
+                target->grantEdge(sw5e::RollKind::Skill, sw5e::Edge::Advantage, 10.0f);
+            }
+            auto belt = makeItem("stealthBeltEdge", kBaseStealthUnit);
+            ASSERT_TRUE(target->equip(InventorySlots::belt, belt));
+            ASSERT_TRUE(_game->requestStealth(*target, true, Game::StealthAsk::NoPrompt));
+            const bool detected = _area->hasDetectedStealthed(obs->id(), target->id());
+            if (detected) {
+                if (mode == 0) ++plainDetections;
+                else if (mode == 1) ++obsExhaustedDetections;
+                else if (mode == 2) ++targetExhaustedDetections;
+                else if (mode == 3) ++plainExaltedDetections;
+                else ++targetAdvExaltedDetections;
+            }
+        }
+    }
+    EXPECT_LT(obsExhaustedDetections, plainDetections);
+    EXPECT_GT(targetExhaustedDetections, plainDetections);
+    EXPECT_LT(targetAdvExaltedDetections, plainExaltedDetections);
+
+    // 2. Ranged attacker vs SW5e Prone: <= 1.5 m (5 ft) gets Advantage; 1.8 m (> 5 ft) gets Disadvantage.
+    resetTrialArea();
+    auto sniper = makeCreature("sniper", ClassType::Scoundrel, 10, glm::vec3(1.8f, 0.0f, 0.0f), Faction::Player);
+    auto proneTarget = makeCreature("prone", ClassType::Soldier, 10, glm::vec3(0.0f), Faction::Hostile1);
+    ASSERT_TRUE(sniper->equip(InventorySlots::rightWeapon, makeItem("blaster", kBaseBlasterPistol)));
+    auto swProne = std::make_shared<KnockdownEffect>();
+    swProne->setSw5eDerived(true);
+    proneTarget->applyEffect(swProne, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::Disadvantage, sniper->edgeFor(sw5e::RollKind::Attack, proneTarget.get()));
+    sniper->setPosition(glm::vec3(1.2f, 0.0f, 0.0f));
+    EXPECT_EQ(sw5e::Edge::Advantage, sniper->edgeFor(sw5e::RollKind::Attack, proneTarget.get()));
 }

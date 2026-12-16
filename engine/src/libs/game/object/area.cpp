@@ -3163,7 +3163,8 @@ bool Area::runStealthCheck(const Creature &observer, const Creature &target, Ste
     // observer rolls its own Awareness (gameplay stream, deterministic).
     auto &roll = _stealthRolls[target.id()];
     if (roll.roll == 0 || _stealthClock >= roll.expires) {
-        roll.roll = randomInt(1, 20);
+        roll.roll = target.rollD20ForCombat(sw5e::Edge::None).kept;
+        roll.secondRoll = 0;
         roll.expires = _stealthClock + stealth::kStealthRollLifetime;
     }
     stealth::AwarenessInputs inputs;
@@ -3173,13 +3174,23 @@ bool Area::runStealthCheck(const Creature &observer, const Creature &target, Ste
     glm::vec3 toTarget = target.position() - observer.position();
     inputs.targetBehind = stealth::isBehind(observer.getFacing(), toTarget.x, toTarget.y);
     inputs.observerInCombat = observer.isInCombat();
-    int awarenessRoll = randomInt(1, 20);
-    int stealthDie = roll.roll;
+    int awarenessRoll = observer.rollD20ForCombat(observer.edgeFor(sw5e::RollKind::Skill)).kept;
+    auto stealthSources = target.edgeSourcesFor(sw5e::RollKind::Skill);
     if (!observer.isDead() &&
         observer.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneExaltedAwareness)) &&
         inputs.distance <= sw5e::kExaltedAwarenessRangeMeters &&
         _game.services().game.reputes.getIsEnemy(observer, target)) {
-        stealthDie = std::min(roll.roll, randomInt(1, 20));
+        stealthSources.disadvantage = true;
+    }
+    const sw5e::Edge stealthEdge = sw5e::combineEdge(stealthSources.advantage, stealthSources.disadvantage);
+    int stealthDie = roll.roll;
+    if (stealthEdge != sw5e::Edge::None) {
+        if (roll.secondRoll == 0) {
+            roll.secondRoll = target.rollD20ForCombat(sw5e::Edge::None).kept;
+        }
+        stealthDie = stealthEdge == sw5e::Edge::Advantage
+                         ? std::max(roll.roll, roll.secondRoll)
+                         : std::min(roll.roll, roll.secondRoll);
     }
     auto result = stealth::check(awarenessRoll, stealth::awarenessModifier(inputs), stealthDie,
                                  target.getSkillValue(SkillType::Stealth));

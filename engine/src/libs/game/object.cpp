@@ -1322,6 +1322,88 @@ void Object::updateEffects(float dt) {
             ++it;
         }
     }
+
+    if (auto *creature = dyn_cast<Creature>(this); creature && !creature->isDead() && dt > 0.0f) {
+        struct PendingRepeatSave {
+            EffectId id {kUnassignedEffectId};
+            int savingThrow {0};
+            int dc {0};
+            SavingThrowType saveType {SavingThrowType::None};
+            std::shared_ptr<Object> creator;
+            int attempts {0};
+        };
+        std::vector<PendingRepeatSave> pendingSaves;
+        for (auto &applied : _effects) {
+            auto &rep = applied.repeatSave;
+            if (rep.savingThrow < 1 || rep.savingThrow > 3 || rep.intervalSeconds <= 0.0f) {
+                continue;
+            }
+            rep.elapsedSeconds += dt;
+            int attempts = 0;
+            while (rep.elapsedSeconds >= rep.intervalSeconds) {
+                rep.elapsedSeconds -= rep.intervalSeconds;
+                ++attempts;
+                if (attempts >= 10) {
+                    rep.elapsedSeconds = 0.0f;
+                    break;
+                }
+            }
+            if (attempts > 0) {
+                auto creator = applied.boundCreator();
+                if (!creator && applied.creatorId != 0 && applied.creatorId != kSavedEffectInvalidObjectId) {
+                    creator = _game.getObjectById(applied.creatorId);
+                }
+                pendingSaves.push_back(PendingRepeatSave {
+                    applied.id,
+                    rep.savingThrow,
+                    rep.dc,
+                    rep.saveType,
+                    std::move(creator),
+                    attempts,
+                });
+            }
+        }
+        for (const auto &pending : pendingSaves) {
+            if (creature->isDead()) {
+                break;
+            }
+            const bool stillPresent = std::any_of(
+                _effects.begin(), _effects.end(),
+                [&pending](const EffectInstance &e) { return e.id == pending.id; });
+            if (!stillPresent) {
+                continue;
+            }
+            const Creature *versus = pending.creator ? dyn_cast<Creature>(pending.creator.get()) : nullptr;
+            for (int attempt = 0; attempt < pending.attempts && !creature->isDead(); ++attempt) {
+                bool saved = false;
+                try {
+                    saved = creature->rollSavingThrowVersus(
+                        pending.savingThrow,
+                        pending.dc,
+                        pending.saveType,
+                        versus,
+                        tactical_abilities::CcCategory::None);
+                } catch (const std::logic_error &) {
+                    const sw5e::Edge edge = creature->edgeFor(
+                        sw5e::RollKind::Save, versus, pending.savingThrow, pending.saveType);
+                    const auto d20 = creature->rollD20ForCombat(edge);
+                    saved = d20.kept >= pending.dc;
+                }
+                if (saved) {
+                    removeEffectsById(pending.id);
+                    _game.floatingText().addMessage(*creature, "SAVED!");
+                    if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                        coop->hostSendCombatLog(
+                            versus,
+                            creature,
+                            creature->name() + " shakes off condition (repeat save vs DC " +
+                                std::to_string(pending.dc) + ")");
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 void Object::playAnimation(AnimationType animation, AnimationProperties properties) {
@@ -1481,6 +1563,7 @@ void collectLinkChildren(
     child.creatorId = link.creatorId;
     child.creator = link.creator;
     child.spellId = link.spellId;
+    child.sw5eDerived = child.sw5eDerived || link.sw5eDerived;
     out.push_back(std::move(child));
 }
 

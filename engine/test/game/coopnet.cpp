@@ -678,7 +678,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp10";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp11";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -712,7 +712,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp10",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp11",
               coopBuildVersion({}));
 }
 
@@ -1586,6 +1586,15 @@ public:
 
     static std::vector<net::GuestRosterEntry> guestListForPhase(const CoopSession &session, uint32_t phaseId) {
         return session.guestListForPhase(phaseId);
+    }
+
+    static void setAllClientPhase(CoopSession &session, uint32_t phaseId) {
+        for (auto &[conn, client] : session._clients) {
+            client.phaseId = phaseId;
+            if (client.guestId != 0) {
+                session._game.services().game.reputes.setPhase(client.guestId, phaseId);
+            }
+        }
     }
 
     static void bindGuestAndSendSnapshots(CoopSession &session,
@@ -16320,6 +16329,376 @@ TEST_F(CoopDedicatedSessionTest, gear2_save_edge_cancellation_replica_and_vault_
         }
     }
     EXPECT_TRUE(sawRepOnShard2);
+}
+
+TEST_F(CoopDedicatedSessionTest, cond1_exhaustion_riders_repeat_saves_and_guest_condition_labels) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    // kStrRefRemains (38151): die() renames dead creatures "Remains", resurrect() restores name().
+    ON_CALL(_engine.resourceModule().strings(), getText(38151))
+        .WillByDefault(Return(std::string("Remains")));
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(soldierCls);
+
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+    join(sampleGuest());
+    tick();
+    exchange();
+
+    auto snaps = _client.take<net::Snapshot>(net::MessageType::Snapshot);
+    ASSERT_FALSE(snaps.empty());
+    const uint32_t gen = snaps.back().generation;
+    _client.inbox.clear();
+    _client.transport->send(
+        _client.connection,
+        net::encode(net::SnapshotAck {gen, snaps.back().tick}),
+        net::SendMode::Unreliable);
+    exchange();
+    _client.autoAck = true;
+    _client.inbox.clear();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 6);
+    alice->setMaxHitPoints(100);
+    alice->setCurrentHitPoints(alice->maxHitPoints());
+    const int aliceBaseMaxHp = alice->maxHitPoints();
+
+    auto foe = addCreature("cond1_foe", glm::vec3(4.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(foe);
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 4);
+    foe->setMaxHitPoints(80);
+    foe->setCurrentHitPoints(80);
+
+    // 1. Slowed 2 & Shocked deliver guest condition labels and combat logs.
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "slowed", "2", "4"}, out));
+    EXPECT_TRUE(out.at("applied").as_bool());
+    EXPECT_EQ(2, out.at("slowedLevel").as_int64());
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "shocked", "-", "4"}, out));
+    EXPECT_TRUE(out.at("shocked").as_bool());
+    exchange();
+
+    bool sawSlow2Cue = false;
+    bool sawShockedCue = false;
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::CreatureBark) {
+            if (auto cue = conditionfeedback::decode(n.text, gen)) {
+                if (cue->target == alice->id() && cue->label == conditionfeedback::Label::Slowed2) sawSlow2Cue = true;
+                if (cue->target == alice->id() && cue->label == conditionfeedback::Label::Shocked) sawShockedCue = true;
+            }
+        }
+    }
+    EXPECT_TRUE(sawSlow2Cue);
+    EXPECT_TRUE(sawShockedCue);
+    _client.inbox.clear();
+    alice->update(4.2f);
+    _client.inbox.clear();
+
+    // 2. Exhaustion L1..L5 halves max HP at L4, roots at L5, delivers Exhausted labels.
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "4", "-"}, out));
+    EXPECT_TRUE(out.at("applied").as_bool());
+    EXPECT_EQ(4, out.at("exhaustionLevel").as_int64());
+    EXPECT_EQ(std::max(1, aliceBaseMaxHp / 2), out.at("maxhp").as_int64());
+    EXPECT_EQ(1, out.at("slowedLevel").as_int64());
+    EXPECT_EQ("dis", std::string(out.at("skillEdge").as_string()));
+    EXPECT_EQ("dis", std::string(out.at("attackEdge").as_string()));
+    EXPECT_EQ("dis", std::string(out.at("saveEdge").as_string()));
+    exchange();
+
+    bool sawEx4Cue = false;
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::CreatureBark) {
+            if (auto cue = conditionfeedback::decode(n.text, gen)) {
+                if (cue->target == alice->id() && cue->label == conditionfeedback::Label::Exhausted4) sawEx4Cue = true;
+            }
+        }
+    }
+    EXPECT_TRUE(sawEx4Cue);
+    _client.inbox.clear();
+
+    // 3. Exhaustion L6 drops revivable guest Alice to REVIVE-1 downed (kProgressDowned), and revive brings her back at L5!
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "2", "-"}, out));
+    EXPECT_EQ(6, out.at("exhaustionLevel").as_int64());
+    EXPECT_TRUE(out.at("dead").as_bool());
+    EXPECT_TRUE(out.at("revivable_downed").as_bool());
+    EXPECT_TRUE(_session->isRevivableCoopAlly(*alice));
+    tick();
+    exchange();
+
+    bool sawDownedBit = false;
+    for (const auto &snap : _client.take<net::Snapshot>(net::MessageType::Snapshot)) {
+        for (const auto &ent : snap.entities) {
+            if (ent.state.id == alice->id() && (ent.state.progress & net::kProgressDowned) != 0) {
+                sawDownedBit = true;
+            }
+        }
+    }
+    EXPECT_TRUE(sawDownedBit);
+    _client.inbox.clear();
+
+    ASSERT_EQ("", _session->hostSandboxOp({"revive", "Alice", "0", "0", "0", "35"}, out));
+    EXPECT_FALSE(alice->isDead());
+    EXPECT_EQ(5, alice->exhaustionLevel());
+
+    // Long Rest is refused while a hostile is within 30 m; once clear, steps 5 -> 4 -> 3 and restores max HP before healing.
+    ASSERT_EQ("", _session->hostSandboxOp({"rest", "Alice"}, out));
+    EXPECT_FALSE(out.at("rested").as_bool());
+    EXPECT_EQ(5, alice->exhaustionLevel());
+
+    _sith->setPosition(glm::vec3(100.0f, 0.0f, 0.0f));
+    foe->setPosition(glm::vec3(100.0f, 0.0f, 0.0f));
+    ASSERT_EQ("", _session->hostSandboxOp({"rest", "Alice"}, out));
+    EXPECT_TRUE(out.at("rested").as_bool());
+    EXPECT_EQ(4, alice->exhaustionLevel());
+    EXPECT_EQ(std::max(1, aliceBaseMaxHp / 2), alice->maxHitPoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"rest", "Alice"}, out));
+    EXPECT_EQ(3, alice->exhaustionLevel());
+    EXPECT_EQ(aliceBaseMaxHp, alice->maxHitPoints());
+    EXPECT_EQ(aliceBaseMaxHp, alice->currentHitPoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "clear", "-"}, out));
+    EXPECT_EQ(0, alice->exhaustionLevel());
+
+    // 4. Exhaustion L6 on hostile NPC kills without revivable_downed.
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", std::to_string(foe->id()), "exhaustion", "6", "-"}, out));
+    EXPECT_TRUE(out.at("dead").as_bool());
+    EXPECT_FALSE(out.at("revivable_downed").as_bool());
+    EXPECT_FALSE(_session->isRevivableCoopAlly(*foe));
+
+    // 5. Repeat-save & SW5e Restrained/Blinded on a fresh foe via coopsandbox condition.
+    auto foe2 = addCreature("cond1_foe2", glm::vec3(5.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(foe2);
+    foe2->attributes() = CreatureAttributes();
+    foe2->attributes().addClassLevels(soldierCls.get(), 4);
+    foe2->setMaxHitPoints(80);
+    foe2->setCurrentHitPoints(80);
+
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"condition", std::to_string(foe2->id()), "blinded", "-", "10", std::to_string(alice->id()), "sw5e"},
+                      out));
+    EXPECT_TRUE(out.at("applied").as_bool());
+    EXPECT_EQ("dis", std::string(out.at("attackEdge").as_string()));
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, foe2.get()));
+    foe2->clearAllEffects();
+
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"condition", std::to_string(foe2->id()), "frightened", "-", "9", std::to_string(alice->id()), "repeat:will:5"},
+                      out));
+    EXPECT_TRUE(out.at("applied").as_bool());
+    EXPECT_TRUE(foe2->hasEffect(EffectType::Frightened));
+    EXPECT_EQ("dis", std::string(out.at("attackEdge").as_string()));
+
+    foe2->setForcedNextD20(18);
+    _client.inbox.clear();
+    for (int step = 0; step < 32; ++step) {
+        foe2->update(0.1f);
+    }
+    EXPECT_FALSE(foe2->hasEffect(EffectType::Frightened));
+    exchange();
+    std::string shakeLogs;
+    for (const auto &lg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (lg.name == "Combat") {
+            shakeLogs += lg.text + "\n";
+        }
+    }
+    EXPECT_NE(std::string::npos, shakeLogs.find("shakes off condition")) << shakeLogs;
+
+    // 6. Finding #10: sw5e / repeat options on slowed, shocked, or exhaustion return an error.
+    EXPECT_NE("", _session->hostSandboxOp({"condition", "Alice", "slowed", "1", "4", "-", "sw5e"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"condition", "Alice", "shocked", "-", "4", "-", "repeat:will:5"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "1", "-", "-", "sw5e"}, out));
+
+    // 7. Finding #6: diminished Restrained with repeatSave reports halved appliedSeconds and tears down link cleanly at 50% duration.
+    auto bossFoe = addCreature("cond1_boss", glm::vec3(8.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(bossFoe);
+    bossFoe->attributes() = CreatureAttributes();
+    bossFoe->attributes().addClassLevels(soldierCls.get(), 10);
+    bossFoe->setMaxHitPoints(5000);
+    bossFoe->setCurrentHitPoints(5000);
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"condition", std::to_string(bossFoe->id()), "restrained", "-", "12", std::to_string(alice->id())},
+                      out));
+    EXPECT_NEAR(12.0, out.at("appliedSeconds").as_double(), 0.2);
+    bossFoe->clearAllEffects();
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"condition", std::to_string(bossFoe->id()), "restrained", "-", "12", std::to_string(alice->id()), "repeat:ref:99"},
+                      out));
+    EXPECT_NEAR(6.0, out.at("appliedSeconds").as_double(), 0.2);
+    EXPECT_EQ(4, bossFoe->slowedLevel());
+    for (int step = 0; step < 62; ++step) {
+        bossFoe->update(0.1f);
+    }
+    EXPECT_FALSE(bossFoe->hasEffect(EffectType::Entangle));
+    EXPECT_EQ(0, bossFoe->slowedLevel());
+    EXPECT_TRUE(bossFoe->effects().empty());
+    _client.inbox.clear();
+    bossFoe->setForcedNextD20(20);
+    for (int step = 0; step < 35; ++step) {
+        bossFoe->update(0.1f);
+    }
+    exchange();
+    for (const auto &lg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        EXPECT_EQ(std::string::npos, lg.text.find("shakes off condition"));
+    }
+
+    // 8. Finding #4: GuestCharacter preserves exhaustionLevel across despawn & respawn without double-halving max HP.
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "4", "-"}, out));
+    ASSERT_EQ(std::max(1, aliceBaseMaxHp / 2), alice->maxHitPoints());
+    alice->setCurrentHitPoints(25);
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    _client.inbox.clear();
+    tick();
+    exchange();
+    auto syncedGuests = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+    ASSERT_FALSE(syncedGuests.empty());
+    EXPECT_EQ(4u, syncedGuests.back().exhaustionLevel);
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    tick();
+    exchange();
+    alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    EXPECT_EQ(4, alice->exhaustionLevel());
+    EXPECT_EQ(std::max(1, aliceBaseMaxHp / 2), alice->maxHitPoints());
+    EXPECT_EQ(25, alice->currentHitPoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "clear", "-"}, out));
+    exchange();
+    exchange(); // ensure SnapshotAck updates host client.loadedGeneration after InGame respawn
+
+    // 8b. R2 #1 & R3: set_level, promote_class, and respec preserve newer live exhaustion (!= cached guest)
+    //     and revive L6-downed ("Remains") via resurrect() back to L5 with original name restored.
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "6"}, out));
+    exchange();
+    {
+        auto zeroGuests = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+        ASSERT_FALSE(zeroGuests.empty());
+        ASSERT_EQ(0u, zeroGuests.back().exhaustionLevel);
+    }
+
+    // set_level: live 4 != cached 0
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "4", "-"}, out));
+    ASSERT_EQ(4, alice->exhaustionLevel());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "8"}, out));
+    exchange();
+    EXPECT_EQ(4, alice->exhaustionLevel());
+    EXPECT_EQ(std::max(1, alice->attributes().getPermanentMaxHitPoints(alice->hitPoints()) / 2), alice->maxHitPoints());
+    {
+        auto lvlGuests = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+        ASSERT_FALSE(lvlGuests.empty());
+        EXPECT_EQ(4u, lvlGuests.back().exhaustionLevel);
+    }
+
+    // promote_class: live 5 != cached 4
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "1", "-"}, out));
+    ASSERT_EQ(5, alice->exhaustionLevel());
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))},
+                      out));
+    exchange();
+    EXPECT_EQ(5, alice->exhaustionLevel());
+    EXPECT_EQ(std::max(1, alice->attributes().getPermanentMaxHitPoints(alice->hitPoints()) / 2), alice->maxHitPoints());
+    {
+        auto promGuests = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+        ASSERT_FALSE(promGuests.empty());
+        EXPECT_EQ(5u, promGuests.back().exhaustionLevel);
+    }
+
+    // respec: live 3 != cached 5
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "-2", "-"}, out));
+    ASSERT_EQ(3, alice->exhaustionLevel());
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, out));
+    exchange();
+    EXPECT_FALSE(alice->isDead());
+    EXPECT_EQ("Alice", alice->name());
+    EXPECT_EQ(3, alice->exhaustionLevel());
+    EXPECT_EQ(alice->attributes().getPermanentMaxHitPoints(alice->hitPoints()), alice->maxHitPoints());
+    {
+        auto respecGuests = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+        ASSERT_FALSE(respecGuests.empty());
+        EXPECT_EQ(3u, respecGuests.back().exhaustionLevel);
+    }
+
+    // L6 revival via respec, promote_class, and set_level clears "Remains" and restores "Alice" at L5.
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "3", "-"}, out));
+    ASSERT_TRUE(alice->isDead());
+    ASSERT_EQ(6, alice->exhaustionLevel());
+    ASSERT_EQ("Remains", alice->name());
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, out));
+    EXPECT_FALSE(alice->isDead());
+    EXPECT_EQ(5, alice->exhaustionLevel());
+    EXPECT_EQ("Alice", alice->name());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "8"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "1", "-"}, out));
+    ASSERT_TRUE(alice->isDead());
+    ASSERT_EQ("Remains", alice->name());
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))},
+                      out));
+    EXPECT_FALSE(alice->isDead());
+    EXPECT_EQ(5, alice->exhaustionLevel());
+    EXPECT_EQ("Alice", alice->name());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "1", "-"}, out));
+    ASSERT_TRUE(alice->isDead());
+    ASSERT_EQ("Remains", alice->name());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "10"}, out));
+    EXPECT_FALSE(alice->isDead());
+    EXPECT_EQ(5, alice->exhaustionLevel());
+    EXPECT_EQ("Alice", alice->name());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "exhaustion", "clear", "-"}, out));
+    exchange();
+
+    // 9. Finding #9: hostSendCombatLog with nullptr attacker routes combat log & cc1| cue to target's phase.
+    auto &mockRep = _engine.gameModule().reputes();
+    Reputes realReputes(_engine.resourceModule().twoDas());
+    struct PhaseDelegateGuard {
+        MockReputes &r;
+        ~PhaseDelegateGuard() { r.pvpDelegate = nullptr; }
+    } phaseGuard {mockRep};
+    mockRep.pvpDelegate = &realReputes;
+
+    ASSERT_EQ(0u, realReputes.phaseOf(alice->id()));
+    realReputes.setPhase(bossFoe->id(), 2);
+    _client.inbox.clear();
+    EXPECT_TRUE(bossFoe->applySlowedLevels(1, 3.0f));
+    exchange();
+    EXPECT_TRUE(_client.take<net::ChatMessage>(net::MessageType::ChatMessage).empty());
+    EXPECT_TRUE(_client.take<net::Notice>(net::MessageType::Notice).empty());
+
+    bossFoe->clearAllEffects();
+    TestCoopSession::setAllClientPhase(*_session, 2);
+    _client.inbox.clear();
+    EXPECT_TRUE(bossFoe->applySlowedLevels(2, 3.0f));
+    exchange();
+    bool sawPhasedLog = false;
+    for (const auto &lg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (lg.name == "Combat" && lg.text.find("is slowed") != std::string::npos) {
+            sawPhasedLog = true;
+        }
+    }
+    bool sawPhasedCue = false;
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::CreatureBark) {
+            if (auto cue = conditionfeedback::decode(n.text, gen)) {
+                if (cue->target == bossFoe->id() && cue->label == conditionfeedback::Label::Slowed2) {
+                    sawPhasedCue = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(sawPhasedLog);
+    EXPECT_TRUE(sawPhasedCue);
 }
 
 

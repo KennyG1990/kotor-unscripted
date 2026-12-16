@@ -83,6 +83,7 @@ void LinkEffectsEffect::onRemove(Object &object, const EffectInstance &instance)
 
 bool LinkEffectsEffect::onUpdate(Object &object, const EffectInstance &instance, float dt) {
     bool keep = true;
+    bool anyActive = false;
     for (const auto &effect : {_childEffect, _parentEffect}) {
         if (!effect || !accepts(instance.id, *effect)) {
             continue;
@@ -102,11 +103,12 @@ bool LinkEffectsEffect::onUpdate(Object &object, const EffectInstance &instance,
                 cached->remainingDuration = *left;
             }
         }
+        anyActive = true;
         if (!effect->onUpdate(object, instance, dt)) {
             keep = false;
         }
     }
-    return keep;
+    return keep && anyActive;
 }
 
 bool LinkEffectsEffect::accepts(EffectId instanceId, const Effect &child) const {

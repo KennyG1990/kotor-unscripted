@@ -92,6 +92,7 @@
 #include "reone/game/effect/savingthrowdecrease.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/disguise.h"
+#include "reone/game/effect/entangle.h"
 #include "reone/game/effect/linkeffects.h"
 #include "reone/game/effect/movementspeeddecrease.h"
 #include "reone/game/effect/movementspeedincrease.h"
@@ -829,7 +830,7 @@ float Creature::getMovementSpeedFactor() const {
         percent = percent < 100 ? 100 + percent : percent;
         increase = std::max(increase, percent);
     });
-    int slowed = 0;
+    int slowed = exhaustionSlowedLevels();
     forEachLiveEffect<MovementSpeedDecreaseEffect>(effects(), [&](const MovementSpeedDecreaseEffect &effect) {
         if (effect.slowedLevels() > 0) {
             slowed += effect.slowedLevels();
@@ -869,8 +870,18 @@ float Creature::slowedSpeedCut(int level) {
     }
 }
 
+int Creature::exhaustionSlowedLevels() const {
+    if (_exhaustionLevel >= 5) {
+        return 4;
+    }
+    if (_exhaustionLevel >= 2) {
+        return 1;
+    }
+    return 0;
+}
+
 int Creature::slowedLevel() const {
-    int slowed = 0;
+    int slowed = exhaustionSlowedLevels();
     forEachLiveEffect<MovementSpeedDecreaseEffect>(effects(), [&](const MovementSpeedDecreaseEffect &effect) {
         slowed += effect.slowedLevels();
     });
@@ -893,9 +904,9 @@ bool Creature::applySlowedLevels(int levels, float seconds, const std::shared_pt
     const int after = slowedLevel();
     if (after != before) {
         const std::string line = name() + " is slowed (" + std::to_string(after) + ")";
-        _game.floatingText().addMessage(*this, "Slowed " + std::to_string(after));
+        _game.floatingText().addCondition(*this, "Slowed " + std::to_string(after));
         if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
-            coop->hostSendCombatLog(nullptr, this, line);
+            coop->hostSendCombatLog(nullptr, this, line, conditionfeedback::slowedLabel(after));
         }
     }
     return true;
@@ -908,10 +919,140 @@ bool Creature::applyShocked(float seconds) {
     const bool was = isShocked();
     _shockedSeconds = std::max(_shockedSeconds, std::min(seconds, 60.0f));
     if (!was) {
-        _game.floatingText().addMessage(*this, "Shocked");
+        _game.floatingText().addCondition(*this, "Shocked");
         if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
-            coop->hostSendCombatLog(nullptr, this, name() + " is shocked");
+            coop->hostSendCombatLog(nullptr, this, name() + " is shocked", conditionfeedback::Label::Shocked);
         }
+    }
+    return true;
+}
+
+bool Creature::applyExhaustionLevels(int levels) {
+    if (levels <= 0 || isDead() || plotFlag()) {
+        return false;
+    }
+    const int before = _exhaustionLevel;
+    const int maxAllowed = (_immortal || _minOneHP) ? (kMaxExhaustionLevel - 1) : kMaxExhaustionLevel;
+    const int after = std::clamp(before + levels, 0, maxAllowed);
+    if (after == before) {
+        return false;
+    }
+    const std::string displayName = name();
+    _exhaustionLevel = after;
+    if (before < 4 && after >= 4) {
+        _maxHitPoints = derivePermanentMaxHitPoints();
+        const int cap = static_cast<int>(_maxHitPoints) + _temporaryHitPoints;
+        _currentHitPoints = static_cast<int16_t>(std::min<int>(_currentHitPoints, cap));
+    }
+    if (after >= 5) {
+        clearPath();
+        setMovementType(MovementType::None);
+    }
+    _game.floatingText().addCondition(*this, "Exhausted " + std::to_string(after));
+    if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+        coop->hostSendCombatLog(
+            nullptr,
+            this,
+            displayName + " is exhausted (" + std::to_string(after) + ")",
+            conditionfeedback::exhaustedLabel(after));
+    }
+    if (after >= kMaxExhaustionLevel) {
+        auto *coop = _game.coop();
+        const bool downedCapable = coop && coop->isRevivableCoopAlly(*this);
+        if (downedCapable) {
+            setRaiseable(true);
+        }
+        damage(std::numeric_limits<int>::max(), nullptr);
+        if (!isDead()) {
+            _exhaustionLevel = kMaxExhaustionLevel - 1;
+        } else if (coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                nullptr,
+                this,
+                displayName + (downedCapable ? " collapses from exhaustion (downed)" : " dies from exhaustion"));
+        }
+    }
+    return true;
+}
+
+bool Creature::removeExhaustionLevels(int levels) {
+    if (levels <= 0 || _exhaustionLevel <= 0) {
+        return false;
+    }
+    const int before = _exhaustionLevel;
+    const int after = std::max(0, before - levels);
+    _exhaustionLevel = after;
+    if (before >= 4 && after < 4) {
+        _maxHitPoints = derivePermanentMaxHitPoints();
+    }
+    if (after > 0) {
+        _game.floatingText().addCondition(*this, "Exhausted " + std::to_string(after));
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                nullptr,
+                this,
+                name() + " is exhausted (" + std::to_string(after) + ")",
+                conditionfeedback::exhaustedLabel(after));
+        }
+    } else if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+        coop->hostSendCombatLog(nullptr, this, name() + " is no longer exhausted");
+    }
+    return true;
+}
+
+void Creature::clearExhaustion() {
+    removeExhaustionLevels(_exhaustionLevel);
+}
+
+void Creature::restoreExhaustionLevel(int level) {
+    _exhaustionLevel = std::clamp(level, 0, kMaxExhaustionLevel);
+}
+
+bool Creature::applyRestrained(
+    float seconds,
+    const std::shared_ptr<Object> &source,
+    int32_t spellId,
+    const RepeatSaveSpec *repeatSave) {
+    if (!(seconds > 0.0f) || isDead() || plotFlag() ||
+        hasEffectImmunity(ImmunityType::Entangle, source ? dyn_cast<Creature>(source.get()) : nullptr)) {
+        return false;
+    }
+    auto entangle = _game.newEffect<EntangleEffect>();
+    const Effect *entangleRaw = entangle.get();
+    auto slow = _game.newEffect<MovementSpeedDecreaseEffect>(0, 4);
+    entangle->setSw5eDerived(true);
+    slow->setSw5eDerived(true);
+    if (source) {
+        entangle->setSaveFacingCreator(source);
+        slow->setSaveFacingCreator(source);
+    }
+    if (spellId >= 0) {
+        entangle->setSaveFacingSpellId(spellId);
+        slow->setSaveFacingSpellId(spellId);
+    }
+    auto link = _game.newEffect<LinkEffectsEffect>(std::move(slow), std::move(entangle));
+    link->setSw5eDerived(true);
+    if (source) {
+        link->setSaveFacingCreator(source);
+    }
+    if (spellId >= 0) {
+        link->setSaveFacingSpellId(spellId);
+    }
+    if (repeatSave && repeatSave->savingThrow >= 1 && repeatSave->savingThrow <= 3) {
+        link->setRepeatSave(
+            repeatSave->savingThrow,
+            repeatSave->dc,
+            repeatSave->saveType,
+            repeatSave->intervalSeconds);
+    }
+    applyEffect(link, DurationType::Temporary, seconds);
+    const EffectInstance *inst = findEffectInstance(*link);
+    if (!inst) {
+        return false;
+    }
+    if (!link->accepts(inst->id, *entangleRaw)) {
+        removeEffectsById(inst->id);
+        return false;
     }
     return true;
 }
@@ -2001,8 +2142,15 @@ bool Creature::resurrect(int hpPercent) {
     if (restored.empty() && !_preDeathName.empty()) {
         restored = _preDeathName;
     }
-    _name = std::move(restored);
+    if (!restored.empty()) {
+        _name = std::move(restored);
+    } else if (!_name.empty() && _name == _services.resource.strings.getText(kStrRefRemains)) {
+        _name.clear();
+    }
     _replicaDowned = false;
+    if (_exhaustionLevel >= kMaxExhaustionLevel) {
+        _exhaustionLevel = kMaxExhaustionLevel - 1;
+    }
     _animFireForget = false;
     _animDirty = true;
     playAnimation("getupdead", AnimationProperties::fromFlags(AnimationFlags::blend));
@@ -2308,6 +2456,9 @@ void Creature::updateModelAnimation() {
 
 int Creature::derivePermanentMaxHitPoints() const {
     int result = _attributes.getPermanentMaxHitPoints(_hitPoints);
+    if (_exhaustionLevel >= 4 && result > 0) {
+        result = std::max(1, result / 2);
+    }
     return std::clamp<int>(
         result,
         0,
@@ -3849,6 +4000,7 @@ void Creature::runDisturbedScript(InventoryDisturbType type, uint32_t disturberI
 }
 
 void Creature::finishRest() {
+    onRested(sw5e::RestKind::Long); // COMBAT-2: the long-rest signal (before healing so L4->L3 restores max HP)
     const int fullHitPoints = maxHitPoints() + _temporaryHitPoints;
     if (_currentHitPoints < fullHitPoints) {
         setCurrentHitPoints(fullHitPoints);
@@ -3859,7 +4011,6 @@ void Creature::finishRest() {
             fullForcePoints,
             static_cast<int>(std::numeric_limits<int16_t>::max())));
     }
-    onRested(sw5e::RestKind::Long); // COMBAT-2: the long-rest signal
     runRestedScript();
 }
 
@@ -7887,6 +8038,11 @@ void Creature::deserializeAll(
     gff.readDword(_xp, "Experience");
     // COMBAT-2: charge pools a save carries (absent from blueprints and retail saves).
     setChargePools(chargePoolsFromSave(gff));
+    // COND-1: exhaustion level stored alongside save record (must load before restoreSerializedVitality).
+    uint8_t exhaustion = 0;
+    _exhaustionLevel = gff.readByte(exhaustion, "COOPExhaustion")
+                           ? std::clamp<int>(exhaustion, 0, kMaxExhaustionLevel)
+                           : 0;
 
     gff.readResRef(_onNotice, "ScriptOnNotice");
     gff.readResRef(_onSpellAt, "ScriptSpellAt");
@@ -8891,6 +9047,12 @@ Creature::EdgeSources Creature::edgeSourcesFor(
     int savingThrow,
     SavingThrowType savingThrowType) const {
     EdgeSources sources;
+    if (kind == sw5e::RollKind::Skill && _exhaustionLevel >= 1) {
+        sources.disadvantage = true;
+    }
+    if ((kind == sw5e::RollKind::Attack || kind == sw5e::RollKind::Save) && _exhaustionLevel >= 3) {
+        sources.disadvantage = true;
+    }
     for (const auto &grant : _edgeGrants) {
         if (grant.kind != kind || grant.remaining <= 0.0f) {
             continue;
@@ -8936,24 +9098,72 @@ Creature::EdgeSources Creature::edgeSourcesFor(
             if (tgt->hasRevealShatterpointDebuffOn(*this)) {
                 sources.disadvantage = true;
             }
+            const auto weapon = getEquippedItem(InventorySlots::rightWeapon);
+            const bool ranged = weapon && weapon->isRanged();
+            const float closeLimit = ranged ? sw5e::kMetersPerFiveFeet
+                                            : std::max(sw5e::kMetersPerFiveFeet, kDefaultAttackRange);
+            for (const EffectInstance *applied : tgt->flatEffects()) {
+                if (!applied || !applied->hasLiveRuntimeSource() ||
+                    !tactical_abilities::isSw5eDerivedEffect(*applied)) {
+                    continue;
+                }
+                const EffectType et = applied->type();
+                if (et == EffectType::Blindness || et == EffectType::Entangle) {
+                    sources.advantage = true;
+                } else if (et == EffectType::Knockdown) {
+                    if (getDistanceTo(*tgt) <= closeLimit) {
+                        sources.advantage = true;
+                    } else {
+                        sources.disadvantage = true;
+                    }
+                }
+            }
         }
     }
-    if (kind == sw5e::RollKind::Attack) {
-        for (const auto &applied : _effects) {
-            if (applied.type() == EffectType::Frightened &&
-                applied.spellId == static_cast<uint32_t>(tactical_abilities::kMenacingAttack)) {
-                if (auto creator = applied.boundCreator()) {
-                    if (!creator->isDead()) {
-                        sources.disadvantage = true;
-                        break;
+    for (const EffectInstance *applied : flatEffects()) {
+        if (!applied || !applied->hasLiveRuntimeSource() ||
+            !tactical_abilities::isSw5eDerivedEffect(*applied)) {
+            continue;
+        }
+        const EffectType et = applied->type();
+        if (et == EffectType::Frightened &&
+            (kind == sw5e::RollKind::Attack || kind == sw5e::RollKind::Skill)) {
+            auto creator = applied->boundCreator();
+            if (!creator && applied->creatorId != 0 && applied->creatorId != kSavedEffectInvalidObjectId) {
+                creator = _game.getObjectById(applied->creatorId);
+            }
+            bool seen = false;
+            if (creator) {
+                if (!creator->isDead()) {
+                    if (auto module = _game.module(); module && module->area()) {
+                        seen = module->area()->isObjectSeen(*this, *creator);
+                        if (seen) {
+                            if (const auto *creatorCreature = dyn_cast<Creature>(creator.get());
+                                creatorCreature && creatorCreature->isStealthed() &&
+                                _game.services().game.reputes.getIsEnemy(*this, *creatorCreature) &&
+                                !module->area()->hasDetectedStealthed(id(), creatorCreature->id())) {
+                                seen = false;
+                            }
+                        }
+                    } else {
+                        seen = true;
                     }
-                } else if (applied.creatorId == 0) {
-                    sources.disadvantage = true;
-                    break;
-                } else if (auto c = _game.getObjectById(applied.creatorId); c && !c->isDead()) {
-                    sources.disadvantage = true;
-                    break;
                 }
+            } else if (applied->creatorId == 0) {
+                seen = true;
+            }
+            if (seen) {
+                sources.disadvantage = true;
+            }
+        } else if (et == EffectType::Knockdown && kind == sw5e::RollKind::Attack) {
+            sources.disadvantage = true;
+        } else if (et == EffectType::Blindness && kind == sw5e::RollKind::Attack) {
+            sources.disadvantage = true;
+        } else if (et == EffectType::Entangle) {
+            if (kind == sw5e::RollKind::Attack) {
+                sources.disadvantage = true;
+            } else if (kind == sw5e::RollKind::Save && savingThrow == kReflexSavingThrow) {
+                sources.disadvantage = true;
             }
         }
     }
@@ -8996,6 +9206,7 @@ bool Creature::tryConsumeReaction(const Object *trigger, bool triggerFromReactio
 void Creature::onRested(sw5e::RestKind kind) {
     if (kind == sw5e::RestKind::Long) {
         ++_longRests;
+        removeExhaustionLevels(1);
     } else {
         ++_shortRests;
     }

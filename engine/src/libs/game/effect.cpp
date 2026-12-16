@@ -350,6 +350,8 @@ EffectInstance Effect::saveFacingInstance() const {
     result.creatorId = kSavedEffectInvalidObjectId;
     result.spellId = _saveFacingSpellId;
     result.castSerial = _saveFacingCastSerial;
+    result.sw5eDerived = _sw5eDerived;
+    result.repeatSave = _repeatSave;
     result.integerParameters = _saveFacingIntegers;
     result.floatParameters = _saveFacingFloats;
     result.stringParameters = _saveFacingStrings;
@@ -381,6 +383,18 @@ void Effect::setSaveFacingSpellId(int32_t spellId) {
     // Retail uses an all-bits-set SpellId for an independently applied effect;
     // zero is a valid semantic grouping value.
     _saveFacingSpellId = static_cast<uint32_t>(spellId);
+}
+
+void Effect::setRepeatSave(int savingThrow, int dc, SavingThrowType saveType, float intervalSeconds, float elapsedSeconds) {
+    if (savingThrow < 1 || savingThrow > 3) {
+        _repeatSave = {};
+        return;
+    }
+    _repeatSave.savingThrow = savingThrow;
+    _repeatSave.dc = dc;
+    _repeatSave.saveType = saveType;
+    _repeatSave.intervalSeconds = std::max(0.5f, intervalSeconds);
+    _repeatSave.elapsedSeconds = std::max(0.0f, elapsedSeconds);
 }
 
 bool Effect::setVersusAlignment(int lawChaos, int goodEvil) {
@@ -555,7 +569,34 @@ EffectInstance EffectInstance::fromGff(
     for (size_t i = 0; i < glm::min(result.objectParameters.size(), objects.size()); ++i) {
         result.objectParameters[i] = objects[i]->getUint("Value", kSavedEffectInvalidObjectId);
     }
+    result.sw5eDerived = gff.getBool("Sw5eDerived", false);
+    const int repThrow = gff.getInt("RepSaveThrow", 0);
+    const float repInt = gff.getFloat("RepSaveInt", 0.0f);
+    if (repThrow >= 1 && repThrow <= 3 && repInt > 0.0f) {
+        result.repeatSave.savingThrow = repThrow;
+        result.repeatSave.dc = gff.getInt("RepSaveDC", 0);
+        result.repeatSave.saveType = static_cast<SavingThrowType>(gff.getInt("RepSaveType", 0));
+        result.repeatSave.intervalSeconds = repInt;
+        result.repeatSave.elapsedSeconds = glm::max(0.0f, gff.getFloat("RepSaveElap", 0.0f));
+    }
     result.effect = executableEffect(result);
+    if (result.type() == EffectType::LinkEffects && !result.effect) {
+        result.repeatSave = RepeatSaveSpec {};
+    }
+    if (result.effect) {
+        if (result.sw5eDerived) {
+            result.effect->setSw5eDerived(true);
+        }
+        if (result.repeatSave.savingThrow >= 1 && result.repeatSave.savingThrow <= 3 &&
+            result.repeatSave.intervalSeconds > 0.0f) {
+            result.effect->setRepeatSave(
+                result.repeatSave.savingThrow,
+                result.repeatSave.dc,
+                result.repeatSave.saveType,
+                result.repeatSave.intervalSeconds,
+                result.repeatSave.elapsedSeconds);
+        }
+    }
     return result;
 }
 
