@@ -254,6 +254,9 @@ private:
         std::string damageDiceText;
         int damageFlags {static_cast<int>(DamageType::Bludgeoning)};
         int pureNonForceHeroBonus {0};
+        int foeSlayerAttackBonus {0};
+        int foeSlayerDamageBonus {0};
+        int titanGrazeDamage {0};
         DamagePacket damage;
         DamagePacket redirectedDamage;
     };

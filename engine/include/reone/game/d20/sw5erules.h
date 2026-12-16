@@ -377,6 +377,21 @@ constexpr int kEmpowerSeekingFp = 10;
 int forceEmpowerOptionsKnownLimit(int consularLineLevel);
 int twinnedPowerSurchargeFp(int baseForcePoints, uint32_t pips);
 
+/**
+ * PROG-1: Non-Force Level 30-50 Class Capstones & SW5e Ability Capstone Feats.
+ */
+constexpr char kStrokeOfLuckPoolId[] = "stroke_of_luck";
+constexpr char kOverwhelmingPresencePoolId[] = "overwhelming_presence";
+constexpr int kClassCapstoneLevel = 30;
+constexpr int kFirstAbilityCapstoneLevel = 38;
+constexpr int kSecondAbilityCapstoneLevel = 45;
+constexpr int kAbilityCapstoneMinScore = 20;
+constexpr float kExaltedAwarenessRangeMeters = 18.0f;
+constexpr float kOverwhelmingPresenceRangeMeters = 9.0f;
+
+int abilityCapstoneFeatsLimit(int aggregateLevel);
+int unnaturalResilienceHealFloor(int aggregateLevel, int conModifier);
+
 } // namespace sw5e
 
 } // namespace game

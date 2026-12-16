@@ -163,11 +163,13 @@ def _with_arms(self,options):
               if e['text'].startswith('In that fight')][:3][::-1]
     except Exception:
         pass
-    prefer=arms.preferred(options,facts,own,gear,way)
-    due=arms.behind(options,facts,own,gear,way)
+    base_feat_choices = int(options['feats'].get('baseChoices', options['feats']['choices']))
+    prefer=arms.preferred(options,facts,own,gear,way) if base_feat_choices > 0 else []
+    due=arms.behind(options,facts,own,gear,way) if base_feat_choices > 0 else False
     if due:
-        # Behind in how they fight: this level's feat is chosen among those that are for it.
-        wasted|={c['id'] for c in options['feats']['candidates'] if c['id'] not in prefer}
+        # Behind in how they fight: this level's feat is chosen among those that are for it,
+        # without barring SW5e ability capstones that occupy their own bonus slot.
+        wasted|={c['id'] for c in options['feats']['candidates'] if c['id'] not in prefer and c['id'] not in arms.ABILITY_CAPSTONE_FEATS}
     said,closed=arms.ability_notes(facts,gear)
     return dict(options,notes=notes,wasted=sorted(wasted),prefer=prefer,ability_notes=said,ability_barred=sorted(closed),
                 fight_now=disciplines.rule(self.profile.snapshot().get('discipline'),self._own_alignment())+'\n'+arms.fight_now(facts,own,gear,used,due=due))

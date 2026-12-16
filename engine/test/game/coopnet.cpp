@@ -677,7 +677,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp8";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp9";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -711,7 +711,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp8",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp9",
               coopBuildVersion({}));
 }
 
@@ -15499,6 +15499,146 @@ TEST_F(CoopDedicatedSessionTest, force3_vigor_temp_hp_preserved_across_sync_leve
     _game->module()->area()->destroyObject(*gDestroy);
     _game->module()->area()->update(0.1f);
     EXPECT_FALSE(ally->hasAuraOfWarding());
+}
+
+TEST_F(CoopDedicatedSessionTest, prog1_set_level_capstone_nonstack_respec_and_sheet_sync) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    auto scoundrelCls = env.classes->get(ClassType::Scoundrel);
+    ASSERT_TRUE(soldierCls && scoundrelCls);
+
+    _password = "tableword";
+    _client.autoAck = false;
+    join(sampleGuest());
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 1);
+    exchange();
+    _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+
+    // 1. set_level 30 grants Soldier Master of Combat and syncs CharacterSheet to client.
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_EQ(30, alice->attributes().getAggregateLevel());
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    exchange();
+    auto sheets30 = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets30.empty());
+    const auto &f30 = sheets30.back().feats;
+    EXPECT_NE(f30.end(), std::find(f30.begin(), f30.end(), static_cast<uint16_t>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+
+    const int str30 = alice->attributes().strength();
+    const int con30 = alice->attributes().constitution();
+    const int fort30 = alice->getFortitudeSave();
+    const int atk30 = alice->getAttackBonus();
+    const int maxHp30 = alice->maxHitPoints();
+
+    // 2. Downgrade 30 -> 25 revokes capstone; re-level 25 -> 30 grants it without stacking.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "25"}, out));
+    EXPECT_EQ(25, alice->attributes().getAggregateLevel());
+    EXPECT_FALSE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_EQ(30, alice->attributes().getAggregateLevel());
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    EXPECT_EQ(str30, alice->attributes().strength());
+    EXPECT_EQ(con30, alice->attributes().constitution());
+    EXPECT_EQ(fort30, alice->getFortitudeSave());
+    EXPECT_EQ(atk30, alice->getAttackBonus());
+    EXPECT_EQ(maxHp30, alice->maxHitPoints());
+
+    // 3. Up-and-back 30 -> 35 -> 30 also stays exact and non-stacking.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "35"}, out));
+    EXPECT_EQ(35, alice->attributes().getAggregateLevel());
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_EQ(30, alice->attributes().getAggregateLevel());
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    EXPECT_EQ(str30, alice->attributes().strength());
+    EXPECT_EQ(fort30, alice->getFortitudeSave());
+    EXPECT_EQ(atk30, alice->getAttackBonus());
+
+    // 4. Advance to 38 then respec -> removes capstone and pushes updated CharacterSheet.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "38"}, out));
+    EXPECT_EQ(38, alice->attributes().getAggregateLevel());
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+
+    exchange();
+    _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    boost::json::object respecOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    EXPECT_FALSE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    exchange();
+    auto sheetsRespec = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheetsRespec.empty());
+    const auto &fRespec = sheetsRespec.back().feats;
+    EXPECT_EQ(fRespec.end(), std::find(fRespec.begin(), fRespec.end(), static_cast<uint16_t>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+
+    // 5. Scoundrel set_level 30 grants Stroke of Luck + pool, and respec removes both.
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(scoundrelCls.get(), 1);
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kStrokeOfLuckPoolId));
+    EXPECT_EQ(1, alice->chargePool(sw5e::kStrokeOfLuckPoolId)->current);
+
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    EXPECT_FALSE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kStrokeOfLuckPoolId));
+
+    // 6. LIFO capstone revoke order on set_level downgrade when primary STR crosses secondary DEX.
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 1);
+    alice->attributes().setAbilityScore(Ability::Strength, 14);
+    alice->attributes().setAbilityScore(Ability::Dexterity, 17);
+    alice->attributes().setAbilityScore(Ability::Constitution, 12);
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    EXPECT_EQ(23, alice->attributes().strength());
+    EXPECT_EQ(17, alice->attributes().dexterity());
+    EXPECT_EQ(14, alice->attributes().constitution());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "1"}, out));
+    EXPECT_FALSE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    EXPECT_EQ(14, alice->attributes().strength());
+    EXPECT_EQ(17, alice->attributes().dexterity());
+    EXPECT_EQ(12, alice->attributes().constitution());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_EQ(23, alice->attributes().strength());
+    EXPECT_EQ(17, alice->attributes().dexterity());
+    EXPECT_EQ(14, alice->attributes().constitution());
+
+    // 7. Minor #4: promote_class crossing Lv 30 (Soldier 29 -> Commando 1) grants Master of Combat immediately.
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "29"}, out));
+    EXPECT_FALSE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+    ASSERT_EQ("", _session->hostSandboxOp({"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::Commando))}, out));
+    EXPECT_EQ(30, alice->attributes().getAggregateLevel());
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneMasterOfCombat)));
+
+    // 8. Minor #4: downward set_level dropping STR 20 -> 19 revokes Titan's Power when prereq is lost.
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 1);
+    alice->attributes().setAbilityScore(Ability::Strength, 10);
+    alice->attributes().setAbilityScore(Ability::Dexterity, 22);
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "39"}, out));
+    ASSERT_EQ(19, alice->attributes().strength()); // 10 + 9 bumps at 4..36
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "40"}, out));
+    ASSERT_EQ(20, alice->attributes().strength()); // +1 at Lv 40 reaches 20
+    alice->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneTitansPower));
+    EXPECT_TRUE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneTitansPower)));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "39"}, out));
+    EXPECT_EQ(19, alice->attributes().strength());
+    EXPECT_FALSE(alice->attributes().hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneTitansPower)));
 }
 
 TEST_F(CoopDedicatedSessionTest, force4_coop_usepower_sync_sandbox_respec_and_companion_skip) {

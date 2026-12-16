@@ -115,6 +115,7 @@ CreatureAttributes guestAttributes(Game &game, const GuestCharacter &guest) {
     for (auto spell : guest.spells) {
         attributes.addSpell(static_cast<SpellType>(spell));
     }
+    tactical_abilities::grantNonForceClassCapstoneIfDue(attributes);
     if (game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
         for (int sid : tactical_abilities::abilitiesDue(attributes, guest.goodEvil)) {
             attributes.addSpell(static_cast<SpellType>(sid));
@@ -6965,7 +6966,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "target class did not load";
         }
 
-        if (targetNonForce && (attrs.hasFeat(FeatType::ForceSensitive) || !attrs.spells().empty())) {
+        const bool hasForceSpell = std::any_of(attrs.spells().begin(), attrs.spells().end(), [&](SpellType st) {
+            return tactical_abilities::isForcePowerSpell(_game, static_cast<uint32_t>(st));
+        });
+        if (targetNonForce && (tactical_abilities::isForceCapable(attrs) || hasForceSpell)) {
             return "force users cannot take non-force advanced classes";
         }
 
@@ -7044,6 +7048,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             attrs.addClassLevels(targetClazz.get(), 1);
             targetClazz->grantFeatsUpToLevel(attrs, 1);
+            tactical_abilities::grantNonForceClassCapstoneIfDue(attrs);
             hpDelta += targetClazz->hitdie();
         }
 
@@ -7137,22 +7142,86 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     }
                 }
             }
+            tactical_abilities::grantNonForceClassCapstoneIfDue(attrs);
+            if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+                for (int sid : tactical_abilities::abilitiesDue(attrs, guest.goodEvil)) {
+                    attrs.addSpell(static_cast<SpellType>(sid));
+                }
+            }
+        } else if (targetLvl < curLvl) {
+            const auto &levelsList = attrs.classLevels();
+            int remaining = curLvl - targetLvl;
+            for (size_t idx = levelsList.size(); idx-- > 0 && remaining > 0;) {
+                const auto *cls = levelsList[idx].first;
+                const int minKeep = (idx == 0) ? 1 : 0;
+                const int drop = std::min(remaining, std::max(0, levelsList[idx].second - minKeep));
+                if (cls && drop > 0) {
+                    hpDelta -= drop * cls->hitdie();
+                    fpDelta -= drop * cls->forcePointsPerLevel();
+                    remaining -= drop;
+                }
+            }
+            attrs.trimClassLevelsTo(targetLvl);
+            if (targetLvl < sw5e::kClassCapstoneLevel) {
+                tactical_abilities::revokeNonForceClassCapstone(attrs);
+            }
+            Ability primary = effClazz->primaryAbility().value_or(Ability::Strength);
+            for (int lv = targetLvl + 1; lv <= curLvl; ++lv) {
+                if (lv % 4 == 0) {
+                    attrs.setAbilityScore(primary, std::max(8, attrs.getAbilityScore(primary) - 1));
+                }
+            }
+            const int capLimit = sw5e::abilityCapstoneFeatsLimit(targetLvl);
+            int keptCapstones = 0;
+            auto meetsCapstonePrereq = [&](FeatType ft) {
+                for (int a = 0; a < 6; ++a) {
+                    const int req = tactical_abilities::featMinAbility(ft, static_cast<Ability>(a));
+                    if (req > 0 && attrs.getAbilityScore(static_cast<Ability>(a)) < req) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            for (int f = tactical_abilities::kFirstAbilityCapstoneFeat;
+                 f <= tactical_abilities::kLastAbilityCapstoneFeat;
+                 ++f) {
+                auto ft = static_cast<FeatType>(f);
+                if (attrs.hasFeat(ft)) {
+                    if (meetsCapstonePrereq(ft) && keptCapstones < capLimit) {
+                        ++keptCapstones;
+                    } else {
+                        attrs.removeFeat(ft);
+                    }
+                }
+            }
+            if (!attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)) ||
+                !attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneOverwhelmingPresence))) {
+                guest.chargePools.erase(
+                    std::remove_if(guest.chargePools.begin(), guest.chargePools.end(), [&](const auto &p) {
+                        return (!attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)) &&
+                                p.id == sw5e::kStrokeOfLuckPoolId) ||
+                               (!attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneOverwhelmingPresence)) &&
+                                p.id == sw5e::kOverwhelmingPresencePoolId);
+                    }),
+                    guest.chargePools.end());
+            }
         }
         int newAgg = attrs.getAggregateLevel();
         int32_t minXp = static_cast<int32_t>(newAgg * (newAgg - 1) * 500);
         guest.baseHp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseHp) + hpDelta, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseFp) + fpDelta, 0, 32767));
-        guest.xp = std::max(guest.xp, minXp);
+        guest.xp = (targetLvl < curLvl) ? minXp : std::max(guest.xp, minXp);
 
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
             creature->setMaxHitPoints(guest.baseHp);
             creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
-            if (fpDelta > 0) {
+            if (fpDelta != 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
             }
             creature->setXP(guest.xp);
+            creature->resetProg1State();
             creature->syncSuperiorityPool();
         }
         writeAttributes(attrs, guest);
@@ -8361,12 +8430,15 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->removeChargePool(sw5e::kLuckPoolId);
             creature->removeChargePool(sw5e::kGalvanizingPoolId);
             creature->removeChargePool(sw5e::kSnappyInterjectionPoolId);
+            creature->removeChargePool(sw5e::kStrokeOfLuckPoolId);
+            creature->removeChargePool(sw5e::kOverwhelmingPresencePoolId);
             creature->armManeuver(0, 0.0f);
             creature->clearReactionManeuver();
             creature->setCommanderAttackForfeit(false);
             creature->recordLandedManeuver(0, 0);
             creature->resetCombat5State();
             creature->resetCombat4State();
+            creature->resetProg1State();
             creature->endConcentration(nullptr);
             creature->resetForce2State();
             creature->syncSuperiorityPool();
@@ -8376,7 +8448,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 return p.id == sw5e::kSuperiorityPoolId ||
                        p.id == sw5e::kLuckPoolId ||
                        p.id == sw5e::kGalvanizingPoolId ||
-                       p.id == sw5e::kSnappyInterjectionPoolId;
+                       p.id == sw5e::kSnappyInterjectionPoolId ||
+                       p.id == sw5e::kStrokeOfLuckPoolId ||
+                       p.id == sw5e::kOverwhelmingPresencePoolId;
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);

@@ -153,6 +153,24 @@ constexpr int kLastMasteryFeat = kFeatMasteryEquilibrium;
 constexpr int kFirstCombat4Feat = kFeatStyleGreatWeapon;
 constexpr int kLastCombat4Feat = kFeatMasteryEquilibrium;
 
+// PROG-1: Non-Force Level 30-50 Class Capstones (341..343) & SW5e Ability Capstone Feats (344..349).
+constexpr int kFeatCapstoneMasterOfCombat = 341;
+constexpr int kFeatCapstoneFoeSlayer = 342;
+constexpr int kFeatCapstoneStrokeOfLuck = 343;
+constexpr int kFeatCapstoneTitansPower = 344;
+constexpr int kFeatCapstoneBlindingAgility = 345;
+constexpr int kFeatCapstoneUnnaturalResilience = 346;
+constexpr int kFeatCapstoneCunningIntellect = 347;
+constexpr int kFeatCapstoneExaltedAwareness = 348;
+constexpr int kFeatCapstoneOverwhelmingPresence = 349;
+
+constexpr int kFirstClassCapstoneFeat = kFeatCapstoneMasterOfCombat;
+constexpr int kLastClassCapstoneFeat = kFeatCapstoneStrokeOfLuck;
+constexpr int kFirstAbilityCapstoneFeat = kFeatCapstoneTitansPower;
+constexpr int kLastAbilityCapstoneFeat = kFeatCapstoneOverwhelmingPresence;
+constexpr int kFirstProg1Feat = kFeatCapstoneMasterOfCombat;
+constexpr int kLastProg1Feat = kFeatCapstoneOverwhelmingPresence;
+
 constexpr int kFirstAbility = kTacticalRoll;
 constexpr int kLastAbility = kGuardianGuard;
 
@@ -225,6 +243,21 @@ inline bool isGuardianAuraFeat(FeatType feat) {
     return id >= kFirstGuardianAuraFeat && id <= kLastGuardianAuraFeat;
 }
 
+inline bool isClassCapstoneFeat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstClassCapstoneFeat && id <= kLastClassCapstoneFeat;
+}
+
+inline bool isAbilityCapstoneFeat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstAbilityCapstoneFeat && id <= kLastAbilityCapstoneFeat;
+}
+
+inline bool isProg1Feat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstProg1Feat && id <= kLastProg1Feat;
+}
+
 inline bool isGuardianLineClass(ClassType ct) {
     return ct == ClassType::JediGuardian ||
            ct == ClassType::JediWeaponMaster ||
@@ -261,9 +294,42 @@ inline int fightingStyleMinClassLevel(ClassType ct) {
     }
 }
 
-inline int featMinCharisma(FeatType feat) {
-    return static_cast<int>(feat) == kFeatInspiringLeader ? 13 : 0;
+inline int featMinAbility(FeatType feat, Ability ability) {
+    const int id = static_cast<int>(feat);
+    switch (ability) {
+    case Ability::Strength:
+        return id == kFeatCapstoneTitansPower ? 20 : 0;
+    case Ability::Dexterity:
+        return id == kFeatCapstoneBlindingAgility ? 20 : 0;
+    case Ability::Constitution:
+        return id == kFeatCapstoneUnnaturalResilience ? 20 : 0;
+    case Ability::Intelligence:
+        return id == kFeatCapstoneCunningIntellect ? 20 : 0;
+    case Ability::Wisdom:
+        return id == kFeatCapstoneExaltedAwareness ? 20 : 0;
+    case Ability::Charisma:
+        if (id == kFeatCapstoneOverwhelmingPresence) {
+            return 20;
+        }
+        return id == kFeatInspiringLeader ? 13 : 0;
+    default:
+        return 0;
+    }
 }
+
+inline int featMinCharisma(FeatType feat) {
+    return featMinAbility(feat, Ability::Charisma);
+}
+
+bool isForceCapable(const CreatureAttributes &attributes);
+ClassType dominantNonForceBaseClass(const CreatureAttributes &attributes);
+bool hasAnyNonForceClassCapstone(const CreatureAttributes &attributes);
+int ownedAbilityCapstoneCount(const CreatureAttributes &attributes);
+FeatType nonForceClassCapstoneDue(const CreatureAttributes &attributes);
+bool grantNonForceClassCapstoneIfDue(CreatureAttributes &attributes);
+bool revokeNonForceClassCapstone(CreatureAttributes &attributes);
+int abilityCapstoneSaveBonus(const CreatureAttributes &attributes, int savingThrow);
+int abilityCapstoneSaveBonus(const Creature &creature, int savingThrow);
 
 inline int maneuverSpellForFeat(FeatType feat) {
     return isManeuverFeat(feat) ? kFirstManeuver + (static_cast<int>(feat) - kFirstManeuverFeat) : -1;

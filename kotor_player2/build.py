@@ -103,22 +103,65 @@ def legal_level_choice(options, picked=None):
             pass
 
     # Feats for a weapon they do not have (arms.feat_notes, from the game's own tables): not taken, whoever asks.
-    from .arms import FIGHTING_STYLES, GUARDIAN_AURAS, FORCE_EMPOWER_FEATS
+    from .arms import FIGHTING_STYLES, GUARDIAN_AURAS, FORCE_EMPOWER_FEATS, ABILITY_CAPSTONE_FEATS
     wasted = set(options.get('wasted') or ()) if isinstance(options.get('wasted'), (list, tuple, set)) else set()
     skip_feats = wasted | FORCE_EMPOWER_FEATS
 
+    ab_block = options.get('ability') if isinstance(options.get('ability'), dict) else {}
+    unlocks_map = ab_block.get('unlocksFeats') if isinstance(ab_block.get('unlocksFeats'), dict) else {}
+    ab_choices_map = ab_block.get('featChoices') if isinstance(ab_block.get('featChoices'), dict) else {}
+    extra_feats = []
+    if ability >= 0:
+        raw_extra = unlocks_map.get(str(ability))
+        if raw_extra is None:
+            raw_extra = unlocks_map.get(ability)
+        if isinstance(raw_extra, list):
+            extra_feats = [c for c in raw_extra if isinstance(c, dict) and 'id' in c]
+    seen_feat_ids = {c['id'] for c in options['feats']['candidates']}
+    effective_feat_candidates = list(options['feats']['candidates']) + [
+        c for c in extra_feats if c['id'] not in seen_feat_ids
+    ]
+    raw_ab_count = None
+    if ability >= 0:
+        raw_ab_count = ab_choices_map.get(str(ability))
+        if raw_ab_count is None:
+            raw_ab_count = ab_choices_map.get(ability)
+    effective_feat_count = int(raw_ab_count) if raw_ab_count is not None else int(options['feats']['choices'])
+    base_choices = int(options['feats'].get('baseChoices', effective_feat_count))
+    lvl = int(options.get('level') or 0)
+    has_capstone_bonus = (
+        lvl >= 38
+        and effective_feat_count > base_choices
+        and any(c['id'] in ABILITY_CAPSTONE_FEATS for c in effective_feat_candidates)
+    )
+
+    def _feat_blocked(pick, chosen):
+        if pick in FIGHTING_STYLES and any(c in FIGHTING_STYLES for c in chosen):
+            return True
+        if pick in GUARDIAN_AURAS and any(c in GUARDIAN_AURAS for c in chosen):
+            return True
+        if has_capstone_bonus and pick not in ABILITY_CAPSTONE_FEATS:
+            if sum(1 for c in chosen if c not in ABILITY_CAPSTONE_FEATS) >= base_choices:
+                return True
+        if pick in ABILITY_CAPSTONE_FEATS:
+            raw_cap_limit = options['feats'].get('abilityCapstoneLimit')
+            if raw_cap_limit is not None:
+                cap_limit = max(0, int(raw_cap_limit))
+            else:
+                cap_limit = 2 if lvl >= 45 else (1 if lvl >= 38 else 0)
+            if sum(1 for c in chosen if c in ABILITY_CAPSTONE_FEATS) >= cap_limit:
+                return True
+        return False
+
     def take(kind):
         nonlocal used_theirs, trimmed
-        allowed = [c['id'] for c in options[kind]['candidates']]
-        count = int(options[kind]['choices'])
+        candidates = effective_feat_candidates if kind == 'feats' else options[kind]['candidates']
+        allowed = [c['id'] for c in candidates]
+        count = effective_feat_count if kind == 'feats' else int(options[kind]['choices'])
         chosen = []
         for pick in wanted.get(kind) or []:
             if type(pick) is int and pick in allowed and pick not in chosen and len(chosen) < count:
-                if kind == 'feats' and (
-                    pick in skip_feats or
-                    (pick in FIGHTING_STYLES and any(c in FIGHTING_STYLES for c in chosen)) or
-                    (pick in GUARDIAN_AURAS and any(c in GUARDIAN_AURAS for c in chosen))
-                ):
+                if kind == 'feats' and (pick in skip_feats or _feat_blocked(pick, chosen)):
                     trimmed = True
                     continue
                 chosen.append(pick)
@@ -129,17 +172,17 @@ def legal_level_choice(options, picked=None):
         for pick in [p for p in fill if p not in pass_skip] + (fill if kind == 'feats' else []):
             if len(chosen) >= count:
                 break
-            if kind == 'feats' and (
-                (pick in FIGHTING_STYLES and any(c in FIGHTING_STYLES for c in chosen)) or
-                (pick in GUARDIAN_AURAS and any(c in GUARDIAN_AURAS for c in chosen))
-            ):
+            if kind == 'feats' and _feat_blocked(pick, chosen):
                 continue
             if pick in allowed and pick not in chosen:
                 chosen.append(pick)
         return chosen
 
     feats, powers = take('feats'), take('powers')
-    names = {kind: {c['id']: c.get('name') or f'#{c["id"]}' for c in options[kind]['candidates']} for kind in ('feats', 'powers')}
+    names = {
+        'feats': {c['id']: c.get('name') or f'#{c["id"]}' for c in effective_feat_candidates},
+        'powers': {c['id']: c.get('name') or f'#{c["id"]}' for c in options['powers']['candidates']},
+    }
     summary = dict(
         level=options['level'], theirs=used_theirs, trimmed=trimmed,
         ability=ABILITIES[ability] if ability >= 0 else None,
@@ -176,8 +219,19 @@ def level_request(options, short=160):
                      'and that rises only when the score reaches an even number.')
         said = options.get('ability_notes') if isinstance(options.get('ability_notes'), dict) else {}
         closed = set(options.get('ability_barred') or ())
+        unlocks_map = options['ability'].get('unlocksFeats') if isinstance(options['ability'].get('unlocksFeats'), dict) else {}
+        def _unlock_note(ab_id, next_score):
+            raw = unlocks_map.get(str(ab_id))
+            if raw is None:
+                raw = unlocks_map.get(ab_id)
+            if not isinstance(raw, list) or not raw:
+                return ''
+            names_str = ', '.join(f"id {c['id']} {c.get('name') or 'unnamed'}" for c in raw if isinstance(c, dict) and 'id' in c)
+            return f" (raising to {next_score} unlocks feat: {names_str})" if names_str else ''
         lines += [f"  id {a['id']} {a['name']}: {a['score']} (modifier {modifier(a['score']):+d}); one more makes "
-                  f"{a['score'] + 1} (modifier {modifier(a['score'] + 1):+d})" + (f" [{said[a['id']]}]" if said.get(a['id']) else '')
+                  f"{a['score'] + 1} (modifier {modifier(a['score'] + 1):+d})"
+                  + _unlock_note(a['id'], a['score'] + 1)
+                  + (f" [{said[a['id']]}]" if said.get(a['id']) else '')
                   + (' [CANNOT BE TAKEN NOW]' if a['id'] in closed else '') for a in options['ability']['scores']]
     else:
         lines.append('ABILITY: none this level; answer null.')
@@ -190,17 +244,81 @@ def level_request(options, short=160):
                         + ('' if s.get('classSkill', True) else ' (not a skill of your trade, so it comes dearer)'))
                      + (f"; you may add up to {room}" if room else '; you cannot add to it now'))
     from .arms import FORCE_EMPOWER_FEATS
+    ab_scores = options['ability'].get('scores') or []
+    ab_name_by_id = {a['id']: a.get('name', f"ability {a['id']}")
+                     for a in ab_scores if isinstance(a, dict) and 'id' in a}
+    ab_due = bool(options['ability'].get('due'))
+    raw_ab_fc = (options['ability'].get('featChoices')
+                 if ab_due and isinstance(options['ability'].get('featChoices'), dict) else {})
+    raw_ab_uf = (options['ability'].get('unlocksFeats')
+                 if ab_due and isinstance(options['ability'].get('unlocksFeats'), dict) else {})
     for kind, label in (('feats', 'FEATS'), ('powers', 'FORCE POWERS')):
         count = options[kind]['choices']
-        if not count:
+        if kind != 'feats':
+            if not count:
+                lines.append(f'{label}: none this level; answer an empty list.')
+                continue
+            lines.append(f'{label}: choose {count} by id.')
+            lines += [f"  id {c['id']} {c.get('name') or 'unnamed'}: {gist(c.get('description'), short)}"
+                      for c in options[kind]['candidates']]
+            continue
+        ab_boosts = []
+        for raw_ab, post_cnt in raw_ab_fc.items():
+            try:
+                ab_id = int(raw_ab)
+                post_i = int(post_cnt)
+            except (TypeError, ValueError):
+                continue
+            if post_i > count:
+                ab_boosts.append((ab_id, ab_name_by_id.get(ab_id, f'ability {ab_id}'), post_i))
+        ab_boosts.sort(key=lambda t: t[0])
+        seen_cand_ids = {c['id'] for c in options['feats']['candidates']}
+        extra_by_id = {}
+        for raw_ab, raw_list in sorted(
+            raw_ab_uf.items(),
+            key=lambda kv: int(kv[0]) if str(kv[0]).lstrip('-').isdigit() else 999,
+        ):
+            try:
+                ab_id = int(raw_ab)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(raw_list, list):
+                continue
+            ab_label = ab_name_by_id.get(ab_id, f'ability {ab_id}')
+            for c in raw_list:
+                if not isinstance(c, dict) or 'id' not in c or c['id'] in seen_cand_ids:
+                    continue
+                entry = extra_by_id.setdefault(c['id'], [c, []])
+                if ab_label not in entry[1]:
+                    entry[1].append(ab_label)
+        if not count and not ab_boosts and not extra_by_id:
             lines.append(f'{label}: none this level; answer an empty list.')
             continue
-        lines.append(f'{label}: choose {count} by id.')
-        notes = options.get('notes') if kind == 'feats' and isinstance(options.get('notes'), dict) else {}
-        barred = (set(options.get('wasted') or ()) | FORCE_EMPOWER_FEATS) if kind == 'feats' else set()
-        lines += [f"  id {c['id']} {c.get('name') or 'unnamed'}: {gist(c.get('description'), short)}"
-                  + (f" [{notes[c['id']]}]" if notes.get(c['id']) else '') + (' [CANNOT BE TAKEN NOW]' if c['id'] in barred else '')
-                  for c in options[kind]['candidates']]
+        notes = options.get('notes') if isinstance(options.get('notes'), dict) else {}
+        barred = set(options.get('wasted') or ()) | FORCE_EMPOWER_FEATS
+        if not count:
+            boost_str = ', '.join(
+                f"raising id {aid} {aname} gives {pc} choice(s)" for aid, aname, pc in ab_boosts)
+            lines.append(
+                f'{label}: none by default (answer an empty list unless raising an ability that unlocks a feat); {boost_str}.'
+                if boost_str else f'{label}: unlocked only if raising a qualifying ability.')
+        elif ab_boosts:
+            boost_str = ', '.join(
+                f"or {pc} if raising id {aid} {aname}" for aid, aname, pc in ab_boosts)
+            lines.append(f'{label}: choose {count} by id ({boost_str}).')
+        else:
+            lines.append(f'{label}: choose {count} by id.')
+        for c in options['feats']['candidates']:
+            lines.append(
+                f"  id {c['id']} {c.get('name') or 'unnamed'}: {gist(c.get('description'), short)}"
+                + (f" [{notes[c['id']]}]" if notes.get(c['id']) else '')
+                + (' [CANNOT BE TAKEN NOW]' if c['id'] in barred else ''))
+        for c, ab_labels in extra_by_id.values():
+            lines.append(
+                f"  id {c['id']} {c.get('name') or 'unnamed'}: {gist(c.get('description'), short)}"
+                + f" [available if raising {', '.join(ab_labels)}]"
+                + (f" [{notes[c['id']]}]" if notes.get(c['id']) else '')
+                + (' [CANNOT BE TAKEN NOW]' if c['id'] in barred else ''))
     if options.get('fight_now'):
         lines.append(options['fight_now'])
     return '\n'.join(lines)

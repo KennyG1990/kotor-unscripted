@@ -21,6 +21,8 @@
 
 #include "reone/game/d20/classes.h"
 #include "reone/game/d20/feats.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/game.h"
 #include "reone/game/gui/chargen.h"
 #include "reone/gui/control/button.h"
@@ -79,9 +81,28 @@ void CharGenFeats::syncFeatSelectionAvailability(
     int points,
     std::set<FeatType> &selectedFeats,
     std::vector<FeatDisplayEntry> &displayEntries) {
+    const int baseGain = std::max(0, clazz.getFeatGain(baseEligibility.getClassLevel(clazz.type()) + 1));
+    const bool hasCapstoneBonus =
+        baseEligibility.getAggregateLevel() + 1 >= sw5e::kFirstAbilityCapstoneLevel &&
+        feats.getLevelUpChoiceCount(baseEligibility, clazz) > baseGain &&
+        points > baseGain;
     bool changed = true;
     while (changed) {
         changed = false;
+        if (hasCapstoneBonus) {
+            int nonCapstoneCount = 0;
+            for (auto it = selectedFeats.begin(); it != selectedFeats.end();) {
+                if (!tactical_abilities::isAbilityCapstoneFeat(*it)) {
+                    ++nonCapstoneCount;
+                    if (nonCapstoneCount > baseGain) {
+                        it = selectedFeats.erase(it);
+                        changed = true;
+                        continue;
+                    }
+                }
+                ++it;
+            }
+        }
         for (auto it = selectedFeats.begin(); it != selectedFeats.end();) {
             CreatureAttributes withoutThis = baseEligibility;
             for (FeatType other : selectedFeats) {
@@ -95,6 +116,13 @@ void CharGenFeats::syncFeatSelectionAvailability(
             } else {
                 ++it;
             }
+        }
+    }
+
+    int nonCapstoneSelected = 0;
+    for (FeatType feat : selectedFeats) {
+        if (!tactical_abilities::isAbilityCapstoneFeat(feat)) {
+            ++nonCapstoneSelected;
         }
     }
 
@@ -112,7 +140,13 @@ void CharGenFeats::syncFeatSelectionAvailability(
         if (selectedFeats.count(entry.type) > 0) {
             entry.availability = FeatAvailability::Selectable;
         } else if (auto it = updatedByType.find(entry.type); it != updatedByType.end()) {
-            entry.availability = it->second;
+            entry.availability =
+                (hasCapstoneBonus &&
+                 nonCapstoneSelected >= baseGain &&
+                 !tactical_abilities::isAbilityCapstoneFeat(entry.type) &&
+                 it->second == FeatAvailability::Selectable)
+                    ? FeatAvailability::LockedMissingPrerequisite
+                    : it->second;
         }
     }
 }

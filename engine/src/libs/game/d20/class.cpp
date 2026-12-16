@@ -457,18 +457,34 @@ bool CreatureClass::isClassSkill(SkillType skill) const {
 
 const SavingThrows &CreatureClass::getSavingThrows(int level) const {
     auto maybeThrows = _savingThrowsByLevel.find(level);
-    if (maybeThrows == _savingThrowsByLevel.end()) {
-        throw std::logic_error("Saving throws not found for level " + std::to_string(level));
+    if (maybeThrows != _savingThrowsByLevel.end()) {
+        return maybeThrows->second;
     }
-    return maybeThrows->second;
+    if (level > 0 && !_savingThrowsByLevel.empty()) {
+        int bestLevel = -1;
+        auto bestIt = _savingThrowsByLevel.end();
+        for (auto it = _savingThrowsByLevel.begin(); it != _savingThrowsByLevel.end(); ++it) {
+            if (it->first <= level && it->first > bestLevel) {
+                bestLevel = it->first;
+                bestIt = it;
+            }
+        }
+        if (bestIt != _savingThrowsByLevel.end()) {
+            return bestIt->second;
+        }
+    }
+    throw std::logic_error("Saving throws not found for level " + std::to_string(level));
 }
 
 int CreatureClass::getAttackBonus(int level) const {
     if (level == 0) {
         return 0; // a freshly added multiclass has no levels yet
     }
-    if (level < 1 || level > static_cast<int>(_attackBonuses.size())) {
+    if (level < 1 || _attackBonuses.empty()) {
         throw std::out_of_range(str(boost::format("Level out of range: %d/%d") % level % static_cast<int>(_attackBonuses.size())));
+    }
+    if (level > static_cast<int>(_attackBonuses.size())) {
+        return _attackBonuses.back();
     }
     return _attackBonuses[level - 1];
 }

@@ -226,6 +226,7 @@ struct AttackResolution {
     sw5e::RollHookResult d20Hook;
     int defense {0};
     bool assuredHit {false};
+    int foeSlayerAttackBonus {0};
     bool redirected {false};
     bool turnedByEquilibrium {false};
 };
@@ -403,6 +404,23 @@ static AttackResolution computeAttack(
     if (resolution.d20Hook.turnedOutcome) {
         outcomeHits = !outcomeHits;
     }
+    if (!outcomeHits &&
+        resolution.roll != 1 &&
+        !resolution.d20Hook.turnedOutcome &&
+        attacker.canUseFoeSlayer()) {
+        int intMod = attacker.getEffectiveAbilityModifier(Ability::Intelligence);
+        if (intMod > 0 && (resolution.roll + effectiveAttackBonus + intMod) >= resolution.defense) {
+            int bonus = attacker.tryConsumeFoeSlayerBonus();
+            if (bonus > 0) {
+                outcomeHits = true;
+                resolution.foeSlayerAttackBonus = bonus;
+                attacker.game().floatingText().addMessage(
+                    attacker,
+                    "FOE SLAYER (+" + std::to_string(bonus) + " ATK)!");
+            }
+        }
+    }
+    const int finalAttackBonus = effectiveAttackBonus + resolution.foeSlayerAttackBonus;
     if (outcomeHits &&
         !fromReaction &&
         resolution.roll != 20 &&
@@ -411,7 +429,7 @@ static AttackResolution computeAttack(
         !targetCreature->plotFlag() &&
         targetCreature->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryEquilibrium)) &&
         targetCreature->isWearingLightOrNoArmor()) {
-        const int margin = (resolution.roll + effectiveAttackBonus) - resolution.defense;
+        const int margin = (resolution.roll + finalAttackBonus) - resolution.defense;
         const int pb = sw5e::proficiencyBonus(targetCreature->attributes().getAggregateLevel());
         if (margin >= 0 && margin < pb && targetCreature->tryConsumeReaction(&attacker, false)) {
             outcomeHits = false;
@@ -422,7 +440,7 @@ static AttackResolution computeAttack(
     if (!outcomeHits) {
         resolution.result = AttackResultType::Miss;
         debug(str(boost::format("computeAttack: miss: roll(%d), bonus(%d), defense(%d)") %
-                  resolution.roll % effectiveAttackBonus % resolution.defense),
+                  resolution.roll % finalAttackBonus % resolution.defense),
               LogChannel::Combat);
         return resolution;
     }
@@ -447,7 +465,7 @@ static AttackResolution computeAttack(
                           resolution.roll % confirmationRoll % attackBonus %
                           resolution.defense % criticalThreat),
                       LogChannel::Combat);
-                applyBlasterDeflection(resolution, ranged, targetCreature, effectiveAttackBonus, weapon, feat);
+                applyBlasterDeflection(resolution, ranged, targetCreature, finalAttackBonus, weapon, feat);
                 return resolution;
             }
         }
@@ -456,10 +474,10 @@ static AttackResolution computeAttack(
     resolution.result = AttackResultType::HitSuccessful;
     debug(str(boost::format("computeAttack: hit: roll(%d), bonus(%d), defense(%d),"
                             " critical threat(%d)") %
-              resolution.roll % effectiveAttackBonus % resolution.defense % criticalThreat),
+              resolution.roll % finalAttackBonus % resolution.defense % criticalThreat),
           LogChannel::Combat);
 
-    applyBlasterDeflection(resolution, ranged, targetCreature, effectiveAttackBonus, weapon, feat);
+    applyBlasterDeflection(resolution, ranged, targetCreature, finalAttackBonus, weapon, feat);
     return resolution;
 }
 
@@ -920,6 +938,7 @@ void AttackBuffer::addPhysicalAttack(
     _attacks.back().damageFlags = damageFlags;
     _attacks.back().hasWeapon = (weapon != nullptr);
     _attacks.back().pureNonForceHeroBonus = heroBonus;
+    _attacks.back().foeSlayerAttackBonus = resolution.foeSlayerAttackBonus;
 
     if (resolution.result == AttackResultType::Deflected && resolution.redirected && weapon) {
         _attacks.back().redirected = true;
@@ -937,6 +956,17 @@ void AttackBuffer::addPhysicalAttack(
     }
 
     if (!isAttackSuccessful(resolution.result)) {
+        if (resolution.result == AttackResultType::Miss &&
+            !(weapon && weapon->isRanged()) &&
+            attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneTitansPower))) {
+            const int grazeDmg = attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (grazeDmg > 0) {
+                DamageType type = weapon ? getPrimaryDamageType(weapon->damageFlags()) : DamageType::Bludgeoning;
+                _attacks.back().damage.add(grazeDmg, type);
+                _attacks.back().damage.setDamageFlags(damageFlags);
+                _attacks.back().titanGrazeDamage = grazeDmg;
+            }
+        }
         return;
     }
 
@@ -958,6 +988,17 @@ void AttackBuffer::addPhysicalAttack(
             resolution.result,
             damageBonus,
             _attacks.back().damage);
+    }
+    if (resolution.foeSlayerAttackBonus == 0 && attacker.canUseFoeSlayer()) {
+        const int foeSlayerDmg = attacker.tryConsumeFoeSlayerBonus();
+        if (foeSlayerDmg > 0) {
+            DamageType type = weapon ? getPrimaryDamageType(weapon->damageFlags()) : DamageType::Bludgeoning;
+            _attacks.back().damage.add(foeSlayerDmg, type);
+            _attacks.back().foeSlayerDamageBonus = foeSlayerDmg;
+            attacker.game().floatingText().addMessage(
+                attacker,
+                "FOE SLAYER (+" + std::to_string(foeSlayerDmg) + " DMG)!");
+        }
     }
 }
 
@@ -1031,6 +1072,7 @@ void AttackBuffer::addGwmRepeatAttack(
     _attacks.back().damageFlags = damageFlags;
     _attacks.back().hasWeapon = (weapon != nullptr);
     _attacks.back().pureNonForceHeroBonus = heroBonus;
+    _attacks.back().foeSlayerAttackBonus = resolution.foeSlayerAttackBonus;
 
     if (!isAttackSuccessful(resolution.result)) {
         return;
@@ -1039,6 +1081,18 @@ void AttackBuffer::addGwmRepeatAttack(
     const int strDmg = attacker.getEffectiveAbilityModifier(Ability::Strength);
     if (strDmg > 0) {
         _attacks.back().damage.add(strDmg, DamageType::Bludgeoning);
+    }
+    if (resolution.foeSlayerAttackBonus == 0 && attacker.canUseFoeSlayer()) {
+        const int foeSlayerDmg = attacker.tryConsumeFoeSlayerBonus();
+        if (foeSlayerDmg > 0) {
+            _attacks.back().damage.add(foeSlayerDmg, DamageType::Bludgeoning);
+            _attacks.back().foeSlayerDamageBonus = foeSlayerDmg;
+            attacker.game().floatingText().addMessage(
+                attacker,
+                "FOE SLAYER (+" + std::to_string(foeSlayerDmg) + " DMG)!");
+        }
+    }
+    if (!_attacks.back().damage.empty()) {
         _attacks.back().damage.setDamageFlags(damageFlags);
     }
 }
@@ -1196,7 +1250,8 @@ void AttackBuffer::signalAttack(
                           target.position() + glm::vec3(0.0f, 0.0f, 1.0f),
                           attack.ranged, landed, deflected, parried, crit);
         if (coop->isHost() && coop->freeMode()) {
-            int totalRoll = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus + attack.d20Hook.bonus;
+            int totalRoll = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus +
+                            attack.d20Hook.bonus + attack.foeSlayerAttackBonus;
             int dmg = attack.damage.empty() ? 0 : game.scaleDamageForDifficulty(attack.damage.resolvedDamage(), target);
             std::string verb = deflected ? " deflected by "
                              : parried   ? " parried by "
@@ -1215,8 +1270,16 @@ void AttackBuffer::signalAttack(
                 if (!attack.damageDiceText.empty()) {
                     summary += " [" + attack.damageDiceText + "]";
                 }
+                if (attack.foeSlayerDamageBonus > 0) {
+                    summary += " [Foe Slayer +" + std::to_string(attack.foeSlayerDamageBonus) + "]";
+                }
+            } else if (attack.titanGrazeDamage > 0 && dmg > 0) {
+                summary += ", " + std::to_string(dmg) + " Titan's Power graze";
             } else if (attack.turnedByEquilibrium) {
                 summary += ", Equilibrium Mastery -PB";
+            }
+            if (attack.foeSlayerAttackBonus > 0) {
+                summary += " [Foe Slayer +" + std::to_string(attack.foeSlayerAttackBonus) + " atk]";
             }
             summary += ")";
             coop->hostSendCombatLog(&attacker, &target, summary);
@@ -1247,7 +1310,8 @@ void AttackBuffer::signalAttack(
     }
     if (!attack.fromReaction && !attack.fromGwmRepeat) {
         if (isAttackSuccessful(attack.result)) {
-            const int attackTotal = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus + attack.d20Hook.bonus;
+            const int attackTotal = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus +
+                                    attack.d20Hook.bonus + attack.foeSlayerAttackBonus;
             tactical_abilities::applyArmedManeuverOnHit(
                 game,
                 attacker,

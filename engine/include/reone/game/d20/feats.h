@@ -96,6 +96,8 @@ public:
     std::vector<FeatDisplayEntry> getLevelUpDisplayEntries(const CreatureAttributes &attributes, const CreatureClass &clazz) const override;
 
 private:
+    bool hasEligibleAbilityCapstone(const CreatureAttributes &attributes, const CreatureClass &clazz) const;
+
     std::unordered_map<FeatType, std::shared_ptr<Feat>> _feats;
 
     // Services

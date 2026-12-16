@@ -481,6 +481,20 @@ int twinnedPowerSurchargeFp(int baseForcePoints, uint32_t pips) {
     return pointsToForcePoints(powerLevel);
 }
 
+int abilityCapstoneFeatsLimit(int aggregateLevel) {
+    if (aggregateLevel >= kSecondAbilityCapstoneLevel) {
+        return 2;
+    }
+    if (aggregateLevel >= kFirstAbilityCapstoneLevel) {
+        return 1;
+    }
+    return 0;
+}
+
+int unnaturalResilienceHealFloor(int aggregateLevel, int conModifier) {
+    return std::max(0, aggregateLevel / 2 + conModifier);
+}
+
 } // namespace sw5e
 
 } // namespace game

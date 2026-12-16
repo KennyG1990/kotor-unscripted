@@ -319,10 +319,19 @@ CommandReject validateCoopLevelUp(Game &game, const Creature &companion, int hos
     if (static_cast<int>(picks.size()) > featChoices) {
         return CommandReject::LevelUpInvalid;
     }
+    const int baseFeatChoices = std::max(0, clazz->getFeatGain(result.getClassLevel(classType) + 1));
+    const bool hasCapstoneBonus = newLevel >= sw5e::kFirstAbilityCapstoneLevel && featChoices > baseFeatChoices;
+    int nonCapstonePicked = 0;
     for (int feat : picks) {
         auto type = static_cast<FeatType>(feat);
         if (result.hasFeat(type) || !services.feats.isLevelUpCandidate(type, result, *clazz)) {
             return CommandReject::LevelUpInvalid;
+        }
+        if (hasCapstoneBonus && !tactical_abilities::isAbilityCapstoneFeat(type)) {
+            ++nonCapstonePicked;
+            if (nonCapstonePicked > baseFeatChoices) {
+                return CommandReject::LevelUpInvalid;
+            }
         }
         result.addFeat(type);
     }
@@ -355,6 +364,7 @@ void applyCoopLevelUp(Game &game, Creature &companion, const CreatureAttributes 
     }
     attributes.addClassLevels(clazz.get(), 1);
     clazz->grantFeatsUpToLevel(attributes, attributes.getClassLevel(classType));
+    tactical_abilities::grantNonForceClassCapstoneIfDue(attributes);
     grantDueForms(game, attributes, companion.goodEvil());
     companion.attributes() = attributes;
     companion.setMaxHitPoints(companion.hitPoints() + clazz->hitdie());
@@ -385,15 +395,52 @@ CoopLevelUpOptions coopLevelUpOptions(const IFeats &feats, const ISpells &spells
         skill.cap = skill.classSkill ? newLevel + 3 : (newLevel + 3) / 2;
         options.skills.push_back(skill);
     }
+    options.baseFeatChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
     options.featChoices = std::max(0, feats.getLevelUpChoiceCount(attributes, clazz));
-    for (auto type : feats.getLevelUpCandidates(attributes, clazz)) {
-        CoopLevelUpOptions::Pick pick;
-        pick.id = static_cast<int>(type);
-        if (auto feat = feats.get(type)) {
-            pick.name = feat->name;
-            pick.description = feat->description;
+    options.abilityCapstoneLimit = std::max(
+        0, sw5e::abilityCapstoneFeatsLimit(newLevel) - tactical_abilities::ownedAbilityCapstoneCount(attributes));
+    std::set<int> preFeatIds;
+    if (options.featChoices > 0) {
+        for (auto type : feats.getLevelUpCandidates(attributes, clazz)) {
+            CoopLevelUpOptions::Pick pick;
+            pick.id = static_cast<int>(type);
+            preFeatIds.insert(pick.id);
+            if (auto feat = feats.get(type)) {
+                pick.name = feat->name;
+                pick.description = feat->description;
+            }
+            options.feats.push_back(std::move(pick));
         }
-        options.feats.push_back(std::move(pick));
+    }
+    if (options.abilityDue) {
+        for (int a = 0; a < 6; ++a) {
+            CreatureAttributes withAb(attributes);
+            Ability ab = static_cast<Ability>(a);
+            withAb.setAbilityScore(ab, withAb.getAbilityScore(ab) + 1);
+            int postChoices = std::max(0, feats.getLevelUpChoiceCount(withAb, clazz));
+            if (postChoices != options.featChoices) {
+                options.abilityFeatChoices[a] = postChoices;
+            }
+            std::vector<CoopLevelUpOptions::Pick> unlocked;
+            if (postChoices > 0) {
+                for (auto type : feats.getLevelUpCandidates(withAb, clazz)) {
+                    int id = static_cast<int>(type);
+                    if (preFeatIds.count(id)) {
+                        continue;
+                    }
+                    CoopLevelUpOptions::Pick pick;
+                    pick.id = id;
+                    if (auto feat = feats.get(type)) {
+                        pick.name = feat->name;
+                        pick.description = feat->description;
+                    }
+                    unlocked.push_back(std::move(pick));
+                }
+            }
+            if (!unlocked.empty()) {
+                options.abilityUnlocksFeats[a] = std::move(unlocked);
+            }
+        }
     }
     options.powerChoices = std::max(0, clazz.getPowerGain(attributes.getClassLevel(clazz.type()) + 1));
     if (options.powerChoices > 0) {
@@ -465,6 +512,20 @@ std::string coopLevelUpOptionsJson(const CoopLevelUpOptions &options) {
         scores.push_back(std::move(entry));
     }
     ability["scores"] = std::move(scores);
+    if (!options.abilityFeatChoices.empty()) {
+        json::object fc;
+        for (const auto &[abId, count] : options.abilityFeatChoices) {
+            fc[std::to_string(abId)] = count;
+        }
+        ability["featChoices"] = std::move(fc);
+    }
+    if (!options.abilityUnlocksFeats.empty()) {
+        json::object uf;
+        for (const auto &[abId, list] : options.abilityUnlocksFeats) {
+            uf[std::to_string(abId)] = picks(list);
+        }
+        ability["unlocksFeats"] = std::move(uf);
+    }
     root["ability"] = std::move(ability);
     json::object skills;
     skills["points"] = options.skillPoints;
@@ -482,7 +543,9 @@ std::string coopLevelUpOptionsJson(const CoopLevelUpOptions &options) {
     skills["list"] = std::move(skillList);
     root["skills"] = std::move(skills);
     json::object feats;
+    feats["baseChoices"] = options.baseFeatChoices;
     feats["choices"] = options.featChoices;
+    feats["abilityCapstoneLimit"] = options.abilityCapstoneLimit;
     feats["candidates"] = picks(options.feats);
     root["feats"] = std::move(feats);
     json::object powers;
@@ -540,16 +603,20 @@ CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass 
         options.skills.push_back(skill);
     }
     // The creation feats screen: the class's first-level gain.
-    options.featChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type())));
+    options.baseFeatChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type())));
+    options.featChoices = options.baseFeatChoices;
+    options.abilityCapstoneLimit = 0;
     CreatureAttributes eligibilityAttrs = attributesForFirstLevelCreation(attributes, clazz);
-    for (auto type : feats.getLevelUpCandidates(eligibilityAttrs, clazz)) {
-        CoopLevelUpOptions::Pick pick;
-        pick.id = static_cast<int>(type);
-        if (auto feat = feats.get(type)) {
-            pick.name = feat->name;
-            pick.description = feat->description;
+    if (options.featChoices > 0) {
+        for (auto type : feats.getLevelUpCandidates(eligibilityAttrs, clazz)) {
+            CoopLevelUpOptions::Pick pick;
+            pick.id = static_cast<int>(type);
+            if (auto feat = feats.get(type)) {
+                pick.name = feat->name;
+                pick.description = feat->description;
+            }
+            options.feats.push_back(std::move(pick));
         }
-        options.feats.push_back(std::move(pick));
     }
     options.powerChoices = 0;
     // What the screens' Recommended buttons would choose.
@@ -809,6 +876,7 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
         attributes.addSpell(static_cast<SpellType>(spell));
     }
     creature.attributes() = attributes;
+    creature.syncSuperiorityPool();
     int wantFp = std::max<int>(sheet.baseFp, attributes.hasFeat(FeatType::ForceSensitive) ? 40 : 0);
     if (wantFp > creature.forcePoints()) {
         creature.addBaseForcePoints(wantFp - creature.forcePoints());

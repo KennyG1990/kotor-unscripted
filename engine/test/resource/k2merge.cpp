@@ -307,8 +307,8 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
     EXPECT_EQ(41u, ownSpellRegistry().size());
     EXPECT_EQ(kOwnSpellForce4StartRow + 8, ownSpellEndRow());
-    EXPECT_EQ(41u, ownFeatRegistry().size());
-    EXPECT_EQ(kOwnFeatForce4StartRow + 8, ownFeatEndRow());
+    EXPECT_EQ(50u, ownFeatRegistry().size());
+    EXPECT_EQ(kOwnFeatProg1StartRow + 9, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
@@ -413,7 +413,8 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
 
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "jgd_list", "jcn_list"};
+        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "jgd_list", "jcn_list",
+        "minstr", "mindex", "minint", "minwis"};
     std::vector<TwoDA::Row> featRows;
     for (int i = 0; i < 60; ++i) {
         featRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(featCols.size(), "0")));
@@ -477,6 +478,38 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     }
     EXPECT_EQ("SW_FEAT_EMPOWER_DISTANT", featRows[kOwnFeatForce4StartRow + 0].values[0]);
     EXPECT_EQ("SW_FEAT_EMPOWER_SEEKING", featRows[kOwnFeatForce4StartRow + 7].values[0]);
+
+    // PROG-1: Non-Force Lv 30 Class Capstones (341..343) & Lv 38+ Ability Capstones (344..349)
+    for (int i = 0; i < 3; ++i) {
+        const auto &row = featRows[kOwnFeatProg1StartRow + i].values;
+        EXPECT_EQ("0", row[5]);     // allclassescanuse
+        EXPECT_EQ("****", row[6]);  // sol_list unset (auto-granted at Lv 30)
+        EXPECT_EQ("30", row[11]);   // mincharlevel = 30
+    }
+    EXPECT_EQ("SW_CAPSTONE_MASTER_OF_COMBAT", featRows[kOwnFeatProg1StartRow + 0].values[0]);
+    EXPECT_EQ("SW_CAPSTONE_FOE_SLAYER", featRows[kOwnFeatProg1StartRow + 1].values[0]);
+    EXPECT_EQ("SW_CAPSTONE_STROKE_OF_LUCK", featRows[kOwnFeatProg1StartRow + 2].values[0]);
+    for (int i = 3; i < 9; ++i) {
+        const auto &row = featRows[kOwnFeatProg1StartRow + i].values;
+        EXPECT_EQ("1", row[5]);     // allclassescanuse
+        EXPECT_EQ("1", row[6]);     // sol_list
+        EXPECT_EQ("38", row[11]);   // mincharlevel = 38
+    }
+    EXPECT_EQ("SW_CAPSTONE_TITANS_POWER", featRows[kOwnFeatProg1StartRow + 3].values[0]);
+    EXPECT_EQ("20", featRows[kOwnFeatProg1StartRow + 3].values[16]);   // minstr
+    EXPECT_EQ("****", featRows[kOwnFeatProg1StartRow + 3].values[17]); // mindex
+    EXPECT_EQ("****", featRows[kOwnFeatProg1StartRow + 3].values[18]); // minint
+    EXPECT_EQ("****", featRows[kOwnFeatProg1StartRow + 3].values[19]); // minwis
+    EXPECT_EQ("SW_CAPSTONE_BLINDING_AGILITY", featRows[kOwnFeatProg1StartRow + 4].values[0]);
+    EXPECT_EQ("20", featRows[kOwnFeatProg1StartRow + 4].values[17]);   // mindex
+    EXPECT_EQ("SW_CAPSTONE_UNNATURAL_RESILIENCE", featRows[kOwnFeatProg1StartRow + 5].values[0]);
+    EXPECT_EQ("****", featRows[kOwnFeatProg1StartRow + 5].values[16]);
+    EXPECT_EQ("SW_CAPSTONE_CUNNING_INTELLECT", featRows[kOwnFeatProg1StartRow + 6].values[0]);
+    EXPECT_EQ("20", featRows[kOwnFeatProg1StartRow + 6].values[18]);   // minint
+    EXPECT_EQ("SW_CAPSTONE_EXALTED_AWARENESS", featRows[kOwnFeatProg1StartRow + 7].values[0]);
+    EXPECT_EQ("20", featRows[kOwnFeatProg1StartRow + 7].values[19]);   // minwis
+    EXPECT_EQ("SW_CAPSTONE_OVERWHELMING_PRESENCE", featRows[kOwnFeatProg1StartRow + 8].values[0]);
+    EXPECT_EQ("****", featRows[kOwnFeatProg1StartRow + 8].values[19]);
 
     std::vector<OwnFeatRowDef> extraFeats {
         {ownFeatEndRow(), "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1", nullptr},

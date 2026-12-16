@@ -3,11 +3,11 @@ id: PROG-1
 title: Non-Force Level 30-50 Capstones (SW5e Class Capstones and Ability Capstone Feats)
 repo: kotor-unscripted
 milestone: v0.9.0-physics-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, d20, lv50, progression, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{src/libs/game/d20/tacticalabilities.cpp,include/reone/game/d20/tacticalabilities.h,src/libs/game/attack.cpp,src/libs/resource/k2merge.cpp,src/libs/game/coopprogress.cpp,src/libs/game/gui/chargen.cpp,src/libs/game/d20/attributes.cpp}; SW5e (sw5e.com), Classes (Fighter, Scout, Operative 20th-level features) and Feats (ability capstone feats), as inspiration
 commits: -
-validation: Pending
+validation: GTest focused 47/47 + 10x repeat 120/120 + full suite 4355 passed (13 skipped, 0 failed); pytest 89/89; verify_prog1_live.py 5/5 + PNG screenshots inspected; SMOKE_FREE 32/32, SMOKE_STORY 24/24, FRIEND_SEAT 9/9; Challenger R3 VERDICT CLEAN
 ---
 
 # [PROG-1] Non-Force Level 30-50 Capstones (SW5e Class Capstones and Ability Capstone Feats)

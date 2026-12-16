@@ -10,6 +10,7 @@
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/skills.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/game.h"
 #include "reone/game/object/creature.h"
 #include "reone/game/party.h"
@@ -128,6 +129,7 @@ CreatureAttributes applyAutoLevelPicks(
     // The level-up screen's finish: the class level, then what it grants.
     result.addClassLevels(&clazz, 1);
     clazz.grantFeatsUpToLevel(result, result.getClassLevel(clazz.type()));
+    tactical_abilities::grantNonForceClassCapstoneIfDue(result);
     return result;
 }
 
@@ -151,6 +153,7 @@ int autoLevelCreature(Game &game, Creature &creature, int targetLevel) {
         creature.attributes() = applyAutoLevelPicks(*clazz, creature.attributes(), picks);
         creature.setMaxHitPoints(creature.hitPoints() + clazz->hitdie());
         creature.addBaseForcePoints(clazz->forcePointsPerLevel());
+        creature.syncSuperiorityPool();
         ++added;
     }
     return added;

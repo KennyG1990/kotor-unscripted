@@ -2437,7 +2437,15 @@ int Creature::getSkillValue(SkillType skill) const {
     }
     constexpr int kUncapped = std::numeric_limits<int>::max() / 2;
     int modifier = reducer.totalIncrease(kUncapped) - reducer.totalDecrease(kUncapped);
-    return std::max(0, value + modifier);
+    int bonus = 0;
+    if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneCunningIntellect)) &&
+        (skill == SkillType::ComputerUse ||
+         skill == SkillType::Demolitions ||
+         skill == SkillType::Repair ||
+         skill == SkillType::Security)) {
+        bonus += sw5e::proficiencyBonus(_attributes.getAggregateLevel()) / 2;
+    }
+    return std::max(0, value + modifier + bonus);
 }
 
 void Creature::drainForcePoints(int amount) {
@@ -5045,6 +5053,11 @@ AttackBonusBreakdown Creature::getAttackBonusBreakdown(
         switch (weapon->weaponWield()) {
         case WeaponWield::StunBaton:
         case WeaponWield::SingleSword:
+            finesse = finesse ||
+                      hasEffectiveFeat(FeatType::FinesseMeleeWeapons) ||
+                      (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneBlindingAgility)) &&
+                       !isTwoHandedMeleeWeapon(weapon));
+            break;
         case WeaponWield::DoubleBladedSword:
             finesse = finesse ||
                       hasEffectiveFeat(FeatType::FinesseMeleeWeapons);
@@ -5613,6 +5626,7 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
         int grey = merge->ownRowIndex("feat", prestige::kGreyFeatLabel);
         k2Bonus += prestige::greySavingThrowBonus(grey >= 0 && hasEffectiveFeat(static_cast<FeatType>(grey)), _goodEvil);
     }
+    k2Bonus += tactical_abilities::abilityCapstoneSaveBonus(*this, savingThrow);
     return save + conditioningBonus + modifier + k2Bonus;
 }
 
@@ -5753,6 +5767,64 @@ static bool resolveSaveRoll(
     bool passing = (hooked.roll.kept + totalModifier + hooked.bonus) >= difficultyClass;
     if (hooked.turnedOutcome) {
         passing = !passing;
+    }
+    if (savingThrow == kWillSavingThrow &&
+        hostileSave &&
+        !passing &&
+        !creature.isDead()) {
+        auto module = creature.game().module();
+        auto area = module ? module->area() : nullptr;
+        if (area) {
+            std::shared_ptr<Creature> helper;
+            int bestChaMod = 0;
+            uint32_t bestId = std::numeric_limits<uint32_t>::max();
+            const float maxDist2 = sw5e::kOverwhelmingPresenceRangeMeters * sw5e::kOverwhelmingPresenceRangeMeters;
+            const auto &reputes = creature.game().services().game.reputes;
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto ally = std::static_pointer_cast<Creature>(obj);
+                if (!ally || ally.get() == &creature || ally->isDead() || ally->isDebilitated() ||
+                    reputes.phasesConflict(creature.id(), ally->id())) {
+                    continue;
+                }
+                const bool friendly =
+                    creature.game().coop()
+                        ? tactical_abilities::isCoopAllyOf(creature.game(), *ally, creature)
+                        : (ally->faction() == creature.faction() && !reputes.getIsEnemy(*ally, creature));
+                if (!friendly || creature.getSquareDistanceTo(*ally) > maxDist2) {
+                    continue;
+                }
+                if (!ally->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneOverwhelmingPresence))) {
+                    continue;
+                }
+                const auto *pool = ally->chargePool(sw5e::kOverwhelmingPresencePoolId);
+                if (!pool || pool->current < 1) {
+                    continue;
+                }
+                const int chaMod = ally->getEffectiveAbilityModifier(Ability::Charisma);
+                if (chaMod <= 0 ||
+                    (hooked.roll.kept + totalModifier + hooked.bonus + chaMod) < difficultyClass) {
+                    continue;
+                }
+                if (chaMod > bestChaMod || (chaMod == bestChaMod && ally->id() < bestId)) {
+                    bestChaMod = chaMod;
+                    bestId = ally->id();
+                    helper = std::move(ally);
+                }
+            }
+            if (helper && helper->spendCharge(sw5e::kOverwhelmingPresencePoolId, 1)) {
+                passing = true;
+                creature.game().floatingText().addMessage(
+                    *helper,
+                    "OVERWHELMING PRESENCE (+" + std::to_string(bestChaMod) + ")!");
+                if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        &*helper,
+                        &creature,
+                        helper->name() + " grants Overwhelming Presence (+" + std::to_string(bestChaMod) +
+                            ") to turn " + creature.name() + "'s Will save");
+                }
+            }
+        }
     }
     if (hooked.roll.twoDice() || hooked.hookApplied) {
         if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
@@ -8539,6 +8611,27 @@ sw5e::RollHookResult Creature::applyRollHooks(
             }
         }
 
+        if (kind == sw5e::RollKind::Attack) {
+            const bool attackPassing =
+                currentlyPassing ||
+                ((carriedBonus != 0) &&
+                 (initialRoll.kept == 20 ||
+                  (initialRoll.kept != 1 &&
+                   (initialRoll.kept + modifier + carriedBonus) >= targetNumber)));
+            if (!attackPassing &&
+                hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)) &&
+                spendCharge(sw5e::kStrokeOfLuckPoolId, 1)) {
+                std::vector<sw5e::RegisteredRollHook> strokeHook {
+                    sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, false, "Stroke of Luck"};
+                    }}};
+                auto strokeRes = sw5e::applyRollHooks(strokeHook, initialRoll, ctx);
+                strokeRes.bonus += carriedBonus;
+                _game.floatingText().addMessage(*this, "STROKE OF LUCK!");
+                return strokeRes;
+            }
+        }
+
         if (kind == sw5e::RollKind::Attack && criticalThreat) {
             if (const auto *defender = dynamic_cast<const Creature *>(opponent);
                 defender && !defender->isDead() && !defender->plotFlag() &&
@@ -8839,6 +8932,7 @@ void Creature::onRested(sw5e::RestKind kind) {
     _duelistFeintSeconds = 0.0f;
     _duelistRerollCooldown = 0.0f;
     _gwmRepeatCooldown = 0.0f;
+    _foeSlayerCooldown = 0.0f;
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -8893,6 +8987,7 @@ bool Creature::removeChargePool(const std::string &id) {
 
 void Creature::syncSuperiorityPool() {
     syncCombat5Pools();
+    syncProg1Pools();
     if (tactical_abilities::ownedManeuverCount(_attributes) <= 0) {
         const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
         if (existing && existing->refill == sw5e::RestKind::Short &&
@@ -8936,6 +9031,43 @@ void Creature::syncCombat5Pools() {
     syncPool(static_cast<FeatType>(tactical_abilities::kFeatLucky), sw5e::kLuckPoolId, sw5e::kLuckyMaxPoints, sw5e::RestKind::Long);
     syncPool(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence), sw5e::kGalvanizingPoolId, 1, sw5e::RestKind::Short);
     syncPool(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection), sw5e::kSnappyInterjectionPoolId, 1, sw5e::RestKind::Short);
+}
+
+void Creature::syncProg1Pools() {
+    auto syncPool = [&](int featId, const char *id) {
+        auto feat = static_cast<FeatType>(featId);
+        if (hasEffectiveFeat(feat)) {
+            setChargePool(id, 1, sw5e::RestKind::Short, 1);
+        } else {
+            const auto *existing = chargePool(id);
+            if (existing && existing->refill == sw5e::RestKind::Short && existing->refillAmount == 1) {
+                removeChargePool(id);
+            }
+        }
+    };
+    syncPool(tactical_abilities::kFeatCapstoneStrokeOfLuck, sw5e::kStrokeOfLuckPoolId);
+    syncPool(tactical_abilities::kFeatCapstoneOverwhelmingPresence, sw5e::kOverwhelmingPresencePoolId);
+}
+
+void Creature::resetProg1State() {
+    _foeSlayerCooldown = 0.0f;
+}
+
+bool Creature::canUseFoeSlayer() const {
+    return !isDead() &&
+           !isDebilitated() &&
+           _foeSlayerCooldown <= 0.0f &&
+           hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneFoeSlayer)) &&
+           getEffectiveAbilityModifier(Ability::Intelligence) > 0;
+}
+
+int Creature::tryConsumeFoeSlayerBonus() const {
+    if (!canUseFoeSlayer()) {
+        return 0;
+    }
+    int bonus = getEffectiveAbilityModifier(Ability::Intelligence);
+    _foeSlayerCooldown = sw5e::kRoundSeconds;
+    return bonus;
 }
 
 void Creature::resetCombat5State() {
@@ -9819,6 +9951,9 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     }
     if (_gwmRepeatCooldown > 0.0f) {
         _gwmRepeatCooldown = std::max(0.0f, _gwmRepeatCooldown - step);
+    }
+    if (_foeSlayerCooldown > 0.0f) {
+        _foeSlayerCooldown = std::max(0.0f, _foeSlayerCooldown - step);
     }
     if (_shockedSeconds > 0.0f) {
         _shockedSeconds = std::max(0.0f, _shockedSeconds - step);

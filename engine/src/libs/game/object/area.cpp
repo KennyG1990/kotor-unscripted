@@ -19,6 +19,7 @@
 #include "reone/game/object/area.h"
 
 #include "reone/game/coopsession.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 
 #include <algorithm>
@@ -3173,7 +3174,14 @@ bool Area::runStealthCheck(const Creature &observer, const Creature &target, Ste
     inputs.targetBehind = stealth::isBehind(observer.getFacing(), toTarget.x, toTarget.y);
     inputs.observerInCombat = observer.isInCombat();
     int awarenessRoll = randomInt(1, 20);
-    auto result = stealth::check(awarenessRoll, stealth::awarenessModifier(inputs), roll.roll,
+    int stealthDie = roll.roll;
+    if (!observer.isDead() &&
+        observer.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneExaltedAwareness)) &&
+        inputs.distance <= sw5e::kExaltedAwarenessRangeMeters &&
+        _game.services().game.reputes.getIsEnemy(observer, target)) {
+        stealthDie = std::min(roll.roll, randomInt(1, 20));
+    }
+    auto result = stealth::check(awarenessRoll, stealth::awarenessModifier(inputs), stealthDie,
                                  target.getSkillValue(SkillType::Stealth));
     debug(str(boost::format("Stealth check: %s vs %s: awareness %d vs stealth %d -> %s") % observer.tag() %
               target.tag() % result.awarenessTotal % result.stealthTotal %

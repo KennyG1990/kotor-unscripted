@@ -220,23 +220,45 @@ void CharGenAbilities::refreshControls() {
     _controls.WIS_POINTS_BTN->setTextMessage(std::to_string(_attributes.wisdom()));
     _controls.CHA_POINTS_BTN->setTextMessage(std::to_string(_attributes.charisma()));
 
-    _controls.STR_MINUS_BTN->setVisible(_attributes.strength() > kMinAbilityScore);
-    _controls.DEX_MINUS_BTN->setVisible(_attributes.dexterity() > kMinAbilityScore);
-    _controls.CON_MINUS_BTN->setVisible(_attributes.constitution() > kMinAbilityScore);
-    _controls.INT_MINUS_BTN->setVisible(_attributes.intelligence() > kMinAbilityScore);
-    _controls.WIS_MINUS_BTN->setVisible(_attributes.wisdom() > kMinAbilityScore);
-    _controls.CHA_MINUS_BTN->setVisible(_attributes.charisma() > kMinAbilityScore);
+    const bool levelUp = _charGen.type() == CharacterGeneration::Type::LevelUp;
+    const CreatureAttributes &baseAttrs = _charGen.character().attributes;
+    _controls.STR_MINUS_BTN->setVisible(canDecreaseAbility(levelUp, baseAttrs, _attributes, Ability::Strength));
+    _controls.DEX_MINUS_BTN->setVisible(canDecreaseAbility(levelUp, baseAttrs, _attributes, Ability::Dexterity));
+    _controls.CON_MINUS_BTN->setVisible(canDecreaseAbility(levelUp, baseAttrs, _attributes, Ability::Constitution));
+    _controls.INT_MINUS_BTN->setVisible(canDecreaseAbility(levelUp, baseAttrs, _attributes, Ability::Intelligence));
+    _controls.WIS_MINUS_BTN->setVisible(canDecreaseAbility(levelUp, baseAttrs, _attributes, Ability::Wisdom));
+    _controls.CHA_MINUS_BTN->setVisible(canDecreaseAbility(levelUp, baseAttrs, _attributes, Ability::Charisma));
 
-    _controls.STR_PLUS_BTN->setVisible(_points >= getPointCost(Ability::Strength) && _attributes.strength() < kMaxAbilityScore);
-    _controls.DEX_PLUS_BTN->setVisible(_points >= getPointCost(Ability::Dexterity) && _attributes.dexterity() < kMaxAbilityScore);
-    _controls.CON_PLUS_BTN->setVisible(_points >= getPointCost(Ability::Constitution) && _attributes.constitution() < kMaxAbilityScore);
-    _controls.INT_PLUS_BTN->setVisible(_points >= getPointCost(Ability::Intelligence) && _attributes.intelligence() < kMaxAbilityScore);
-    _controls.WIS_PLUS_BTN->setVisible(_points >= getPointCost(Ability::Wisdom) && _attributes.wisdom() < kMaxAbilityScore);
-    _controls.CHA_PLUS_BTN->setVisible(_points >= getPointCost(Ability::Charisma) && _attributes.charisma() < kMaxAbilityScore);
+    _controls.STR_PLUS_BTN->setVisible(canIncreaseAbility(levelUp, _points, _attributes, Ability::Strength));
+    _controls.DEX_PLUS_BTN->setVisible(canIncreaseAbility(levelUp, _points, _attributes, Ability::Dexterity));
+    _controls.CON_PLUS_BTN->setVisible(canIncreaseAbility(levelUp, _points, _attributes, Ability::Constitution));
+    _controls.INT_PLUS_BTN->setVisible(canIncreaseAbility(levelUp, _points, _attributes, Ability::Intelligence));
+    _controls.WIS_PLUS_BTN->setVisible(canIncreaseAbility(levelUp, _points, _attributes, Ability::Wisdom));
+    _controls.CHA_PLUS_BTN->setVisible(canIncreaseAbility(levelUp, _points, _attributes, Ability::Charisma));
+}
+
+int CharGenAbilities::pointCostFor(bool levelUp, const CreatureAttributes &attributes, Ability ability) {
+    if (levelUp) {
+        return 1;
+    }
+    return glm::clamp(attributes.getAbilityModifier(ability), 1, 3);
+}
+
+bool CharGenAbilities::canIncreaseAbility(bool levelUp, int points, const CreatureAttributes &attributes, Ability ability) {
+    const int cost = pointCostFor(levelUp, attributes, ability);
+    if (points < cost) {
+        return false;
+    }
+    return levelUp || attributes.getAbilityScore(ability) < kMaxAbilityScore;
+}
+
+bool CharGenAbilities::canDecreaseAbility(bool levelUp, const CreatureAttributes &baseAttributes, const CreatureAttributes &attributes, Ability ability) {
+    const int floorScore = levelUp ? baseAttributes.getAbilityScore(ability) : kMinAbilityScore;
+    return attributes.getAbilityScore(ability) > floorScore;
 }
 
 int CharGenAbilities::getPointCost(Ability ability) const {
-    return glm::clamp(_attributes.getAbilityModifier(ability), 1, 3);
+    return pointCostFor(_charGen.type() == CharacterGeneration::Type::LevelUp, _attributes, ability);
 }
 
 static Ability getAbilityByAlias(const std::string &alias) {

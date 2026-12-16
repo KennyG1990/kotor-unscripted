@@ -91,8 +91,12 @@ struct CoopLevelUpOptions {
     std::array<int, 6> abilities {};
     int skillPoints {0};         // before an ability point; raising Intelligence can add one
     std::vector<Skill> skills;
+    int baseFeatChoices {0};
     int featChoices {0};
+    int abilityCapstoneLimit {0};
     std::vector<Pick> feats;     // every feat that is a candidate now
+    std::map<int, int> abilityFeatChoices;         // ability 0..5 -> featChoices after +1 when changed
+    std::map<int, std::vector<Pick>> abilityUnlocksFeats; // ability 0..5 -> feats unlocked after +1
     int powerChoices {0};
     std::vector<Pick> powers;    // every power that is a candidate now
     CoopLevelUpChoice recommended; // the game's own picks, as Recommended makes them

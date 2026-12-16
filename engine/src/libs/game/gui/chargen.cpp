@@ -460,6 +460,7 @@ void CharacterGeneration::finish() {
         _character.attributes.addClassLevels(clazz.get(), 1);
         // Feats the class hands out at the new class level (feat.2da <prefix>_granted).
         clazz->grantFeatsUpToLevel(_character.attributes, _character.attributes.getClassLevel(classType));
+        tactical_abilities::grantNonForceClassCapstoneIfDue(_character.attributes);
         std::shared_ptr<Creature> partyLeader(levelUpMember());
         if (!partyLeader) {
             _game.openInGame();

@@ -712,6 +712,9 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
                    def.rowId < resource::kOwnFeatForce4StartRow + 8) {
             EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
             EXPECT_EQ("1", mFeats->getString(def.rowId, "jcn_list"));
+        } else if (def.rowId >= resource::kOwnFeatProg1StartRow &&
+                   def.rowId < resource::kOwnFeatProg1StartRow + 3) {
+            EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
         } else {
             EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
         }

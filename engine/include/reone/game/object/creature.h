@@ -970,6 +970,12 @@ public:
     void validateStyleStateForEquipment();
     void resetCombat4State();
 
+    /** PROG-1: Non-Force Level 30-50 Class Capstones & SW5e Ability Capstone Feats. */
+    bool canUseFoeSlayer() const;
+    int tryConsumeFoeSlayerBonus() const;
+    void syncProg1Pools();
+    void resetProg1State();
+
     /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
     struct ShatterpointTarget {
         uint32_t id {0};
@@ -1671,6 +1677,7 @@ private:
     mutable float _duelistFeintSeconds {0.0f};
     mutable float _duelistRerollCooldown {0.0f};
     float _gwmRepeatCooldown {0.0f};
+    mutable float _foeSlayerCooldown {0.0f};
     mutable ShatterpointState _shatterpoint;
     uint32_t _guardianGuardTargetId {0};
     float _guardianAuraTimer {0.0f};

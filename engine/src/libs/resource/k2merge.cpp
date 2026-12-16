@@ -255,7 +255,26 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Refocused Power",
         "Force-Empowered Casting (+10 FP, combinable): spend your reaction to automatically pass one failed concentration save.",
         "Seeking Power",
-        "Force-Empowered Casting (+10 FP, combinable): re-roll one missed attack roll on a Force power that makes an attack roll."};
+        "Force-Empowered Casting (+10 FP, combinable): re-roll one missed attack roll on a Force power that makes an attack roll.",
+        // PROG-1: Non-Force Level 30-50 Class Capstones & SW5e Ability Capstone Feats (indices 148..165, resolved via kOwnStrRefFlag)
+        "Master of Combat",
+        "Soldier Capstone (Lv 30, Non-Force): Permanently gain +2 Strength (or Dexterity, whichever is higher) and +2 Constitution. Retained even if you later awaken to the Force.",
+        "Foe Slayer",
+        "Scout Capstone (Lv 30, Non-Force): Permanently gain +2 Strength (or Dexterity, whichever is higher) and +2 Intelligence. Once per round, add your Intelligence modifier to turn one miss into a hit or add it to damage on a hit.",
+        "Stroke of Luck",
+        "Scoundrel Capstone (Lv 30, Non-Force): Permanently gain +2 Dexterity and +2 Intelligence. Once per short or long rest, turn one missed attack roll into a hit (one roll hook per die).",
+        "Titan's Power",
+        "Ability Capstone (Lv 38+, Str 20): Gain +6 (+proficiency) to Fortitude saves, and a missed melee attack still deals damage equal to your Strength modifier.",
+        "Blinding Agility",
+        "Ability Capstone (Lv 38+, Dex 20): Gain +6 (+proficiency) to Reflex saves, and add your Dexterity modifier to melee attack rolls with any one-handed melee weapon.",
+        "Unnatural Resilience",
+        "Ability Capstone (Lv 38+, Con 20): Gain +6 (+proficiency) to Fortitude saves, and healing effects on you never restore less than half your level plus your Constitution modifier.",
+        "Cunning Intellect",
+        "Ability Capstone (Lv 38+, Int 20): Gain +6 (+proficiency) to Will saves and +3 (half proficiency) to Computer Use, Demolitions, Repair, and Security.",
+        "Exalted Awareness",
+        "Ability Capstone (Lv 38+, Wis 20): Gain +6 (+proficiency) to Will saves, and hostile creatures within 18 m roll Stealth against you with Disadvantage.",
+        "Overwhelming Presence",
+        "Ability Capstone (Lv 38+, Cha 20): Gain +6 (+proficiency) to Will saves, and once per short or long rest an ally within 9 m may add your Charisma modifier to turn a failed Will save into a pass."};
     return kStrings;
 }
 
@@ -648,6 +667,16 @@ const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
         {kOwnFeatForce4StartRow + 5, "SW_FEAT_EMPOWER_LINGERING", 142, 143, "ip_f_aura_01", "FEAT_SW_EMPOWER_LINGERING", "0", "****", "****", "****", "2", "1", "1"},
         {kOwnFeatForce4StartRow + 6, "SW_FEAT_EMPOWER_REFOCUSED", 144, 145, "ip_f_val_01", "FEAT_SW_EMPOWER_REFOCUSED", "0", "****", "****", "****", "2", "1", "1"},
         {kOwnFeatForce4StartRow + 7, "SW_FEAT_EMPOWER_SEEKING", 146, 147, "ip_f_brst_01", "FEAT_SW_EMPOWER_SEEKING", "0", "****", "****", "****", "2", "1", "1"},
+        // PROG-1: Non-Force Class Capstones (341..343) & Ability Capstone Feats (344..349)
+        {kOwnFeatProg1StartRow + 0, "SW_CAPSTONE_MASTER_OF_COMBAT", 148, 149, "ip_f_str_01", "FEAT_SW_CAPSTONE_MASTER_OF_COMBAT", "0", "****", "****", "****", "30", "1", "1"},
+        {kOwnFeatProg1StartRow + 1, "SW_CAPSTONE_FOE_SLAYER", 150, 151, "ip_f_brst_01", "FEAT_SW_CAPSTONE_FOE_SLAYER", "0", "****", "****", "****", "30", "1", "1"},
+        {kOwnFeatProg1StartRow + 2, "SW_CAPSTONE_STROKE_OF_LUCK", 152, 153, "ip_f_med_01", "FEAT_SW_CAPSTONE_STROKE_OF_LUCK", "0", "****", "****", "****", "30", "1", "1"},
+        {kOwnFeatProg1StartRow + 3, "SW_CAPSTONE_TITANS_POWER", 154, 155, "ip_f_str_01", "FEAT_SW_CAPSTONE_TITANS_POWER", "1", "1", "****", "****", "38", "1", "1", "20", "****", "****", "****"},
+        {kOwnFeatProg1StartRow + 4, "SW_CAPSTONE_BLINDING_AGILITY", 156, 157, "ip_f_spd_01", "FEAT_SW_CAPSTONE_BLINDING_AGILITY", "1", "1", "****", "****", "38", "1", "1", "****", "20", "****", "****"},
+        {kOwnFeatProg1StartRow + 5, "SW_CAPSTONE_UNNATURAL_RESILIENCE", 158, 159, "ip_f_heal_01", "FEAT_SW_CAPSTONE_UNNATURAL_RESILIENCE", "1", "1", "****", "****", "38", "1", "1", "****", "****", "****", "****"},
+        {kOwnFeatProg1StartRow + 6, "SW_CAPSTONE_CUNNING_INTELLECT", 160, 161, "ip_f_res_01", "FEAT_SW_CAPSTONE_CUNNING_INTELLECT", "1", "1", "****", "****", "38", "1", "1", "****", "****", "20", "****"},
+        {kOwnFeatProg1StartRow + 7, "SW_CAPSTONE_EXALTED_AWARENESS", 162, 163, "ip_f_mnd_01", "FEAT_SW_CAPSTONE_EXALTED_AWARENESS", "1", "1", "****", "****", "38", "1", "1", "****", "****", "****", "20"},
+        {kOwnFeatProg1StartRow + 8, "SW_CAPSTONE_OVERWHELMING_PRESENCE", 164, 165, "ip_f_val_01", "FEAT_SW_CAPSTONE_OVERWHELMING_PRESENCE", "1", "1", "****", "****", "38", "1", "1", "****", "****", "****", "****"},
     };
     return kFeats;
 }
@@ -798,6 +827,10 @@ void appendOwnFeatRows(
         setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
         setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);
         setCol(cells, "mincharlevel", def.minCharLevel ? def.minCharLevel : "1");
+        setCol(cells, "minstr", def.minStr ? def.minStr : kDeletedCell);
+        setCol(cells, "mindex", def.minDex ? def.minDex : kDeletedCell);
+        setCol(cells, "minint", def.minInt ? def.minInt : kDeletedCell);
+        setCol(cells, "minwis", def.minWis ? def.minWis : kDeletedCell);
         setCol(cells, "toolscategories", def.toolsCategory ? def.toolsCategory : "1");
         setCol(cells, "pips", def.pips ? def.pips : "1");
         rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));

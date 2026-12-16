@@ -47,6 +47,28 @@ static bool hasPrerequisite(const Feat &feat, FeatType prerequisite) {
     return feat.preReqFeat1 == prerequisite || feat.preReqFeat2 == prerequisite;
 }
 
+static bool meetsAbilityPrereqs(FeatType type, const Feat &feat, const CreatureAttributes &attributes) {
+    struct Check {
+        Ability ability;
+        uint32_t tableMin;
+    };
+    const Check checks[] {
+        {Ability::Strength, feat.minStrength},
+        {Ability::Dexterity, feat.minDexterity},
+        {Ability::Constitution, feat.minConstitution},
+        {Ability::Intelligence, feat.minIntelligence},
+        {Ability::Wisdom, feat.minWisdom},
+        {Ability::Charisma, feat.minCharisma},
+    };
+    for (const auto &c : checks) {
+        const int req = std::max<int>(static_cast<int>(c.tableMin), tactical_abilities::featMinAbility(type, c.ability));
+        if (req > 0 && attributes.getAbilityScore(c.ability) < req) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static std::vector<FeatType> getValidPrerequisites(
     const Feat &feat,
     const std::unordered_map<FeatType, std::shared_ptr<Feat>> &feats) {
@@ -223,6 +245,21 @@ std::vector<FeatType> pickRecommendedFeats(
 
     std::vector<FeatType> result;
     CreatureAttributes effective(attributes);
+    const int baseGain = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
+    if (attributes.getAggregateLevel() + 1 >= sw5e::kFirstAbilityCapstoneLevel &&
+        feats.getLevelUpChoiceCount(attributes, clazz) > baseGain &&
+        count > baseGain) {
+        for (auto feat : feats.getLevelUpCandidates(effective, clazz)) {
+            if (static_cast<int>(result.size()) >= count) {
+                break;
+            }
+            if (tactical_abilities::isAbilityCapstoneFeat(feat)) {
+                result.push_back(feat);
+                effective.addFeat(feat);
+                break;
+            }
+        }
+    }
     for (auto feat : clazz.recommendedFeats()) {
         if (static_cast<int>(result.size()) >= count) {
             break;
@@ -271,6 +308,11 @@ void Feats::init() {
         std::string description(_strings.getText(feats->getInt(row, "description", -1)));
         std::shared_ptr<Texture> icon(_textures.getIcon(feats->getString(row, "icon"), TextureUsage::GUI));
         uint32_t minCharLevel = feats->getInt(row, "mincharlevel");
+        uint32_t minStrength = feats->getInt(row, "minstr", 0);
+        uint32_t minDexterity = feats->getInt(row, "mindex", 0);
+        uint32_t minConstitution = feats->getInt(row, "mincon", 0);
+        uint32_t minIntelligence = feats->getInt(row, "minint", 0);
+        uint32_t minWisdom = feats->getInt(row, "minwis", 0);
         uint32_t minCharisma = feats->getInt(row, "mincha", 0);
         auto preReqFeat1 = static_cast<FeatType>(feats->getInt(row, "prereqfeat1"));
         auto preReqFeat2 = static_cast<FeatType>(feats->getInt(row, "prereqfeat2"));
@@ -285,6 +327,11 @@ void Feats::init() {
         feat->description = std::move(description);
         feat->icon = std::move(icon);
         feat->minCharLevel = minCharLevel;
+        feat->minStrength = minStrength;
+        feat->minDexterity = minDexterity;
+        feat->minConstitution = minConstitution;
+        feat->minIntelligence = minIntelligence;
+        feat->minWisdom = minWisdom;
         feat->minCharisma = minCharisma;
         feat->preReqFeat1 = preReqFeat1;
         feat->preReqFeat2 = preReqFeat2;
@@ -304,13 +351,40 @@ std::shared_ptr<Feat> Feats::get(FeatType type) const {
     return it != _feats.end() ? it->second : nullptr;
 }
 
+bool Feats::hasEligibleAbilityCapstone(const CreatureAttributes &attributes, const CreatureClass &clazz) const {
+    const int nextAggLevel = attributes.getAggregateLevel() + 1;
+    if (nextAggLevel < sw5e::kFirstAbilityCapstoneLevel) {
+        return false;
+    }
+    if (tactical_abilities::ownedAbilityCapstoneCount(attributes) >= sw5e::abilityCapstoneFeatsLimit(nextAggLevel)) {
+        return false;
+    }
+    for (int f = tactical_abilities::kFirstAbilityCapstoneFeat;
+         f <= tactical_abilities::kLastAbilityCapstoneFeat;
+         ++f) {
+        const auto ft = static_cast<FeatType>(f);
+        if (attributes.hasFeat(ft) || !clazz.isFeatSelectable(ft)) {
+            continue;
+        }
+        auto it = _feats.find(ft);
+        if (it != _feats.end() && it->second && meetsAbilityPrereqs(ft, *it->second, attributes)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int Feats::getLevelUpChoiceCount(const CreatureAttributes &attributes, const CreatureClass &clazz) const {
     int nextClassLevel = attributes.getClassLevel(clazz.type()) + 1;
-    return clazz.getFeatGain(nextClassLevel);
+    int base = std::max(0, clazz.getFeatGain(nextClassLevel));
+    return base + (hasEligibleAbilityCapstone(attributes, clazz) ? 1 : 0);
 }
 
 bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attributes, const CreatureClass &clazz) const {
     if (!isValidFeat(type) || attributes.hasFeat(type) || !clazz.isFeatSelectable(type)) {
+        return false;
+    }
+    if (tactical_abilities::isClassCapstoneFeat(type)) {
         return false;
     }
 
@@ -323,9 +397,21 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
     if (nextCharacterLevel < static_cast<int>(feat->minCharLevel)) {
         return false;
     }
-    int minCha = std::max<int>(static_cast<int>(feat->minCharisma), tactical_abilities::featMinCharisma(type));
-    if (minCha > 0 && attributes.charisma() < minCha) {
+    if (!meetsAbilityPrereqs(type, *feat, attributes)) {
         return false;
+    }
+
+    if (tactical_abilities::isAbilityCapstoneFeat(type)) {
+        if (nextCharacterLevel < sw5e::kFirstAbilityCapstoneLevel ||
+            tactical_abilities::ownedAbilityCapstoneCount(attributes) >=
+                sw5e::abilityCapstoneFeatsLimit(nextCharacterLevel)) {
+            return false;
+        }
+    } else {
+        int baseGain = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
+        if (baseGain <= 0 && hasEligibleAbilityCapstone(attributes, clazz)) {
+            return false;
+        }
     }
 
     if (isValidFeat(feat->preReqFeat1) && !attributes.hasFeat(feat->preReqFeat1)) {
@@ -425,6 +511,9 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             !empower::isConsularLineClass(clazz.type())) {
             visible = false;
         }
+        if (!owned && tactical_abilities::isClassCapstoneFeat(feat.first)) {
+            visible = false;
+        }
         if (!visible) {
             continue;
         }
@@ -437,7 +526,7 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             int martialLevel = tactical_abilities::isManeuverFeat(feat.first)
                                    ? tactical_abilities::martialClassLevel(attributes, clazz.type())
                                    : nextCharacterLevel;
-            int minCha = std::max<int>(static_cast<int>(feat.second->minCharisma), tactical_abilities::featMinCharisma(feat.first));
+            int baseGain = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
             if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel) ||
                 (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2) ||
                 (tactical_abilities::isGuardianAuraFeat(feat.first) &&
@@ -448,7 +537,13 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
                  tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) <
                      tactical_abilities::fightingStyleMinClassLevel(clazz.type()))) {
                 availability = FeatAvailability::LockedMinLevel;
-            } else if ((minCha > 0 && attributes.charisma() < minCha) ||
+            } else if (!meetsAbilityPrereqs(feat.first, *feat.second, attributes) ||
+                       (tactical_abilities::isAbilityCapstoneFeat(feat.first) &&
+                        tactical_abilities::ownedAbilityCapstoneCount(attributes) >=
+                            sw5e::abilityCapstoneFeatsLimit(nextCharacterLevel)) ||
+                       (!tactical_abilities::isAbilityCapstoneFeat(feat.first) &&
+                        baseGain <= 0 &&
+                        hasEligibleAbilityCapstone(attributes, clazz)) ||
                        (tactical_abilities::isFightingStyleFeat(feat.first) &&
                         tactical_abilities::hasAnyFightingStyle(attributes)) ||
                        (tactical_abilities::isGuardianAuraFeat(feat.first) &&

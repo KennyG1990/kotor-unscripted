@@ -62,8 +62,8 @@ inline bool isOwnStrRef(int strRef) {
 /// the spec: they are not K1's or K2's text.
 const std::vector<std::string> &k2MergeOwnStrings();
 
-/// First unused `k2MergeOwnStrings()` index (indices 0..147 are already assigned).
-constexpr int kOwnSpellFirstFreeStringIndex = 148;
+/// First unused `k2MergeOwnStrings()` index (indices 0..165 are already assigned).
+constexpr int kOwnSpellFirstFreeStringIndex = 166;
 /// Row range anchors for injected custom spells and feats across all games.
 constexpr int kOwnSpellStartRow = 300;
 constexpr int kOwnSpellWave3StartRow = 312;
@@ -77,6 +77,7 @@ constexpr int kOwnFeatCombat5StartRow = 310;
 constexpr int kOwnFeatCombat4StartRow = 316;
 constexpr int kOwnFeatForce3StartRow = 326;
 constexpr int kOwnFeatForce4StartRow = 333;
+constexpr int kOwnFeatProg1StartRow = 341;
 
 struct OwnSpellRowDef {
     int rowId {0};
@@ -112,6 +113,10 @@ struct OwnFeatRowDef {
     const char *minCharLevel {"1"};
     const char *toolsCategory {"1"};
     const char *pips {"1"};
+    const char *minStr {"****"};
+    const char *minDex {"****"};
+    const char *minInt {"****"};
+    const char *minWis {"****"};
 };
 
 const std::vector<OwnSpellRowDef> &ownSpellRegistry();

@@ -2505,7 +2505,7 @@ void Game::initCoopConsole() {
 
 std::string coopBuildVersion(const std::filesystem::path &executable) {
     (void)executable;
-    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp8";
+    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp9";
     std::string cleanTag;
     if (const char *envTag = std::getenv("REONE_COOP_BUILD_ID")) {
         for (const unsigned char *p = reinterpret_cast<const unsigned char *>(envTag); *p && cleanTag.size() < 40; ++p) {

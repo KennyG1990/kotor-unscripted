@@ -530,6 +530,171 @@ bool hasAnyGuardianAura(const CreatureAttributes &attributes) {
     return ownedGuardianAuraCount(attributes) > 0;
 }
 
+bool isForceCapable(const CreatureAttributes &attributes) {
+    if (attributes.hasFeat(FeatType::ForceSensitive)) {
+        return true;
+    }
+    for (const auto &[clazz, level] : attributes.classLevels()) {
+        if (clazz && level > 0 && clazz->forcePointsPerLevel() > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ClassType dominantNonForceBaseClass(const CreatureAttributes &attributes) {
+    static constexpr ClassType kBaseClasses[] {
+        ClassType::Soldier,
+        ClassType::Scout,
+        ClassType::Scoundrel,
+    };
+    ClassType best = ClassType::Invalid;
+    int bestLevel = 0;
+    for (ClassType ct : kBaseClasses) {
+        int lvl = attributes.getClassLevel(ct);
+        if (lvl > bestLevel) {
+            bestLevel = lvl;
+            best = ct;
+        }
+    }
+    return best;
+}
+
+bool hasAnyNonForceClassCapstone(const CreatureAttributes &attributes) {
+    for (int f = kFirstClassCapstoneFeat; f <= kLastClassCapstoneFeat; ++f) {
+        if (attributes.hasFeat(static_cast<FeatType>(f))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int ownedAbilityCapstoneCount(const CreatureAttributes &attributes) {
+    int count = 0;
+    for (int f = kFirstAbilityCapstoneFeat; f <= kLastAbilityCapstoneFeat; ++f) {
+        if (attributes.hasFeat(static_cast<FeatType>(f))) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+FeatType nonForceClassCapstoneDue(const CreatureAttributes &attributes) {
+    if (attributes.getAggregateLevel() < sw5e::kClassCapstoneLevel || isForceCapable(attributes)) {
+        return FeatType::Invalid;
+    }
+    switch (dominantNonForceBaseClass(attributes)) {
+    case ClassType::Soldier:
+        return static_cast<FeatType>(kFeatCapstoneMasterOfCombat);
+    case ClassType::Scout:
+        return static_cast<FeatType>(kFeatCapstoneFoeSlayer);
+    case ClassType::Scoundrel:
+        return static_cast<FeatType>(kFeatCapstoneStrokeOfLuck);
+    default:
+        return FeatType::Invalid;
+    }
+}
+
+bool grantNonForceClassCapstoneIfDue(CreatureAttributes &attributes) {
+    if (hasAnyNonForceClassCapstone(attributes)) {
+        return false;
+    }
+    FeatType capstone = nonForceClassCapstoneDue(attributes);
+    if (capstone == FeatType::Invalid) {
+        return false;
+    }
+    attributes.addFeat(capstone);
+    switch (static_cast<int>(capstone)) {
+    case kFeatCapstoneMasterOfCombat: {
+        Ability primary = attributes.dexterity() > attributes.strength() ? Ability::Dexterity : Ability::Strength;
+        attributes.setAbilityScore(primary, attributes.getAbilityScore(primary) + 2);
+        attributes.setAbilityScore(Ability::Constitution, attributes.getAbilityScore(Ability::Constitution) + 2);
+        break;
+    }
+    case kFeatCapstoneFoeSlayer: {
+        Ability primary = attributes.dexterity() > attributes.strength() ? Ability::Dexterity : Ability::Strength;
+        attributes.setAbilityScore(primary, attributes.getAbilityScore(primary) + 2);
+        attributes.setAbilityScore(Ability::Intelligence, attributes.getAbilityScore(Ability::Intelligence) + 2);
+        break;
+    }
+    case kFeatCapstoneStrokeOfLuck:
+        attributes.setAbilityScore(Ability::Dexterity, attributes.getAbilityScore(Ability::Dexterity) + 2);
+        attributes.setAbilityScore(Ability::Intelligence, attributes.getAbilityScore(Ability::Intelligence) + 2);
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+bool revokeNonForceClassCapstone(CreatureAttributes &attributes) {
+    auto dec = [&](Ability ability) {
+        attributes.setAbilityScore(ability, std::max(8, attributes.getAbilityScore(ability) - 2));
+    };
+    if (auto f = static_cast<FeatType>(kFeatCapstoneMasterOfCombat); attributes.hasFeat(f)) {
+        Ability primary = attributes.dexterity() > attributes.strength() ? Ability::Dexterity : Ability::Strength;
+        attributes.removeFeat(f);
+        dec(primary);
+        dec(Ability::Constitution);
+        return true;
+    }
+    if (auto f = static_cast<FeatType>(kFeatCapstoneFoeSlayer); attributes.hasFeat(f)) {
+        Ability primary = attributes.dexterity() > attributes.strength() ? Ability::Dexterity : Ability::Strength;
+        attributes.removeFeat(f);
+        dec(primary);
+        dec(Ability::Intelligence);
+        return true;
+    }
+    if (auto f = static_cast<FeatType>(kFeatCapstoneStrokeOfLuck); attributes.hasFeat(f)) {
+        attributes.removeFeat(f);
+        dec(Ability::Dexterity);
+        dec(Ability::Intelligence);
+        return true;
+    }
+    return false;
+}
+
+template <typename HasFeatFn>
+static int computeAbilityCapstoneSaveBonus(int aggregateLevel, int savingThrow, HasFeatFn &&hasFeat) {
+    const int pb = sw5e::proficiencyBonus(aggregateLevel);
+    int count = 0;
+    if (savingThrow == static_cast<int>(sw5e::SaveKind::Fortitude)) {
+        if (hasFeat(static_cast<FeatType>(kFeatCapstoneTitansPower))) {
+            ++count;
+        }
+        if (hasFeat(static_cast<FeatType>(kFeatCapstoneUnnaturalResilience))) {
+            ++count;
+        }
+    } else if (savingThrow == static_cast<int>(sw5e::SaveKind::Reflex)) {
+        if (hasFeat(static_cast<FeatType>(kFeatCapstoneBlindingAgility))) {
+            ++count;
+        }
+    } else if (savingThrow == static_cast<int>(sw5e::SaveKind::Will)) {
+        if (hasFeat(static_cast<FeatType>(kFeatCapstoneCunningIntellect))) {
+            ++count;
+        }
+        if (hasFeat(static_cast<FeatType>(kFeatCapstoneExaltedAwareness))) {
+            ++count;
+        }
+        if (hasFeat(static_cast<FeatType>(kFeatCapstoneOverwhelmingPresence))) {
+            ++count;
+        }
+    }
+    return count * pb;
+}
+
+int abilityCapstoneSaveBonus(const CreatureAttributes &attributes, int savingThrow) {
+    return computeAbilityCapstoneSaveBonus(attributes.getAggregateLevel(), savingThrow, [&](FeatType f) {
+        return attributes.hasFeat(f);
+    });
+}
+
+int abilityCapstoneSaveBonus(const Creature &creature, int savingThrow) {
+    return computeAbilityCapstoneSaveBonus(creature.attributes().getAggregateLevel(), savingThrow, [&](FeatType f) {
+        return creature.hasEffectiveFeat(f);
+    });
+}
+
 bool isForcePowerSpell(Game &game, uint32_t spellId) {
     if (spellId == std::numeric_limits<uint32_t>::max()) {
         return false;

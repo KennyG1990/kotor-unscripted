@@ -21,6 +21,7 @@
 
 #include "reone/game/combatfeedback.h"
 #include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/object/creature.h"
 
 namespace reone {
@@ -29,8 +30,17 @@ namespace game {
 
 void HealEffect::applyTo(Object &object) {
     int amount = _damageToHeal;
-    if (auto *creature = dyn_cast<Creature>(&object); creature && creature->hasBeaconOfHope()) {
-        amount = sw5e::maximizedHealAmount(amount, _maxHeal);
+    if (auto *creature = dyn_cast<Creature>(&object)) {
+        if (creature->hasBeaconOfHope()) {
+            amount = sw5e::maximizedHealAmount(amount, _maxHeal);
+        }
+        if (amount > 0 &&
+            creature->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneUnnaturalResilience))) {
+            const int floor = sw5e::unnaturalResilienceHealFloor(
+                creature->attributes().getAggregateLevel(),
+                creature->getEffectiveAbilityModifier(Ability::Constitution));
+            amount = std::max(amount, floor);
+        }
     }
     object.heal(amount);
 }
