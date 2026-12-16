@@ -672,18 +672,18 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
     // COMBAT-3 maneuver feats 300..309 sync identically across merged/K1/K2 tables while keeping K2M_GREY intact.
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "sol_list", "jgd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+        "sol_list", "jgd_list", "jcn_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
     {
         resource::TwoDA::Builder f1;
         f1.columns(featCols);
         for (int i = 0; i < 95; ++i) {
-            f1.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "****", "****", "1", "1", "1"});
+            f1.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "-1", "****", "****", "1", "1", "1"});
         }
         k1Only.tables["feat"] = f1.build();
         resource::TwoDA::Builder f2;
         f2.columns(featCols);
         for (int i = 0; i < 140; ++i) {
-            f2.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "****", "****", "1", "1", "1"});
+            f2.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "-1", "****", "****", "1", "1", "1"});
         }
         k2Only.tables["feat"] = f2.build();
     }
@@ -708,6 +708,10 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
             def.rowId < resource::kOwnFeatForce3StartRow + 7) {
             EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
             EXPECT_EQ("1", mFeats->getString(def.rowId, "jgd_list"));
+        } else if (def.rowId >= resource::kOwnFeatForce4StartRow &&
+                   def.rowId < resource::kOwnFeatForce4StartRow + 8) {
+            EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
+            EXPECT_EQ("1", mFeats->getString(def.rowId, "jcn_list"));
         } else {
             EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
         }

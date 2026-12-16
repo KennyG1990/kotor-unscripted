@@ -112,6 +112,8 @@ public:
     virtual EffectInstance saveFacingInstance() const;
     void setSaveFacingCreator(const std::shared_ptr<Object> &creator);
     void setSaveFacingSpellId(int32_t spellId);
+    void setSaveFacingCastSerial(uint32_t castSerial) { _saveFacingCastSerial = castSerial; }
+    uint32_t saveFacingCastSerial() const { return _saveFacingCastSerial; }
     bool setVersusAlignment(int lawChaos, int goodEvil);
     bool setVersusRacialType(int racialType);
     void captureSaveFacingScriptArguments(
@@ -154,6 +156,7 @@ private:
     RuntimeObjectRef<Object> _saveFacingCreator;
     std::array<RuntimeObjectRef<Object>, 4> _saveFacingObjects;
     uint32_t _saveFacingSpellId {std::numeric_limits<uint32_t>::max()};
+    uint32_t _saveFacingCastSerial {0};
     bool _saveFacingRepresentable {true};
 };
 
@@ -180,6 +183,7 @@ struct EffectInstance {
     EffectExpiryOrigin expiryOrigin {EffectExpiryOrigin::None};
     uint32_t creatorId {0};
     uint32_t spellId {std::numeric_limits<uint32_t>::max()};
+    uint32_t castSerial {0};
     int32_t exposed {0};
     bool skipOnLoad {false};
     std::vector<int32_t> integerParameters;

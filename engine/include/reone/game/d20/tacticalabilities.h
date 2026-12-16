@@ -337,12 +337,20 @@ void removeEffectsBySpellId(Object &object, int32_t spellId);
 /** Remove runtime-tagged effects belonging to `spellId` cast by `creatorId` (or unowned when `creatorId == 0`). */
 void removeEffectsBySpellIdFromCreator(Object &object, int32_t spellId, uint32_t creatorId);
 
+struct EmpowerCastContext {
+    uint32_t castSerial {0};
+    uint8_t appliedMask {0};
+    float effectiveRange {0.0f};
+    std::shared_ptr<Object> twinnedTarget;
+};
+
 AbilityExecResult executeCustomAbility(
     Game &game,
     Creature &caster,
     const std::shared_ptr<Object> &target,
     const Spell &spell,
-    bool cheat = false);
+    bool cheat = false,
+    const EmpowerCastContext *empowerCtx = nullptr);
 
 /** COMBAT-3 / FORMS-4 Vonil shared ally reaction attack helper. */
 bool grantAllyFreeAttack(

@@ -238,7 +238,24 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Aura of Warding",
         "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) take half damage from Force powers (does not stack with other halving effects).",
         "Guardian Guard",
-        "Instant Action (Aura of Protection): Designate one co-op ally within 18m to guard. Once per round inside your aura, your reaction redirects their incoming hit to you unreduced."};
+        "Instant Action (Aura of Protection): Designate one co-op ally within 18m to guard. Once per round inside your aura, your reaction redirects their incoming hit to you unreduced.",
+        // FORCE-4: SW5e Force-Empowered Casting strings (indices 132..147, resolved via kOwnStrRefFlag)
+        "Distant Power",
+        "Force-Empowered Casting (+5 FP): double the range of your next Force power; touch-range powers reach 9 m.",
+        "Extended Power",
+        "Force-Empowered Casting (+5 FP): double the duration of your next Force power lasting 30 s or longer.",
+        "Heightened Power",
+        "Force-Empowered Casting (+15 FP): one target makes its first saving throw against your next Force power with Disadvantage.",
+        "Quickened Power",
+        "Force-Empowered Casting (+10 FP): cast your next non-instant Force power instantly without using your combat round.",
+        "Twinned Power",
+        "Force-Empowered Casting (+5 FP x power level, +5 for 0-FP): your next single-target non-self Force power hits a second target in range.",
+        "Lingering Power",
+        "Force-Empowered Casting (+15 FP): after concentration breaks on your next concentration Force power, its effects last 6 s more.",
+        "Refocused Power",
+        "Force-Empowered Casting (+10 FP, combinable): spend your reaction to automatically pass one failed concentration save.",
+        "Seeking Power",
+        "Force-Empowered Casting (+10 FP, combinable): re-roll one missed attack roll on a Force power that makes an attack roll."};
     return kStrings;
 }
 
@@ -571,6 +588,15 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellForce2StartRow + 4, "SW_BEACON_OF_HOPE", 114, 115, "ip_aura", "1", "20", "0", "P", "0", "0", "0x2301", "3", "G", "9", "5", "6"},
         // FORCE-3: Guardian Guard instant row (row 332; granted by SW_AURA_PROTECTION)
         {kOwnSpellForce3StartRow + 0, "SW_GUARDIAN_GUARD", 130, 131, "ip_f_shld_01", "1", "0", "0", "L", "0", "0", "0x1101", "1", "-", nullptr, nullptr, nullptr},
+        // FORCE-4: Force-Empowered Casting Action Bar toggle rows (rows 333..340, userType=7)
+        {kOwnSpellForce4StartRow + 0, "SW_EMPOWER_DISTANT", 132, 133, "ip_f_res_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 1, "SW_EMPOWER_EXTENDED", 134, 135, "ip_f_med_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 2, "SW_EMPOWER_HEIGHTENED", 136, 137, "ip_f_mnd_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 3, "SW_EMPOWER_QUICKENED", 138, 139, "ip_f_spd_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 4, "SW_EMPOWER_TWINNED", 140, 141, "ip_f_lght_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 5, "SW_EMPOWER_LINGERING", 142, 143, "ip_f_aura_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 6, "SW_EMPOWER_REFOCUSED", 144, 145, "ip_f_val_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 7, "SW_EMPOWER_SEEKING", 146, 147, "ip_f_brst_01", "7", "0", "0", "P", "0", "0", nullptr},
     };
     return kSpells;
 }
@@ -613,6 +639,15 @@ const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
         {kOwnFeatForce3StartRow + 4, "SW_AURA_PROTECTION", 124, 125, "ip_f_shld_01", "FEAT_SW_AURA_PROTECTION", "0", "****", "****", "****", "3", "1", "1"},
         {kOwnFeatForce3StartRow + 5, "SW_AURA_VIGOR", 126, 127, "ip_f_heal_01", "FEAT_SW_AURA_VIGOR", "0", "****", "****", "****", "3", "1", "1"},
         {kOwnFeatForce3StartRow + 6, "SW_AURA_WARDING", 128, 129, "ip_f_aura_01", "FEAT_SW_AURA_WARDING", "0", "****", "****", "****", "3", "1", "1"},
+        // FORCE-4: SW5e Force-Empowered Casting options (rows 333..340) for Consular / Jedi Master / Sith Lord
+        {kOwnFeatForce4StartRow + 0, "SW_FEAT_EMPOWER_DISTANT", 132, 133, "ip_f_res_01", "FEAT_SW_EMPOWER_DISTANT", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 1, "SW_FEAT_EMPOWER_EXTENDED", 134, 135, "ip_f_med_01", "FEAT_SW_EMPOWER_EXTENDED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 2, "SW_FEAT_EMPOWER_HEIGHTENED", 136, 137, "ip_f_mnd_01", "FEAT_SW_EMPOWER_HEIGHTENED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 3, "SW_FEAT_EMPOWER_QUICKENED", 138, 139, "ip_f_spd_01", "FEAT_SW_EMPOWER_QUICKENED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 4, "SW_FEAT_EMPOWER_TWINNED", 140, 141, "ip_f_lght_01", "FEAT_SW_EMPOWER_TWINNED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 5, "SW_FEAT_EMPOWER_LINGERING", 142, 143, "ip_f_aura_01", "FEAT_SW_EMPOWER_LINGERING", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 6, "SW_FEAT_EMPOWER_REFOCUSED", 144, 145, "ip_f_val_01", "FEAT_SW_EMPOWER_REFOCUSED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 7, "SW_FEAT_EMPOWER_SEEKING", 146, 147, "ip_f_brst_01", "FEAT_SW_EMPOWER_SEEKING", "0", "****", "****", "****", "2", "1", "1"},
     };
     return kFeats;
 }
@@ -752,6 +787,13 @@ void appendOwnFeatRows(
             setCol(cells, "wpm_list", "1");
             setCol(cells, "sma_list", "1");
             setCol(cells, "smr_list", "1");
+        } else if (def.rowId >= kOwnFeatForce4StartRow && def.rowId < kOwnFeatForce4StartRow + 8) {
+            // Force-Empowered Casting options open to Jedi Consular and prestige Consular lines (Jedi Master / Sith Lord).
+            setCol(cells, "jcn_list", "1");
+            setCol(cells, "jma_list", "1");
+            setCol(cells, "jm_list", "1");
+            setCol(cells, "slo_list", "1");
+            setCol(cells, "sl_list", "1");
         }
         setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
         setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);

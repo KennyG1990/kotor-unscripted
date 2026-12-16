@@ -305,10 +305,10 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(33u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellForce3StartRow + 1, ownSpellEndRow());
-    EXPECT_EQ(33u, ownFeatRegistry().size());
-    EXPECT_EQ(kOwnFeatForce3StartRow + 7, ownFeatEndRow());
+    EXPECT_EQ(41u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellForce4StartRow + 8, ownSpellEndRow());
+    EXPECT_EQ(41u, ownFeatRegistry().size());
+    EXPECT_EQ(kOwnFeatForce4StartRow + 8, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
@@ -384,6 +384,16 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("0", spellRows[kOwnSpellForce3StartRow + 0].values[9]);
     EXPECT_EQ("L", spellRows[kOwnSpellForce3StartRow + 0].values[10]);
     EXPECT_EQ("****", spellRows[kOwnSpellForce3StartRow + 0].values[14]); // Guardian Guard granted by feat, not power screen
+    // FORCE-4: Force-Empowered Casting toggle rows (333..340, usertype=7, no category)
+    EXPECT_EQ("SW_EMPOWER_DISTANT", spellRows[kOwnSpellForce4StartRow + 0].values[0]);
+    EXPECT_EQ("7", spellRows[kOwnSpellForce4StartRow + 0].values[4]);
+    EXPECT_EQ("****", spellRows[kOwnSpellForce4StartRow + 0].values[5]);
+    EXPECT_EQ("P", spellRows[kOwnSpellForce4StartRow + 0].values[10]);
+    EXPECT_EQ("SW_EMPOWER_SEEKING", spellRows[kOwnSpellForce4StartRow + 7].values[0]);
+    EXPECT_EQ("7", spellRows[kOwnSpellForce4StartRow + 7].values[4]);
+    EXPECT_EQ("****", spellRows[kOwnSpellForce4StartRow + 7].values[5]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 132), spellRows[kOwnSpellForce4StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 147), spellRows[kOwnSpellForce4StartRow + 7].values[2]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 
@@ -403,7 +413,7 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
 
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "jgd_list"};
+        "sol_list", "sct_list", "scd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "jgd_list", "jcn_list"};
     std::vector<TwoDA::Row> featRows;
     for (int i = 0; i < 60; ++i) {
         featRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(featCols.size(), "0")));
@@ -457,6 +467,16 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("1", featRows[kOwnFeatForce3StartRow + 6].values[14]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 116), featRows[kOwnFeatForce3StartRow + 0].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 129), featRows[kOwnFeatForce3StartRow + 6].values[2]);
+    // FORCE-4: Force-Empowered Casting options (333..340) for Consular / JM / SL
+    for (int i = 0; i < 8; ++i) {
+        const auto &row = featRows[kOwnFeatForce4StartRow + i].values;
+        EXPECT_EQ("0", row[5]);     // allclassescanuse
+        EXPECT_EQ("****", row[6]);  // sol_list unset
+        EXPECT_EQ("2", row[11]);    // mincharlevel = 2
+        EXPECT_EQ("1", row[15]);    // jcn_list
+    }
+    EXPECT_EQ("SW_FEAT_EMPOWER_DISTANT", featRows[kOwnFeatForce4StartRow + 0].values[0]);
+    EXPECT_EQ("SW_FEAT_EMPOWER_SEEKING", featRows[kOwnFeatForce4StartRow + 7].values[0]);
 
     std::vector<OwnFeatRowDef> extraFeats {
         {ownFeatEndRow(), "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1", nullptr},

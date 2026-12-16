@@ -460,6 +460,27 @@ int guardianVigorTempHp(int wisMod, int chaMod) {
     return std::max({1, wisMod, chaMod});
 }
 
+int forceEmpowerOptionsKnownLimit(int consularLineLevel) {
+    if (consularLineLevel < 2) {
+        return 0;
+    }
+    if (consularLineLevel < 9) {
+        return 2;
+    }
+    if (consularLineLevel < 17) {
+        return 3;
+    }
+    return 4;
+}
+
+int twinnedPowerSurchargeFp(int baseForcePoints, uint32_t pips) {
+    if (baseForcePoints <= 0) {
+        return kForcePointsPerPoint;
+    }
+    int powerLevel = std::max(1, static_cast<int>(pips));
+    return pointsToForcePoints(powerLevel);
+}
+
 } // namespace sw5e
 
 } // namespace game

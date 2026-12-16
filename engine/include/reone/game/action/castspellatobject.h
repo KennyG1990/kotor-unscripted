@@ -78,6 +78,7 @@ private:
     // inventory, but stays alive until the module's OnActivateItem script
     // has seen it (or the cast ends without taking effect).
     std::shared_ptr<Item> _consumedItem;
+    std::shared_ptr<Object> _twinnedTarget;
 
     void releaseConsumedItem();
     bool _targetRecorded {false};
@@ -88,6 +89,11 @@ private:
     // once, as the cast begins.
     bool _affordabilityChecked {false};
     bool _forcePaid {false};
+    bool _empowerPrepared {false};
+    uint8_t _candidateEmpowerMask {0};
+    uint8_t _appliedEmpowerMask {0};
+    uint32_t _castSerial {0};
+    float _effectiveRange {0.0f};
 
     bool paysForcePoints() const { return !_cheat && !_item; }
 };

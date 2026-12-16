@@ -43,6 +43,7 @@
 #include "reone/system/timer.h"
 
 #include "../d20/attributes.h"
+#include "../d20/empower.h"
 #include "../d20/itemattributes.h"
 #include "../d20/sw5erules.h"
 #include "../d20/tacticalabilities.h"
@@ -788,20 +789,25 @@ public:
 
     /**
      * What spell costs this creature in force points (spells.2da forcepoints,
-     * forceadjust.2da; under Force Body, only its force point share).
+     * forceadjust.2da; under Force Body, only its force point share),
+     * including any qualifying armed FORCE-4 empower surcharge.
      */
     int forcePowerCost(const Spell &spell) const;
+    int forcePowerCostForMask(const Spell &spell, uint8_t appliedMask) const;
     /** Under Force Body, the share of a cost paid in force points (and again in hit points). */
     int forceBodyShare(int cost) const;
     bool canAffordForcePower(const Spell &spell) const;
+    bool canAffordForcePowerForMask(const Spell &spell, uint8_t appliedMask) const;
     /** Pays for a power at the start of its cast; never fails, clamps at 0. */
     void spendForcePoints(const Spell &spell);
+    void spendForcePointsForMask(const Spell &spell, uint8_t appliedMask);
     /**
      * The cast of \p spell has begun: its force point cost is recorded as the
      * charge stands now, whether or not this cast pays it (an item or cheat
      * cast does not). GetSpellForcePointCost reads the recorded cost.
      */
     void recordSpellForcePointCost(const Spell &spell);
+    void recordSpellForcePointCostForMask(const Spell &spell, uint8_t appliedMask);
     /** The cost recorded by the last cast of \p spell, if that was the last cast recorded. */
     std::optional<int> recordedSpellForcePointCost(SpellType spell) const;
 
@@ -830,12 +836,18 @@ public:
         bool suppressStyleReroll = false) const;
 
     // COMBAT-2: single-slot caster concentration.
-    void beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds = {});
+    void beginConcentration(
+        int32_t spellId,
+        std::vector<uint32_t> targetIds = {},
+        bool lingering = false,
+        bool refocusedAvailable = false);
     void addConcentrationTarget(uint32_t targetId);
     void endConcentration(const char *reason = nullptr);
     bool isConcentrating() const { return _concentration.spellId >= 0; }
     int32_t concentrationSpellId() const { return _concentration.spellId; }
     const std::vector<uint32_t> &concentrationTargetIds() const { return _concentration.targetIds; }
+    bool concentrationLingering() const { return _concentration.lingering; }
+    bool concentrationRefocusedAvailable() const { return _concentration.refocusedAvailable; }
     bool checkConcentrationOnDamage(int damage);
 
     // COMBAT-2: one reaction per 3 s round. Refused while spent, while
@@ -959,13 +971,21 @@ public:
     void resetCombat4State();
 
     /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
+    struct ShatterpointTarget {
+        uint32_t id {0};
+        sw5e::ShatterpointKind kind {sw5e::ShatterpointKind::None};
+        int remainingAttacks {0};
+    };
     struct ShatterpointState {
         sw5e::ShatterpointKind kind {sw5e::ShatterpointKind::None};
         uint32_t targetId {0};
+        std::vector<ShatterpointTarget> targets;
         int remainingAttacks {0};
         float seconds {0.0f};
+        bool lingering {false};
     };
     void setShatterpoint(sw5e::ShatterpointKind kind, uint32_t targetId, int remainingAttacks, float seconds);
+    void addShatterpointTarget(uint32_t targetId, sw5e::ShatterpointKind kind, int remainingAttacks);
     void clearShatterpoint();
     const ShatterpointState &shatterpointState() const { return _shatterpoint; }
     bool hasShatterpointAdvantageOn(const Object *opponent) const;
@@ -973,6 +993,25 @@ public:
     bool consumeShatterpointAttackOn(const Object *opponent) const;
     bool hasBeaconOfHope() const;
     void resetForce2State();
+
+    /** FORCE-4: SW5e Force-Empowered Casting toggle mask & active cast tracking. */
+    uint8_t armedEmpowerMask() const { return _armedEmpowerMask; }
+    bool isEmpowerArmed(empower::Option opt) const { return (_armedEmpowerMask & empower::bit(opt)) != 0; }
+    void setArmedEmpowerMask(uint8_t mask, bool broadcast = true);
+    bool toggleEmpowerOption(empower::Option opt, bool bypassOwnership = false);
+    void disarmEmpowerMask(uint8_t mask);
+    uint32_t beginEmpowerCast(int32_t spellId, uint8_t appliedMask, uint32_t primaryTargetId);
+    bool isEmpowerExtendedCast(uint32_t castSerial, int32_t spellId) const;
+    void markEmpowerExtendedApplied(uint32_t castSerial);
+    bool wasEmpowerExtendedApplied(uint32_t castSerial) const;
+    bool tryConsumeHeightenedDisadvantage(uint32_t castSerial, int32_t spellId, uint32_t targetId) const;
+    bool tryConsumeSeekingReroll(uint32_t castSerial, int32_t spellId) const;
+    bool resolveSpellAttackRoll(
+        const Creature &target,
+        int attackBonus,
+        uint32_t castSerial = 0,
+        int32_t spellId = -1) const;
+    void resetForce4State();
 
     /** FORCE-3: SW5e Guardian Auras & Guardian Guard state. */
     uint32_t guardianGuardTargetId() const { return _guardianGuardTargetId; }
@@ -1158,7 +1197,9 @@ public:
         SavingThrowType savingThrowType,
         const Creature *versus,
         tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None,
-        bool forcedMovement = false) const;
+        bool forcedMovement = false,
+        uint32_t castSerial = 0,
+        int32_t castSpellId = -1) const;
     /// RAID-3: spends a Legendary Resistance charge on a failed save against
     /// an enemy `versus`, so the save succeeds. Nothing is spent, and false is
     /// returned, with no charge left or for a missing or friendly source.
@@ -1603,7 +1644,21 @@ private:
         int32_t spellId {-1};
         std::vector<uint32_t> targetIds;
         bool observedActiveEffect {false};
+        bool lingering {false};
+        bool refocusedAvailable {false};
     } _concentration;
+    struct ActiveEmpowerCast {
+        uint32_t serial {0};
+        int32_t spellId {-1};
+        uint8_t appliedMask {0};
+        uint32_t primaryTargetId {0};
+        bool heightenedConsumed {false};
+        bool seekingConsumed {false};
+        bool extendedApplied {false};
+    };
+    uint8_t _armedEmpowerMask {0};
+    uint32_t _nextEmpowerCastSerial {1};
+    mutable std::vector<ActiveEmpowerCast> _activeEmpowerCasts;
     mutable float _reactionCooldown {0.0f};
     mutable float _luckLockoutSeconds {0.0f};
     bool _inspiringLeaderReceivedSinceRest {false};

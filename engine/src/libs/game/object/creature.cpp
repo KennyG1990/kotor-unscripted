@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <set>
 
@@ -708,6 +709,7 @@ void Creature::retireAreaRuntime(
     _blockingCreature.reset();
     _foundEnemyCreature.reset();
     _lastAttackResult = AttackResultType::Invalid;
+    _activeEmpowerCasts.clear();
 
     _perception.seen.clear();
     _perception.heard.clear();
@@ -2534,6 +2536,16 @@ void Creature::setIsPC(bool isPC) {
 }
 
 int Creature::forcePowerCost(const Spell &spell) const {
+    const int spellId = static_cast<int>(spell.type);
+    const float baseRange = tactical_abilities::isCustomAbility(spellId)
+                                ? tactical_abilities::customAbilityCastRange(spellId, spell.range)
+                                : spell.range;
+    const uint8_t mask = empower::filterQualifyingMask(
+        _armedEmpowerMask, spell, baseRange, /*alreadyInstant=*/false, /*targetingSelf=*/false);
+    return forcePowerCostForMask(spell, mask);
+}
+
+int Creature::forcePowerCostForMask(const Spell &spell, uint8_t appliedMask) const {
     ForcePowerPayer payer;
     payer.playerCharacter = _isPC;
     payer.goodEvil = _goodEvil;
@@ -2541,6 +2553,7 @@ int Creature::forcePowerCost(const Spell &spell) const {
     payer.waiveOppositeSurcharge = prestige::waivesOppositeAlignmentSurcharge(
         _services.resource.k2Merge != nullptr, _goodEvil);
     payer.formMultiplier = forms::forcePointCostMultiplier(_activeForm);
+    payer.empowerSurcharge = empower::computeSurchargeForMask(spell, appliedMask);
     std::shared_ptr<TwoDA> forceAdjust;
     if (spell.forcePoints > 0 && _isPC && (spell.goodEvil == 'G' || spell.goodEvil == 'E')) {
         forceAdjust = _services.resource.twoDas.get("forceadjust");
@@ -2561,8 +2574,22 @@ bool Creature::canAffordForcePower(const Spell &spell) const {
     return forcePowerCost(spell) <= _currentForce;
 }
 
+bool Creature::canAffordForcePowerForMask(const Spell &spell, uint8_t appliedMask) const {
+    return forcePowerCostForMask(spell, appliedMask) <= _currentForce;
+}
+
 void Creature::spendForcePoints(const Spell &spell) {
-    int cost = forcePowerCost(spell);
+    const int spellId = static_cast<int>(spell.type);
+    const float baseRange = tactical_abilities::isCustomAbility(spellId)
+                                ? tactical_abilities::customAbilityCastRange(spellId, spell.range)
+                                : spell.range;
+    const uint8_t mask = empower::filterQualifyingMask(
+        _armedEmpowerMask, spell, baseRange, /*alreadyInstant=*/false, /*targetingSelf=*/false);
+    spendForcePointsForMask(spell, mask);
+}
+
+void Creature::spendForcePointsForMask(const Spell &spell, uint8_t appliedMask) {
+    int cost = forcePowerCostForMask(spell, appliedMask);
     drainForcePoints(cost);
     // Force Body pays the same share in hit points; Body Fuel costs hit
     // points equal to the force points paid. Neither kills: the creature
@@ -2578,6 +2605,10 @@ void Creature::spendForcePoints(const Spell &spell) {
 
 void Creature::recordSpellForcePointCost(const Spell &spell) {
     _recordedSpellCost = std::make_pair(spell.type, forcePowerCost(spell));
+}
+
+void Creature::recordSpellForcePointCostForMask(const Spell &spell, uint8_t appliedMask) {
+    _recordedSpellCost = std::make_pair(spell.type, forcePowerCostForMask(spell, appliedMask));
 }
 
 std::optional<int> Creature::recordedSpellForcePointCost(SpellType spell) const {
@@ -5635,10 +5666,21 @@ static bool resolveSaveRoll(
     SavingThrowType savingThrowType,
     const Creature *versus,
     tactical_abilities::CcCategory ccCategory,
-    bool forcedMovement) {
+    bool forcedMovement,
+    uint32_t castSerial = 0,
+    int32_t castSpellId = -1) {
 
     const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus);
     auto edge = creature.edgeFor(sw5e::RollKind::Save, versus);
+    if (versus && castSerial != 0 &&
+        versus->tryConsumeHeightenedDisadvantage(castSerial, castSpellId, creature.id())) {
+        edge = sw5e::combineEdge(edge == sw5e::Edge::Advantage, true);
+        creature.game().floatingText().addMessage(creature, "HEIGHTENED!");
+        if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(&creature, versus,
+                                    creature.name() + " suffers Heightened Disadvantage on save");
+        }
+    }
     if (forcedMovement && creature.hasForcedMovementSaveAdvantage()) {
         edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
     }
@@ -5750,7 +5792,9 @@ bool Creature::rollSavingThrowVersus(
     SavingThrowType savingThrowType,
     const Creature *versus,
     tactical_abilities::CcCategory ccCategory,
-    bool forcedMovement) const {
+    bool forcedMovement,
+    uint32_t castSerial,
+    int32_t castSpellId) const {
 
     int modifier = 0;
     if (versus && savingThrowType == SavingThrowType::ForcePower) {
@@ -5764,7 +5808,7 @@ bool Creature::rollSavingThrowVersus(
         (_faction == Faction::Player || _puppet)) {
         modifier += 4 + (_attributes.getAggregateLevel() / 4);
     }
-    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, savingThrowType, versus, ccCategory, forcedMovement)) {
+    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, savingThrowType, versus, ccCategory, forcedMovement, castSerial, castSpellId)) {
         return true;
     }
     return spendLegendaryResistance(savingThrow, versus);
@@ -8522,7 +8566,11 @@ sw5e::RollHookResult Creature::applyRollHooks(
     return plain;
 }
 
-void Creature::beginConcentration(int32_t spellId, std::vector<uint32_t> targetIds) {
+void Creature::beginConcentration(
+    int32_t spellId,
+    std::vector<uint32_t> targetIds,
+    bool lingering,
+    bool refocusedAvailable) {
     if (_concentration.spellId >= 0) {
         endConcentration("replaced");
     }
@@ -8532,6 +8580,8 @@ void Creature::beginConcentration(int32_t spellId, std::vector<uint32_t> targetI
     _concentration.spellId = spellId;
     _concentration.targetIds.clear();
     _concentration.observedActiveEffect = false;
+    _concentration.lingering = lingering;
+    _concentration.refocusedAvailable = refocusedAvailable;
     for (uint32_t targetId : targetIds) {
         if (targetId == 0) {
             continue;
@@ -8577,9 +8627,37 @@ void Creature::endConcentration(const char *reason) {
         return;
     }
     const int32_t spellId = _concentration.spellId;
+    const bool isReplaced = (reason != nullptr && std::strcmp(reason, "replaced") == 0);
+    const bool keepLingering = (reason != nullptr && *reason != '\0' && !isReplaced && _concentration.lingering);
     auto targets = std::move(_concentration.targetIds);
     // Reset before effect removal so re-entrant removals cannot recurse.
     _concentration = {};
+    if (keepLingering) {
+        if ((spellId == tactical_abilities::kSenseShatterpoint ||
+             spellId == tactical_abilities::kRevealShatterpoint) &&
+            _shatterpoint.kind != sw5e::ShatterpointKind::None) {
+            _shatterpoint.lingering = true;
+            _shatterpoint.seconds = std::min(_shatterpoint.seconds, sw5e::kLingeringGraceSeconds);
+        }
+        bool clampedSelf = false;
+        for (uint32_t targetId : targets) {
+            if (targetId == _id) {
+                clampedSelf = true;
+            }
+            if (auto target = _game.getObjectById(targetId)) {
+                target->clampEffectsDurationBySpellFromCreator(spellId, _id, sw5e::kLingeringGraceSeconds);
+            }
+        }
+        if (!clampedSelf) {
+            clampEffectsDurationBySpellFromCreator(spellId, _id, sw5e::kLingeringGraceSeconds);
+        }
+        _game.floatingText().addMessage(*this, "LINGERING (6s)");
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(this, nullptr,
+                                    name() + " lost concentration (" + std::string(reason) + "; Lingering: 6s remaining)");
+        }
+        return;
+    }
     if (spellId == tactical_abilities::kSenseShatterpoint ||
         spellId == tactical_abilities::kRevealShatterpoint) {
         clearShatterpoint();
@@ -8610,6 +8688,27 @@ bool Creature::checkConcentrationOnDamage(int damage) {
     }
     int dc = sw5e::concentrationDC(damage);
     if (!rollSavingThrow(1 /* Fortitude */, dc, SavingThrowType::None)) {
+        if (reactionReady()) {
+            if (_concentration.refocusedAvailable && tryConsumeReaction(nullptr, false)) {
+                _concentration.refocusedAvailable = false;
+                _game.floatingText().addMessage(*this, "REFOCUSED!");
+                if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(this, nullptr, name() + " spends reaction via Refocused to hold concentration");
+                }
+                return true;
+            }
+            if (isEmpowerArmed(empower::Option::Refocused) &&
+                _currentForce >= sw5e::kEmpowerRefocusedFp &&
+                tryConsumeReaction(nullptr, false)) {
+                drainForcePoints(sw5e::kEmpowerRefocusedFp);
+                disarmEmpowerMask(empower::bit(empower::Option::Refocused));
+                _game.floatingText().addMessage(*this, "REFOCUSED!");
+                if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(this, nullptr, name() + " spends reaction & 10 FP via Refocused to hold concentration");
+                }
+                return true;
+            }
+        }
         endConcentration("damage");
         return false;
     }
@@ -9057,8 +9156,30 @@ void Creature::setShatterpoint(sw5e::ShatterpointKind kind, uint32_t targetId, i
     }
     _shatterpoint.kind = kind;
     _shatterpoint.targetId = targetId;
+    _shatterpoint.targets = {ShatterpointTarget {targetId, kind, remainingAttacks}};
     _shatterpoint.remainingAttacks = remainingAttacks;
     _shatterpoint.seconds = seconds;
+    _shatterpoint.lingering = false;
+}
+
+void Creature::addShatterpointTarget(uint32_t targetId, sw5e::ShatterpointKind kind, int remainingAttacks) {
+    if (_shatterpoint.kind == sw5e::ShatterpointKind::None || targetId == 0 || kind == sw5e::ShatterpointKind::None) {
+        return;
+    }
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [targetId](const ShatterpointTarget &t) {
+        return t.id == targetId;
+    });
+    if (it != _shatterpoint.targets.end()) {
+        it->kind = kind;
+        it->remainingAttacks = remainingAttacks;
+    } else {
+        _shatterpoint.targets.push_back(ShatterpointTarget {targetId, kind, remainingAttacks});
+    }
+    if (_shatterpoint.targetId == 0 || _shatterpoint.targetId == targetId) {
+        _shatterpoint.targetId = targetId;
+        _shatterpoint.kind = kind;
+        _shatterpoint.remainingAttacks = remainingAttacks;
+    }
 }
 
 void Creature::clearShatterpoint() {
@@ -9067,42 +9188,82 @@ void Creature::clearShatterpoint() {
 
 bool Creature::hasShatterpointAdvantageOn(const Object *opponent) const {
     if (!opponent || isDead() || _shatterpoint.kind == sw5e::ShatterpointKind::None ||
-        _shatterpoint.targetId != opponent->id() || _shatterpoint.seconds <= 0.0f || !isConcentrating()) {
+        _shatterpoint.seconds <= 0.0f) {
         return false;
     }
-    if (_shatterpoint.kind == sw5e::ShatterpointKind::Sense) {
-        return _concentration.spellId == tactical_abilities::kSenseShatterpoint &&
-               _shatterpoint.remainingAttacks > 0;
+    const uint32_t oid = opponent->id();
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [oid](const ShatterpointTarget &t) {
+        return t.id == oid;
+    });
+    if (it == _shatterpoint.targets.end()) {
+        return false;
     }
-    if (_shatterpoint.kind == sw5e::ShatterpointKind::RevealFull) {
-        return _concentration.spellId == tactical_abilities::kRevealShatterpoint;
+    if (it->kind == sw5e::ShatterpointKind::Sense) {
+        const bool active = _shatterpoint.lingering ||
+                            (isConcentrating() && _concentration.spellId == tactical_abilities::kSenseShatterpoint);
+        return active && it->remainingAttacks > 0;
     }
-    if (_shatterpoint.kind == sw5e::ShatterpointKind::RevealSaved) {
-        return _concentration.spellId == tactical_abilities::kRevealShatterpoint &&
-               _shatterpoint.remainingAttacks > 0;
+    if (it->kind == sw5e::ShatterpointKind::RevealFull) {
+        return _shatterpoint.lingering ||
+               (isConcentrating() && _concentration.spellId == tactical_abilities::kRevealShatterpoint);
+    }
+    if (it->kind == sw5e::ShatterpointKind::RevealSaved) {
+        const bool active = _shatterpoint.lingering ||
+                            (isConcentrating() && _concentration.spellId == tactical_abilities::kRevealShatterpoint);
+        return active && it->remainingAttacks > 0;
     }
     return false;
 }
 
 bool Creature::hasRevealShatterpointDebuffOn(const Creature &attacker) const {
-    return !isDead() &&
-           _shatterpoint.kind == sw5e::ShatterpointKind::RevealFull &&
-           _shatterpoint.targetId == attacker.id() &&
-           _shatterpoint.seconds > 0.0f &&
-           isConcentrating() &&
-           _concentration.spellId == tactical_abilities::kRevealShatterpoint;
+    if (isDead() || _shatterpoint.kind == sw5e::ShatterpointKind::None ||
+        _shatterpoint.seconds <= 0.0f) {
+        return false;
+    }
+    const uint32_t aid = attacker.id();
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [aid](const ShatterpointTarget &t) {
+        return t.id == aid;
+    });
+    if (it == _shatterpoint.targets.end() || it->kind != sw5e::ShatterpointKind::RevealFull) {
+        return false;
+    }
+    return _shatterpoint.lingering ||
+           (isConcentrating() && _concentration.spellId == tactical_abilities::kRevealShatterpoint);
 }
 
 bool Creature::consumeShatterpointAttackOn(const Object *opponent) const {
     if (!hasShatterpointAdvantageOn(opponent)) {
         return false;
     }
-    if (_shatterpoint.kind == sw5e::ShatterpointKind::Sense ||
-        _shatterpoint.kind == sw5e::ShatterpointKind::RevealSaved) {
-        --_shatterpoint.remainingAttacks;
-        if (_shatterpoint.remainingAttacks <= 0) {
+    const uint32_t oid = opponent->id();
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [oid](const ShatterpointTarget &t) {
+        return t.id == oid;
+    });
+    if (it == _shatterpoint.targets.end()) {
+        return false;
+    }
+    if (it->kind == sw5e::ShatterpointKind::Sense ||
+        it->kind == sw5e::ShatterpointKind::RevealSaved) {
+        --it->remainingAttacks;
+        const bool erased = (it->remainingAttacks <= 0);
+        if (_shatterpoint.targetId == oid) {
+            _shatterpoint.remainingAttacks = it->remainingAttacks;
+        }
+        if (erased) {
+            _shatterpoint.targets.erase(it);
+        }
+        const bool anyRemaining = !_shatterpoint.targets.empty();
+        if (!anyRemaining) {
+            const bool wasLingering = _shatterpoint.lingering;
             _shatterpoint = {};
-            const_cast<Creature *>(this)->endConcentration(nullptr);
+            if (!wasLingering) {
+                const_cast<Creature *>(this)->endConcentration(nullptr);
+            }
+        } else if (_shatterpoint.targetId == oid && erased) {
+            const auto &front = _shatterpoint.targets.front();
+            _shatterpoint.targetId = front.id;
+            _shatterpoint.kind = front.kind;
+            _shatterpoint.remainingAttacks = front.remainingAttacks;
         }
         return true;
     }
@@ -9121,6 +9282,195 @@ void Creature::resetForce2State() {
         endConcentration(nullptr);
     }
     tactical_abilities::removeEffectsBySpellId(*this, tactical_abilities::kBeaconOfHope);
+}
+
+void Creature::setArmedEmpowerMask(uint8_t mask, bool broadcast) {
+    if (mask == _armedEmpowerMask) {
+        return;
+    }
+    _armedEmpowerMask = mask;
+    if (broadcast) {
+        if (auto *coop = _game.coop(); coop && coop->isHost()) {
+            coop->hostBroadcastEmpowerMask(*this);
+        }
+    }
+}
+
+bool Creature::toggleEmpowerOption(empower::Option opt, bool bypassOwnership) {
+    if (_dead || isDebilitated()) {
+        return false;
+    }
+    if (!bypassOwnership && !_attributes.hasFeat(empower::featForOption(opt))) {
+        return false;
+    }
+    const uint8_t next = empower::toggleMask(_armedEmpowerMask, opt);
+    const bool armedNow = (next & empower::bit(opt)) != 0;
+    setArmedEmpowerMask(next, true);
+    _game.floatingText().addMessage(
+        *this,
+        std::string(empower::optionName(opt)) + (armedNow ? " ARMED" : " OFF"));
+    return true;
+}
+
+void Creature::disarmEmpowerMask(uint8_t mask) {
+    if (mask == 0) {
+        return;
+    }
+    setArmedEmpowerMask(static_cast<uint8_t>(_armedEmpowerMask & ~mask), true);
+}
+
+uint32_t Creature::beginEmpowerCast(int32_t spellId, uint8_t appliedMask, uint32_t primaryTargetId) {
+    if (_nextEmpowerCastSerial == 0 || _nextEmpowerCastSerial > 1000000000u) {
+        _nextEmpowerCastSerial = 1;
+    }
+    const uint32_t serial = _nextEmpowerCastSerial++;
+    if (_nextEmpowerCastSerial > 1000000000u) {
+        _nextEmpowerCastSerial = 1;
+    }
+    ActiveEmpowerCast rec;
+    rec.serial = serial;
+    rec.spellId = spellId;
+    rec.appliedMask = appliedMask;
+    rec.primaryTargetId = primaryTargetId;
+    if (_activeEmpowerCasts.size() >= 16) {
+        _activeEmpowerCasts.erase(_activeEmpowerCasts.begin());
+    }
+    _activeEmpowerCasts.push_back(rec);
+    return serial;
+}
+
+bool Creature::isEmpowerExtendedCast(uint32_t castSerial, int32_t spellId) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial && (spellId < 0 || it->spellId == spellId)) {
+            return (it->appliedMask & empower::bit(empower::Option::Extended)) != 0;
+        }
+    }
+    return false;
+}
+
+void Creature::markEmpowerExtendedApplied(uint32_t castSerial) {
+    if (castSerial == 0) {
+        return;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial) {
+            it->extendedApplied = true;
+            return;
+        }
+    }
+}
+
+bool Creature::wasEmpowerExtendedApplied(uint32_t castSerial) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial) {
+            return it->extendedApplied;
+        }
+    }
+    return false;
+}
+
+bool Creature::tryConsumeHeightenedDisadvantage(uint32_t castSerial, int32_t spellId, uint32_t) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial && (spellId < 0 || it->spellId == spellId)) {
+            if ((it->appliedMask & empower::bit(empower::Option::Heightened)) != 0 &&
+                !it->heightenedConsumed) {
+                it->heightenedConsumed = true;
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool Creature::tryConsumeSeekingReroll(uint32_t castSerial, int32_t spellId) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial && (spellId < 0 || it->spellId == spellId)) {
+            if ((it->appliedMask & empower::bit(empower::Option::Seeking)) != 0 &&
+                !it->seekingConsumed) {
+                it->seekingConsumed = true;
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool Creature::resolveSpellAttackRoll(
+    const Creature &target,
+    int attackBonus,
+    uint32_t castSerial,
+    int32_t spellId) const {
+    const int defense = target.getDefense(this, 0);
+    const sw5e::Edge edge = edgeFor(sw5e::RollKind::Attack, &target);
+    const auto d20 = rollD20ForCombat(edge);
+    const bool initialHit = (d20.kept == 20) || (d20.kept != 1 && (d20.kept + attackBonus) >= defense);
+    const bool hostileAttack = !plotFlag() && !target.plotFlag();
+    auto hooked = applyRollHooks(
+        sw5e::RollKind::Attack,
+        d20,
+        &target,
+        0,
+        attackBonus,
+        defense,
+        initialHit,
+        false,
+        hostileAttack,
+        true);
+    int effectiveBonus = attackBonus + hooked.bonus;
+    bool hits = (hooked.roll.kept == 20) || (hooked.roll.kept != 1 && (hooked.roll.kept + effectiveBonus) >= defense);
+    if (hooked.turnedOutcome) {
+        hits = !hits;
+    }
+    if (!hits &&
+        (!hooked.hookApplied || hooked.action == sw5e::RollHookAction::AddBonus) &&
+        castSerial != 0 &&
+        tryConsumeSeekingReroll(castSerial, spellId)) {
+        sw5e::RollHookContext ctx;
+        ctx.kind = sw5e::RollKind::Attack;
+        ctx.roller = this;
+        ctx.opponent = &target;
+        ctx.d20 = hooked.roll.kept;
+        ctx.modifier = effectiveBonus;
+        ctx.targetNumber = defense;
+        ctx.currentlyPassing = false;
+        ctx.hostileRoll = hostileAttack;
+        std::vector<sw5e::RegisteredRollHook> seekingHook {
+            sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Seeking"};
+            }}};
+        auto seekingRes = sw5e::applyRollHooks(seekingHook, hooked.roll, ctx);
+        seekingRes.bonus += hooked.bonus;
+        hits = (seekingRes.roll.kept == 20) ||
+               (seekingRes.roll.kept != 1 && (seekingRes.roll.kept + effectiveBonus) >= defense);
+        _game.floatingText().addMessage(*this, "SEEKING!");
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                this,
+                &target,
+                name() + " re-rolls missed Force attack via Seeking (" +
+                    sw5e::describeD20WithHook(seekingRes) + (hits ? " -> HIT)" : " -> MISS)"));
+        }
+    }
+    return hits;
+}
+
+void Creature::resetForce4State() {
+    setArmedEmpowerMask(0, true);
+    _activeEmpowerCasts.clear();
 }
 
 bool Creature::hasAuraOfConviction() const {
@@ -9539,7 +9889,7 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         }
         if (_shatterpoint.kind != sw5e::ShatterpointKind::None) {
             _shatterpoint.seconds = std::max(0.0f, _shatterpoint.seconds - step);
-            if (_shatterpoint.seconds <= 0.0f || !isConcentrating()) {
+            if (_shatterpoint.seconds <= 0.0f || (!isConcentrating() && !_shatterpoint.lingering)) {
                 clearShatterpoint();
             }
         }

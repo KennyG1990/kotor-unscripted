@@ -31,6 +31,7 @@
 #include "reone/game/coopsession.h"
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/sw5erules.h"
@@ -350,7 +351,14 @@ std::shared_ptr<Creature> findAllyTargetEnemy(Game &game, Area &area, const Crea
     return best;
 }
 
-bool hasLivingCreatureNear(Area &area, const glm::vec3 &pos, const Creature *ignoreA, const Creature *ignoreB, float radius = 0.45f) {
+bool hasLivingCreatureNear(
+    Area &area,
+    const glm::vec3 &pos,
+    const Creature *ignoreA,
+    const Creature *ignoreB,
+    float radius = 0.45f,
+    const Creature *relocatedCreature = nullptr,
+    const glm::vec3 *relocatedPos = nullptr) {
     const float radius2 = radius * radius;
     const glm::vec2 p2(pos.x, pos.y);
     for (const auto &obj : area.getObjectsByType(ObjectType::Creature)) {
@@ -358,9 +366,21 @@ bool hasLivingCreatureNear(Area &area, const glm::vec3 &pos, const Creature *ign
         if (!cr || cr.get() == ignoreA || cr.get() == ignoreB || cr->isDead()) {
             continue;
         }
-        glm::vec2 c2(cr->position().x, cr->position().y);
+        const glm::vec3 &crPos =
+            (relocatedCreature && relocatedPos && cr.get() == relocatedCreature) ? *relocatedPos : cr->position();
+        glm::vec2 c2(crPos.x, crPos.y);
         glm::vec2 d = c2 - p2;
-        if (glm::dot(d, d) < radius2 && std::abs(cr->position().z - pos.z) <= 1.5f) {
+        if (glm::dot(d, d) < radius2 && std::abs(crPos.z - pos.z) <= 1.5f) {
+            return true;
+        }
+    }
+    if (relocatedPos &&
+        relocatedCreature != ignoreA &&
+        relocatedCreature != ignoreB &&
+        (!relocatedCreature || relocatedCreature->isDead())) {
+        glm::vec2 c2(relocatedPos->x, relocatedPos->y);
+        glm::vec2 d = c2 - p2;
+        if (glm::dot(d, d) < radius2 && std::abs(relocatedPos->z - pos.z) <= 1.5f) {
             return true;
         }
     }
@@ -371,7 +391,9 @@ std::optional<glm::vec3> findRescueLandingSpot(
     Area &area,
     const Creature &caster,
     const Creature &target,
-    const glm::vec3 &anchorPos) {
+    const glm::vec3 &anchorPos,
+    const Creature *relocatedCreature = nullptr,
+    const glm::vec3 *relocatedPos = nullptr) {
     const glm::vec3 zLift(0.0f, 0.0f, 0.55f);
     auto validLanding = [&](const glm::vec3 &cand, glm::vec3 &out) -> bool {
         auto grounded = area.walkablePointAt(cand);
@@ -390,7 +412,7 @@ std::optional<glm::vec3> findRescueLandingSpot(
         if (!area.isStraightWalkClear(anchorPos + zLift, *grounded + zLift, &target)) {
             return false;
         }
-        if (hasLivingCreatureNear(area, *grounded, &caster, &target, 0.45f)) {
+        if (hasLivingCreatureNear(area, *grounded, &caster, &target, 0.45f, relocatedCreature, relocatedPos)) {
             return false;
         }
         out = *grounded;
@@ -418,6 +440,31 @@ std::optional<glm::vec3> findRescueLandingSpot(
         }
     }
     return std::nullopt;
+}
+
+bool isTwinnedCustomCandidateBase(
+    const Area &area,
+    Game &game,
+    const Creature &caster,
+    const Creature &primary,
+    const Creature &cand) {
+    return &cand != &caster &&
+           &cand != &primary &&
+           cand.isRuntimeLive() &&
+           !area.isObjectPendingDestruction(cand) &&
+           !cand.plotFlag() &&
+           !game.services().game.reputes.phasesConflict(caster.id(), cand.id());
+}
+
+bool isTwinnedHostileCandidate(Game &game, const Creature &caster, const Creature &cand) {
+    if (cand.isDead()) {
+        return false;
+    }
+    const auto &reputes = game.services().game.reputes;
+    if (reputes.isPvpGuest(caster.id()) && reputes.isPvpGuest(cand.id())) {
+        return reputes.canPvpEngage(caster, cand, /*allowBreakSourceGrace=*/true);
+    }
+    return !reputes.isGarrisonFriendly(caster, cand) && isEnemyBetween(game, caster, cand);
 }
 
 } // namespace
@@ -917,6 +964,9 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
     if (attributes.hasFeat(static_cast<FeatType>(kFeatAuraProtection))) {
         due.push_back(kGuardianGuard);
     }
+    for (auto opt : empower::knownOptions(attributes)) {
+        due.push_back(empower::spellForOption(opt));
+    }
 
     return due;
 }
@@ -955,7 +1005,8 @@ AbilityExecResult executeCustomAbility(
     Creature &caster,
     const std::shared_ptr<Object> &target,
     const Spell &spell,
-    bool cheat) {
+    bool cheat,
+    const EmpowerCastContext *empowerCtx) {
     const int spellId = static_cast<int>(spell.type);
     if (!isCustomAbility(spellId) || caster.isDead()) {
         return {false, "unavailable"};
@@ -974,6 +1025,16 @@ AbilityExecResult executeCustomAbility(
         return {false, "cooldown"};
     }
 
+    uint8_t appliedMask = (!cheat && empowerCtx) ? empowerCtx->appliedMask : 0u;
+    const float rangeScale = (appliedMask & empower::bit(empower::Option::Distant)) != 0 ? 2.0f : 1.0f;
+    const float extendedScale = (appliedMask & empower::bit(empower::Option::Extended)) != 0 ? 2.0f : 1.0f;
+    const bool lingering = (appliedMask & empower::bit(empower::Option::Lingering)) != 0;
+    const bool refocused = (appliedMask & empower::bit(empower::Option::Refocused)) != 0;
+    std::shared_ptr<Object> twinnedObj =
+        (appliedMask & empower::bit(empower::Option::Twinned)) != 0 && empowerCtx
+            ? empowerCtx->twinnedTarget
+            : nullptr;
+
     int level = std::max(1, caster.attributes().getAggregateLevel());
     if (!cheat) {
         if (spellId == kForceLightsabers && level < 30) {
@@ -991,9 +1052,16 @@ AbilityExecResult executeCustomAbility(
             info(str(boost::format("Wave2 custom ability %d rejected: level_req (level=%d) for '%s'") % spellId % level % caster.name()));
             return {false, "level_req"};
         }
-        if (spell.forcePoints > 0 && !caster.canAffordForcePower(spell)) {
+        const bool hasCustomTwinnedValidation =
+            spellId == kForcePull || spellId == kRescue || spellId == kShareLife ||
+            spellId == kSenseShatterpoint || spellId == kRevealShatterpoint;
+        const uint8_t earlyAffordMask =
+            hasCustomTwinnedValidation
+                ? static_cast<uint8_t>(appliedMask & ~empower::bit(empower::Option::Twinned))
+                : appliedMask;
+        if ((spell.forcePoints > 0 || earlyAffordMask != 0) && !caster.canAffordForcePowerForMask(spell, earlyAffordMask)) {
             game.floatingText().addMessage(caster, "Insufficient Force");
-            info(str(boost::format("Wave2 custom ability %d rejected: insufficient_fp (fp=%d cost=%d) for '%s'") % spellId % caster.currentForce() % caster.forcePowerCost(spell) % caster.name()));
+            info(str(boost::format("Wave2 custom ability %d rejected: insufficient_fp (fp=%d cost=%d) for '%s'") % spellId % caster.currentForce() % caster.forcePowerCostForMask(spell, earlyAffordMask) % caster.name()));
             return {false, "insufficient_fp"};
         }
     }
@@ -1008,12 +1076,62 @@ AbilityExecResult executeCustomAbility(
     const int activeForm = caster.activeForm();
     const float dmgMult = forms::forcePowerDamageMultiplier(activeForm);
     const float buffMult = forms::forceBuffDurationMultiplier(activeForm);
+    uint32_t castSerial = empowerCtx ? empowerCtx->castSerial : 0u;
 
-    auto spendCostAndStartCooldown = [&]() {
-        if (!cheat && spell.forcePoints > 0) {
-            caster.spendForcePoints(spell);
+    auto stripTwinned = [&]() {
+        twinnedObj.reset();
+        appliedMask &= ~empower::bit(empower::Option::Twinned);
+    };
+
+    auto canAffordFinalCost = [&]() -> bool {
+        if (!cheat && (spell.forcePoints > 0 || appliedMask != 0) && !caster.canAffordForcePowerForMask(spell, appliedMask)) {
+            game.floatingText().addMessage(caster, "Insufficient Force");
+            info(str(boost::format("Wave2 custom ability %d rejected: insufficient_fp (fp=%d cost=%d) for '%s'") % spellId % caster.currentForce() % caster.forcePowerCostForMask(spell, appliedMask) % caster.name()));
+            return false;
+        }
+        return true;
+    };
+
+    auto spendCostAndStartCooldown = [&](uint32_t resolvedPrimaryId = 0) {
+        if (!cheat && (spell.forcePoints > 0 || appliedMask != 0)) {
+            caster.recordSpellForcePointCostForMask(spell, appliedMask);
+            caster.spendForcePointsForMask(spell, appliedMask);
+            if (appliedMask != 0) {
+                caster.disarmEmpowerMask(appliedMask);
+                if (castSerial == 0) {
+                    const uint32_t primaryId = resolvedPrimaryId != 0 ? resolvedPrimaryId : (target ? target->id() : 0u);
+                    castSerial = caster.beginEmpowerCast(spellId, appliedMask, primaryId);
+                }
+            }
         }
         caster.startAbilityCooldown(spellId, cooldownSeconds(spellId));
+    };
+
+    auto pickTwinnedCustomTarget = [&](const Creature &primary, auto &&predicate) -> std::shared_ptr<Creature> {
+        if ((appliedMask & empower::bit(empower::Option::Twinned)) == 0) {
+            return nullptr;
+        }
+        if (twinnedObj) {
+            auto cand = std::dynamic_pointer_cast<Creature>(twinnedObj);
+            if (cand && isTwinnedCustomCandidateBase(*area, game, caster, primary, *cand) && predicate(*cand)) {
+                return cand;
+            }
+            return nullptr;
+        }
+        std::shared_ptr<Creature> best;
+        float bestDist = std::numeric_limits<float>::infinity();
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto cand = std::dynamic_pointer_cast<Creature>(obj);
+            if (!cand || !isTwinnedCustomCandidateBase(*area, game, caster, primary, *cand) || !predicate(*cand)) {
+                continue;
+            }
+            const float dist = glm::distance(caster.position(), cand->position());
+            if (dist < bestDist || (dist == bestDist && (!best || cand->id() < best->id()))) {
+                bestDist = dist;
+                best = std::move(cand);
+            }
+        }
+        return best;
     };
 
     const int martialLevel = caster.superiorityMartialLevel();
@@ -1217,7 +1335,7 @@ AbilityExecResult executeCustomAbility(
             return {false, "invalid_target"};
         }
         float dist = glm::distance(caster.position(), tgtCreature->position());
-        if (dist > 18.0f) {
+        if (dist > 18.0f * rangeScale) {
             return {false, "out_of_range"};
         }
         if (!area->walkablePointAt(tgtCreature->position())) {
@@ -1228,39 +1346,58 @@ AbilityExecResult executeCustomAbility(
             game.floatingText().addMessage(caster, "Blocked by door");
             return {false, "blocked_by_door"};
         }
-        spendCostAndStartCooldown();
-        int dmgAmt = std::max(6, static_cast<int>(std::lround((10.0f + static_cast<float>(level)) * dmgMult)));
-        auto dmg = std::make_shared<DamageEffect>(dmgAmt, DamageType::Universal, DamagePower::Normal);
-        dmg->setSaveFacingCreator(casterPtr);
-        dmg->setSaveFacingSpellId(spellId);
-        tgtCreature->applyEffect(dmg, DurationType::Instant);
+        std::shared_ptr<Creature> twinFoe = pickTwinnedCustomTarget(*tgtCreature, [&](const Creature &cand) {
+            return isTwinnedHostileCandidate(game, caster, cand) &&
+                   glm::distance(caster.position(), cand.position()) <= 18.0f * rangeScale &&
+                   area->walkablePointAt(cand.position()) &&
+                   !closedDoorBlocksSegment(*area, caster.position(), cand.position());
+        });
+        if (!twinFoe) {
+            stripTwinned();
+        }
+        if (!canAffordFinalCost()) {
+            return {false, "insufficient_fp"};
+        }
+        spendCostAndStartCooldown(tgtCreature->id());
+        auto applyForcePullTo = [&](Creature &foe, const std::shared_ptr<Object> &casterObj) {
+            int dmgAmt = std::max(6, static_cast<int>(std::lround((10.0f + static_cast<float>(level)) * dmgMult)));
+            auto dmg = std::make_shared<DamageEffect>(dmgAmt, DamageType::Universal, DamagePower::Normal);
+            dmg->setSaveFacingCreator(casterObj);
+            dmg->setSaveFacingSpellId(spellId);
+            foe.applyEffect(dmg, DurationType::Instant);
 
-        bool boss = isBossLike(*tgtCreature);
-        if (boss) {
-            tgtCreature->applyTaunt(caster.id(), computeBossTauntDuration(true, 0), true);
-            if (auto model = std::dynamic_pointer_cast<scene::ModelSceneNode>(tgtCreature->sceneNode())) {
-                model->triggerHitRecoil(caster.position(), 0.9f);
+            bool boss = isBossLike(foe);
+            if (boss) {
+                foe.applyTaunt(caster.id(), computeBossTauntDuration(true, 0), true);
+                if (auto model = std::dynamic_pointer_cast<scene::ModelSceneNode>(foe.sceneNode())) {
+                    model->triggerHitRecoil(caster.position(), 0.9f);
+                }
+                game.floatingText().addMessage(foe, "BOSS RESISTED PULL");
+                emitHostLog(game, &caster, &foe,
+                            "Combat: " + caster.name() + " Force Pull strikes boss " + foe.name() +
+                                " for " + std::to_string(dmgAmt) + " dmg (relocation resisted)");
+            } else {
+                glm::vec2 pullDir(caster.position().x - foe.position().x, caster.position().y - foe.position().y);
+                float pullDist = std::max(0.0f, glm::length(pullDir) - 1.85f);
+                if (pullDist > 0.25f) {
+                    WalkStepResult step = stepWalkmeshPath(*area, foe, foe.position(), pullDir, pullDist);
+                    foe.clearAllActions();
+                    foe.setPosition(step.pos);
+                    area->snapObjectToWalkmeshSafe(foe, 0.40f, 2.0f);
+                }
+                if (auto model = std::dynamic_pointer_cast<scene::ModelSceneNode>(foe.sceneNode())) {
+                    model->triggerHitRecoil(caster.position(), 1.0f);
+                }
+                game.floatingText().addMessage(foe, "FORCE PULL!");
+                emitHostLog(game, &caster, &foe,
+                            "Combat: " + caster.name() + " Force Pulls " + foe.name() +
+                                " into melee (" + std::to_string(dmgAmt) + " dmg)");
             }
-            game.floatingText().addMessage(*tgtCreature, "BOSS RESISTED PULL");
-            emitHostLog(game, &caster, tgtCreature.get(),
-                        "Combat: " + caster.name() + " Force Pull strikes boss " + tgtCreature->name() +
-                            " for " + std::to_string(dmgAmt) + " dmg (relocation resisted)");
-        } else {
-            glm::vec2 pullDir(caster.position().x - tgtCreature->position().x, caster.position().y - tgtCreature->position().y);
-            float pullDist = std::max(0.0f, glm::length(pullDir) - 1.85f);
-            if (pullDist > 0.25f) {
-                WalkStepResult step = stepWalkmeshPath(*area, *tgtCreature, tgtCreature->position(), pullDir, pullDist);
-                tgtCreature->clearAllActions();
-                tgtCreature->setPosition(step.pos);
-                area->snapObjectToWalkmeshSafe(*tgtCreature, 0.40f, 2.0f);
-            }
-            if (auto model = std::dynamic_pointer_cast<scene::ModelSceneNode>(tgtCreature->sceneNode())) {
-                model->triggerHitRecoil(caster.position(), 1.0f);
-            }
-            game.floatingText().addMessage(*tgtCreature, "FORCE PULL!");
-            emitHostLog(game, &caster, tgtCreature.get(),
-                        "Combat: " + caster.name() + " Force Pulls " + tgtCreature->name() +
-                            " into melee (" + std::to_string(dmgAmt) + " dmg)");
+        };
+        applyForcePullTo(*tgtCreature, casterPtr);
+        if (twinFoe && !twinFoe->isDead()) {
+            applyForcePullTo(*twinFoe, casterPtr);
+            game.floatingText().addMessage(*twinFoe, "TWINNED!");
         }
         return {true, "ok"};
     }
@@ -1305,7 +1442,8 @@ AbilityExecResult executeCustomAbility(
 
     case kForceStep: {
         glm::vec2 dirXY {0.0f};
-        float maxDash = 7.0f;
+        const float dashCap = 7.0f * rangeScale;
+        float maxDash = dashCap;
         if (target && target.get() != &caster) {
             if (!area->walkablePointAt(target->position())) {
                 game.floatingText().addMessage(caster, "Invalid target path");
@@ -1315,8 +1453,8 @@ AbilityExecResult executeCustomAbility(
             float dist = glm::length(toward);
             if (dist > 0.1f) {
                 dirXY = toward;
-                maxDash = std::min(7.0f, std::max(0.0f, dist - 1.35f));
-                if (closedDoorBlocksSegment(*area, caster.position(), caster.position() + glm::vec3((toward / dist).x * std::min(dist, 7.0f), (toward / dist).y * std::min(dist, 7.0f), 0.0f))) {
+                maxDash = std::min(dashCap, std::max(0.0f, dist - 1.35f));
+                if (closedDoorBlocksSegment(*area, caster.position(), caster.position() + glm::vec3((toward / dist).x * std::min(dist, dashCap), (toward / dist).y * std::min(dist, dashCap), 0.0f))) {
                     game.floatingText().addMessage(caster, "Blocked by door");
                     return {false, "blocked_by_door"};
                 }
@@ -1884,7 +2022,7 @@ AbilityExecResult executeCustomAbility(
                 if (!cand || !isEligibleRescueTarget(*cand)) {
                     continue;
                 }
-                if (glm::distance(caster.position(), cand->position()) > sw5e::kForce2ShortRangeMeters ||
+                if (glm::distance(caster.position(), cand->position()) > sw5e::kForce2ShortRangeMeters * rangeScale ||
                     std::abs(caster.position().z - cand->position().z) > 2.2f) {
                     continue;
                 }
@@ -1909,7 +2047,7 @@ AbilityExecResult executeCustomAbility(
         const glm::vec2 c2(caster.position().x, caster.position().y);
         const glm::vec2 t2(tgtCreature->position().x, tgtCreature->position().y);
         const float dist = glm::distance(c2, t2);
-        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2ShortRangeMeters ||
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2ShortRangeMeters * rangeScale ||
             std::abs(caster.position().z - tgtCreature->position().z) > 2.2f) {
             game.floatingText().addMessage(caster, "Out of range");
             return {false, "out_of_range"};
@@ -1950,12 +2088,64 @@ AbilityExecResult executeCustomAbility(
             game.floatingText().addMessage(caster, "No Free Spot");
             return {false, "blocked_path"};
         }
+
+        auto tryBuildTwinRescue = [&](const Creature &cand, std::optional<glm::vec3> &outLanding, bool &outDowned) -> bool {
+            outLanding.reset();
+            outDowned = false;
+            if (!isEligibleRescueTarget(cand)) {
+                return false;
+            }
+            if (glm::distance(caster.position(), cand.position()) > sw5e::kForce2ShortRangeMeters * rangeScale ||
+                std::abs(caster.position().z - cand.position().z) > 2.2f ||
+                !area->walkablePointAt(cand.position()) ||
+                closedDoorBlocksSegment(*area, caster.position(), cand.position())) {
+                return false;
+            }
+            outDowned = cand.isDead() || cand.isReplicaDowned();
+            if (!outDowned && !cand.reactionReady()) {
+                return false;
+            }
+            glm::vec3 candAnchor = cand.position();
+            const float candDist = glm::distance(c2, glm::vec2(candAnchor.x, candAnchor.y));
+            if (candDist > sw5e::kRescueLandingRadiusMeters) {
+                glm::vec2 pdir(caster.position().x - candAnchor.x, caster.position().y - candAnchor.y);
+                WalkStepResult tstep = stepWalkmeshPath(*area, cand, candAnchor, pdir, std::max(0.0f, candDist - 1.15f));
+                if (tstep.blockedByDoor ||
+                    glm::distance(c2, glm::vec2(tstep.pos.x, tstep.pos.y)) > sw5e::kRescueLandingRadiusMeters + 0.05f) {
+                    return false;
+                }
+                candAnchor = tstep.pos;
+            }
+            outLanding = findRescueLandingSpot(*area, caster, cand, candAnchor, tgtCreature.get(), &*landing);
+            return outLanding.has_value();
+        };
+
+        std::shared_ptr<Creature> twinAlly = pickTwinnedCustomTarget(*tgtCreature, [&](const Creature &cand) {
+            std::optional<glm::vec3> tmpLanding;
+            bool tmpDowned = false;
+            return tryBuildTwinRescue(cand, tmpLanding, tmpDowned);
+        });
+        std::optional<glm::vec3> twinLanding;
+        bool twinDowned = false;
+        if (!twinAlly || !tryBuildTwinRescue(*twinAlly, twinLanding, twinDowned)) {
+            twinAlly.reset();
+            twinLanding.reset();
+            stripTwinned();
+        }
+        if (!canAffordFinalCost()) {
+            return {false, "insufficient_fp"};
+        }
         if (!targetDowned && !tgtCreature->tryConsumeReaction(&caster, false)) {
             game.floatingText().addMessage(caster, "Ally Has No Reaction");
             return {false, "no_reaction"};
         }
+        if (twinAlly && !twinDowned && !twinAlly->tryConsumeReaction(&caster, false)) {
+            twinAlly.reset();
+            twinLanding.reset();
+            stripTwinned();
+        }
 
-        spendCostAndStartCooldown();
+        spendCostAndStartCooldown(tgtCreature->id());
         if (!targetDowned) {
             tgtCreature->clearAllActions();
         }
@@ -1971,6 +2161,23 @@ AbilityExecResult executeCustomAbility(
             tgtCreature.get(),
             caster.name() + " pulls " + tgtCreature->name() + " to safety via Rescue" +
                 (targetDowned ? " (downed ally)" : " (spent reaction)"));
+        if (twinAlly && twinLanding) {
+            if (!twinDowned) {
+                twinAlly->clearAllActions();
+            }
+            addCombatFlashRing(game, "force2_rescue_from_" + std::to_string(twinAlly->id()),
+                               twinAlly->position(), 1.2f, glm::vec3(0.35f, 0.85f, 1.0f), 0.35f);
+            twinAlly->setPosition(*twinLanding);
+            addCombatFlashRing(game, "force2_rescue_to_" + std::to_string(twinAlly->id()),
+                               twinAlly->position(), 1.3f, glm::vec3(0.35f, 0.95f, 1.0f), 0.40f);
+            game.floatingText().addMessage(*twinAlly, "TWINNED RESCUE!");
+            emitHostLog(
+                game,
+                &caster,
+                twinAlly.get(),
+                caster.name() + " pulls " + twinAlly->name() + " to safety via Twinned Rescue" +
+                    (twinDowned ? " (downed ally)" : " (spent reaction)"));
+        }
         return {true, "ok"};
     }
 
@@ -2002,7 +2209,7 @@ AbilityExecResult executeCustomAbility(
                 if (!cand || cand->racialType() == RacialType::Droid || !isEligibleShareTarget(*cand)) {
                     continue;
                 }
-                if (glm::distance(caster.position(), cand->position()) > sw5e::kForce2ShortRangeMeters ||
+                if (glm::distance(caster.position(), cand->position()) > sw5e::kForce2ShortRangeMeters * rangeScale ||
                     closedDoorBlocksSegment(*area, caster.position(), cand->position())) {
                     continue;
                 }
@@ -2017,7 +2224,7 @@ AbilityExecResult executeCustomAbility(
                 return {false, "no_ally"};
             }
         }
-        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2ShortRangeMeters) {
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2ShortRangeMeters * rangeScale) {
             game.floatingText().addMessage(caster, "Out of range");
             return {false, "out_of_range"};
         }
@@ -2029,7 +2236,20 @@ AbilityExecResult executeCustomAbility(
             game.floatingText().addMessage(caster, "Too Weak to Share Life");
             return {false, "caster_low_hp"};
         }
-        const int fpCost = (!cheat && spell.forcePoints > 0) ? caster.forcePowerCost(spell) : 0;
+        std::shared_ptr<Creature> twinAlly = pickTwinnedCustomTarget(*tgtCreature, [&](const Creature &cand) {
+            return cand.racialType() != RacialType::Droid &&
+                   isEligibleShareTarget(cand) &&
+                   glm::distance(caster.position(), cand.position()) <= sw5e::kForce2ShortRangeMeters * rangeScale &&
+                   !closedDoorBlocksSegment(*area, caster.position(), cand.position());
+        });
+        if (!twinAlly) {
+            stripTwinned();
+        }
+        if (!canAffordFinalCost()) {
+            return {false, "insufficient_fp"};
+        }
+
+        const int fpCost = (!cheat && (spell.forcePoints > 0 || appliedMask != 0)) ? caster.forcePowerCostForMask(spell, appliedMask) : 0;
         const int projectedSpellHpCost =
             (fpCost > 0)
                 ? ((caster.getForceBodyLevel() >= 0 ? fpCost : 0) + (caster.hasBodyFuel() ? fpCost : 0))
@@ -2039,7 +2259,7 @@ AbilityExecResult executeCustomAbility(
             return {false, "caster_low_hp"};
         }
 
-        spendCostAndStartCooldown();
+        spendCostAndStartCooldown(tgtCreature->id());
         const int afterCostHp = caster.currentHitPoints();
         const int rolled = sw5e::rollShareLifeDamage();
         const sw5e::ShareLifeResult share = sw5e::computeShareLife(afterCostHp, rolled);
@@ -2056,6 +2276,15 @@ AbilityExecResult executeCustomAbility(
             heal->setSaveFacingCreator(casterPtr);
             heal->setSaveFacingSpellId(spellId);
             tgtCreature->applyEffect(std::move(heal), DurationType::Instant);
+        }
+        if (twinAlly && !twinAlly->isDead()) {
+            if (healAmount > 0) {
+                auto heal2 = std::make_shared<HealEffect>(healAmount, share.maxAllyHeal);
+                heal2->setSaveFacingCreator(casterPtr);
+                heal2->setSaveFacingSpellId(spellId);
+                twinAlly->applyEffect(std::move(heal2), DurationType::Instant);
+            }
+            game.floatingText().addMessage(*twinAlly, "TWINNED SHARE LIFE!");
         }
         addCombatFlashRing(game, "force2_sharelife_" + std::to_string(tgtCreature->id()),
                            tgtCreature->position(), 1.5f, glm::vec3(0.35f, 1.0f, 0.55f), 0.45f);
@@ -2075,7 +2304,7 @@ AbilityExecResult executeCustomAbility(
             !isEnemyBetween(game, caster, *tgtCreature)) {
             return {false, "invalid_target"};
         }
-        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2ShortRangeMeters) {
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2ShortRangeMeters * rangeScale) {
             game.floatingText().addMessage(caster, "Out of range");
             return {false, "out_of_range"};
         }
@@ -2083,15 +2312,36 @@ AbilityExecResult executeCustomAbility(
             game.floatingText().addMessage(caster, "Blocked by door");
             return {false, "blocked_by_door"};
         }
-        spendCostAndStartCooldown();
+        std::shared_ptr<Creature> twinFoe = pickTwinnedCustomTarget(*tgtCreature, [&](const Creature &cand) {
+            return isTwinnedHostileCandidate(game, caster, cand) &&
+                   glm::distance(caster.position(), cand.position()) <= sw5e::kForce2ShortRangeMeters * rangeScale &&
+                   !closedDoorBlocksSegment(*area, caster.position(), cand.position());
+        });
+        if (!twinFoe) {
+            stripTwinned();
+        }
+        if (!canAffordFinalCost()) {
+            return {false, "insufficient_fp"};
+        }
+        spendCostAndStartCooldown(tgtCreature->id());
         if (caster.isConcentrating()) {
             caster.endConcentration("replaced");
         }
+        std::vector<uint32_t> concTargets {tgtCreature->id()};
         auto marker = std::make_shared<VisualEffect>(-1, false, game.services());
         applyTaggedTempEffect(*tgtCreature, casterPtr, spellId, std::move(marker), sw5e::kSenseShatterpointSeconds);
-        caster.beginConcentration(spellId, {tgtCreature->id()});
+        if (twinFoe) {
+            auto marker2 = std::make_shared<VisualEffect>(-1, false, game.services());
+            applyTaggedTempEffect(*twinFoe, casterPtr, spellId, std::move(marker2), sw5e::kSenseShatterpointSeconds);
+            concTargets.push_back(twinFoe->id());
+        }
+        caster.beginConcentration(spellId, std::move(concTargets), lingering, refocused);
         caster.setShatterpoint(
             sw5e::ShatterpointKind::Sense, tgtCreature->id(), 2, sw5e::kSenseShatterpointSeconds);
+        if (twinFoe) {
+            caster.addShatterpointTarget(twinFoe->id(), sw5e::ShatterpointKind::Sense, 2);
+            game.floatingText().addMessage(*twinFoe, "TWINNED SHATTERPOINT!");
+        }
         caster.recordLandedManeuver(spellId, tgtCreature->id());
         addCombatFlashRing(game, "force2_sense_" + std::to_string(caster.id()),
                            tgtCreature->position(), 1.5f, glm::vec3(1.0f, 0.85f, 0.25f), 0.45f);
@@ -2110,7 +2360,7 @@ AbilityExecResult executeCustomAbility(
             !isEnemyBetween(game, caster, *tgtCreature)) {
             return {false, "invalid_target"};
         }
-        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2LongRangeMeters) {
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kForce2LongRangeMeters * rangeScale) {
             game.floatingText().addMessage(caster, "Out of range");
             return {false, "out_of_range"};
         }
@@ -2118,7 +2368,18 @@ AbilityExecResult executeCustomAbility(
             game.floatingText().addMessage(caster, "Blocked by door");
             return {false, "blocked_by_door"};
         }
-        spendCostAndStartCooldown();
+        std::shared_ptr<Creature> twinFoe = pickTwinnedCustomTarget(*tgtCreature, [&](const Creature &cand) {
+            return isTwinnedHostileCandidate(game, caster, cand) &&
+                   glm::distance(caster.position(), cand.position()) <= sw5e::kForce2LongRangeMeters * rangeScale &&
+                   !closedDoorBlocksSegment(*area, caster.position(), cand.position());
+        });
+        if (!twinFoe) {
+            stripTwinned();
+        }
+        if (!canAffordFinalCost()) {
+            return {false, "insufficient_fp"};
+        }
+        spendCostAndStartCooldown(tgtCreature->id());
         const int castMod = std::max(
             caster.getEffectiveAbilityModifier(Ability::Wisdom),
             caster.getEffectiveAbilityModifier(Ability::Charisma));
@@ -2129,19 +2390,45 @@ AbilityExecResult executeCustomAbility(
             SavingThrowType::ForcePower,
             &caster,
             CcCategory::None,
-            false);
+            false,
+            castSerial,
+            spellId);
         if (caster.isConcentrating()) {
             caster.endConcentration("replaced");
         }
+        const float revealSeconds = sw5e::kRevealShatterpointSeconds * extendedScale;
+        std::vector<uint32_t> concTargets {tgtCreature->id()};
         auto marker = std::make_shared<VisualEffect>(-1, false, game.services());
-        applyTaggedTempEffect(*tgtCreature, casterPtr, spellId, std::move(marker), sw5e::kRevealShatterpointSeconds);
-        caster.beginConcentration(spellId, {tgtCreature->id()});
+        applyTaggedTempEffect(*tgtCreature, casterPtr, spellId, std::move(marker), revealSeconds);
+        bool saved2 = true;
+        if (twinFoe) {
+            saved2 = twinFoe->rollSavingThrowVersus(
+                static_cast<int>(sw5e::SaveKind::Will),
+                dc,
+                SavingThrowType::ForcePower,
+                &caster,
+                CcCategory::None,
+                false,
+                castSerial,
+                spellId);
+            auto marker2 = std::make_shared<VisualEffect>(-1, false, game.services());
+            applyTaggedTempEffect(*twinFoe, casterPtr, spellId, std::move(marker2), revealSeconds);
+            concTargets.push_back(twinFoe->id());
+            game.floatingText().addMessage(*twinFoe, saved2 ? "TWINNED (SAVED)" : "TWINNED SHATTERPOINT!");
+        }
+        caster.beginConcentration(spellId, std::move(concTargets), lingering, refocused);
         if (!saved) {
             caster.setShatterpoint(
-                sw5e::ShatterpointKind::RevealFull, tgtCreature->id(), -1, sw5e::kRevealShatterpointSeconds);
+                sw5e::ShatterpointKind::RevealFull, tgtCreature->id(), -1, revealSeconds);
         } else {
             caster.setShatterpoint(
-                sw5e::ShatterpointKind::RevealSaved, tgtCreature->id(), 1, sw5e::kRevealShatterpointSeconds);
+                sw5e::ShatterpointKind::RevealSaved, tgtCreature->id(), 1, revealSeconds);
+        }
+        if (twinFoe) {
+            caster.addShatterpointTarget(
+                twinFoe->id(),
+                saved2 ? sw5e::ShatterpointKind::RevealSaved : sw5e::ShatterpointKind::RevealFull,
+                saved2 ? 1 : -1);
         }
         caster.recordLandedManeuver(spellId, tgtCreature->id());
         addCombatFlashRing(game, "force2_reveal_" + std::to_string(caster.id()),
@@ -2162,6 +2449,7 @@ AbilityExecResult executeCustomAbility(
         if (caster.isConcentrating()) {
             caster.endConcentration("replaced");
         }
+        const float beaconSeconds = sw5e::kBeaconOfHopeSeconds * extendedScale;
         std::vector<uint32_t> targetIds;
         for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
             auto ally = std::static_pointer_cast<Creature>(obj);
@@ -2177,11 +2465,11 @@ AbilityExecResult executeCustomAbility(
             }
             auto aura = std::make_shared<VisualEffect>(-1, false, game.services());
             aura->setEffectIcon(8); // FORCE_POWER_FORCE_AURA icon (ip_aura)
-            applyTaggedTempEffect(*ally, casterPtr, spellId, std::move(aura), sw5e::kBeaconOfHopeSeconds);
+            applyTaggedTempEffect(*ally, casterPtr, spellId, std::move(aura), beaconSeconds);
             targetIds.push_back(ally->id());
             game.floatingText().addMessage(*ally, "BEACON OF HOPE");
         }
-        caster.beginConcentration(spellId, std::move(targetIds));
+        caster.beginConcentration(spellId, std::move(targetIds), lingering, refocused);
         addCombatFlashRing(game, "force2_beacon_" + std::to_string(caster.id()),
                            caster.position(), 3.0f, glm::vec3(1.0f, 0.92f, 0.45f), 0.50f);
         emitHostLog(
@@ -2189,7 +2477,8 @@ AbilityExecResult executeCustomAbility(
             &caster,
             nullptr,
             caster.name() + " radiates Beacon of Hope (" + std::to_string(caster.concentrationTargetIds().size()) +
-                " ally/allies: Will Advantage & maximum healing for 30s)");
+                " ally/allies: Will Advantage & maximum healing for " +
+                std::to_string(static_cast<int>(beaconSeconds)) + "s)");
         return {true, "ok"};
     }
 

@@ -1319,6 +1319,27 @@ void CoopSession::hostBroadcastAuraFloatingText(const Creature &creature, const 
     }
 }
 
+void CoopSession::hostBroadcastEmpowerMask(const Creature &creature) {
+    if (!isHost() || _clients.empty()) {
+        return;
+    }
+    std::string payload = "force4_empower|" + std::to_string(_generation) + "|" +
+                          std::to_string(creature.id()) + "|" +
+                          std::to_string(static_cast<unsigned>(creature.armedEmpowerMask()));
+    net::Notice msg {net::NoticeKind::CreatureBark, std::move(payload)};
+    auto bytes = net::encode(msg);
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || client.moduleGeneration != _generation || client.loadedGeneration != _generation) {
+            continue;
+        }
+        uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+        if (bodyId != 0 && _game.services().game.reputes.phasesConflict(creature.id(), bodyId)) {
+            continue;
+        }
+        send(connection, bytes);
+    }
+}
+
 void CoopSession::clientHandleGroundTelegraph(const std::string &payload) {
     std::vector<std::string> parts;
     boost::split(parts, payload, boost::is_any_of("|"));
@@ -1794,6 +1815,28 @@ void CoopSession::clientHandleCreatureBark(const std::string &payload) {
                     auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(hostId));
                     if (target && target->isRuntimeLive()) {
                         _game.floatingText().addMessage(*target, parts[3]);
+                    }
+                }
+            } catch (...) {
+            }
+        }
+        return;
+    }
+    if (payload.rfind("force4_empower|", 0) == 0) {
+        if (!_moduleLoaded || _loadedGeneration != _module.generation) {
+            return;
+        }
+        std::vector<std::string> parts;
+        boost::split(parts, payload, boost::is_any_of("|"));
+        if (parts.size() >= 4) {
+            try {
+                uint32_t gen = static_cast<uint32_t>(std::stoul(parts[1]));
+                uint32_t hostId = static_cast<uint32_t>(std::stoul(parts[2]));
+                unsigned long maskVal = std::stoul(parts[3]);
+                if (gen == _loadedGeneration && maskVal <= 0xfful) {
+                    auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(hostId));
+                    if (target && target->isRuntimeLive()) {
+                        target->setArmedEmpowerMask(static_cast<uint8_t>(maskVal), false);
                     }
                 }
             } catch (...) {

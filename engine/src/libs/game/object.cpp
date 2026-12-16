@@ -1257,6 +1257,32 @@ size_t Object::removeEffectsById(EffectId id) {
     return removed;
 }
 
+size_t Object::clampEffectsDurationBySpellFromCreator(int32_t spellId, uint32_t creatorId, float maxSeconds) {
+    if (spellId < 0 || maxSeconds < 0.0f) {
+        return 0;
+    }
+    size_t clamped = 0;
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (auto &applied : _effects) {
+        if (applied.spellId != targetId || applied.durationType() != DurationType::Temporary) {
+            continue;
+        }
+        if (creatorId != 0 && creatorId != kSavedEffectInvalidObjectId) {
+            auto bound = applied.boundCreator();
+            uint32_t effCreator = bound ? bound->id() : applied.creatorId;
+            if (effCreator != 0 && effCreator != kSavedEffectInvalidObjectId && effCreator != creatorId) {
+                continue;
+            }
+        }
+        const float currentRem = applied.remainingDuration.value_or(applied.duration);
+        const float nextRem = std::min(currentRem, maxSeconds);
+        applied.remainingDuration = nextRem;
+        applied.duration = std::min(applied.duration, maxSeconds);
+        ++clamped;
+    }
+    return clamped;
+}
+
 void Object::updateEffects(float dt) {
     // Periodic payloads (poison) run first. They may apply new effects to this
     // object, so each one sees a copy and removals are made by id afterwards.

@@ -27,6 +27,7 @@
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/gearcheck.h"
@@ -4789,6 +4790,111 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "coopsandbox force3: expected status, grant, guard, or tick";
     }
 
+    if (op == "force4") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox force4 <obj_id|player> [status | grant <opt|333_340> | toggle <opt|333_340> | clear]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto writeStatus = [&]() {
+            const int cLevel = empower::consularLineLevel(creature->attributes());
+            boost::json::array known;
+            for (int f = empower::kFirstEmpowerFeat; f <= empower::kLastEmpowerFeat; ++f) {
+                if (creature->attributes().hasFeat(static_cast<FeatType>(f))) {
+                    known.push_back(f);
+                }
+            }
+            boost::json::array armed;
+            for (const auto &nm : empower::maskNames(creature->armedEmpowerMask())) {
+                armed.push_back(boost::json::string(nm));
+            }
+            out["id"] = creature->id();
+            out["consular_level"] = cLevel;
+            out["options_limit"] = sw5e::forceEmpowerOptionsKnownLimit(cLevel);
+            out["known"] = std::move(known);
+            out["armed_mask"] = static_cast<unsigned>(creature->armedEmpowerMask());
+            out["armed"] = std::move(armed);
+            out["fp"] = creature->currentForce();
+            out["max_fp"] = creature->maxForcePoints();
+            out["reaction_ready"] = creature->reactionReady();
+            out["concentrating"] = creature->isConcentrating();
+            out["conc_spell"] = creature->concentrationSpellId();
+            out["x"] = creature->position().x;
+            out["y"] = creature->position().y;
+            out["z"] = creature->position().z;
+        };
+        auto syncForce4OwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+                hostSyncGuest(*owner, true);
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force4 <obj_id|player> grant <opt|333_340>";
+            }
+            auto opt = empower::optionFromName(args[3]);
+            if (!opt) {
+                return "coopsandbox force4 grant: option must be 333..340 or option name";
+            }
+            creature->attributes().addFeat(empower::featForOption(*opt));
+            creature->attributes().addSpell(static_cast<SpellType>(empower::spellForOption(*opt)));
+            syncForce4OwnerSheet();
+            out["ok"] = true;
+            out["feat"] = static_cast<int>(empower::featForOption(*opt));
+            out["spell"] = empower::spellForOption(*opt);
+            out["option"] = empower::optionName(*opt);
+            writeStatus();
+            return "";
+        }
+        if (verb == "toggle") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force4 <obj_id|player> toggle <opt|333_340>";
+            }
+            auto opt = empower::optionFromName(args[3]);
+            if (!opt) {
+                return "coopsandbox force4 toggle: option must be 333..340 or option name";
+            }
+            const bool toggled = creature->toggleEmpowerOption(*opt);
+            out["ok"] = toggled;
+            out["option"] = empower::optionName(*opt);
+            writeStatus();
+            if (!toggled) {
+                out["reason"] = (creature->isDead() || creature->isDebilitated())
+                                    ? "creature_incapacitated"
+                                    : "option_not_owned";
+            }
+            return "";
+        }
+        if (verb == "clear") {
+            creature->resetForce4State();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox force4: expected status, grant, toggle, or clear";
+    }
+
     // COMBAT-2: caster concentration inspection and verification harness.
     if (op == "concentration") {
         if (args.size() < 2) {
@@ -8240,6 +8346,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 creature->setCurrentHitPoints(creature->temporaryHitPoints() + 1);
             }
             creature->resetForce3State();
+            creature->resetForce4State();
             creature->attributes() = fresh;
             int fpDelta = newBaseFp - creature->forcePoints();
             if (fpDelta != 0) {

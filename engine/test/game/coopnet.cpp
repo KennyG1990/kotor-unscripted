@@ -20,9 +20,14 @@
 #include "../fixtures/engine.h"
 #include "../fixtures/game.h"
 #include "../fixtures/resource.h"
+#include "../fixtures/gui.h"
 #include "../fixtures/scene.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/empower.h"
+#include "reone/game/gui/actionbar.h"
+#include "reone/gui/control/button.h"
+#include "reone/gui/control/label.h"
 #include "reone/game/action.h"
 #include "reone/game/attack.h"
 #include "reone/game/coopcommand.h"
@@ -672,7 +677,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp7";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp8";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -706,7 +711,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp7",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp8",
               coopBuildVersion({}));
 }
 
@@ -1525,6 +1530,10 @@ public:
     static void receiveCue(CoopSession &session, uint32_t visit, uint32_t target, conditionfeedback::Label label) {
         session.clientHandleNotice(net::Notice{net::NoticeKind::CreatureBark,
                                                conditionfeedback::encode(visit, target, label)});
+    }
+
+    static void receiveBark(CoopSession &session, const std::string &payload) {
+        session.clientHandleNotice(net::Notice{net::NoticeKind::CreatureBark, payload});
     }
 
     static void bindId(CoopSession &session, uint32_t hostId, uint32_t localId) {
@@ -15490,6 +15499,220 @@ TEST_F(CoopDedicatedSessionTest, force3_vigor_temp_hp_preserved_across_sync_leve
     _game->module()->area()->destroyObject(*gDestroy);
     _game->module()->area()->update(0.1f);
     EXPECT_FALSE(ally->hasAuraOfWarding());
+}
+
+TEST_F(CoopDedicatedSessionTest, force4_coop_usepower_sync_sandbox_respec_and_companion_skip) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    for (int i = 0; i < empower::kOptionCount; ++i) {
+        const auto opt = static_cast<empower::Option>(i);
+        auto sp = std::make_shared<Spell>();
+        sp->type = static_cast<SpellType>(empower::spellForOption(opt));
+        sp->label = "SW_EMPOWER_" + std::to_string(i);
+        sp->name = empower::optionName(opt);
+        sp->userType = empower::kEmpowerUserType;
+        env.keepSpells.push_back(sp);
+        ON_CALL(_engine.gameModule().spells(), get(sp->type)).WillByDefault(Return(sp));
+    }
+
+    auto jcnCls = env.classes->get(ClassType::JediConsular);
+    ASSERT_TRUE(jcnCls);
+    _password = "tableword";
+    _client.autoAck = false;
+    join(sampleGuest());
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    auto observer = addCreature("f4_obs", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player);
+    auto companion = addCreature("f4_comp", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(alice && observer && companion);
+
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(jcnCls.get(), 10);
+    alice->attributes().addFeat(FeatType::ForceSensitive);
+    alice->addBaseForcePoints(200);
+    alice->setCurrentForcePoints(200);
+
+    boost::json::object f4Out;
+    ASSERT_EQ("", _session->hostSandboxOp({"force4", "Alice", "grant", "heightened"}, f4Out));
+    EXPECT_TRUE(f4Out["ok"].as_bool());
+    EXPECT_TRUE(alice->attributes().hasFeat(empower::featForOption(empower::Option::Heightened)));
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(empower::spellForOption(empower::Option::Heightened))));
+
+    // Late-load SnapshotAck sync: arming before client finishes module load delivers mask on first SnapshotAck.
+    ASSERT_EQ("", _session->hostSandboxOp({"force4", "Alice", "toggle", "heightened"}, f4Out));
+    ASSERT_TRUE(alice->isEmpowerArmed(empower::Option::Heightened));
+    tick();
+    exchange();
+    auto snaps = _client.take<net::Snapshot>(net::MessageType::Snapshot);
+    ASSERT_FALSE(snaps.empty());
+    const uint32_t gen = snaps.back().generation;
+    const std::string expectedLate = "force4_empower|" + std::to_string(gen) + "|" +
+                                     std::to_string(alice->id()) + "|" +
+                                     std::to_string(static_cast<unsigned>(empower::bit(empower::Option::Heightened)));
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        EXPECT_NE(expectedLate, n.text);
+    }
+    _client.inbox.clear();
+    _client.transport->send(
+        _client.connection,
+        net::encode(net::SnapshotAck {gen, snaps.back().tick}),
+        net::SendMode::Unreliable);
+    exchange();
+    _client.autoAck = true;
+    bool sawLateLoadSync = false;
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::CreatureBark && n.text == expectedLate) {
+            sawLateLoadSync = true;
+        }
+    }
+    EXPECT_TRUE(sawLateLoadSync);
+    ASSERT_EQ("", _session->hostSandboxOp({"force4", "Alice", "clear"}, f4Out));
+    EXPECT_EQ(0u, alice->armedEmpowerMask());
+
+    // 1. coopsandbox force4 status
+    ASSERT_EQ("", _session->hostSandboxOp({"force4", "Alice", "status"}, f4Out));
+    EXPECT_TRUE(f4Out["ok"].as_bool());
+    EXPECT_EQ(10, f4Out["consular_level"].as_int64());
+    EXPECT_EQ(3, f4Out["options_limit"].as_int64());
+    EXPECT_EQ(0u, f4Out["armed_mask"].as_uint64());
+
+    // 2. Guest CommandType::UsePower toggles Heightened without clearing queued actions + broadcasts notice
+    alice->addAction(_game->newAction<WaitAction>(5.0f));
+    const size_t queueSizeBefore = alice->actions().size();
+    _client.inbox.clear();
+    net::Command toggleCmd;
+    toggleCmd.seq = 1;
+    toggleCmd.type = net::CommandType::UsePower;
+    toggleCmd.actor = alice->id();
+    toggleCmd.param = empower::spellForOption(empower::Option::Heightened);
+    _client.send(toggleCmd);
+    exchange();
+    tick();
+    exchange();
+    EXPECT_EQ(queueSizeBefore, alice->actions().size());
+    EXPECT_TRUE(alice->isEmpowerArmed(empower::Option::Heightened));
+
+    bool sawArmNotice = false;
+    const std::string expectedArm = "force4_empower|" + std::to_string(gen) + "|" +
+                                    std::to_string(alice->id()) + "|" +
+                                    std::to_string(static_cast<unsigned>(empower::bit(empower::Option::Heightened)));
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::CreatureBark && n.text == expectedArm) {
+            sawArmNotice = true;
+        }
+    }
+    EXPECT_TRUE(sawArmNotice);
+
+    // 3. Disarm via coopsandbox force4 toggle -> broadcasts mask=0; respec resets Force4 state
+    _client.inbox.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"force4", "Alice", "toggle", "heightened"}, f4Out));
+    EXPECT_TRUE(f4Out["ok"].as_bool());
+    EXPECT_EQ(0u, alice->armedEmpowerMask());
+    exchange();
+    bool sawDisarmNotice = false;
+    const std::string expectedDisarm = "force4_empower|" + std::to_string(gen) + "|" +
+                                       std::to_string(alice->id()) + "|0";
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::CreatureBark && n.text == expectedDisarm) {
+            sawDisarmNotice = true;
+        }
+    }
+    EXPECT_TRUE(sawDisarmNotice);
+
+    ASSERT_EQ("", _session->hostSandboxOp({"force4", "Alice", "toggle", "heightened"}, f4Out));
+    ASSERT_TRUE(alice->isEmpowerArmed(empower::Option::Heightened));
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, f4Out));
+    EXPECT_EQ(0u, alice->armedEmpowerMask());
+
+    // 4. Phase isolation suppresses broadcast, and unknown creature/verb returns error
+    EXPECT_FALSE(_session->hostSandboxOp({"force4", "observer_missing_fallback"}, f4Out).empty());
+    EXPECT_FALSE(_session->hostSandboxOp({"force4", "Alice", "badverb"}, f4Out).empty());
+    observer->attributes().addFeat(empower::featForOption(empower::Option::Distant));
+    Reputes realReputes(_engine.services().resource.twoDas);
+    auto &mockRep = _engine.gameModule().reputes();
+    mockRep.pvpDelegate = &realReputes;
+    realReputes.setPhase(observer->id(), 2);
+    realReputes.setPhase(alice->id(), 1);
+    _client.inbox.clear();
+    observer->toggleEmpowerOption(empower::Option::Distant);
+    exchange();
+    const std::string obsArm = "force4_empower|" + std::to_string(gen) + "|" +
+                               std::to_string(observer->id()) + "|" +
+                               std::to_string(static_cast<unsigned>(empower::bit(empower::Option::Distant)));
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        EXPECT_NE(obsArm, n.text);
+    }
+    realReputes.setPhase(observer->id(), 1);
+    mockRep.pvpDelegate = nullptr;
+
+    // 5. CompanionBrain never selects FORCE-4 toggle spells (333..340)
+    companion->setName("KreiaTest");
+    companion->attributes() = CreatureAttributes();
+    companion->attributes().addClassLevels(jcnCls.get(), 6);
+    companion->attributes().addFeat(FeatType::ForceSensitive);
+    companion->attributes().addFeat(empower::featForOption(empower::Option::Heightened));
+    companion->attributes().addSpell(static_cast<SpellType>(empower::spellForOption(empower::Option::Heightened)));
+    companion->addBaseForcePoints(100);
+    companion->setCurrentForcePoints(100);
+    _game->party().addAvailableMember(0, companion);
+    ASSERT_TRUE(_game->party().addMember(0, companion));
+    companion::runCompanionBrainRound(*_game, *companion);
+    for (const auto &act : companion->actions()) {
+        EXPECT_NE(ActionType::CastSpellAtObject, act->type());
+    }
+}
+
+TEST_F(CoopClientSessionTest, force4_empower_notice_updates_client_replica_and_action_bar) {
+    auto twinned = std::make_shared<Spell>();
+    twinned->type = static_cast<SpellType>(empower::spellForOption(empower::Option::Twinned));
+    twinned->label = "SW_EMPOWER_TWINNED";
+    twinned->name = "Twinned Power";
+    twinned->userType = empower::kEmpowerUserType;
+    ON_CALL(_engine.gameModule().spells(), get(twinned->type)).WillByDefault(Return(twinned));
+
+    _player->attributes().addFeat(empower::featForOption(empower::Option::Twinned));
+    _player->attributes().addSpell(twinned->type);
+
+    TestCoopSession::loadVisit(*_session, 4, 4);
+
+    auto gui = std::make_shared<NiceMock<gui::MockGUI>>();
+    auto makeBtn = [&]() {
+        auto b = std::make_shared<gui::Button>(
+            *gui, _engine.services().scene.graphs, _engine.services().graphics, _engine.services().resource);
+        b->setBorder(gui::Control::Border {});
+        b->setHilight(gui::Control::Border {});
+        return b;
+    };
+    auto desc = std::make_shared<gui::Label>(
+        *gui, _engine.services().scene.graphs, _engine.services().graphics, _engine.services().resource);
+    auto btn = makeBtn();
+    auto actionBtn = makeBtn();
+    auto up = makeBtn();
+    auto down = makeBtn();
+    ActionBar bar(*_game, _engine.services());
+    bar.addDescription(desc, nullptr);
+    bar.addSlot(btn, actionBtn, up, down);
+    btn->setSelected(true);
+
+    bar.update();
+    EXPECT_EQ("Twinned Power", desc->text().text);
+
+    TestCoopSession::receiveBark(
+        *_session,
+        "force4_empower|4|" + std::to_string(kHostPlayer) + "|" +
+            std::to_string(static_cast<unsigned>(empower::bit(empower::Option::Twinned))));
+    EXPECT_TRUE(_player->isEmpowerArmed(empower::Option::Twinned));
+    bar.update();
+    EXPECT_EQ("Twinned Power *", desc->text().text);
+
+    TestCoopSession::receiveBark(*_session, "force4_empower|4|" + std::to_string(kHostPlayer) + "|0");
+    EXPECT_FALSE(_player->isEmpowerArmed(empower::Option::Twinned));
+    bar.update();
+    EXPECT_EQ("Twinned Power", desc->text().text);
 }
 
 

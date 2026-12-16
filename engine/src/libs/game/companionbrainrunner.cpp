@@ -27,6 +27,7 @@
 #include "reone/game/action/usetalentonobject.h"
 #include "reone/game/coopcontrol_policy.h"
 #include "reone/game/coopsession.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/feat.h"
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/spell.h"
@@ -151,7 +152,8 @@ void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
         const int sid = static_cast<int>(type);
         if (sid == tactical_abilities::kRescue ||
             sid == tactical_abilities::kShareLife ||
-            sid == tactical_abilities::kGuardianGuard) {
+            sid == tactical_abilities::kGuardianGuard ||
+            empower::isEmpowerSpell(sid)) {
             continue;
         }
         auto spell = spells.get(type);
@@ -225,7 +227,8 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
         const int sid = static_cast<int>(type);
         if (sid == tactical_abilities::kRescue ||
             sid == tactical_abilities::kShareLife ||
-            sid == tactical_abilities::kGuardianGuard) {
+            sid == tactical_abilities::kGuardianGuard ||
+            empower::isEmpowerSpell(sid)) {
             continue;
         }
         auto spell = spells.get(type);

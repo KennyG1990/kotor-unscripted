@@ -190,6 +190,7 @@ public:
     void expireLinkedChild(EffectId linkId, const Effect &child);
     bool restoreEffect(EffectInstance effect);
     size_t removeEffectsById(EffectId id);
+    size_t clampEffectsDurationBySpellFromCreator(int32_t spellId, uint32_t creatorId, float maxSeconds);
 
     const std::deque<EffectInstance> &effects() const { return _effects; }
     /**

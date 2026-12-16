@@ -17,16 +17,24 @@
 
 #include "reone/game/action/castspellatobject.h"
 #include "reone/audio/mixer.h"
+#include "reone/game/coopsession.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
+#include "reone/game/floatingtext.h"
 #include "reone/game/game.h"
 #include "reone/game/hitvisuals.h"
 #include "reone/game/party.h"
 #include "reone/game/object/area.h"
 #include "reone/game/object/creature.h"
 #include "reone/game/object/module.h"
+#include "reone/game/reputes.h"
+
+#include <algorithm>
+#include <limits>
 
 namespace reone {
 
@@ -57,7 +65,13 @@ CastSpellAtObjectAction::~CastSpellAtObjectAction() {
 
 // The impact script runs as the caster: OBJECT_SELF is the caster and
 // GetSpellTargetObject() is the target (k_inc_force, k_sup_grenade).
-static void runScript(Game &game, const Spell &spell, const Object &caster, const Object &target, uint32_t castItem = script::kObjectInvalid) {
+static void runScript(
+    Game &game,
+    const Spell &spell,
+    const Object &caster,
+    const Object &target,
+    uint32_t castItem = script::kObjectInvalid,
+    uint32_t castSerial = 0) {
     if (spell.impactScript.empty()) {
         return;
     }
@@ -73,7 +87,115 @@ static void runScript(Game &game, const Spell &spell, const Object &caster, cons
     if (castItem != script::kObjectInvalid) {
         args.push_back({script::ArgKind::SpellCastItem, script::Variable::ofObject(castItem)});
     }
+    if (castSerial != 0) {
+        args.push_back({script::ArgKind::SpellCastSerial, script::Variable::ofInt(static_cast<int>(castSerial))});
+    }
     game.scriptRunner().run(spell.impactScript, args, ScriptRunPolicy::Mechanics);
+}
+
+static bool isTwinnedCandidateLive(
+    Game &game,
+    const Area &area,
+    const Creature &caster,
+    const Creature &cand) {
+    const auto &reputes = game.services().game.reputes;
+    return &cand != &caster &&
+           cand.isRuntimeLive() &&
+           !area.isObjectPendingDestruction(cand) &&
+           !cand.plotFlag() &&
+           !reputes.phasesConflict(caster.id(), cand.id());
+}
+
+static std::shared_ptr<Object> findTwinnedSecondTarget(
+    Game &game,
+    Creature &caster,
+    const Spell &spell,
+    const Object &primaryTarget,
+    float maxRange) {
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return nullptr;
+    }
+    const auto &reputes = game.services().game.reputes;
+    const int sid = static_cast<int>(spell.type);
+    std::shared_ptr<Creature> best;
+    float bestDist = std::numeric_limits<float>::infinity();
+    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+        auto cand = std::dynamic_pointer_cast<Creature>(obj);
+        if (!cand || cand.get() == &primaryTarget || !isTwinnedCandidateLive(game, *area, caster, *cand)) {
+            continue;
+        }
+        if ((spell.exclusion & 0x01u) != 0 && cand->racialType() != RacialType::Droid) {
+            continue;
+        }
+        if (((spell.exclusion & 0x02u) != 0 || sid == tactical_abilities::kShareLife) &&
+            cand->racialType() == RacialType::Droid) {
+            continue;
+        }
+        if (spell.hostile) {
+            if (cand->isDead()) {
+                continue;
+            }
+            if (reputes.isPvpGuest(caster.id()) && reputes.isPvpGuest(cand->id())) {
+                if (!reputes.canPvpEngage(caster, *cand, /*allowBreakSourceGrace=*/true)) {
+                    continue;
+                }
+            } else if (reputes.isGarrisonFriendly(caster, *cand) || !reputes.getIsEnemy(caster, *cand)) {
+                continue;
+            }
+        } else {
+            if (reputes.getIsEnemy(caster, *cand)) {
+                continue;
+            }
+            const bool allowDowned = (sid == tactical_abilities::kRescue);
+            if (cand->isDead() && !allowDowned) {
+                continue;
+            }
+            if (game.coop()) {
+                if (!tactical_abilities::isCoopAllyOf(game, caster, *cand)) {
+                    continue;
+                }
+            } else if (cand->faction() != Faction::Player && !game.party().isMember(*cand) &&
+                       cand->faction() != caster.faction()) {
+                continue;
+            }
+        }
+        const float dist = caster.getDistanceTo(*cand);
+        if (maxRange > 0.0f && dist > maxRange) {
+            continue;
+        }
+        if (area->closedDoorOnLineOfSight(caster, *cand) != nullptr) {
+            continue;
+        }
+        if (dist < bestDist || (dist == bestDist && (!best || cand->id() < best->id()))) {
+            bestDist = dist;
+            best = std::move(cand);
+        }
+    }
+    return best;
+}
+
+static void refundUnusedRuntimeDynamicExtended(Creature &caster, const Spell &spell, uint8_t appliedMask, uint32_t castSerial) {
+    if ((appliedMask & empower::bit(empower::Option::Extended)) == 0 ||
+        empower::extendedEligibility(spell) != empower::ExtendedEligibility::RuntimeDynamic ||
+        castSerial == 0 ||
+        caster.wasEmpowerExtendedApplied(castSerial)) {
+        return;
+    }
+    const uint8_t withoutExt = static_cast<uint8_t>(appliedMask & ~empower::bit(empower::Option::Extended));
+    const int fpRefund = std::max(0, caster.forcePowerCostForMask(spell, appliedMask) - caster.forcePowerCostForMask(spell, withoutExt));
+    if (fpRefund > 0) {
+        caster.setCurrentForcePoints(std::min(caster.maxForcePoints(), caster.currentForce() + fpRefund));
+        const int hpRefund = (caster.getForceBodyLevel() >= 0 ? fpRefund : 0) + (caster.hasBodyFuel() ? fpRefund : 0);
+        if (hpRefund > 0 && !caster.isDead()) {
+            caster.setCurrentHitPoints(std::min(caster.maxHitPoints(), caster.currentHitPoints() + hpRefund));
+        }
+    }
+    constexpr uint8_t kCombinableBits = empower::bit(empower::Option::Refocused) | empower::bit(empower::Option::Seeking);
+    if ((caster.armedEmpowerMask() & ~kCombinableBits) == 0) {
+        caster.setArmedEmpowerMask(static_cast<uint8_t>(caster.armedEmpowerMask() | empower::bit(empower::Option::Extended)), true);
+    }
 }
 
 void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &actor, float dt) {
@@ -101,10 +223,40 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         return;
     }
 
+    // FORCE-4: Consular Force-Empowered Casting Action Bar toggle rows (userType 7).
+    if (_spell->userType == empower::kEmpowerUserType) {
+        if (auto opt = empower::optionForSpell(static_cast<int>(_spell->type))) {
+            if (caster.attributes().hasFeat(empower::featForOption(*opt)) &&
+                !caster.isDead() && !caster.isDebilitated()) {
+                caster.toggleEmpowerOption(*opt);
+            }
+        }
+        complete();
+        return;
+    }
+
     const int spellId = static_cast<int>(_spell->type);
     if (tactical_abilities::isCustomAbility(spellId)) {
+        if (!_empowerPrepared) {
+            _empowerPrepared = true;
+            const float baseRange = tactical_abilities::customAbilityCastRange(spellId, _spell->range);
+            const bool selfAutoSelectsAlly =
+                spellId == tactical_abilities::kRescue || spellId == tactical_abilities::kShareLife;
+            const bool targetingSelf = _target && _target.get() == &caster && !selfAutoSelectsAlly;
+            _candidateEmpowerMask = paysForcePoints()
+                                        ? empower::filterQualifyingMask(
+                                              caster.armedEmpowerMask(),
+                                              *_spell,
+                                              baseRange,
+                                              /*alreadyInstant=*/true,
+                                              targetingSelf)
+                                        : 0u;
+            _effectiveRange = (_candidateEmpowerMask & empower::bit(empower::Option::Distant)) != 0
+                                  ? empower::distantRange(*_spell, baseRange)
+                                  : baseRange;
+        }
         if (!_inRange) {
-            float range = tactical_abilities::customAbilityCastRange(spellId, _spell->range);
+            float range = _effectiveRange;
             if (!_instant && range > 0.0f && _target && _target.get() != &caster &&
                 caster.getDistanceTo(*_target) > range) {
                 if (caster.navigationFailed()) {
@@ -120,7 +272,10 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         if (_target) {
             caster.face(*_target);
         }
-        if (tactical_abilities::executeCustomAbility(_game, caster, _target, *_spell, _cheat).ok) {
+        tactical_abilities::EmpowerCastContext empowerCtx;
+        empowerCtx.appliedMask = _candidateEmpowerMask;
+        empowerCtx.effectiveRange = _effectiveRange;
+        if (tactical_abilities::executeCustomAbility(_game, caster, _target, *_spell, _cheat, &empowerCtx).ok) {
             if (tactical_abilities::isForce2Spell(spellId)) {
                 caster.recordForcePowerUsed(_spell->type);
             }
@@ -137,16 +292,42 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
 
     if (!_affordabilityChecked) {
         _affordabilityChecked = true;
-        if (paysForcePoints() && !caster.canAffordForcePower(*_spell)) {
+        _candidateEmpowerMask = paysForcePoints()
+                                    ? empower::filterQualifyingMask(
+                                          caster.armedEmpowerMask(),
+                                          *_spell,
+                                          _spell->range,
+                                          _instant,
+                                          _target.get() == &caster)
+                                    : 0u;
+        _effectiveRange = (_candidateEmpowerMask & empower::bit(empower::Option::Distant)) != 0
+                              ? empower::distantRange(*_spell, _spell->range)
+                              : _spell->range;
+        uint8_t affordCheckMask = _candidateEmpowerMask;
+        if ((_candidateEmpowerMask & empower::bit(empower::Option::Twinned)) != 0) {
+            const bool inRangeNow = _instant || _effectiveRange <= 0.0f || _target.get() == &caster ||
+                                    caster.getDistanceTo(*_target) <= _effectiveRange;
+            if (inRangeNow) {
+                if (!findTwinnedSecondTarget(_game, caster, *_spell, *_target, _effectiveRange)) {
+                    _candidateEmpowerMask &= ~empower::bit(empower::Option::Twinned);
+                    affordCheckMask = _candidateEmpowerMask;
+                }
+            } else {
+                // Target is still out of range: don't pre-refuse the cast solely for Twinned surcharge before closing.
+                affordCheckMask &= ~empower::bit(empower::Option::Twinned);
+            }
+        }
+        if (paysForcePoints() && !caster.canAffordForcePowerForMask(*_spell, affordCheckMask)) {
+            _game.floatingText().addMessage(caster, "Not enough Force points");
             finish(caster);
             return;
         }
     }
 
-    // Close to the spell's range (spells.2da range via ranges.2da) before the
-    // cast starts. Personal spells, spells on oneself and instant casts need no approach.
+    // Close to the spell's range (spells.2da range via ranges.2da, or doubled by Distant)
+    // before the cast starts. Personal spells, spells on oneself and instant casts need no approach.
     if (!_inRange) {
-        float range = _spell->range;
+        float range = _effectiveRange;
         if (!_instant && range > 0.0f && _target.get() != &caster && caster.getDistanceTo(*_target) > range) {
             if (caster.navigationFailed()) {
                 finish(caster);
@@ -159,18 +340,70 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         caster.setMovementType(Creature::MovementType::None);
     }
     if (!_forcePaid) {
+        uint8_t finalMask = _candidateEmpowerMask;
+        _twinnedTarget.reset();
+        if ((finalMask & empower::bit(empower::Option::Twinned)) != 0) {
+            _twinnedTarget = findTwinnedSecondTarget(_game, caster, *_spell, *_target, _effectiveRange);
+            if (!_twinnedTarget) {
+                finalMask &= ~empower::bit(empower::Option::Twinned);
+            }
+        }
+        if (paysForcePoints() && !caster.canAffordForcePowerForMask(*_spell, finalMask)) {
+            _game.floatingText().addMessage(caster, "Not enough Force points");
+            finish(caster);
+            return;
+        }
         _forcePaid = true;
+        _appliedEmpowerMask = finalMask;
         // The cost is recorded before it is paid, as the charge stands; an
         // item or cheat cast records it too.
-        caster.recordSpellForcePointCost(*_spell);
+        caster.recordSpellForcePointCostForMask(*_spell, _appliedEmpowerMask);
         if (paysForcePoints()) {
-            caster.spendForcePoints(*_spell);
+            caster.spendForcePointsForMask(*_spell, _appliedEmpowerMask);
+        }
+        if (_appliedEmpowerMask != 0) {
+            caster.disarmEmpowerMask(_appliedEmpowerMask);
+            _castSerial = caster.beginEmpowerCast(spellId, _appliedEmpowerMask, _target->id());
         }
     }
     caster.face(*_target);
     if (!_targetRecorded) {
         caster.setAttemptedSpellTarget(_target);
         _targetRecorded = true;
+    }
+
+    // FORCE-4 Quickened: casts immediately without using the caster's combat round.
+    if ((_appliedEmpowerMask & empower::bit(empower::Option::Quickened)) != 0) {
+        if (_spell->castSound) {
+            _services.audio.mixer.play(
+                _spell->castSound,
+                audio::AudioType::Sound,
+                /*gain=*/1.0f,
+                /*loop=*/false,
+                caster.position());
+        }
+        caster.recordForcePowerUsed(_spell->type);
+        if (auto module = _game.module(); module && module->area()) {
+            module->area()->exciteCombat(caster, 2);
+            if (auto target = dyn_cast<Creature>(_target)) {
+                module->area()->exciteCombat(*target, 1);
+            }
+        }
+        runScript(_game, *_spell, _impactCaller ? *_impactCaller : static_cast<const Object &>(caster), *_target,
+                  _item ? _item.value()->id() : script::kObjectInvalid, _castSerial);
+        if (paysForcePoints()) {
+            refundUnusedRuntimeDynamicExtended(caster, *_spell, _appliedEmpowerMask, _castSerial);
+        }
+        if (_item) {
+            if (auto module = _game.module()) {
+                module->runOnActivateItem(*_item.value(), caster, *_target);
+            }
+        }
+        _game.floatingText().addMessage(caster, "QUICKENED!");
+        caster.onInstantAbilityUsed();
+        releaseConsumedItem();
+        finish(caster);
+        return;
     }
 
     const CombatRound &round = _game.combat().addAction(self, actor);
@@ -263,7 +496,25 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
             }
         }
         runScript(_game, *_spell, _impactCaller ? *_impactCaller : static_cast<const Object &>(caster), *_target,
-                  _item ? _item.value()->id() : script::kObjectInvalid);
+                  _item ? _item.value()->id() : script::kObjectInvalid, _castSerial);
+        auto effectModule = _game.module();
+        auto effectArea = effectModule ? effectModule->area() : nullptr;
+        auto twinnedCreature = std::dynamic_pointer_cast<Creature>(_twinnedTarget);
+        if ((_appliedEmpowerMask & empower::bit(empower::Option::Twinned)) != 0 &&
+            effectArea && twinnedCreature && !twinnedCreature->isDead() &&
+            isTwinnedCandidateLive(_game, *effectArea, caster, *twinnedCreature)) {
+            effectArea->exciteCombat(*twinnedCreature, 1);
+            runScript(_game, *_spell, _impactCaller ? *_impactCaller : static_cast<const Object &>(caster), *_twinnedTarget,
+                      _item ? _item.value()->id() : script::kObjectInvalid, _castSerial);
+            _game.floatingText().addMessage(*_twinnedTarget, "TWINNED!");
+            if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                coop->hostSendCombatLog(&caster, _twinnedTarget.get(),
+                                        caster.name() + " twins " + _spell->name + " onto " + _twinnedTarget->name());
+            }
+        }
+        if (paysForcePoints()) {
+            refundUnusedRuntimeDynamicExtended(caster, *_spell, _appliedEmpowerMask, _castSerial);
+        }
         // Using an item's Activate Item property is an item activation: the
         // module hears of it once the spell has taken effect.
         if (_item) {

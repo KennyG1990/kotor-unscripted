@@ -58,6 +58,8 @@ struct ForcePowerPayer {
     bool waiveOppositeSurcharge {false};
     /// Force forms: Potency and Mastery raise the cost by 20%.
     float formMultiplier {1.0f};
+    /// FORCE-4: flat Force-Empowered Casting surcharge added after multipliers.
+    int empowerSurcharge {0};
 };
 
 /**

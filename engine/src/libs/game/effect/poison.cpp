@@ -19,6 +19,7 @@
 
 #include "reone/resource/2da.h"
 
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/abilitydecrease.h"
 #include "reone/game/object.h"
 #include "reone/game/object/creature.h"
@@ -45,13 +46,37 @@ std::optional<PoisonProfile> loadPoisonProfile(const resource::TwoDA &poison, in
     return profile;
 }
 
+bool PoisonEffect::scaleDurationIfAtLeast(float minSeconds, float factor) {
+    if (_durationScaled || !_profile || factor <= 1.0f || _profile->duration < minSeconds) {
+        return false;
+    }
+    _durationScaled = true;
+    _profile->duration *= factor;
+    if (_profile->abilityDuration > 0.0f) {
+        _profile->abilityDuration *= factor;
+    }
+    return true;
+}
+
 bool PoisonEffect::onApply(Object &object, const EffectInstance &instance) {
     auto creature = dynamic_cast<Creature *>(&object);
     if (!creature || !_profile || creature->isDead()) {
         return false;
     }
     // A successful Fortitude save (vs poison) resists the poison entirely.
-    if (creature->rollFortitudeSave(_profile->saveDC, SavingThrowType::Poison)) {
+    auto creator = std::dynamic_pointer_cast<Creature>(instance.boundCreator());
+    const bool saved = creator
+                           ? creature->rollSavingThrowVersus(
+                                 1 /* Fortitude */,
+                                 _profile->saveDC,
+                                 SavingThrowType::Poison,
+                                 creator.get(),
+                                 tactical_abilities::CcCategory::None,
+                                 false,
+                                 instance.castSerial,
+                                 static_cast<int32_t>(instance.spellId))
+                           : creature->rollFortitudeSave(_profile->saveDC, SavingThrowType::Poison);
+    if (saved) {
         return false;
     }
     _progress[instance.id] = Progress();

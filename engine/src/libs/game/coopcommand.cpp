@@ -20,6 +20,7 @@
 #include "reone/game/traps.h"
 #include "reone/game/action/usefeat.h"
 #include "reone/game/action/useskill.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/spells.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/game.h"
@@ -462,7 +463,18 @@ net::CommandReject validateCoopCommand(
 
     case CommandType::UsePower: {
         auto spell = game.services().game.spells.get(static_cast<SpellType>(command.param));
-        if (command.param < 0 || !actor->attributes().hasSpell(static_cast<SpellType>(command.param)) || !spell) {
+        if (command.param < 0 || !spell) {
+            return CommandReject::PowerUnavailable;
+        }
+        if (spell->userType == empower::kEmpowerUserType) {
+            auto opt = empower::optionForSpell(command.param);
+            if (!opt || actor->isDead() || actor->isDebilitated() ||
+                !actor->attributes().hasFeat(empower::featForOption(*opt))) {
+                return CommandReject::PowerUnavailable;
+            }
+            return CommandReject::None;
+        }
+        if (!actor->attributes().hasSpell(static_cast<SpellType>(command.param))) {
             return CommandReject::PowerUnavailable;
         }
         auto reason = resolveTarget(false);
@@ -692,6 +704,12 @@ void executeCoopCommand(Game &game, const net::Command &command, const CoopComma
     case CommandType::UsePower: {
         auto spell = game.services().game.spells.get(static_cast<SpellType>(command.param));
         if (!spell) {
+            break;
+        }
+        if (spell->userType == empower::kEmpowerUserType) {
+            if (auto opt = empower::optionForSpell(command.param)) {
+                actor->toggleEmpowerOption(*opt);
+            }
             break;
         }
         if (spell->hostile) {

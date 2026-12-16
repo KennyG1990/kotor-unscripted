@@ -103,8 +103,9 @@ def legal_level_choice(options, picked=None):
             pass
 
     # Feats for a weapon they do not have (arms.feat_notes, from the game's own tables): not taken, whoever asks.
-    from .arms import FIGHTING_STYLES, GUARDIAN_AURAS
+    from .arms import FIGHTING_STYLES, GUARDIAN_AURAS, FORCE_EMPOWER_FEATS
     wasted = set(options.get('wasted') or ()) if isinstance(options.get('wasted'), (list, tuple, set)) else set()
+    skip_feats = wasted | FORCE_EMPOWER_FEATS
 
     def take(kind):
         nonlocal used_theirs, trimmed
@@ -114,7 +115,7 @@ def legal_level_choice(options, picked=None):
         for pick in wanted.get(kind) or []:
             if type(pick) is int and pick in allowed and pick not in chosen and len(chosen) < count:
                 if kind == 'feats' and (
-                    pick in wasted or
+                    pick in skip_feats or
                     (pick in FIGHTING_STYLES and any(c in FIGHTING_STYLES for c in chosen)) or
                     (pick in GUARDIAN_AURAS and any(c in GUARDIAN_AURAS for c in chosen))
                 ):
@@ -124,7 +125,8 @@ def legal_level_choice(options, picked=None):
                 used_theirs = True
         prefer = [p for p in options.get('prefer') or [] if type(p) is int] if kind == 'feats' and (trimmed or wasted) else []
         fill = prefer + recommended[kind] + allowed
-        for pick in [p for p in fill if p not in wasted] + (fill if kind == 'feats' else []):
+        pass_skip = skip_feats if kind == 'feats' else wasted
+        for pick in [p for p in fill if p not in pass_skip] + (fill if kind == 'feats' else []):
             if len(chosen) >= count:
                 break
             if kind == 'feats' and (
@@ -187,6 +189,7 @@ def level_request(options, short=160):
                      + (f"{s['cost']} point a rank" if s['cost'] == 1 else f"{s['cost']} points a rank"
                         + ('' if s.get('classSkill', True) else ' (not a skill of your trade, so it comes dearer)'))
                      + (f"; you may add up to {room}" if room else '; you cannot add to it now'))
+    from .arms import FORCE_EMPOWER_FEATS
     for kind, label in (('feats', 'FEATS'), ('powers', 'FORCE POWERS')):
         count = options[kind]['choices']
         if not count:
@@ -194,7 +197,7 @@ def level_request(options, short=160):
             continue
         lines.append(f'{label}: choose {count} by id.')
         notes = options.get('notes') if kind == 'feats' and isinstance(options.get('notes'), dict) else {}
-        barred = set(options.get('wasted') or ()) if kind == 'feats' else set()
+        barred = (set(options.get('wasted') or ()) | FORCE_EMPOWER_FEATS) if kind == 'feats' else set()
         lines += [f"  id {c['id']} {c.get('name') or 'unnamed'}: {gist(c.get('description'), short)}"
                   + (f" [{notes[c['id']]}]" if notes.get(c['id']) else '') + (' [CANNOT BE TAKEN NOW]' if c['id'] in barred else '')
                   for c in options[kind]['candidates']]

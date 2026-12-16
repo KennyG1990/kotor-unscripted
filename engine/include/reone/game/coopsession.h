@@ -253,6 +253,8 @@ public:
     /** FORCE-3: Host -> client sync for Guardian Aura ground ring visual & first-entry floating text. */
     void hostBroadcastGuardianAuraVisual(const Creature &creature, bool active);
     void hostBroadcastAuraFloatingText(const Creature &creature, const std::string &label);
+    /** FORCE-4: Host -> client sync for armed Force-Empowered Casting mask. */
+    void hostBroadcastEmpowerMask(const Creature &creature);
     /** Host: replicate synchronized world time (hour 0..24, cycleSec, enabled) to clients. */
     void hostBroadcastWorldClock(float hour, float cycleSeconds, bool enabled);
     /** Host: warn clients of an impending update restart so they hold connection instead of disconnecting. */

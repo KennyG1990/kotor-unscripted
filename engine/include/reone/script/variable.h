@@ -129,6 +129,7 @@ enum class ArgKind {
     SpellForcePointCost, /**< upstream #356 */
     LastDisarmed,        /**< upstream #356 */
     SpellCastItem,       /**< GetSpellCastItem: the item whose spell is cast */
+    SpellCastSerial,     /**< FORCE-4: unique per-cast serial for Empower tracking */
 };
 
 struct Argument {

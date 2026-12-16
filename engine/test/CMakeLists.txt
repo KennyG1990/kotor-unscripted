@@ -117,6 +117,7 @@ set(TESTS_SOURCES
     ${TESTS_SOURCE_DIR}/game/c03stats.cpp
     ${TESTS_SOURCE_DIR}/game/k2merge.cpp
     ${TESTS_SOURCE_DIR}/game/k2prestige.cpp
+    ${TESTS_SOURCE_DIR}/game/force4.cpp
     ${TESTS_SOURCE_DIR}/game/guiscreens.cpp
     ${TESTS_SOURCE_DIR}/game/c04audio.cpp
     ${TESTS_SOURCE_DIR}/game/startupsettings.cpp

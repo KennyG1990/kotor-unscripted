@@ -349,6 +349,7 @@ EffectInstance Effect::saveFacingInstance() const {
     result.subType = _semanticSubType;
     result.creatorId = kSavedEffectInvalidObjectId;
     result.spellId = _saveFacingSpellId;
+    result.castSerial = _saveFacingCastSerial;
     result.integerParameters = _saveFacingIntegers;
     result.floatParameters = _saveFacingFloats;
     result.stringParameters = _saveFacingStrings;

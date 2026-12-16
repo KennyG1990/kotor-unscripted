@@ -24,6 +24,7 @@
 #include "reone/game/coopprogress.h"
 #include "reone/game/coopreplication.h"
 #include "reone/game/coopstandin.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/lightsaberthrow.h"
@@ -829,10 +830,29 @@ void CoopSession::hostHandleAck(HostClient &client, const SnapshotAck &ack) {
         return; // already dropped from the history: a newer ack has superseded it
     }
     client.ackedTick = ack.tick;
+    const bool justLoaded = (client.loadedGeneration != ack.generation);
     client.loadedGeneration = ack.generation; // it holds a state of this module visit: loaded
     ++client.acks;
     // Everything older than the new base is no use as a base any more.
     client.history.erase(client.history.begin(), it);
+    if (justLoaded && ack.generation == _generation) {
+        if (auto module = _game.module(); module && module->area()) {
+            const uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+            for (const auto &obj : module->area()->getObjectsByType(ObjectType::Creature)) {
+                auto c = std::dynamic_pointer_cast<Creature>(obj);
+                if (!c || c->armedEmpowerMask() == 0) {
+                    continue;
+                }
+                if (bodyId != 0 && _game.services().game.reputes.phasesConflict(c->id(), bodyId)) {
+                    continue;
+                }
+                std::string payload = "force4_empower|" + std::to_string(_generation) + "|" +
+                                      std::to_string(c->id()) + "|" +
+                                      std::to_string(static_cast<unsigned>(c->armedEmpowerMask()));
+                send(client.connection, net::encode(net::Notice {net::NoticeKind::CreatureBark, std::move(payload)}));
+            }
+        }
+    }
 }
 
 namespace {
@@ -1841,7 +1861,8 @@ void CoopSession::beforeTick() {
                         session = true;
                     } else if (reason == CommandReject::None && !session && targets.actor &&
                                (command.type == CommandType::MoveTo || command.type == CommandType::Attack ||
-                                command.type == CommandType::UsePower || command.type == CommandType::UseItem ||
+                                (command.type == CommandType::UsePower && !empower::isEmpowerSpell(command.param)) ||
+                                command.type == CommandType::UseItem ||
                                 command.type == CommandType::UseFeat || command.type == CommandType::Stealth)) {
                         hostCancelReviveByRescuer(targets.actor->id());
                     }

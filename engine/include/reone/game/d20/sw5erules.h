@@ -359,6 +359,24 @@ int guardianHatredDamageBonus(int chaMod);
 int guardianPresenceSaveBonus(int wisMod);
 int guardianVigorTempHp(int wisMod, int chaMod);
 
+/**
+ * FORCE-4: SW5e Force-Empowered Casting for the Jedi Consular line
+ * (Jedi Consular, Jedi Master, Sith Lord).
+ */
+constexpr float kDistantTouchRangeMeters = 9.0f;
+constexpr float kExtendedMinDurationSeconds = 30.0f;
+constexpr float kLingeringGraceSeconds = 6.0f;
+constexpr int kEmpowerDistantFp = 5;
+constexpr int kEmpowerExtendedFp = 5;
+constexpr int kEmpowerHeightenedFp = 15;
+constexpr int kEmpowerQuickenedFp = 10;
+constexpr int kEmpowerLingeringFp = 15;
+constexpr int kEmpowerRefocusedFp = 10;
+constexpr int kEmpowerSeekingFp = 10;
+
+int forceEmpowerOptionsKnownLimit(int consularLineLevel);
+int twinnedPowerSurchargeFp(int baseForcePoints, uint32_t pips);
+
 } // namespace sw5e
 
 } // namespace game

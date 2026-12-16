@@ -24,6 +24,7 @@
 
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 
@@ -363,6 +364,16 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
             return false;
         }
     }
+    if (empower::isEmpowerFeat(type)) {
+        if (!empower::isConsularLineClass(clazz.type())) {
+            return false;
+        }
+        int cLevel = empower::consularLineLevel(attributes, clazz.type());
+        if (cLevel < 2 ||
+            empower::ownedEmpowerCount(attributes) >= sw5e::forceEmpowerOptionsKnownLimit(cLevel)) {
+            return false;
+        }
+    }
 
     return true;
 }
@@ -410,6 +421,10 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             !tactical_abilities::isGuardianLineClass(clazz.type())) {
             visible = false;
         }
+        if (!owned && empower::isEmpowerFeat(feat.first) &&
+            !empower::isConsularLineClass(clazz.type())) {
+            visible = false;
+        }
         if (!visible) {
             continue;
         }
@@ -427,6 +442,8 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
                 (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2) ||
                 (tactical_abilities::isGuardianAuraFeat(feat.first) &&
                  tactical_abilities::guardianLineLevel(attributes, clazz.type()) < 3) ||
+                (empower::isEmpowerFeat(feat.first) &&
+                 empower::consularLineLevel(attributes, clazz.type()) < 2) ||
                 (tactical_abilities::isFightingStyleFeat(feat.first) &&
                  tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) <
                      tactical_abilities::fightingStyleMinClassLevel(clazz.type()))) {
@@ -438,6 +455,10 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
                         tactical_abilities::ownedGuardianAuraCount(attributes) >=
                             sw5e::guardianAurasKnownLimit(
                                 tactical_abilities::guardianLineLevel(attributes, clazz.type()))) ||
+                       (empower::isEmpowerFeat(feat.first) &&
+                        empower::ownedEmpowerCount(attributes) >=
+                            sw5e::forceEmpowerOptionsKnownLimit(
+                                empower::consularLineLevel(attributes, clazz.type()))) ||
                        (tactical_abilities::isManeuverFeat(feat.first) &&
                         tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) ||
                        (isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||

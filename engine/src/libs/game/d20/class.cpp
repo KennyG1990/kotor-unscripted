@@ -22,6 +22,7 @@
 #include "reone/resource/strings.h"
 
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/twodautil.h"
 
@@ -362,6 +363,19 @@ void CreatureClass::loadFeatListValues(const std::string &featsPrefix) {
                 auto it = _featListValues.find(auraFeat);
                 if (it == _featListValues.end() || it->second == 4) {
                     _featListValues[auraFeat] = 1;
+                }
+            }
+        }
+    }
+    if (feats && empower::isConsularLineClass(_type)) {
+        for (int row = empower::kFirstEmpowerFeat;
+             row <= empower::kLastEmpowerFeat && row < feats->getRowCount();
+             ++row) {
+            if (feats->getString(row, "label").rfind("SW_FEAT_EMPOWER_", 0) == 0) {
+                auto empowerFeat = static_cast<FeatType>(row);
+                auto it = _featListValues.find(empowerFeat);
+                if (it == _featListValues.end() || it->second == 4) {
+                    _featListValues[empowerFeat] = 1;
                 }
             }
         }
