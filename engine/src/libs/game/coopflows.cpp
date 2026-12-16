@@ -1264,26 +1264,96 @@ void CoopSession::clientHandleSessionFlags(const std::string &payload) {
     }
 }
 
+void CoopSession::hostBroadcastGuardianAuraVisual(const Creature &creature, bool active) {
+    if (!isHost() || _clients.empty()) {
+        return;
+    }
+    const std::string tgId = "guardian_aura_" + std::to_string(creature.id());
+    std::string payload;
+    if (!active) {
+        payload = "clear|" + tgId;
+    } else {
+        const glm::vec3 pos = creature.position();
+        payload = "upsert|" + tgId + "|4|" +
+                  std::to_string(pos.x) + "|" + std::to_string(pos.y) + "|" + std::to_string(pos.z) +
+                  "|1.18|0.88|0|72|350|aura";
+    }
+    net::Notice msg {net::NoticeKind::GroundTelegraph, std::move(payload)};
+    auto bytes = net::encode(msg);
+    std::vector<uint8_t> clearBytes;
+    if (active) {
+        clearBytes = net::encode(net::Notice {net::NoticeKind::GroundTelegraph, "clear|" + tgId});
+    }
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || client.moduleGeneration != _generation || client.loadedGeneration != _generation) {
+            continue;
+        }
+        if (active) {
+            uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+            if (bodyId != 0 && _game.services().game.reputes.phasesConflict(creature.id(), bodyId)) {
+                send(connection, clearBytes);
+                continue;
+            }
+        }
+        send(connection, bytes);
+    }
+}
+
+void CoopSession::hostBroadcastAuraFloatingText(const Creature &creature, const std::string &label) {
+    if (!isHost() || _clients.empty() || label.empty()) {
+        return;
+    }
+    std::string payload = "force3_aura|" + std::to_string(_generation) + "|" +
+                          std::to_string(creature.id()) + "|" + label;
+    net::Notice msg {net::NoticeKind::CreatureBark, std::move(payload)};
+    auto bytes = net::encode(msg);
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || client.moduleGeneration != _generation || client.loadedGeneration != _generation) {
+            continue;
+        }
+        uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+        if (bodyId != 0 && _game.services().game.reputes.phasesConflict(creature.id(), bodyId)) {
+            continue;
+        }
+        send(connection, bytes);
+    }
+}
+
 void CoopSession::clientHandleGroundTelegraph(const std::string &payload) {
     std::vector<std::string> parts;
     boost::split(parts, payload, boost::is_any_of("|"));
     if (parts.empty()) {
         return;
     }
+    auto parseGuardianAuraHostId = [](const std::string &idStr) -> std::optional<uint32_t> {
+        constexpr const char *kPrefix = "guardian_aura_";
+        if (idStr.rfind(kPrefix, 0) != 0) {
+            return std::nullopt;
+        }
+        try {
+            return static_cast<uint32_t>(std::stoul(idStr.substr(14)));
+        } catch (...) {
+            return std::nullopt;
+        }
+    };
     try {
         auto &sceneGraph = _game._services.scene.graphs.get(kSceneMain);
         if (parts[0] == "clear" && parts.size() >= 2) {
             if (parts[1] == "all" || parts[1].empty()) {
                 sceneGraph.clearGroundTelegraphs();
+                _clientGuardianAuras.clear();
             } else {
                 sceneGraph.removeGroundTelegraph(parts[1]);
+                if (auto hid = parseGuardianAuraHostId(parts[1])) {
+                    _clientGuardianAuras.erase(*hid);
+                }
             }
             return;
         }
         if (parts[0] == "upsert" && parts.size() >= 12) {
             scene::GroundTelegraph t;
             t.id = parts[1];
-            t.shape = std::clamp(std::stoi(parts[2]), 0, 3);
+            t.shape = std::clamp(std::stoi(parts[2]), 0, 4);
             t.center = glm::vec3(std::stof(parts[3]), std::stof(parts[4]), std::stof(parts[5]));
             t.radius = std::clamp(std::stof(parts[6]), 0.4f, 40.0f);
             t.innerRadius = std::clamp(std::stof(parts[7]), 0.0f, std::max(0.0f, t.radius - 0.35f));
@@ -1297,8 +1367,16 @@ void CoopSession::clientHandleGroundTelegraph(const std::string &payload) {
                 t.color = glm::vec3(0.68f, 0.20f, 0.96f);
             } else if (colorKind == "warn") {
                 t.color = glm::vec3(1.00f, 0.56f, 0.12f);
+            } else if (colorKind == "aura") {
+                t.color = glm::vec3(0.95f, 0.84f, 0.34f);
             } else {
                 t.color = glm::vec3(1.00f, 0.14f, 0.10f);
+            }
+            if (auto hid = parseGuardianAuraHostId(t.id)) {
+                _clientGuardianAuras.insert(*hid);
+                if (auto local = localObjectForHost(*hid)) {
+                    t.center = local->position();
+                }
             }
             sceneGraph.upsertGroundTelegraph(std::move(t));
         }
@@ -1698,6 +1776,27 @@ void CoopSession::clientHandleCreatureBark(const std::string &payload) {
             if (target && target->isRuntimeLive()) {
                 _game.floatingText().addCondition(*target,
                     cue->label == conditionfeedback::Label::Immune ? "Immune" : "Diminished");
+            }
+        }
+        return;
+    }
+    if (payload.rfind("force3_aura|", 0) == 0) {
+        if (!_moduleLoaded || _loadedGeneration != _module.generation) {
+            return;
+        }
+        std::vector<std::string> parts;
+        boost::split(parts, payload, boost::is_any_of("|"));
+        if (parts.size() >= 4 && !parts[3].empty()) {
+            try {
+                uint32_t gen = static_cast<uint32_t>(std::stoul(parts[1]));
+                uint32_t hostId = static_cast<uint32_t>(std::stoul(parts[2]));
+                if (gen == _loadedGeneration) {
+                    auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(hostId));
+                    if (target && target->isRuntimeLive()) {
+                        _game.floatingText().addMessage(*target, parts[3]);
+                    }
+                }
+            } catch (...) {
             }
         }
         return;

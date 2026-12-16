@@ -305,10 +305,10 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(32u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellForce2StartRow + 5, ownSpellEndRow());
-    EXPECT_EQ(26u, ownFeatRegistry().size());
-    EXPECT_EQ(kOwnFeatCombat4StartRow + 10, ownFeatEndRow());
+    EXPECT_EQ(33u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellForce3StartRow + 1, ownSpellEndRow());
+    EXPECT_EQ(33u, ownFeatRegistry().size());
+    EXPECT_EQ(kOwnFeatForce3StartRow + 7, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
@@ -375,6 +375,15 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("9", spellRows[kOwnSpellForce2StartRow + 4].values[20]); // marauder = guardian (9)
     EXPECT_EQ("5", spellRows[kOwnSpellForce2StartRow + 4].values[21]); // sithlord = consular (5)
     EXPECT_EQ("6", spellRows[kOwnSpellForce2StartRow + 4].values[22]); // assassin = sentinel (6)
+    // FORCE-3: SW_GUARDIAN_GUARD instant row (332)
+    EXPECT_EQ("SW_GUARDIAN_GUARD", spellRows[kOwnSpellForce3StartRow + 0].values[0]);
+    EXPECT_EQ("ip_f_shld_01", spellRows[kOwnSpellForce3StartRow + 0].values[3]);
+    EXPECT_EQ("1", spellRows[kOwnSpellForce3StartRow + 0].values[4]);
+    EXPECT_EQ("0x1101", spellRows[kOwnSpellForce3StartRow + 0].values[5]);
+    EXPECT_EQ("0", spellRows[kOwnSpellForce3StartRow + 0].values[6]);
+    EXPECT_EQ("0", spellRows[kOwnSpellForce3StartRow + 0].values[9]);
+    EXPECT_EQ("L", spellRows[kOwnSpellForce3StartRow + 0].values[10]);
+    EXPECT_EQ("****", spellRows[kOwnSpellForce3StartRow + 0].values[14]); // Guardian Guard granted by feat, not power screen
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 
@@ -436,6 +445,18 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("317", featRows[kOwnFeatCombat4StartRow + 7].values[9]); // Dual Wield Mastery -> 317
     EXPECT_EQ("320", featRows[kOwnFeatCombat4StartRow + 8].values[9]); // Defense Mastery -> 320
     EXPECT_EQ("321", featRows[kOwnFeatCombat4StartRow + 9].values[9]); // Equilibrium Mastery -> 321
+    // FORCE-3: Passive Guardian Auras (326..332)
+    EXPECT_EQ("SW_AURA_CONQUEST", featRows[kOwnFeatForce3StartRow + 0].values[0]);
+    EXPECT_EQ("0", featRows[kOwnFeatForce3StartRow + 0].values[5]);   // allclassescanuse
+    EXPECT_EQ("****", featRows[kOwnFeatForce3StartRow + 0].values[6]); // sol_list unset
+    EXPECT_EQ("3", featRows[kOwnFeatForce3StartRow + 0].values[11]);  // mincharlevel
+    EXPECT_EQ("1", featRows[kOwnFeatForce3StartRow + 0].values[14]);  // jgd_list
+    EXPECT_EQ("SW_AURA_PROTECTION", featRows[kOwnFeatForce3StartRow + 4].values[0]);
+    EXPECT_EQ("1", featRows[kOwnFeatForce3StartRow + 4].values[14]);
+    EXPECT_EQ("SW_AURA_WARDING", featRows[kOwnFeatForce3StartRow + 6].values[0]);
+    EXPECT_EQ("1", featRows[kOwnFeatForce3StartRow + 6].values[14]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 116), featRows[kOwnFeatForce3StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 129), featRows[kOwnFeatForce3StartRow + 6].values[2]);
 
     std::vector<OwnFeatRowDef> extraFeats {
         {ownFeatEndRow(), "SW_SYNTH_FEAT", 52, 53, "i_empathy01", "FEAT_SYNTH", "1", "****", "****", "1", "1", "1", nullptr},

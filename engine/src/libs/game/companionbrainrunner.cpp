@@ -149,7 +149,9 @@ void fillActor(Actor &actor, const Creature &creature, ISpells &spells) {
 void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
     for (SpellType type : creature.attributes().spells()) {
         const int sid = static_cast<int>(type);
-        if (sid == tactical_abilities::kRescue || sid == tactical_abilities::kShareLife) {
+        if (sid == tactical_abilities::kRescue ||
+            sid == tactical_abilities::kShareLife ||
+            sid == tactical_abilities::kGuardianGuard) {
             continue;
         }
         auto spell = spells.get(type);
@@ -221,7 +223,9 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
     auto &spells = services.game.spells;
     for (SpellType type : creature.attributes().spells()) {
         const int sid = static_cast<int>(type);
-        if (sid == tactical_abilities::kRescue || sid == tactical_abilities::kShareLife) {
+        if (sid == tactical_abilities::kRescue ||
+            sid == tactical_abilities::kShareLife ||
+            sid == tactical_abilities::kGuardianGuard) {
             continue;
         }
         auto spell = spells.get(type);

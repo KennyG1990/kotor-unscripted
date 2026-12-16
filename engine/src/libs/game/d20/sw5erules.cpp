@@ -418,6 +418,48 @@ int maximizedHealAmount(int amount, int explicitMax) {
     return std::max(amount + 1, (amount * 3 + 1) / 2);
 }
 
+int guardianAurasKnownLimit(int guardianLevel) {
+    if (guardianLevel < 3) {
+        return 0;
+    }
+    if (guardianLevel < 10) {
+        return 1;
+    }
+    if (guardianLevel < 18) {
+        return 2;
+    }
+    return 3;
+}
+
+float guardianAuraRadiusMeters(int guardianLevel) {
+    if (guardianLevel < 3) {
+        return 0.0f;
+    }
+    if (guardianLevel <= 8) {
+        return 3.0f; // 5 ft SW5e adjacency -> 3 m KotOR melee adjacency
+    }
+    if (guardianLevel <= 16) {
+        return 4.5f; // 15 ft -> 4.5 m
+    }
+    return 9.0f; // 30 ft -> 9 m
+}
+
+int guardianConquestDamage(int guardianLevel) {
+    return guardianLevel < 3 ? 0 : std::max(1, guardianLevel / 2);
+}
+
+int guardianHatredDamageBonus(int chaMod) {
+    return std::max(1, chaMod);
+}
+
+int guardianPresenceSaveBonus(int wisMod) {
+    return std::max(0, wisMod);
+}
+
+int guardianVigorTempHp(int wisMod, int chaMod) {
+    return std::max({1, wisMod, chaMod});
+}
+
 } // namespace sw5e
 
 } // namespace game

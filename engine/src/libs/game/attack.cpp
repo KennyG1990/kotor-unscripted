@@ -918,6 +918,7 @@ void AttackBuffer::addPhysicalAttack(
          resolution.d20Hook.tag == "Duelist");
     _attacks.back().turnedByEquilibrium = resolution.turnedByEquilibrium;
     _attacks.back().damageFlags = damageFlags;
+    _attacks.back().hasWeapon = (weapon != nullptr);
     _attacks.back().pureNonForceHeroBonus = heroBonus;
 
     if (resolution.result == AttackResultType::Deflected && resolution.redirected && weapon) {
@@ -1028,6 +1029,7 @@ void AttackBuffer::addGwmRepeatAttack(
     _attacks.back().fromGwmRepeat = true;
     _attacks.back().turnedByEquilibrium = resolution.turnedByEquilibrium;
     _attacks.back().damageFlags = damageFlags;
+    _attacks.back().hasWeapon = (weapon != nullptr);
     _attacks.back().pureNonForceHeroBonus = heroBonus;
 
     if (!isAttackSuccessful(resolution.result)) {
@@ -1050,7 +1052,12 @@ void AttackBuffer::resolveDamage(Creature &attacker, Object &target) {
         if (attack.damage.empty()) {
             continue;
         }
-        attack.damage.setAttackContext(!attack.ranged, attack.fromReaction, attackerWeak, true);
+        attack.damage.setAttackContext(
+            !attack.ranged,
+            attack.fromReaction,
+            attackerWeak,
+            attack.hasWeapon,
+            attack.source == Source::Offhand);
         attack.damage.resolve(target);
     }
 }

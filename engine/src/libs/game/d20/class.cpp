@@ -22,6 +22,7 @@
 #include "reone/resource/strings.h"
 
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/twodautil.h"
 
 using namespace reone::resource;
@@ -351,6 +352,19 @@ void CreatureClass::loadFeatListValues(const std::string &featsPrefix) {
     });
     for (const auto &[priority, feat] : recommended) {
         _recommendedFeats.push_back(feat);
+    }
+    if (feats && tactical_abilities::isGuardianLineClass(_type)) {
+        for (int row = tactical_abilities::kFirstGuardianAuraFeat;
+             row <= tactical_abilities::kLastGuardianAuraFeat && row < feats->getRowCount();
+             ++row) {
+            if (feats->getString(row, "label").rfind("SW_AURA_", 0) == 0) {
+                auto auraFeat = static_cast<FeatType>(row);
+                auto it = _featListValues.find(auraFeat);
+                if (it == _featListValues.end() || it->second == 4) {
+                    _featListValues[auraFeat] = 1;
+                }
+            }
+        }
     }
 }
 

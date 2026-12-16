@@ -19,6 +19,7 @@
 #include "reone/game/object/area.h"
 
 #include "reone/game/coopsession.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 #include <algorithm>
 #include <array>
@@ -1310,6 +1311,11 @@ void Area::doDestroyObject(uint32_t objectId, bool destroyRuntimeObject) {
         // Removed alive: the encounter loses a spawn without exhausting.
         if (auto creature = dyn_cast<Creature>(object)) {
             creature->notifyEncounterGone(false);
+        }
+    }
+    if (auto creature = dyn_cast<Creature>(object)) {
+        if (creature->guardianAuraProjected() || creature->guardianGuardTargetId() != 0) {
+            tactical_abilities::clearProjectedGuardianAuras(_game, *creature);
         }
     }
     detachObjectRuntime(object);

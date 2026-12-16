@@ -353,6 +353,16 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
             return false;
         }
     }
+    if (tactical_abilities::isGuardianAuraFeat(type)) {
+        if (!tactical_abilities::isGuardianLineClass(clazz.type())) {
+            return false;
+        }
+        int gLevel = tactical_abilities::guardianLineLevel(attributes, clazz.type());
+        if (gLevel < 3 ||
+            tactical_abilities::ownedGuardianAuraCount(attributes) >= sw5e::guardianAurasKnownLimit(gLevel)) {
+            return false;
+        }
+    }
 
     return true;
 }
@@ -396,6 +406,10 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
                 visible = false;
             }
         }
+        if (!owned && tactical_abilities::isGuardianAuraFeat(feat.first) &&
+            !tactical_abilities::isGuardianLineClass(clazz.type())) {
+            visible = false;
+        }
         if (!visible) {
             continue;
         }
@@ -411,6 +425,8 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             int minCha = std::max<int>(static_cast<int>(feat.second->minCharisma), tactical_abilities::featMinCharisma(feat.first));
             if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel) ||
                 (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2) ||
+                (tactical_abilities::isGuardianAuraFeat(feat.first) &&
+                 tactical_abilities::guardianLineLevel(attributes, clazz.type()) < 3) ||
                 (tactical_abilities::isFightingStyleFeat(feat.first) &&
                  tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) <
                      tactical_abilities::fightingStyleMinClassLevel(clazz.type()))) {
@@ -418,6 +434,10 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             } else if ((minCha > 0 && attributes.charisma() < minCha) ||
                        (tactical_abilities::isFightingStyleFeat(feat.first) &&
                         tactical_abilities::hasAnyFightingStyle(attributes)) ||
+                       (tactical_abilities::isGuardianAuraFeat(feat.first) &&
+                        tactical_abilities::ownedGuardianAuraCount(attributes) >=
+                            sw5e::guardianAurasKnownLimit(
+                                tactical_abilities::guardianLineLevel(attributes, clazz.type()))) ||
                        (tactical_abilities::isManeuverFeat(feat.first) &&
                         tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) ||
                        (isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||

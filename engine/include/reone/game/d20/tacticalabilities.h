@@ -90,6 +90,27 @@ constexpr int kBeaconOfHope = 331;
 constexpr int kFirstForce2Spell = kRescue;
 constexpr int kLastForce2Spell = kBeaconOfHope;
 
+// FORCE-3: SW5e Guardian Auras (`feat.2da` rows 326..332, `SW_GUARDIAN_GUARD` spell row 332).
+constexpr int kGuardianGuard = 332;
+constexpr int kFeatAuraConquest = 326;
+constexpr int kFeatAuraConviction = 327;
+constexpr int kFeatAuraHatred = 328;
+constexpr int kFeatAuraPresence = 329;
+constexpr int kFeatAuraProtection = 330;
+constexpr int kFeatAuraVigor = 331;
+constexpr int kFeatAuraWarding = 332;
+constexpr int kFirstGuardianAuraFeat = kFeatAuraConquest;
+constexpr int kLastGuardianAuraFeat = kFeatAuraWarding;
+
+// Non-colliding runtime effect spell-tag IDs for passive Guardian Auras.
+constexpr int32_t kAuraConquestTag = 9301;
+constexpr int32_t kAuraConvictionTag = 9302;
+constexpr int32_t kAuraHatredTag = 9303;
+constexpr int32_t kAuraPresenceTag = 9304;
+constexpr int32_t kAuraProtectionTag = 9305;
+constexpr int32_t kAuraVigorTag = 9306;
+constexpr int32_t kAuraWardingTag = 9307;
+
 constexpr int kFeatCommandersStrike = 300;
 constexpr int kFeatDistractingBlow = 301;
 constexpr int kFeatTripAttack = 302;
@@ -133,7 +154,7 @@ constexpr int kFirstCombat4Feat = kFeatStyleGreatWeapon;
 constexpr int kLastCombat4Feat = kFeatMasteryEquilibrium;
 
 constexpr int kFirstAbility = kTacticalRoll;
-constexpr int kLastAbility = kBeaconOfHope;
+constexpr int kLastAbility = kGuardianGuard;
 
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
@@ -198,6 +219,32 @@ inline bool isCombat4Feat(FeatType feat) {
 inline bool isStyleAbility(int spellId) {
     return spellId >= kDuelistFeint && spellId <= kEquilibriumMark;
 }
+
+inline bool isGuardianAuraFeat(FeatType feat) {
+    int id = static_cast<int>(feat);
+    return id >= kFirstGuardianAuraFeat && id <= kLastGuardianAuraFeat;
+}
+
+inline bool isGuardianLineClass(ClassType ct) {
+    return ct == ClassType::JediGuardian ||
+           ct == ClassType::JediWeaponMaster ||
+           ct == ClassType::SithMarauder;
+}
+
+int guardianLineLevel(const CreatureAttributes &attributes, ClassType gaining = ClassType::Invalid);
+int ownedGuardianAuraCount(const CreatureAttributes &attributes);
+bool hasAnyGuardianAura(const CreatureAttributes &attributes);
+bool isForcePowerSpell(Game &game, uint32_t spellId);
+bool isEnemyBetween(Game &game, const Creature &a, const Creature &b);
+bool isCoopAllyOf(Game &game, const Creature &caster, const Creature &cand);
+void updateGuardianAurasForCreature(Game &game, Creature &guardian);
+void clearProjectedGuardianAuras(Game &game, Creature &guardian);
+bool tryRedirectProtectionDamage(
+    Game &game,
+    Creature &defender,
+    const Object *attacker,
+    int incomingDamage,
+    std::shared_ptr<Creature> &outGuardian);
 
 float customAbilityCastRange(int spellId, float spellRange);
 

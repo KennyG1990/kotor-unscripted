@@ -169,7 +169,7 @@ int autoLevelPartyCompanions(Game &game) {
         // One level at a time, while the experience allows another.
         while (creature->isLevelUpPending() &&
                autoLevelCreature(game, *creature, creature->attributes().getAggregateLevel() + 1) == 1) {
-            creature->setCurrentHitPoints(std::min(creature->currentHitPoints(), creature->maxHitPoints()));
+            creature->setCurrentHitPoints(std::min(creature->currentHitPoints(), creature->maxHitPoints() + creature->temporaryHitPoints()));
         }
         int now = creature->attributes().getAggregateLevel();
         if (now > before) {

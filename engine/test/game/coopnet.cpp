@@ -672,7 +672,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp6";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp7";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -706,7 +706,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp6",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp7",
               coopBuildVersion({}));
 }
 
@@ -11475,6 +11475,8 @@ Combat3Env installCombat3Environment(
         sp->type = static_cast<SpellType>(sid);
         sp->name = tactical_abilities::abilityName(sid);
         if (sid < spells2da->getRowCount()) {
+            sp->userType = spells2da->getInt(sid, "usertype", 1);
+            sp->label = spells2da->getString(sid, "label");
             sp->forcePoints = std::max(0, spells2da->getInt(sid, "forcepoints", 0));
             sp->hostile = spells2da->getBool(sid, "hostilesetting", false);
             std::string ge = spells2da->getString(sid, "goodevil");
@@ -14569,4 +14571,925 @@ TEST_F(CoopDedicatedSessionTest, force2_downed_selectability_client_usepower_for
     EXPECT_EQ(sw5e::Edge::None, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
     EXPECT_EQ(sw5e::Edge::None, foe->edgeFor(sw5e::RollKind::Attack, alice.get()));
 }
+
+TEST_F(CoopDedicatedSessionTest, force3_aura_radii_membership_conquest_conviction_presence_and_vigor) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+
+    auto guardian = _game->getObjectById<Creature>(guestId());
+    auto guardian2 = addCreature("f3_guard2", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    auto ally = addCreature("f3_ally", glm::vec3(2.9f, 0.0f, 0.0f), Faction::Player);
+    auto foe1 = addCreature("f3_foe1", glm::vec3(2.0f, 1.0f, 0.0f), Faction::Hostile1);
+    auto foe2 = addCreature("f3_foe2", glm::vec3(2.0f, -1.0f, 0.0f), Faction::Hostile1);
+    auto pvpPeer = addCreature("f3_pvp", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Player);
+    auto jgdCls = env.classes->get(ClassType::JediGuardian);
+    auto jwmCls = env.classes->get(ClassType::JediWeaponMaster);
+    auto smrCls = env.classes->get(ClassType::SithMarauder);
+    auto solCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(guardian && guardian2 && ally && foe1 && foe2 && pvpPeer && _player);
+    ASSERT_TRUE(jgdCls && jwmCls && smrCls && solCls);
+
+    guardian->setName("Alice");
+    guardian->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    guardian->attributes() = CreatureAttributes();
+    guardian->attributes().addClassLevels(jgdCls.get(), 2); // Lv 2: below aura unlock
+    guardian->attributes().setAbilityScore(Ability::Wisdom, 18);   // +4
+    guardian->attributes().setAbilityScore(Ability::Charisma, 14); // +2
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraPresence));
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraConviction));
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraConquest));
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->setMaxHitPoints(300);
+    guardian->setCurrentHitPoints(300);
+
+    guardian2->setName("Brianna");
+    guardian2->setPosition(glm::vec3(30.0f, 0.0f, 0.0f)); // parked out of range initially
+    guardian2->attributes() = CreatureAttributes();
+    guardian2->attributes().addClassLevels(jgdCls.get(), 14);
+    guardian2->attributes().setAbilityScore(Ability::Wisdom, 22);   // +6
+    guardian2->attributes().setAbilityScore(Ability::Charisma, 16); // +3
+    guardian2->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraPresence));
+    guardian2->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraConquest));
+    guardian2->setMaxHitPoints(300);
+    guardian2->setCurrentHitPoints(300);
+
+    ally->setName("Carth");
+    ally->attributes() = CreatureAttributes();
+    ally->attributes().addClassLevels(solCls.get(), 6);
+    ally->setMaxHitPoints(250);
+    ally->setCurrentHitPoints(250);
+
+    foe1->setName("TrooperOne");
+    foe1->setMaxHitPoints(300);
+    foe1->setCurrentHitPoints(300);
+    foe2->setName("TrooperTwo");
+    foe2->setMaxHitPoints(300);
+    foe2->setCurrentHitPoints(300);
+
+    pvpPeer->setName("RivalPeer");
+    pvpPeer->attributes() = CreatureAttributes();
+    pvpPeer->attributes().addClassLevels(solCls.get(), 6);
+    pvpPeer->setMaxHitPoints(200);
+    pvpPeer->setCurrentHitPoints(200);
+
+    // Non-party PvP peer conflicts with guardian via phasesConflict & hostile repute.
+    Reputes realReputes(_engine.services().resource.twoDas);
+    auto &mockRep = _engine.gameModule().reputes();
+    mockRep.pvpDelegate = &realReputes;
+    realReputes.setPhase(guardian->id(), 1);
+    realReputes.setPhase(pvpPeer->id(), 2);
+    ON_CALL(mockRep, getIsEnemy(An<const Creature &>(), An<const Creature &>()))
+        .WillByDefault(Invoke([&](const Creature &s, const Creature &t) {
+            if (s.faction() != t.faction()) {
+                return s.faction() == Faction::Hostile1 || t.faction() == Faction::Hostile1;
+            }
+            return (s.id() == guardian->id() && t.id() == pvpPeer->id()) ||
+                   (s.id() == pvpPeer->id() && t.id() == guardian->id());
+        }));
+
+    // 1. Lv 2 Jedi Guardian does NOT project auras yet.
+    EXPECT_FALSE(guardian->hasActiveGuardianAura());
+    guardian->update(3.1f);
+    EXPECT_EQ(0, ally->auraPresenceBonus());
+    EXPECT_FALSE(ally->hasAuraOfConviction());
+    EXPECT_EQ(0, ally->temporaryHitPoints());
+
+    // 2. Lv 3 Jedi Guardian unlocks 3.0m aura radius; ally enters at 2.9m and expires within 1 round of leaving (3.2m).
+    guardian->attributes().addClassLevels(jgdCls.get(), 1); // Lv 3
+    EXPECT_TRUE(guardian->hasActiveGuardianAura());
+    const int baseFort = ally->getSavingThrow(1);
+    guardian->update(3.1f);
+    EXPECT_EQ(4, ally->auraPresenceBonus());
+    EXPECT_EQ(baseFort + 4, ally->getSavingThrow(1));
+    EXPECT_TRUE(ally->hasAuraOfConviction());
+    EXPECT_EQ(4, ally->temporaryHitPoints()); // max(Wis +4, Cha +2) = 4
+
+    // Finding #1: Low-HP ally (<= vigorHp) survives 3.0s Vigor refresh atomically without lethal expiry cliff.
+    ally->setCurrentHitPoints(2);
+    for (int step = 0; step < 32; ++step) {
+        ally->update(0.1f);
+        guardian->update(0.1f);
+        ASSERT_FALSE(ally->isDead()) << "step " << step;
+    }
+    EXPECT_EQ(4, ally->temporaryHitPoints());
+    EXPECT_EQ(2, ally->currentHitPoints());
+    ally->setCurrentHitPoints(250 + ally->temporaryHitPoints());
+
+    // Isolation checks: dummy, enemy foe1, and hostile PvP peer never receive friendly auras.
+    EXPECT_EQ(0, _player->auraPresenceBonus());
+    EXPECT_EQ(0, _player->temporaryHitPoints());
+    EXPECT_EQ(0, foe1->auraPresenceBonus());
+    EXPECT_EQ(0, foe1->temporaryHitPoints());
+    EXPECT_EQ(0, pvpPeer->auraPresenceBonus());
+    EXPECT_EQ(0, pvpPeer->temporaryHitPoints());
+
+    // Leave aura (3.2m > 3.0m): Vigor temp HP is NOT stripped immediately on leave (survives 1.0s),
+    // then continuous Presence/Conviction and Vigor expire cleanly within 1 round (3.1s).
+    ally->setPosition(glm::vec3(3.2f, 0.0f, 0.0f));
+    guardian->update(1.0f);
+    EXPECT_EQ(4, ally->temporaryHitPoints());
+    guardian->update(2.2f);
+    ally->update(3.2f);
+    EXPECT_EQ(0, ally->auraPresenceBonus());
+    EXPECT_FALSE(ally->hasAuraOfConviction());
+    EXPECT_EQ(0, ally->temporaryHitPoints());
+
+    // 3. Lv 9 via Weapon Master expands radius to 4.5m; Lv 17 via Sith Marauder expands radius to 9.0m.
+    guardian->attributes().addClassLevels(jwmCls.get(), 6); // Guardian line Lv 9 -> 4.5m
+    ally->setPosition(glm::vec3(4.6f, 0.0f, 0.0f));
+    guardian->update(3.1f);
+    EXPECT_EQ(0, ally->auraPresenceBonus());
+
+    ally->setPosition(glm::vec3(4.4f, 0.0f, 0.0f));
+    guardian->update(3.1f);
+    EXPECT_EQ(4, ally->auraPresenceBonus());
+
+    guardian->attributes().addClassLevels(smrCls.get(), 8); // Guardian line Lv 17 -> 9.0m
+    ally->setPosition(glm::vec3(9.1f, 0.0f, 0.0f));
+    guardian->update(3.1f);
+    ally->update(3.1f);
+    EXPECT_EQ(0, ally->auraPresenceBonus());
+
+    ally->setPosition(glm::vec3(8.9f, 0.0f, 0.0f));
+    guardian->update(3.1f);
+    EXPECT_EQ(4, ally->auraPresenceBonus());
+    ally->setPosition(glm::vec3(2.5f, 0.0f, 0.0f));
+
+    // 4. Conquest: frightened of guardian -> 4 slowed levels + floor(17/2)=8 psychic dmg; non-guardian fear & allies untouched.
+    EXPECT_EQ(0, foe1->slowedLevel());
+    EXPECT_EQ(300, foe1->currentHitPoints());
+    auto guardianFear = std::make_shared<FrightenedEffect>();
+    guardianFear->setSaveFacingCreator(guardian);
+    foe1->applyEffect(std::move(guardianFear), DurationType::Temporary, 12.0f);
+    auto nonGuardianFear = std::make_shared<FrightenedEffect>();
+    nonGuardianFear->setSaveFacingCreator(ally);
+    foe2->applyEffect(std::move(nonGuardianFear), DurationType::Temporary, 12.0f);
+    auto allyFear = std::make_shared<FrightenedEffect>();
+    allyFear->setSaveFacingCreator(guardian);
+    ally->applyEffect(std::move(allyFear), DurationType::Temporary, 12.0f);
+
+    guardian->update(3.1f);
+    EXPECT_EQ(4, foe1->slowedLevel());
+    EXPECT_EQ(300 - sw5e::guardianConquestDamage(17), foe1->currentHitPoints());
+    EXPECT_EQ(0, foe2->slowedLevel());
+    EXPECT_EQ(300, foe2->currentHitPoints());
+    EXPECT_EQ(0, ally->slowedLevel()); // Conquest never harms allies!
+    EXPECT_EQ(250 + ally->temporaryHitPoints(), ally->currentHitPoints());
+
+    // Same-round 2nd guardian (lower Conquest dmg 7 vs 8) adds zero extra Conquest dmg!
+    guardian2->setPosition(glm::vec3(1.0f, 0.0f, 0.0f));
+    guardian2->update(3.1f);
+    EXPECT_EQ(300 - sw5e::guardianConquestDamage(17), foe1->currentHitPoints());
+
+    // Finding #2: Conquest matches LinkEffects-wrapped Horrified/Frightened effects created by guardian.
+    auto linkedHorror = std::make_shared<LinkEffectsEffect>(
+        std::make_shared<HorrifiedEffect>(),
+        std::make_shared<ACIncreaseEffect>(2, ACBonus::Dodge, kAllDamageTypeFlags));
+    linkedHorror->setSaveFacingCreator(guardian);
+    foe2->applyEffect(std::move(linkedHorror), DurationType::Temporary, 12.0f);
+    guardian->update(3.1f);
+    EXPECT_EQ(4, foe2->slowedLevel());
+    EXPECT_EQ(300 - sw5e::guardianConquestDamage(17), foe2->currentHitPoints());
+
+    // 5. Conviction: Advantage on Fear & MindAffecting saves only, not Poison.
+    auto drainSaveLogs = [&]() {
+        exchange();
+        std::vector<std::string> out;
+        for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+            if (msg.name == "Combat") {
+                out.push_back(msg.text);
+            }
+        }
+        _client.inbox.clear();
+        return out;
+    };
+    drainSaveLogs();
+    ally->rollSavingThrow(3, 10, SavingThrowType::Fear);
+    auto fearLogs = drainSaveLogs();
+    EXPECT_TRUE(std::any_of(fearLogs.begin(), fearLogs.end(), [](const std::string &l) {
+        return l.find("(adv ") != std::string::npos;
+    }));
+    ally->rollSavingThrow(3, 10, SavingThrowType::MindAffecting);
+    auto mindLogs = drainSaveLogs();
+    EXPECT_TRUE(std::any_of(mindLogs.begin(), mindLogs.end(), [](const std::string &l) {
+        return l.find("(adv ") != std::string::npos;
+    }));
+    ally->rollSavingThrow(1, 10, SavingThrowType::Poison);
+    auto poisLogs = drainSaveLogs();
+    EXPECT_FALSE(std::any_of(poisLogs.begin(), poisLogs.end(), [](const std::string &l) {
+        return l.find("(adv ") != std::string::npos;
+    }));
+
+    // 6. Presence non-stacking with second Guardian (+6 max, not +10) and Battle Meditation / Valor,
+    //    while generic Fortitude save bonuses STILL stack cleanly!
+    EXPECT_EQ(6, ally->auraPresenceBonus());
+    EXPECT_EQ(baseFort + 6, ally->getSavingThrow(1));
+
+    auto bmSmall = std::make_shared<SavingThrowIncreaseEffect>(0, 3, SavingThrowType::All);
+    bmSmall->setSaveFacingSpellId(static_cast<int32_t>(SpellType::BattleMeditationPC));
+    ally->applyEffect(bmSmall, DurationType::Temporary, 30.0f);
+    EXPECT_EQ(baseFort + 6, ally->getSavingThrow(1)); // Presence 6 beats BM 3
+
+    tactical_abilities::removeEffectsBySpellId(*ally, static_cast<int32_t>(SpellType::BattleMeditationPC));
+    auto bmBig = std::make_shared<SavingThrowIncreaseEffect>(0, 8, SavingThrowType::All);
+    bmBig->setSaveFacingSpellId(static_cast<int32_t>(SpellType::ForceMind));
+    ally->applyEffect(bmBig, DurationType::Temporary, 30.0f);
+    EXPECT_EQ(baseFort + 8, ally->getSavingThrow(1)); // Valor/ForceMind 8 beats Presence 6
+
+    // Remove BM/Valor by checking generic item/spell Fortitude save stack on top of Presence 6.
+    ally->applyEffect(std::make_shared<SavingThrowIncreaseEffect>(1, 3, SavingThrowType::All), DurationType::Temporary, 30.0f);
+    EXPECT_EQ(baseFort + 8 + 3, ally->getSavingThrow(1)); // generic Fortitude +3 stacks!
+
+    // 7. Vigor temp HP does NOT stack with higher Rally-style TempHP pool.
+    ally->applyEffect(std::make_shared<TemporaryHitPointsEffect>(25), DurationType::Temporary, 30.0f);
+    EXPECT_EQ(25, ally->temporaryHitPoints());
+    guardian->update(3.1f);
+    EXPECT_EQ(25, ally->temporaryHitPoints());
+
+    // 8. Stunned guardian STILL projects continuous auras, whereas dead or downed guardian clears them.
+    guardian2->setPosition(glm::vec3(50.0f, 0.0f, 0.0f));
+    guardian2->update(3.1f);
+    ally->update(3.1f);
+    guardian->update(3.1f);
+    ASSERT_TRUE(ally->hasAuraOfConviction());
+    ASSERT_EQ(4, ally->auraPresenceBonus());
+
+    guardian->applyEffect(std::make_shared<StunnedEffect>(), DurationType::Temporary, 5.0f);
+    EXPECT_TRUE(guardian->hasActiveGuardianAura());
+    guardian->update(3.1f);
+    EXPECT_TRUE(ally->hasAuraOfConviction());
+    EXPECT_EQ(4, ally->auraPresenceBonus());
+
+    guardian->setReplicaDowned(true);
+    EXPECT_FALSE(guardian->hasActiveGuardianAura());
+    guardian->update(0.1f);
+    EXPECT_FALSE(ally->hasAuraOfConviction());
+    EXPECT_EQ(0, ally->auraPresenceBonus());
+
+    guardian->setReplicaDowned(false);
+    guardian->update(3.1f);
+    ASSERT_TRUE(ally->hasAuraOfConviction());
+    guardian->applyEffect(std::make_shared<DamageEffect>(9000, DamageType::Universal, DamagePower::Normal), DurationType::Instant);
+    EXPECT_TRUE(guardian->isDead());
+    EXPECT_FALSE(guardian->hasActiveGuardianAura());
+    EXPECT_FALSE(ally->hasAuraOfConviction());
+    mockRep.pvpDelegate = nullptr;
+}
+
+TEST_F(CoopDedicatedSessionTest, force3_hatred_warding_protection_redirect_and_negative_gates) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    auto lightningSpell = std::make_shared<Spell>();
+    lightningSpell->type = SpellType::Lightning;
+    lightningSpell->userType = 1;
+    lightningSpell->label = "FORCE_POWER_LIGHTNING";
+    ON_CALL(_engine.gameModule().spells(), get(SpellType::Lightning)).WillByDefault(Return(lightningSpell));
+
+    auto grenadeSpell = std::make_shared<Spell>();
+    grenadeSpell->type = static_cast<SpellType>(500);
+    grenadeSpell->userType = 1;
+    grenadeSpell->label = "G_I_FRAGGREN01";
+    ON_CALL(_engine.gameModule().spells(), get(static_cast<SpellType>(500))).WillByDefault(Return(grenadeSpell));
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+
+    auto guardian = _game->getObjectById<Creature>(guestId());
+    auto guardian2 = addCreature("f3b_guard2", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    auto ally = addCreature("f3b_ally", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Player);
+    auto farAlly = addCreature("f3b_far", glm::vec3(15.0f, 0.0f, 0.0f), Faction::Player);
+    auto companion = addCreature("f3b_comp", glm::vec3(2.0f, 1.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("f3b_foe", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Hostile1);
+    auto jgdCls = env.classes->get(ClassType::JediGuardian);
+    auto solCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(guardian && guardian2 && ally && farAlly && companion && foe && jgdCls && solCls);
+
+    guardian->setName("Alice");
+    guardian->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    guardian->attributes() = CreatureAttributes();
+    guardian->attributes().addClassLevels(jgdCls.get(), 10); // 4.5m aura
+    guardian->attributes().setAbilityScore(Ability::Charisma, 18); // Hatred +4
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraHatred));
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraWarding));
+    guardian->setMaxHitPoints(300);
+    guardian->setCurrentHitPoints(300);
+
+    guardian2->setName("Brianna");
+    guardian2->setPosition(glm::vec3(0.5f, 0.0f, 0.0f));
+    guardian2->attributes() = CreatureAttributes();
+    guardian2->attributes().addClassLevels(jgdCls.get(), 10);
+    guardian2->attributes().setAbilityScore(Ability::Charisma, 22); // Hatred +6
+    guardian2->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraHatred));
+    guardian2->setMaxHitPoints(300);
+    guardian2->setCurrentHitPoints(300);
+
+    ally->setName("Carth");
+    ally->attributes() = CreatureAttributes();
+    ally->attributes().addClassLevels(solCls.get(), 8);
+    ally->setMaxHitPoints(300);
+    ally->setCurrentHitPoints(300);
+
+    farAlly->setName("Jolee");
+    farAlly->attributes() = CreatureAttributes();
+    farAlly->attributes().addClassLevels(solCls.get(), 8);
+    farAlly->setMaxHitPoints(300);
+    farAlly->setCurrentHitPoints(300);
+
+    foe->setName("SithAdept");
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(jgdCls.get(), 10);
+    foe->attributes().addFeat(FeatType::ForceSensitive);
+    foe->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kForceRepulse));
+    foe->addBaseForcePoints(200);
+    foe->setCurrentForcePoints(200);
+    foe->setMaxHitPoints(500);
+    foe->setCurrentHitPoints(500);
+
+    guardian->update(3.1f);
+    guardian2->update(3.1f);
+
+    // 1. Hatred: max of two guardians (+6, not +10), only 1st main-hand melee weapon hit/round.
+    ASSERT_EQ(6, ally->auraHatredBonus());
+
+    DamagePacket offHandPkt(DamagePower::Normal);
+    offHandPkt.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    offHandPkt.add(10, DamageType::Slashing);
+    offHandPkt.setAttackContext(true, false, ally, true, /*offHand=*/true);
+    offHandPkt.resolve(*foe);
+    EXPECT_EQ(10, offHandPkt.resolvedDamage());
+
+    DamagePacket reactPkt(DamagePower::Normal);
+    reactPkt.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    reactPkt.add(10, DamageType::Slashing);
+    reactPkt.setAttackContext(true, /*fromReaction=*/true, ally, true, false);
+    reactPkt.resolve(*foe);
+    EXPECT_EQ(10, reactPkt.resolvedDamage());
+
+    DamagePacket rangedPkt(DamagePower::Normal);
+    rangedPkt.setDamageFlags(static_cast<int>(DamageType::Blaster));
+    rangedPkt.add(10, DamageType::Blaster);
+    rangedPkt.setAttackContext(/*melee=*/false, false, ally, true, false);
+    rangedPkt.resolve(*foe);
+    EXPECT_EQ(10, rangedPkt.resolvedDamage());
+
+    DamagePacket unarmedPkt(DamagePower::Normal);
+    unarmedPkt.setDamageFlags(static_cast<int>(DamageType::Bludgeoning));
+    unarmedPkt.add(10, DamageType::Bludgeoning);
+    unarmedPkt.setAttackContext(true, false, ally, /*weaponAttack=*/false, false);
+    unarmedPkt.resolve(*foe);
+    EXPECT_EQ(10, unarmedPkt.resolvedDamage());
+
+    DamagePacket firstMain(DamagePower::Normal);
+    firstMain.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    firstMain.add(10, DamageType::Slashing);
+    firstMain.setAttackContext(true, false, ally, true, false);
+    firstMain.resolve(*foe);
+    EXPECT_EQ(16, firstMain.resolvedDamage());
+
+    DamagePacket secondMain(DamagePower::Normal);
+    secondMain.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    secondMain.add(10, DamageType::Slashing);
+    secondMain.setAttackContext(true, false, ally, true, false);
+    secondMain.resolve(*foe);
+    EXPECT_EQ(10, secondMain.resolvedDamage());
+
+    ally->update(3.1f);
+    guardian->update(3.1f);
+    guardian2->update(3.1f);
+    DamagePacket nextRoundMain(DamagePower::Normal);
+    nextRoundMain.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    nextRoundMain.add(10, DamageType::Slashing);
+    nextRoundMain.setAttackContext(true, false, ally, true, false);
+    nextRoundMain.resolve(*foe);
+    EXPECT_EQ(16, nextRoundMain.resolvedDamage());
+
+    // 2. Warding: Force powers halved (including Force Repulse), weapons & grenades untouched, no double-halving.
+    ASSERT_TRUE(ally->hasAuraOfWarding());
+    DamagePacket forcePkt(DamagePower::Normal);
+    forcePkt.setDamageFlags(static_cast<int>(DamageType::Electrical));
+    forcePkt.add(40, DamageType::Electrical);
+    forcePkt.setAttackContext(false, false, foe, false, false);
+    forcePkt.setSpellId(static_cast<uint32_t>(SpellType::Lightning));
+    forcePkt.resolve(*ally);
+    EXPECT_EQ(20, forcePkt.resolvedDamage());
+
+    DamagePacket alreadyHalvedPkt(DamagePower::Normal);
+    alreadyHalvedPkt.setDamageFlags(static_cast<int>(DamageType::Electrical));
+    alreadyHalvedPkt.add(40, DamageType::Electrical);
+    alreadyHalvedPkt.setAttackContext(false, false, foe, false, false);
+    alreadyHalvedPkt.setForcePower(true);
+    alreadyHalvedPkt.setAlreadyHalved(true);
+    alreadyHalvedPkt.resolve(*ally);
+    EXPECT_EQ(40, alreadyHalvedPkt.resolvedDamage());
+
+    ally->recordSpellSaveHalved(static_cast<uint32_t>(SpellType::Lightning));
+    DamagePacket saveHalvedPkt(DamagePower::Normal);
+    saveHalvedPkt.setDamageFlags(static_cast<int>(DamageType::Electrical));
+    saveHalvedPkt.add(40, DamageType::Electrical);
+    saveHalvedPkt.setAttackContext(false, false, foe, false, false);
+    saveHalvedPkt.setSpellId(static_cast<uint32_t>(SpellType::Lightning));
+    saveHalvedPkt.resolve(*ally);
+    EXPECT_EQ(40, saveHalvedPkt.resolvedDamage());
+
+    // Finding #4: Multi-packet Force spell stays non-double-halved within 1s, then clearSpellSaveHalved restores Warding.
+    DamagePacket saveHalvedSecond(DamagePower::Normal);
+    saveHalvedSecond.setDamageFlags(static_cast<int>(DamageType::Electrical));
+    saveHalvedSecond.add(40, DamageType::Electrical);
+    saveHalvedSecond.setAttackContext(false, false, foe, false, false);
+    saveHalvedSecond.setSpellId(static_cast<uint32_t>(SpellType::Lightning));
+    saveHalvedSecond.resolve(*ally);
+    EXPECT_EQ(40, saveHalvedSecond.resolvedDamage());
+
+    ally->clearSpellSaveHalved(static_cast<uint32_t>(SpellType::Lightning));
+    DamagePacket clearedSavePkt(DamagePower::Normal);
+    clearedSavePkt.setDamageFlags(static_cast<int>(DamageType::Electrical));
+    clearedSavePkt.add(40, DamageType::Electrical);
+    clearedSavePkt.setAttackContext(false, false, foe, false, false);
+    clearedSavePkt.setSpellId(static_cast<uint32_t>(SpellType::Lightning));
+    clearedSavePkt.resolve(*ally);
+    EXPECT_EQ(20, clearedSavePkt.resolvedDamage());
+
+    DamagePacket grenadePkt(DamagePower::Normal);
+    grenadePkt.setDamageFlags(static_cast<int>(DamageType::Fire));
+    grenadePkt.add(40, DamageType::Fire);
+    grenadePkt.setAttackContext(false, false, foe, false, false);
+    grenadePkt.setSpellId(500);
+    grenadePkt.resolve(*ally);
+    EXPECT_EQ(40, grenadePkt.resolvedDamage());
+
+    DamagePacket weaponPkt(DamagePower::Normal);
+    weaponPkt.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    weaponPkt.add(40, DamageType::Slashing);
+    weaponPkt.setAttackContext(true, false, foe, true, false);
+    weaponPkt.resolve(*ally);
+    EXPECT_EQ(40, weaponPkt.resolvedDamage());
+
+    // Live kForceRepulse from foe hits both ally (inside Warding, takes half) and farAlly (2.5m from foe? put farAlly close to foe, outside guardian's 4.5m aura!).
+    farAlly->setPosition(glm::vec3(5.2f, 0.0f, 0.0f));
+    foe->setPosition(glm::vec3(3.5f, 0.0f, 0.0f));
+    guardian->update(3.1f);
+    ASSERT_FALSE(farAlly->hasAuraOfWarding());
+    ally->setCurrentHitPoints(300);
+    farAlly->setCurrentHitPoints(300);
+    auto repulseSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kForceRepulse));
+    ASSERT_TRUE(repulseSpell);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *foe, foe, *repulseSpell, false).ok);
+    const int farDmg = 300 - farAlly->currentHitPoints();
+    const int wardDmg = 300 - ally->currentHitPoints();
+    EXPECT_GT(farDmg, 0);
+    EXPECT_EQ(farDmg / 2, wardDmg);
+    ally->update(3.1f);
+    farAlly->update(3.1f);
+    guardian->update(3.1f);
+    guardian->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    ally->setPosition(glm::vec3(1.5f, 0.0f, 0.0f));
+    farAlly->setPosition(glm::vec3(15.0f, 0.0f, 0.0f));
+    foe->setPosition(glm::vec3(2.0f, 0.0f, 0.0f));
+
+    // 3. Protection: coopsandbox grant pushes CharacterSheet + GuestCharacter, Module context action, UsePower, unreduced redirect, negative gates.
+    _client.inbox.clear();
+    boost::json::object f3Out;
+    ASSERT_EQ("", _session->hostSandboxOp({"force3", "Alice", "grant", "protection"}, f3Out));
+    EXPECT_TRUE(f3Out["ok"].as_bool());
+    EXPECT_TRUE(guardian->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kGuardianGuard)));
+    exchange();
+    EXPECT_FALSE(_client.take<net::CharacterSheet>(net::MessageType::CharacterSheet).empty());
+    auto savedGuests = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+    ASSERT_FALSE(savedGuests.empty());
+    EXPECT_NE(savedGuests.back().feats.end(), std::find(savedGuests.back().feats.begin(), savedGuests.back().feats.end(), static_cast<uint16_t>(tactical_abilities::kFeatAuraProtection)));
+    EXPECT_NE(savedGuests.back().spells.end(), std::find(savedGuests.back().spells.begin(), savedGuests.back().spells.end(), static_cast<uint16_t>(tactical_abilities::kGuardianGuard)));
+
+    auto leader = _game->party().getLeader();
+    ASSERT_TRUE(leader);
+    leader->setFaction(Faction::Player);
+    leader->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+    auto ctxActions = _game->module()->getContextActions(ally);
+    EXPECT_TRUE(std::any_of(ctxActions.begin(), ctxActions.end(), [](const ContextAction &a) {
+        return a.type == ActionType::CastSpellAtObject && a.spell &&
+               static_cast<int>(a.spell->type) == tactical_abilities::kGuardianGuard;
+    }));
+
+    auto guardSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+    ASSERT_TRUE(guardSpell);
+    // Finding #5: Self-target (Slot 0) fails cleanly with no_ally when alone, or auto-picks nearest ally in range.
+    ally->setPosition(glm::vec3(30.0f, 0.0f, 0.0f));
+    guardian2->setPosition(glm::vec3(30.0f, 0.0f, 0.0f));
+    farAlly->setPosition(glm::vec3(30.0f, 0.0f, 0.0f));
+    companion->setPosition(glm::vec3(30.0f, 0.0f, 0.0f));
+    EXPECT_EQ("no_ally", tactical_abilities::executeCustomAbility(*_game, *guardian, guardian, *guardSpell, false).reason);
+    EXPECT_EQ(0u, guardian->guardianGuardTargetId());
+    ally->setPosition(glm::vec3(1.5f, 0.0f, 0.0f));
+    guardian2->setPosition(glm::vec3(2.5f, 0.0f, 0.0f));
+    farAlly->setPosition(glm::vec3(15.0f, 0.0f, 0.0f));
+    companion->setPosition(glm::vec3(2.0f, 1.0f, 0.0f));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *guardian, guardian, *guardSpell, false).ok);
+    EXPECT_EQ(ally->id(), guardian->guardianGuardTargetId());
+    guardian->setGuardianGuardTarget(0);
+    guardian->update(3.1f);
+
+    net::Command guardCmd;
+    guardCmd.type = net::CommandType::UsePower;
+    guardCmd.actor = guardian->id();
+    guardCmd.param = tactical_abilities::kGuardianGuard;
+    guardCmd.target = ally->id();
+    _client.send(guardCmd);
+    tick();
+    guardian->update(0.1f);
+    EXPECT_EQ(ally->id(), guardian->guardianGuardTargetId());
+
+    // Redirect is unreduced on guardian (DR 50 + Warding ignored!), spends reaction, logs Aura of Protection; 2nd hit stays on ally.
+    guardian->applyEffect(std::make_shared<DamageReductionEffect>(50, DamagePower::PlusFive, 0), DurationType::Permanent);
+    guardian->setCurrentHitPoints(300);
+    ally->setCurrentHitPoints(300);
+    _client.inbox.clear();
+    auto hit1 = std::make_shared<DamageEffect>(30, DamageType::Slashing, DamagePower::Normal);
+    hit1->setSaveFacingCreator(foe);
+    const int expectedHit1 = _session->scaleEnemyDamage(foe.get(), *guardian, 30);
+    EXPECT_EQ(31, expectedHit1);
+    ally->applyEffect(hit1, DurationType::Instant);
+    EXPECT_EQ(300, ally->currentHitPoints());
+    EXPECT_EQ(300 - expectedHit1, guardian->currentHitPoints());
+    EXPECT_FALSE(guardian->reactionReady());
+    exchange();
+    bool sawProtLog = false;
+    for (const auto &msg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (msg.name == "Combat" && msg.text.find("Aura of Protection") != std::string::npos) {
+            sawProtLog = true;
+        }
+    }
+    EXPECT_TRUE(sawProtLog);
+
+    auto hit2 = std::make_shared<DamageEffect>(20, DamageType::Slashing, DamagePower::Normal);
+    hit2->setSaveFacingCreator(foe);
+    ally->applyEffect(hit2, DurationType::Instant);
+    EXPECT_EQ(280, ally->currentHitPoints());
+    EXPECT_EQ(300 - expectedHit1, guardian->currentHitPoints());
+
+    // Finding #3: Protection redirects Force power unreduced BEFORE ally Warding & Parry, and skips during revive grace.
+    ally->update(3.1f);
+    guardian->update(3.1f);
+    guardian2->update(3.1f);
+    ASSERT_TRUE(guardian->reactionReady());
+    ally->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatParryManeuver));
+    ally->syncSuperiorityPool();
+    auto parrySpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kParryManeuver));
+    ASSERT_TRUE(parrySpell);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *ally, nullptr, *parrySpell, true).ok);
+    const int parryDiceBefore = ally->chargePool(sw5e::kSuperiorityPoolId)->current;
+    ASSERT_TRUE(ally->hasAuraOfWarding());
+    auto wardingBypassHit = std::make_shared<DamageEffect>(40, DamageType::Electrical, DamagePower::Normal);
+    wardingBypassHit->setSaveFacingCreator(foe);
+    wardingBypassHit->setSaveFacingSpellId(static_cast<int32_t>(SpellType::Lightning));
+    const int expectedWardingBypass = _session->scaleEnemyDamage(foe.get(), *guardian, 40);
+    EXPECT_EQ(42, expectedWardingBypass);
+    ally->setCurrentHitPoints(280);
+    guardian->setCurrentHitPoints(270);
+    ally->applyEffect(wardingBypassHit, DurationType::Instant);
+    EXPECT_EQ(280, ally->currentHitPoints());
+    EXPECT_EQ(270 - expectedWardingBypass, guardian->currentHitPoints());
+    EXPECT_TRUE(ally->isReactionManeuverReady(tactical_abilities::kParryManeuver));
+    EXPECT_EQ(parryDiceBefore, ally->chargePool(sw5e::kSuperiorityPoolId)->current);
+    guardian->setCurrentHitPoints(270);
+
+    ally->update(3.1f);
+    guardian->update(3.1f);
+    guardian2->update(3.1f);
+    DamagePacket meleePreParryPkt(DamagePower::Normal);
+    meleePreParryPkt.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    meleePreParryPkt.add(40, DamageType::Slashing);
+    meleePreParryPkt.setAttackContext(true, false, foe, true, false);
+    meleePreParryPkt.resolve(*ally);
+    EXPECT_EQ(0, meleePreParryPkt.resolvedDamage());
+    EXPECT_EQ(40, meleePreParryPkt.redirectDamage());
+    EXPECT_TRUE(ally->isReactionManeuverReady(tactical_abilities::kParryManeuver));
+    EXPECT_EQ(parryDiceBefore, ally->chargePool(sw5e::kSuperiorityPoolId)->current);
+
+    ally->update(3.1f);
+    guardian->update(3.1f);
+    guardian2->update(3.1f);
+    ASSERT_TRUE(guardian->reactionReady());
+    auto reactHit = std::make_shared<DamageEffect>(18, DamageType::Slashing, DamagePower::Normal);
+    reactHit->setSaveFacingCreator(foe);
+    reactHit->setFromReaction(true);
+    ally->setCurrentHitPoints(280);
+    guardian->setCurrentHitPoints(270);
+    ally->applyEffect(reactHit, DurationType::Instant);
+    EXPECT_EQ(262, ally->currentHitPoints());
+    EXPECT_EQ(270, guardian->currentHitPoints());
+    EXPECT_TRUE(guardian->reactionReady());
+    DamagePacket resolvedReactPkt(DamagePower::Normal);
+    resolvedReactPkt.setDamageFlags(static_cast<int>(DamageType::Slashing));
+    resolvedReactPkt.add(18, DamageType::Slashing);
+    resolvedReactPkt.setAttackContext(true, /*fromReaction=*/true, foe, true, false);
+    resolvedReactPkt.resolve(*ally);
+    DamageEffect resolvedReactEff(std::move(resolvedReactPkt));
+    EXPECT_TRUE(resolvedReactEff.fromReaction());
+    ally->setCurrentHitPoints(280);
+    ally->activateReviveGrace(5.0f);
+    auto graceHit = std::make_shared<DamageEffect>(20, DamageType::Slashing, DamagePower::Normal);
+    graceHit->setSaveFacingCreator(foe);
+    ally->applyEffect(graceHit, DurationType::Instant);
+    EXPECT_EQ(280, ally->currentHitPoints());
+    EXPECT_EQ(270, guardian->currentHitPoints());
+    EXPECT_TRUE(guardian->reactionReady());
+    ally->update(5.1f);
+    guardian->update(5.1f);
+    guardian2->update(5.1f);
+
+    // Wait next round: guardian's own self-damage never redirects; stunned / 0-HP / out-of-range fail to redirect.
+    ally->update(3.1f);
+    guardian->update(3.1f);
+    ASSERT_TRUE(guardian->reactionReady());
+
+    auto selfDmg = std::make_shared<DamageEffect>(10, DamageType::Universal, DamagePower::Normal);
+    selfDmg->setSaveFacingCreator(foe);
+    guardian->applyEffect(selfDmg, DurationType::Instant);
+    EXPECT_EQ(260, guardian->currentHitPoints());
+
+    auto stun = std::make_shared<StunnedEffect>();
+    guardian->applyEffect(stun, DurationType::Temporary, 1.0f);
+    auto stunHit = std::make_shared<DamageEffect>(15, DamageType::Slashing, DamagePower::Normal);
+    stunHit->setSaveFacingCreator(foe);
+    ally->applyEffect(stunHit, DurationType::Instant);
+    EXPECT_EQ(265, ally->currentHitPoints());
+    EXPECT_EQ(260, guardian->currentHitPoints());
+    ally->update(3.5f);
+    guardian->update(1.5f);
+    guardian->update(2.0f);
+    ASSERT_TRUE(guardian->reactionReady());
+
+    // Ally outside aura radius does not trigger redirect.
+    ally->setPosition(glm::vec3(12.0f, 0.0f, 0.0f));
+    auto farHit = std::make_shared<DamageEffect>(10, DamageType::Slashing, DamagePower::Normal);
+    farHit->setSaveFacingCreator(foe);
+    ally->applyEffect(farHit, DurationType::Instant);
+    EXPECT_EQ(255, ally->currentHitPoints());
+    EXPECT_EQ(260, guardian->currentHitPoints());
+    ally->setPosition(glm::vec3(1.5f, 0.0f, 0.0f));
+
+    // Guardian at 0 HP fails to redirect.
+    guardian->setCurrentHitPoints(0);
+    auto zeroHpHit = std::make_shared<DamageEffect>(10, DamageType::Slashing, DamagePower::Normal);
+    zeroHpHit->setSaveFacingCreator(foe);
+    ally->applyEffect(zeroHpHit, DurationType::Instant);
+    EXPECT_EQ(245, ally->currentHitPoints());
+    guardian->setCurrentHitPoints(260);
+
+    // 4. CompanionBrain never picks kGuardianGuard (332).
+    companion->setName("BaoDur");
+    companion->attributes() = CreatureAttributes();
+    companion->attributes().addClassLevels(jgdCls.get(), 6);
+    companion->attributes().addFeat(FeatType::ForceSensitive);
+    companion->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+    companion->addBaseForcePoints(100);
+    companion->setCurrentForcePoints(100);
+    _game->party().addAvailableMember(0, companion);
+    ASSERT_TRUE(_game->party().addMember(0, companion));
+    companion::runCompanionBrainRound(*_game, *companion);
+    for (const auto &act : companion->actions()) {
+        EXPECT_NE(ActionType::CastSpellAtObject, act->type());
+    }
+
+    // 5. coopsandbox force3 guard/tick/status + respec resets Force3 state.
+    ASSERT_EQ("", _session->hostSandboxOp({"force3", "Alice", "guard", std::to_string(farAlly->id())}, f3Out));
+    EXPECT_TRUE(f3Out["ok"].as_bool());
+    EXPECT_EQ(farAlly->id(), guardian->guardianGuardTargetId());
+    ASSERT_EQ("", _session->hostSandboxOp({"force3", "Alice", "tick"}, f3Out));
+    EXPECT_TRUE(f3Out["ok"].as_bool());
+    ASSERT_EQ("", _session->hostSandboxOp({"force3", "Alice", "status"}, f3Out));
+    EXPECT_TRUE(f3Out["ok"].as_bool());
+    guardian->attributes().setAbilityScore(Ability::Wisdom, 22);
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->update(3.1f);
+    ASSERT_EQ(6, guardian->temporaryHitPoints());
+    guardian->setCurrentHitPoints(4);
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, f3Out));
+    EXPECT_FALSE(guardian->isDead());
+    EXPECT_EQ(0, guardian->temporaryHitPoints());
+    EXPECT_EQ(guardian->maxHitPoints(), guardian->currentHitPoints());
+    EXPECT_EQ(0u, guardian->guardianGuardTargetId());
+    EXPECT_FALSE(ally->hasAuraOfWarding());
+    guardian->update(4.0f);
+    EXPECT_FALSE(guardian->isDead());
+    EXPECT_EQ(guardian->maxHitPoints(), guardian->currentHitPoints());
+    EXPECT_EQ(0, guardian->temporaryHitPoints());
+
+    // Finding #6: phasesConflict sends clear|guardian_aura_, and hostDespawnGuest clears projected auras.
+    Reputes realReputes2(_engine.services().resource.twoDas);
+    auto &mockRep2 = _engine.gameModule().reputes();
+    mockRep2.pvpDelegate = &realReputes2;
+    tick();
+    exchange();
+    auto snaps = _client.take<net::Snapshot>(net::MessageType::Snapshot);
+    ASSERT_FALSE(snaps.empty());
+    _client.transport->send(
+        _client.connection,
+        net::encode(net::SnapshotAck {snaps.back().generation, snaps.back().tick}),
+        net::SendMode::Unreliable);
+    exchange();
+    realReputes2.setPhase(guardian->id(), 1);
+    realReputes2.setPhase(guardian2->id(), 2);
+    _client.inbox.clear();
+    _session->hostBroadcastGuardianAuraVisual(*guardian2, true);
+    exchange();
+    bool sawClearPhase = false;
+    const std::string expectClear = "clear|guardian_aura_" + std::to_string(guardian2->id());
+    for (const auto &n : _client.take<net::Notice>(net::MessageType::Notice)) {
+        if (n.kind == net::NoticeKind::GroundTelegraph && n.text == expectClear) {
+            sawClearPhase = true;
+        }
+    }
+    EXPECT_TRUE(sawClearPhase);
+    mockRep2.pvpDelegate = nullptr;
+
+    guardian->attributes().addClassLevels(jgdCls.get(), 9);
+    ASSERT_EQ("", _session->hostSandboxOp({"force3", "Alice", "grant", "warding"}, f3Out));
+    guardian->update(3.1f);
+    ASSERT_TRUE(ally->hasAuraOfWarding());
+    _client.transport->close(_client.connection, "bye");
+    exchange();
+    tick();
+    EXPECT_FALSE(ally->hasAuraOfWarding());
+}
+
+TEST_F(CoopStandInSessionTest, force3_standin_despawn_clears_projected_auras) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto jgdCls = env.classes->get(ClassType::JediGuardian);
+    ASSERT_TRUE(jgdCls);
+    _player->setMaxHitPoints(200);
+    _player->setCurrentHitPoints(200);
+
+    join();
+    tick();
+    uint32_t id = standInId();
+    ASSERT_NE(0u, id);
+    auto standIn = _game->getObjectById<Creature>(id);
+    ASSERT_TRUE(standIn);
+    _player->setFaction(Faction::Player);
+    standIn->setFaction(Faction::Player);
+    standIn->attributes() = CreatureAttributes();
+    standIn->attributes().addClassLevels(jgdCls.get(), 10);
+    standIn->attributes().setAbilityScore(Ability::Wisdom, 22);
+    standIn->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraWarding));
+    standIn->setMaxHitPoints(200);
+    standIn->setCurrentHitPoints(50);
+    standIn->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    standIn->setPosition(_player->position());
+    standIn->update(3.1f);
+    ASSERT_EQ(6, standIn->temporaryHitPoints());
+    ASSERT_EQ(56, standIn->currentHitPoints());
+    ASSERT_TRUE(_player->hasAuraOfWarding());
+
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    _client.inbox.clear();
+    tick();
+    EXPECT_EQ(0u, standInId());
+    EXPECT_FALSE(_player->hasAuraOfWarding());
+
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    tick();
+    uint32_t id2 = standInId();
+    ASSERT_NE(0u, id2);
+    auto standIn2 = _game->getObjectById<Creature>(id2);
+    ASSERT_TRUE(standIn2);
+    EXPECT_EQ(50, standIn2->currentHitPoints());
+}
+
+TEST_F(CoopDedicatedSessionTest, force3_vigor_temp_hp_preserved_across_sync_level_rest_and_retire) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto jgdCls = env.classes->get(ClassType::JediGuardian);
+    auto solCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(jgdCls && solCls);
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+
+    auto guardian = _game->getObjectById<Creature>(guestId());
+    auto ally = addCreature("f3c_ally", glm::vec3(1.5f, 0.0f, 0.0f), Faction::Player);
+    auto companion = addCreature("f3c_comp", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(guardian && ally && companion);
+
+    guardian->setName("Alice");
+    guardian->setPosition(glm::vec3(0.0f, 0.0f, 0.0f));
+    guardian->attributes() = CreatureAttributes();
+    guardian->attributes().addClassLevels(jgdCls.get(), 10);
+    guardian->attributes().setAbilityScore(Ability::Wisdom, 22);
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->setMaxHitPoints(100);
+    guardian->setCurrentHitPoints(60);
+    guardian->update(3.1f);
+    ASSERT_EQ(6, guardian->temporaryHitPoints());
+    ASSERT_EQ(66, guardian->currentHitPoints());
+
+    // 1. Cutscene/despawn sync never bakes Vigor temp HP into GuestCharacter.currentHp.
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    _client.inbox.clear();
+    tick();
+    auto saved = _client.take<net::GuestCharacter>(net::MessageType::GuestCharacter);
+    ASSERT_FALSE(saved.empty());
+    EXPECT_EQ(60, saved.back().currentHp);
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    tick();
+    guardian = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(guardian);
+    EXPECT_EQ(60, guardian->currentHitPoints());
+    EXPECT_EQ(0, guardian->temporaryHitPoints());
+
+    // 2. Rest, sethp, move [hp], set_level, promote_class preserve real + temporaryHitPoints invariant.
+    guardian->attributes() = CreatureAttributes();
+    guardian->attributes().addClassLevels(jgdCls.get(), 10);
+    guardian->attributes().setAbilityScore(Ability::Wisdom, 22);
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->setMaxHitPoints(100);
+    guardian->setCurrentHitPoints(100);
+    guardian->update(3.1f);
+    ASSERT_EQ(6, guardian->temporaryHitPoints());
+
+    guardian->setCurrentHitPoints(guardian->maxHitPoints() + 3);
+    guardian->finishRest();
+    EXPECT_EQ(guardian->maxHitPoints() + 6, guardian->currentHitPoints());
+
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"sethp", std::to_string(guardian->id()), "5"}, out));
+    EXPECT_EQ(11, guardian->currentHitPoints());
+    guardian->attributes().removeFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->update(4.0f);
+    EXPECT_FALSE(guardian->isDead());
+    EXPECT_EQ(5, guardian->currentHitPoints());
+    EXPECT_EQ(0, guardian->temporaryHitPoints());
+
+    guardian->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->update(3.1f);
+    ASSERT_EQ(6, guardian->temporaryHitPoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"move", "Alice", "0", "0", "0", "4"}, out));
+    EXPECT_EQ(10, guardian->currentHitPoints());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "15"}, out));
+    EXPECT_EQ(guardian->maxHitPoints() + 6, guardian->currentHitPoints());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediWeaponMaster))}, out));
+    EXPECT_EQ(guardian->maxHitPoints() + 6, guardian->currentHitPoints());
+
+    // 3. autoLevelPartyCompanions preserves Vigor temp HP on companions.
+    companion->attributes() = CreatureAttributes();
+    companion->attributes().addClassLevels(solCls.get(), 1);
+    companion->setMaxHitPoints(10);
+    companion->setCurrentHitPoints(10);
+    _game->party().addAvailableMember(0, companion);
+    ASSERT_TRUE(_game->party().addMember(0, companion));
+    companion->setXP(3000);
+    guardian->update(3.1f);
+    ASSERT_EQ(6, companion->temporaryHitPoints());
+    companion->setCurrentHitPoints(companion->maxHitPoints() + 6);
+    EXPECT_GE(autoLevelPartyCompanions(*_game), 1);
+    EXPECT_EQ(companion->maxHitPoints() + 6, companion->currentHitPoints());
+
+    // 4. Area::retireCreatureAreaRuntime and Area::doDestroyObject clear projected auras and visual halo.
+    guardian->attributes().removeFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraVigor));
+    guardian->update(4.0f);
+    auto gRetire = addCreature("f3c_retire", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(gRetire);
+    gRetire->attributes() = CreatureAttributes();
+    gRetire->attributes().addClassLevels(jgdCls.get(), 10);
+    gRetire->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraWarding));
+    gRetire->setMaxHitPoints(200);
+    gRetire->setCurrentHitPoints(200);
+    gRetire->update(3.1f);
+    ASSERT_TRUE(ally->hasAuraOfWarding());
+    ASSERT_TRUE(gRetire->guardianAuraProjected());
+    _game->module()->area()->retireCreatureAreaRuntime(gRetire);
+    EXPECT_FALSE(ally->hasAuraOfWarding());
+    EXPECT_FALSE(gRetire->guardianAuraProjected());
+
+    auto gDestroy = addCreature("f3c_destroy", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(gDestroy);
+    gDestroy->attributes() = CreatureAttributes();
+    gDestroy->attributes().addClassLevels(jgdCls.get(), 10);
+    gDestroy->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatAuraWarding));
+    gDestroy->setMaxHitPoints(200);
+    gDestroy->setCurrentHitPoints(200);
+    gDestroy->update(3.1f);
+    ASSERT_TRUE(ally->hasAuraOfWarding());
+    _game->module()->area()->destroyObject(*gDestroy);
+    _game->module()->area()->update(0.1f);
+    EXPECT_FALSE(ally->hasAuraOfWarding());
+}
+
 

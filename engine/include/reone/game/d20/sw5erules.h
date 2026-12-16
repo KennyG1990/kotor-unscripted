@@ -345,6 +345,20 @@ int rollShareLifeDamage(const RandomIntFn &random = {});
 ShareLifeResult computeShareLife(int casterCurrentHp, int rolled4d8);
 int maximizedHealAmount(int amount, int explicitMax = 0);
 
+/**
+ * FORCE-3: SW5e Guardian Auras for the Jedi Guardian line
+ * (Jedi Guardian, Jedi Weapon Master, Sith Marauder).
+ */
+constexpr float kGuardianAuraNearTierCapMeters = 65.0f;
+constexpr float kGuardianGuardCastRangeMeters = 18.0f;
+
+int guardianAurasKnownLimit(int guardianLevel);
+float guardianAuraRadiusMeters(int guardianLevel);
+int guardianConquestDamage(int guardianLevel);
+int guardianHatredDamageBonus(int chaMod);
+int guardianPresenceSaveBonus(int wisMod);
+int guardianVigorTempHp(int wisMod, int chaMod);
+
 } // namespace sw5e
 
 } // namespace game

@@ -26,6 +26,7 @@
 #include "reone/game/object/module.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/party.h"
 #include "reone/game/saveprovenance.h"
 #include "reone/resource/gff.h"
@@ -655,12 +656,14 @@ void CoopSession::hostDespawnStandIn(HostClient &client, bool remember) {
     if (!creature || !module || !module->area()) {
         return;
     }
-    client.standInHp = remember && !creature->isDead() ? creature->currentHitPoints() : 0;
+    const int realHp = std::max(1, creature->currentHitPoints() - creature->temporaryHitPoints());
+    client.standInHp = remember && !creature->isDead() ? realHp : 0;
     if (remember) {
         hostRememberAwaySpot(client, *creature);
     } else {
         client.away = HostClient::AwaySpot();
     }
+    tactical_abilities::clearProjectedGuardianAuras(_game, *creature);
     creature->clearAllActions();
     module->area()->destroyObject(*creature);
     flushDestroyedObjects(*module->area());

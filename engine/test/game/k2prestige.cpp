@@ -28,6 +28,7 @@
 #include "reone/game/crafting.h"
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/feats.h"
 #include "reone/game/d20/forcepoints.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/prestige.h"
@@ -38,6 +39,8 @@
 #include "reone/game/keymap.h"
 #include "reone/game/quickwheel.h"
 #include "reone/game/usersettings.h"
+#include "reone/graphics/options.h"
+#include "reone/resource/provider/textures.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/k2merge.h"
 #include "reone/resource/strings.h"
@@ -669,18 +672,18 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
     // COMBAT-3 maneuver feats 300..309 sync identically across merged/K1/K2 tables while keeping K2M_GREY intact.
     std::vector<std::string> featCols {
         "label", "name", "description", "icon", "constant", "allclassescanuse",
-        "sol_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+        "sol_list", "jgd_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
     {
         resource::TwoDA::Builder f1;
         f1.columns(featCols);
         for (int i = 0; i < 95; ++i) {
-            f1.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "****", "****", "1", "1", "1"});
+            f1.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "****", "****", "1", "1", "1"});
         }
         k1Only.tables["feat"] = f1.build();
         resource::TwoDA::Builder f2;
         f2.columns(featCols);
         for (int i = 0; i < 140; ++i) {
-            f2.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "****", "****", "1", "1", "1"});
+            f2.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "****", "****", "1", "1", "1"});
         }
         k2Only.tables["feat"] = f2.build();
     }
@@ -701,7 +704,13 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
         EXPECT_EQ(def.label, mFeats->getString(def.rowId, "label"));
         EXPECT_EQ(def.label, s1Feats->getString(def.rowId, "label"));
         EXPECT_EQ(def.label, s2Feats->getString(def.rowId, "label"));
-        EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
+        if (def.rowId >= resource::kOwnFeatForce3StartRow &&
+            def.rowId < resource::kOwnFeatForce3StartRow + 7) {
+            EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
+            EXPECT_EQ("1", mFeats->getString(def.rowId, "jgd_list"));
+        } else {
+            EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
+        }
         EXPECT_EQ(def.allClassesCanUse, mFeats->getString(def.rowId, "allclassescanuse"));
     }
 }
@@ -1207,4 +1216,119 @@ TEST(K2Forms, force2_powers_class_level_gates_and_costs) {
     EXPECT_EQ(20, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kShareLife)), lightPayer, forceAdjust.get()));
     EXPECT_EQ(40, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kShareLife)), darkPayer, forceAdjust.get()));
     EXPECT_EQ(40, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kBeaconOfHope)), darkPayer, forceAdjust.get()));
+}
+
+TEST(K2Forms, force3_guardian_aura_feat_gates_and_guard_grant) {
+    testing::NiceMock<resource::MockStrings> strings;
+    testing::NiceMock<resource::MockTwoDAs> twoDas;
+    testing::NiceMock<resource::MockResources> resources;
+    std::vector<std::shared_ptr<resource::TwoDA>> keep;
+    auto makeTable = [&](std::vector<std::string> cols, std::vector<std::vector<std::string>> rows) {
+        resource::TwoDA::Builder b;
+        b.columns(std::move(cols));
+        for (auto &r : rows) {
+            b.row(std::move(r));
+        }
+        auto t = std::shared_ptr<resource::TwoDA>(b.build());
+        keep.push_back(t);
+        return t;
+    };
+
+    std::vector<std::vector<std::string>> clsRows;
+    for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+        clsRows.push_back({"1", "2", "10", "2", "14", "12", "12", "10", "10", "10",
+                           "STR", "sol", "save", "attack", "jgd", "jgd", "", "4", "0", "SOL"});
+    }
+    auto classes2da = makeTable(
+        {"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+         "primaryabil", "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain",
+         "spellgaintable", "forcedie", "spellcaster", "armorclasscolumn"},
+        clsRows);
+    auto skills = makeTable({"sol_class", "sol_reco"}, {{"1", "1"}});
+    auto save = makeTable({"level", "fortsave", "refsave", "willsave"}, {{"1", "2", "2", "2"}});
+    auto attack = makeTable({"bab"}, {{"1"}});
+    auto acbonus = makeTable({"sol"}, {{"0"}});
+    auto featgain = makeTable({"level", "sol_reg", "jgd_reg"}, {{"1", "1", "1"}});
+
+    std::vector<std::string> featCols {
+        "label", "name", "description", "icon", "constant", "allclassescanuse",
+        "sol_list", "sct_list", "scd_list", "jgd_list", "prereqfeat1", "prereqfeat2",
+        "mincharlevel", "toolscategories", "pips", "usetype", "spellid"};
+    std::vector<resource::TwoDA::Row> featRows;
+    for (int i = 0; i < 60; ++i) {
+        featRows.push_back(resource::TwoDA::newRow(
+            std::to_string(i),
+            {"FEAT_" + std::to_string(i), "0", "0", "", "", "1", "1", "1", "1", "1", "****", "****", "1", "1", "1", "-1", "****"}));
+    }
+    resource::appendOwnFeatRows(featCols, featRows);
+    auto feat2da = std::make_shared<resource::TwoDA>(featCols, std::move(featRows));
+    keep.push_back(feat2da);
+
+    ON_CALL(strings, getText(testing::_)).WillByDefault(testing::Return("Force3Test"));
+    ON_CALL(twoDas, get(testing::_)).WillByDefault(testing::Invoke([&](const std::string &res) -> std::shared_ptr<resource::TwoDA> {
+        if (res == "classes") return classes2da;
+        if (res == "skills") return skills;
+        if (res == "save") return save;
+        if (res == "attack") return attack;
+        if (res == "acbonus") return acbonus;
+        if (res == "featgain") return featgain;
+        if (res == "feat") return feat2da;
+        return nullptr;
+    }));
+
+    Classes classes(strings, twoDas);
+    graphics::GraphicsOptions gfxOpts;
+    resource::Textures textures(gfxOpts, resources);
+    resource::Strings emptyStrings;
+    Feats feats(textures, emptyStrings, twoDas);
+    feats.init();
+
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto weapMstr = classes.get(ClassType::JediWeaponMaster);
+    auto marauder = classes.get(ClassType::SithMarauder);
+    auto consular = classes.get(ClassType::JediConsular);
+    auto soldier = classes.get(ClassType::Soldier);
+    ASSERT_TRUE(guardian && weapMstr && marauder && consular && soldier);
+
+    const FeatType vigor = static_cast<FeatType>(tactical_abilities::kFeatAuraVigor);
+    const FeatType prot = static_cast<FeatType>(tactical_abilities::kFeatAuraProtection);
+    const FeatType warding = static_cast<FeatType>(tactical_abilities::kFeatAuraWarding);
+    const FeatType pres = static_cast<FeatType>(tactical_abilities::kFeatAuraPresence);
+
+    // Non-Guardian classes never unlock Guardian Auras even at high level.
+    CreatureAttributes conAttrs;
+    conAttrs.addClassLevels(consular.get(), 10);
+    EXPECT_FALSE(feats.isLevelUpCandidate(vigor, conAttrs, *consular));
+    CreatureAttributes solAttrs;
+    solAttrs.addClassLevels(soldier.get(), 10);
+    EXPECT_FALSE(feats.isLevelUpCandidate(vigor, solAttrs, *soldier));
+
+    // Guardian line unlocks 1 aura at 3, 2 at 10, 3 at 18, including Weapon Master & Sith Marauder.
+    CreatureAttributes grd;
+    grd.addClassLevels(guardian.get(), 1); // levelling to Guardian 2 -> still locked
+    EXPECT_FALSE(feats.isLevelUpCandidate(vigor, grd, *guardian));
+    grd.addClassLevels(guardian.get(), 1); // levelling to Guardian 3 -> 1st aura unlocked
+    EXPECT_TRUE(feats.isLevelUpCandidate(vigor, grd, *guardian));
+    grd.addClassLevels(guardian.get(), 1);
+    grd.addFeat(vigor); // owns 1 at Guardian 3..9 -> 2nd locked until 10
+    EXPECT_FALSE(feats.isLevelUpCandidate(prot, grd, *guardian));
+
+    // Add 6 Sith Marauder levels (3 Guardian + 6 Marauder = 9, levelling Marauder -> 10!)
+    grd.addClassLevels(marauder.get(), 6);
+    EXPECT_TRUE(feats.isLevelUpCandidate(prot, grd, *marauder));
+    grd.addFeat(prot);
+    // Owns 2; levelling Weapon Master 7 -> total Guardian-line 17 (still max 2), then 8 -> 18 (unlocks 3rd!)
+    grd.addClassLevels(weapMstr.get(), 7);
+    EXPECT_FALSE(feats.isLevelUpCandidate(warding, grd, *weapMstr));
+    grd.addClassLevels(weapMstr.get(), 1); // levelling to 18th Guardian-line level -> 3rd unlocked
+    EXPECT_TRUE(feats.isLevelUpCandidate(warding, grd, *weapMstr));
+    grd.addFeat(warding);
+    EXPECT_FALSE(feats.isLevelUpCandidate(pres, grd, *weapMstr));
+
+    // Only Aura of Protection grants instant Guardian Guard (332) in abilitiesDue.
+    CreatureAttributes noProt;
+    noProt.addClassLevels(guardian.get(), 4);
+    noProt.addFeat(vigor);
+    EXPECT_FALSE(hasAbility(tactical_abilities::abilitiesDue(noProt, 50), tactical_abilities::kGuardianGuard));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(grd, 50), tactical_abilities::kGuardianGuard));
 }

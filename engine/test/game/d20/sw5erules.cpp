@@ -453,3 +453,39 @@ TEST(Sw5eRules, force2_share_life_and_maximized_healing_math) {
     EXPECT_EQ(15, maximizedHealAmount(10));     // flat +50% rounded up
     EXPECT_EQ(2, maximizedHealAmount(1));       // minimum +1 on flat heals
 }
+
+TEST(Sw5eRules, force3_guardian_aura_tables_and_math) {
+    EXPECT_EQ(0, guardianAurasKnownLimit(0));
+    EXPECT_EQ(0, guardianAurasKnownLimit(2));
+    EXPECT_EQ(1, guardianAurasKnownLimit(3));
+    EXPECT_EQ(1, guardianAurasKnownLimit(9));
+    EXPECT_EQ(2, guardianAurasKnownLimit(10));
+    EXPECT_EQ(2, guardianAurasKnownLimit(17));
+    EXPECT_EQ(3, guardianAurasKnownLimit(18));
+    EXPECT_EQ(3, guardianAurasKnownLimit(50));
+
+    EXPECT_FLOAT_EQ(0.0f, guardianAuraRadiusMeters(2));
+    EXPECT_FLOAT_EQ(3.0f, guardianAuraRadiusMeters(3));
+    EXPECT_FLOAT_EQ(3.0f, guardianAuraRadiusMeters(8));
+    EXPECT_FLOAT_EQ(4.5f, guardianAuraRadiusMeters(9));
+    EXPECT_FLOAT_EQ(4.5f, guardianAuraRadiusMeters(16));
+    EXPECT_FLOAT_EQ(9.0f, guardianAuraRadiusMeters(17));
+    EXPECT_FLOAT_EQ(9.0f, guardianAuraRadiusMeters(50));
+
+    EXPECT_EQ(0, guardianConquestDamage(2));
+    EXPECT_EQ(1, guardianConquestDamage(3));
+    EXPECT_EQ(5, guardianConquestDamage(10));
+    EXPECT_EQ(9, guardianConquestDamage(18));
+
+    EXPECT_EQ(1, guardianHatredDamageBonus(-2));
+    EXPECT_EQ(1, guardianHatredDamageBonus(0));
+    EXPECT_EQ(4, guardianHatredDamageBonus(4));
+
+    EXPECT_EQ(0, guardianPresenceSaveBonus(-1));
+    EXPECT_EQ(0, guardianPresenceSaveBonus(0));
+    EXPECT_EQ(5, guardianPresenceSaveBonus(5));
+
+    EXPECT_EQ(1, guardianVigorTempHp(-1, 0));
+    EXPECT_EQ(3, guardianVigorTempHp(3, 1));
+    EXPECT_EQ(5, guardianVigorTempHp(2, 5));
+}

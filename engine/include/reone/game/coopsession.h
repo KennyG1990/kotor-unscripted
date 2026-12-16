@@ -250,6 +250,9 @@ public:
                                    float duration, const std::string &text);
     /** Host: throttled situational bark hook fired from native Creature::bark in combat. */
     void hostNotifyAutoCombatBark(const Creature &creature, resource::SoundSetEntry entry);
+    /** FORCE-3: Host -> client sync for Guardian Aura ground ring visual & first-entry floating text. */
+    void hostBroadcastGuardianAuraVisual(const Creature &creature, bool active);
+    void hostBroadcastAuraFloatingText(const Creature &creature, const std::string &label);
     /** Host: replicate synchronized world time (hour 0..24, cycleSec, enabled) to clients. */
     void hostBroadcastWorldClock(float hour, float cycleSeconds, bool enabled);
     /** Host: warn clients of an impending update restart so they hold connection instead of disconnecting. */
@@ -1226,6 +1229,7 @@ private:
     std::vector<ClientProjectile> _projectiles;
     std::vector<ClientFlyingSaber> _flyingSabers;
     std::map<uint32_t, ClientForceBlades> _clientForceBlades; // by host entity id
+    std::set<uint32_t> _clientGuardianAuras;                  // host entity ids showing golden Guardian Aura ring
     CoopReviveManager _reviveManager;
     std::vector<ClientReviveChannel> _clientRevives;
     void hostPushReviveEvents(const std::vector<ReviveEventOut> &events);

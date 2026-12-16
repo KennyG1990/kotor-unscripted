@@ -22,7 +22,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <deque>
+#include <limits>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -971,6 +974,30 @@ public:
     bool hasBeaconOfHope() const;
     void resetForce2State();
 
+    /** FORCE-3: SW5e Guardian Auras & Guardian Guard state. */
+    uint32_t guardianGuardTargetId() const { return _guardianGuardTargetId; }
+    void setGuardianGuardTarget(uint32_t targetId) { _guardianGuardTargetId = targetId; }
+    bool hasAuraOfConviction() const;
+    int auraHatredBonus() const;
+    int auraPresenceBonus() const;
+    bool hasAuraOfWarding() const;
+    bool hasActiveGuardianAura() const;
+    int tryConsumeAuraHatredBonus() const;
+    float protectionRedirectCooldown() const { return _protectionRedirectCooldown; }
+    void markProtectionRedirected() const { _protectionRedirectCooldown = sw5e::kRoundSeconds; }
+    int consumeConquestAuraDelta(int rawDamage) const;
+    void recordSpellSaveHalved(uint32_t spellId) const;
+    bool consumeSpellSaveHalved(uint32_t spellId) const;
+    void clearSpellSaveHalved(uint32_t spellId) const;
+    void forceGuardianAuraPulse();
+    bool hasGuardianAuraMember(uint32_t id) const { return _guardianAuraMembers.count(id) > 0; }
+    void setGuardianAuraMembers(std::set<uint32_t> members) { _guardianAuraMembers = std::move(members); }
+    void clearGuardianAuraMembers() { _guardianAuraMembers.clear(); }
+    void setGuardianAuraProjected(bool on) { _guardianAuraProjected = on; }
+    bool guardianAuraProjected() const { return _guardianAuraProjected; }
+    void clearGuardianAuraVisual();
+    void resetForce3State();
+
     // Wave 2 COMBAT-1 & FORCE-1 state
     float abilityCooldownRemaining(int spellId) const;
     void startAbilityCooldown(int spellId, float seconds);
@@ -1562,6 +1589,7 @@ private:
     void setKnockdownPhase(KnockdownPhase phase);
     void updateFormAuraVisual(float dt);
     void clearFormAuraVisual();
+    void updateGuardianAuraVisual(float dt);
     void updateEnemyFormAI(float dt);
     void updateTacticalAbilityTimers(float dt);
     void updateConcentrationState();
@@ -1589,6 +1617,18 @@ private:
     mutable float _duelistRerollCooldown {0.0f};
     float _gwmRepeatCooldown {0.0f};
     mutable ShatterpointState _shatterpoint;
+    uint32_t _guardianGuardTargetId {0};
+    float _guardianAuraTimer {0.0f};
+    bool _guardianAuraProjected {false};
+    float _guardianAuraPhase {0.0f};
+    bool _guardianAuraVisualActive {false};
+    std::set<uint32_t> _guardianAuraMembers;
+    mutable float _hatredAuraCooldown {0.0f};
+    mutable float _protectionRedirectCooldown {0.0f};
+    mutable float _conquestAuraCooldown {0.0f};
+    mutable int _conquestAuraMaxDmgThisRound {0};
+    mutable uint32_t _lastSpellSaveHalvedId {std::numeric_limits<uint32_t>::max()};
+    mutable uint64_t _lastSpellSaveHalvedTick {0};
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
     float _shortRestSeconds {0.0f};

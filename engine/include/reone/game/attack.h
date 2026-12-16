@@ -231,6 +231,7 @@ private:
 
         Source source;
         bool ranged;
+        bool hasWeapon {true};
         AttackResultType result;
         int roll;
         AttackBonusBreakdown attackBonusBreakdown;

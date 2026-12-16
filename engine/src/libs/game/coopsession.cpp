@@ -306,6 +306,7 @@ CoopSession::~CoopSession() {
         _clientForceBlades.clear();
     }
     _flyingSabers.clear();
+    _clientGuardianAuras.clear();
     _reviveManager.clear();
     _clientRevives.clear();
     if (isClient()) {
@@ -3162,6 +3163,7 @@ void CoopSession::clientEnterModule() {
         _clientForceBlades.clear();
     }
     _flyingSabers.clear();
+    _clientGuardianAuras.clear();
     _clientRevives.clear();
     _moduleLoaded = false;
     _idsEqual = 0;
@@ -3460,6 +3462,27 @@ void CoopSession::clientTick(float dt) {
                 } else {
                     auraSceneGraph->removeGroundTelegraph(auraId);
                 }
+                const std::string guardianAuraId = "guardian_aura_" + std::to_string(id);
+                if (_clientGuardianAuras.count(id) > 0) {
+                    if (!creature->isDead() && creature->visible() && creature->sceneNode() != nullptr) {
+                        constexpr float kTwoPi = 6.28318530718f;
+                        const float gPhase = std::fmod(static_cast<float>(_clientTicks) * -0.04f, kTwoPi);
+                        scene::GroundTelegraph gAura;
+                        gAura.id = guardianAuraId;
+                        gAura.shape = 4;
+                        gAura.center = creature->position();
+                        gAura.radius = 1.18f;
+                        gAura.innerRadius = 0.88f;
+                        gAura.facingRad = gPhase;
+                        gAura.arcRad = 1.25f;
+                        gAura.elapsed = 0.0f;
+                        gAura.duration = 0.35f;
+                        gAura.color = glm::vec3(0.95f, 0.84f, 0.34f);
+                        auraSceneGraph->upsertGroundTelegraph(std::move(gAura));
+                    } else {
+                        auraSceneGraph->removeGroundTelegraph(guardianAuraId);
+                    }
+                }
             }
         }
     }
@@ -3665,6 +3688,9 @@ void CoopSession::clientApplyEntity(const EntityRecord &record) {
         }
         _ids.unbindHost(id);
         _replicas.erase(it);
+        if (_clientGuardianAuras.erase(id) > 0 && _moduleLoaded && !graphics::isNoGpuMode()) {
+            _game._services.scene.graphs.get(kSceneMain).removeGroundTelegraph("guardian_aura_" + std::to_string(id));
+        }
         return;
     }
     auto &replica = _replicas[id];
@@ -4437,6 +4463,22 @@ void CoopSession::present(float alpha) {
                 aura.duration = 0.35f;
                 aura.color = vis.color;
                 _game._services.scene.graphs.get(kSceneMain).upsertGroundTelegraph(std::move(aura));
+            }
+            if (_clientGuardianAuras.count(id) > 0 && !creature.isDead() && creature.visible() && creature.sceneNode() != nullptr) {
+                constexpr float kTwoPi = 6.28318530718f;
+                const float gPhase = std::fmod((static_cast<float>(_clientTicks) + alpha) * -0.04f, kTwoPi);
+                scene::GroundTelegraph gAura;
+                gAura.id = "guardian_aura_" + std::to_string(id);
+                gAura.shape = 4;
+                gAura.center = glm::vec3(position.x, position.y, position.z);
+                gAura.radius = 1.18f;
+                gAura.innerRadius = 0.88f;
+                gAura.facingRad = gPhase;
+                gAura.arcRad = 1.25f;
+                gAura.elapsed = 0.0f;
+                gAura.duration = 0.35f;
+                gAura.color = glm::vec3(0.95f, 0.84f, 0.34f);
+                _game._services.scene.graphs.get(kSceneMain).upsertGroundTelegraph(std::move(gAura));
             }
             if (auto bfIt = _clientForceBlades.find(id); bfIt != _clientForceBlades.end() && bfIt->second.remaining > 0.0f) {
                 constexpr float kTwoPi = 6.28318530718f;

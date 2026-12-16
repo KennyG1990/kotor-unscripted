@@ -221,7 +221,24 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Reveal Shatterpoint",
         "Universal Power (Lv 5, 30 FP, Concentration 30s): Target within 18m makes a Will save. On failure, you gain Advantage vs it and it has Disadvantage vs you; on success, Advantage on your next attack only.",
         "Beacon of Hope",
-        "Light Side Power (Lv 3, 20 FP, Concentration 30s): Allies within 9m gain Advantage on Will saves and receive maximum healing from Force healing, Share Life, and medpacs."};
+        "Light Side Power (Lv 3, 20 FP, Concentration 30s): Allies within 9m gain Advantage on Will saves and receive maximum healing from Force healing, Share Life, and medpacs.",
+        // FORCE-3: SW5e Guardian Auras & Protection Guard (indices 116..131, resolved via kOwnStrRefFlag)
+        "Aura of Conquest",
+        "Guardian Aura (Passive, Lv 3+): Enemies within aura (3m/4.5m/9m) frightened of you start each round with 4 Slowed levels (root) and take psychic damage equal to half your Guardian level.",
+        "Aura of Conviction",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) gain Advantage on saving throws against Fear and Mind-Affecting effects.",
+        "Aura of Hatred",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) add your Charisma modifier (minimum +1) to their first main-hand melee weapon damage roll each round.",
+        "Aura of Presence",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) add your Wisdom modifier to all saving throws (does not stack with Battle Meditation or Force Valor).",
+        "Aura of Protection",
+        "Guardian Aura (Passive, Lv 3+): Gain Guardian Guard to designate an ally. Once per round while within aura and ready, spend your reaction to take their incoming damage unreduced instead.",
+        "Aura of Vigor",
+        "Guardian Aura (Passive, Lv 3+): At the start of each round, you and allies within your aura (3m/4.5m/9m) gain temporary HP equal to the higher of your Wisdom or Charisma modifier (min 1).",
+        "Aura of Warding",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) take half damage from Force powers (does not stack with other halving effects).",
+        "Guardian Guard",
+        "Instant Action (Aura of Protection): Designate one co-op ally within 18m to guard. Once per round inside your aura, your reaction redirects their incoming hit to you unreduced."};
     return kStrings;
 }
 
@@ -552,6 +569,8 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellForce2StartRow + 2, "SW_SENSE_SHATTERPOINT", 110, 111, "ip_mind", "1", "15", "1", "S", "0", "0", "0x1012", "2", "-", "5", "3", "3"},
         {kOwnSpellForce2StartRow + 3, "SW_REVEAL_SHATTERPOINT", 112, 113, "ip_mastermind", "1", "30", "1", "L", "0", "0", "0x1012", "5", "-", "17", "9", "11"},
         {kOwnSpellForce2StartRow + 4, "SW_BEACON_OF_HOPE", 114, 115, "ip_aura", "1", "20", "0", "P", "0", "0", "0x2301", "3", "G", "9", "5", "6"},
+        // FORCE-3: Guardian Guard instant row (row 332; granted by SW_AURA_PROTECTION)
+        {kOwnSpellForce3StartRow + 0, "SW_GUARDIAN_GUARD", 130, 131, "ip_f_shld_01", "1", "0", "0", "L", "0", "0", "0x1101", "1", "-", nullptr, nullptr, nullptr},
     };
     return kSpells;
 }
@@ -586,6 +605,14 @@ const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
         {kOwnFeatCombat4StartRow + 7, "SW_MASTERY_DUAL_WIELD", 94, 95, "ip_f_lght_01", "FEAT_SW_MASTERY_DUAL_WIELD", "1", "1", "317", "****", "4", "1", "2"},
         {kOwnFeatCombat4StartRow + 8, "SW_MASTERY_DEFENSE", 96, 97, "ip_f_shld_01", "FEAT_SW_MASTERY_DEFENSE", "1", "1", "320", "****", "4", "1", "2"},
         {kOwnFeatCombat4StartRow + 9, "SW_MASTERY_EQUILIBRIUM", 98, 99, "ip_f_aura_01", "FEAT_SW_MASTERY_EQUILIBRIUM", "1", "1", "321", "****", "4", "1", "2"},
+        // FORCE-3: SW5e Guardian Auras (rows 326..332) for Guardian / Weapon Master / Sith Marauder
+        {kOwnFeatForce3StartRow + 0, "SW_AURA_CONQUEST", 116, 117, "ip_f_mnd_01", "FEAT_SW_AURA_CONQUEST", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 1, "SW_AURA_CONVICTION", 118, 119, "ip_f_val_01", "FEAT_SW_AURA_CONVICTION", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 2, "SW_AURA_HATRED", 120, 121, "ip_f_str_01", "FEAT_SW_AURA_HATRED", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 3, "SW_AURA_PRESENCE", 122, 123, "ip_f_res_01", "FEAT_SW_AURA_PRESENCE", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 4, "SW_AURA_PROTECTION", 124, 125, "ip_f_shld_01", "FEAT_SW_AURA_PROTECTION", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 5, "SW_AURA_VIGOR", 126, 127, "ip_f_heal_01", "FEAT_SW_AURA_VIGOR", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 6, "SW_AURA_WARDING", 128, 129, "ip_f_aura_01", "FEAT_SW_AURA_WARDING", "0", "****", "****", "****", "3", "1", "1"},
     };
     return kFeats;
 }
@@ -718,6 +745,13 @@ void appendOwnFeatRows(
             const std::string listVal = def.solList ? def.solList : kDeletedCell;
             setCol(cells, "sct_list", listVal);
             setCol(cells, "jgd_list", listVal);
+        } else if (def.rowId >= kOwnFeatForce3StartRow && def.rowId < kOwnFeatForce3StartRow + 7) {
+            // Guardian Auras open to Jedi Guardian and prestige Guardian lines (Weapon Master / Sith Marauder).
+            setCol(cells, "jgd_list", "1");
+            setCol(cells, "jwm_list", "1");
+            setCol(cells, "wpm_list", "1");
+            setCol(cells, "sma_list", "1");
+            setCol(cells, "smr_list", "1");
         }
         setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
         setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);

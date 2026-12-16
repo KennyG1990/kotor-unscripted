@@ -689,6 +689,7 @@ void Creature::retireAreaRuntime(
     setMovementType(MovementType::None);
     clearFormAuraVisual();
     clearForceBlades();
+    clearGuardianAuraVisual();
     _blockingDoorId = script::kObjectInvalid;
     _blockedEventDoorId = script::kObjectInvalid;
 
@@ -2030,6 +2031,7 @@ void Creature::update(float dt) {
         updateLightsaberSoundPositions();
         updateLightsaberPresentationEffects(dt);
         updateFormAuraVisual(dt);
+        updateGuardianAuraVisual(dt);
     }
     updateLightsaberStow(false);
     updateDecay(dt);
@@ -2818,6 +2820,8 @@ void Creature::damage(
     _lightsaberPowerOverride.reset();
     setLightsabersPowered(false, true);
     clearFormAuraVisual();
+    clearGuardianAuraVisual();
+    tactical_abilities::clearProjectedGuardianAuras(_game, *this);
     endConcentration("death");
     clearForceBlades();
     // Death takes every effect but the equipped, innate and removefxondeath ones.
@@ -3787,11 +3791,15 @@ void Creature::runDisturbedScript(InventoryDisturbType type, uint32_t disturberI
 }
 
 void Creature::finishRest() {
-    if (_currentHitPoints < maxHitPoints()) {
-        setCurrentHitPoints(maxHitPoints());
+    const int fullHitPoints = maxHitPoints() + _temporaryHitPoints;
+    if (_currentHitPoints < fullHitPoints) {
+        setCurrentHitPoints(fullHitPoints);
     }
-    if (_currentForce < _maxForcePoints) {
-        _currentForce = _maxForcePoints;
+    const int fullForcePoints = _maxForcePoints + _temporaryForce;
+    if (_currentForce < fullForcePoints) {
+        _currentForce = static_cast<int16_t>(std::min(
+            fullForcePoints,
+            static_cast<int>(std::numeric_limits<int16_t>::max())));
     }
     onRested(sw5e::RestKind::Long); // COMBAT-2: the long-rest signal
     runRestedScript();
@@ -5421,7 +5429,28 @@ int Creature::gearCheckSavingThrow(int savingThrow) const {
 int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType, bool craftedItemsOnly) const {
     // Effects from one spell cast on this creature again do not add up; those
     // of different spells, items and scripts do.
+    auto isBmOrValorSpellId = [&](uint32_t spellId) -> bool {
+        if (spellId == static_cast<uint32_t>(SpellType::BattleMeditation) ||
+            spellId == static_cast<uint32_t>(SpellType::BattleMeditationPC) ||
+            spellId == static_cast<uint32_t>(SpellType::ImprovedBattleMeditationPC) ||
+            spellId == static_cast<uint32_t>(SpellType::MasterBattleMeditationPC) ||
+            spellId == static_cast<uint32_t>(SpellType::ForceMind) ||
+            spellId == static_cast<uint32_t>(SpellType::KnightMind) ||
+            spellId == static_cast<uint32_t>(SpellType::MindMastery)) {
+            return true;
+        }
+        if (auto *merge = _services.resource.k2Merge) {
+            for (int k2Row : {138, 139, 140}) {
+                int mapped = merge->mapK2Row("spells", k2Row);
+                if (mapped >= 0 && spellId == static_cast<uint32_t>(mapped)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     EffectModifierReducer effectModifiers;
+    EffectModifierReducer bmValorModifiers;
     for (const EffectInstance *appliedPtr : flatEffects()) {
         const EffectInstance &applied = *appliedPtr;
         if (!applied.hasLiveRuntimeSource()) {
@@ -5440,7 +5469,8 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
                     static_cast<SavingThrowType>(applied.integerParameter(2)),
                     savingThrow,
                     savingThrowType)) {
-                effectModifiers.addIncrease(
+                auto &targetReducer = isBmOrValorSpellId(applied.spellId) ? bmValorModifiers : effectModifiers;
+                targetReducer.addIncrease(
                     getEffectSourceKey(applied), applied.integerParameter(1), applied.integerParameter(0));
             }
             break;
@@ -5461,7 +5491,8 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
         }
     }
     constexpr int kUncapped = std::numeric_limits<int>::max() / 2;
-    int modifier = effectModifiers.totalIncrease(kUncapped) - effectModifiers.totalDecrease(kUncapped);
+    const int bmOrPresenceBonus = std::max(bmValorModifiers.totalIncrease(kUncapped), auraPresenceBonus());
+    int modifier = effectModifiers.totalIncrease(kUncapped) + bmOrPresenceBonus - effectModifiers.totalDecrease(kUncapped);
 
     for (const auto &[slot, item] : _equipment) {
         if (!item || !equippedItemPropertiesAreActive(slot)) {
@@ -5612,6 +5643,12 @@ static bool resolveSaveRoll(
         edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
     }
     if (savingThrow == kWillSavingThrow && creature.hasBeaconOfHope()) {
+        edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
+    }
+    if (creature.hasAuraOfConviction() &&
+        (savingThrowType == SavingThrowType::Fear ||
+         savingThrowType == SavingThrowType::MindAffecting ||
+         ccCategory == tactical_abilities::CcCategory::Fear)) {
         edge = sw5e::combineEdge(true, edge == sw5e::Edge::Disadvantage);
     }
     if (hostileSave &&
@@ -5822,6 +5859,45 @@ void Creature::updateFormAuraVisual(float dt) {
     aura.color = vis.color;
     _services.scene.graphs.get(_sceneName).upsertGroundTelegraph(std::move(aura));
     _formAuraActive = true;
+}
+
+void Creature::clearGuardianAuraVisual() {
+    if (!_guardianAuraVisualActive) {
+        return;
+    }
+    _guardianAuraVisualActive = false;
+    if (!graphics::isNoGpuMode() && !_sceneName.empty()) {
+        _services.scene.graphs.get(_sceneName).removeGroundTelegraph("guardian_aura_" + std::to_string(_id));
+    }
+}
+
+void Creature::updateGuardianAuraVisual(float dt) {
+    if (graphics::isNoGpuMode() || _sceneName.empty()) {
+        return;
+    }
+    const bool show = hasActiveGuardianAura() && visible() && _sceneNode != nullptr;
+    if (!show) {
+        clearGuardianAuraVisual();
+        return;
+    }
+    constexpr float kTwoPi = 6.28318530718f;
+    _guardianAuraPhase = std::fmod(_guardianAuraPhase + std::max(0.0f, dt) * 1.15f, kTwoPi);
+    if (_guardianAuraPhase < 0.0f) {
+        _guardianAuraPhase += kTwoPi;
+    }
+    scene::GroundTelegraph aura;
+    aura.id = "guardian_aura_" + std::to_string(_id);
+    aura.shape = 4;
+    aura.center = _position;
+    aura.radius = 1.18f;
+    aura.innerRadius = 0.88f;
+    aura.facingRad = kTwoPi - _guardianAuraPhase;
+    aura.arcRad = 1.25f;
+    aura.elapsed = 0.0f;
+    aura.duration = 0.35f;
+    aura.color = glm::vec3(0.95f, 0.84f, 0.34f);
+    _services.scene.graphs.get(_sceneName).upsertGroundTelegraph(std::move(aura));
+    _guardianAuraVisualActive = true;
 }
 
 void Creature::updateEnemyFormAI(float dt) {
@@ -9047,6 +9123,135 @@ void Creature::resetForce2State() {
     tactical_abilities::removeEffectsBySpellId(*this, tactical_abilities::kBeaconOfHope);
 }
 
+bool Creature::hasAuraOfConviction() const {
+    return !isDead() && hasActiveSpellEffect(*this, tactical_abilities::kAuraConvictionTag);
+}
+
+int Creature::auraHatredBonus() const {
+    if (isDead()) {
+        return 0;
+    }
+    int best = 0;
+    for (const auto &applied : _effects) {
+        if (applied.spellId == static_cast<uint32_t>(tactical_abilities::kAuraHatredTag) &&
+            applied.id != kUnassignedEffectId &&
+            applied.hasLiveRuntimeSource()) {
+            best = std::max(best, applied.integerParameter(1));
+        }
+    }
+    return best;
+}
+
+int Creature::auraPresenceBonus() const {
+    if (isDead()) {
+        return 0;
+    }
+    int best = 0;
+    for (const auto &applied : _effects) {
+        if (applied.spellId == static_cast<uint32_t>(tactical_abilities::kAuraPresenceTag) &&
+            applied.id != kUnassignedEffectId &&
+            applied.hasLiveRuntimeSource()) {
+            best = std::max(best, applied.integerParameter(1));
+        }
+    }
+    return best;
+}
+
+bool Creature::hasAuraOfWarding() const {
+    return !isDead() && hasActiveSpellEffect(*this, tactical_abilities::kAuraWardingTag);
+}
+
+bool Creature::hasActiveGuardianAura() const {
+    if (isDead() || _replicaDowned) {
+        return false;
+    }
+    if (auto *coop = _game.coop(); coop && coop->isDedicatedHostDummy(*this)) {
+        return false;
+    }
+    return tactical_abilities::guardianLineLevel(_attributes) >= 3 &&
+           tactical_abilities::hasAnyGuardianAura(_attributes);
+}
+
+int Creature::tryConsumeAuraHatredBonus() const {
+    if (_hatredAuraCooldown > 0.0f) {
+        return 0;
+    }
+    int bonus = auraHatredBonus();
+    if (bonus <= 0) {
+        return 0;
+    }
+    _hatredAuraCooldown = sw5e::kRoundSeconds;
+    return bonus;
+}
+
+int Creature::consumeConquestAuraDelta(int rawDamage) const {
+    if (rawDamage <= 0) {
+        return 0;
+    }
+    if (_conquestAuraCooldown <= 0.0f) {
+        _conquestAuraCooldown = sw5e::kRoundSeconds;
+        _conquestAuraMaxDmgThisRound = rawDamage;
+        return rawDamage;
+    }
+    if (rawDamage <= _conquestAuraMaxDmgThisRound) {
+        return 0;
+    }
+    int delta = rawDamage - _conquestAuraMaxDmgThisRound;
+    _conquestAuraMaxDmgThisRound = rawDamage;
+    return delta;
+}
+
+void Creature::recordSpellSaveHalved(uint32_t spellId) const {
+    if (spellId == std::numeric_limits<uint32_t>::max()) {
+        return;
+    }
+    _lastSpellSaveHalvedId = spellId;
+    _lastSpellSaveHalvedTick = _game.tickCount();
+}
+
+bool Creature::consumeSpellSaveHalved(uint32_t spellId) const {
+    if (spellId == std::numeric_limits<uint32_t>::max() || _lastSpellSaveHalvedId != spellId) {
+        return false;
+    }
+    const uint64_t nowTick = _game.tickCount();
+    const uint64_t maxAgeTicks = static_cast<uint64_t>(std::max(1, _game.tickRate()));
+    if (nowTick < _lastSpellSaveHalvedTick || (nowTick - _lastSpellSaveHalvedTick) > maxAgeTicks) {
+        return false;
+    }
+    return true;
+}
+
+void Creature::clearSpellSaveHalved(uint32_t spellId) const {
+    if (_lastSpellSaveHalvedId == spellId) {
+        _lastSpellSaveHalvedId = std::numeric_limits<uint32_t>::max();
+        _lastSpellSaveHalvedTick = 0;
+    }
+}
+
+void Creature::forceGuardianAuraPulse() {
+    _guardianAuraTimer = sw5e::kRoundSeconds;
+    tactical_abilities::updateGuardianAurasForCreature(_game, *this);
+}
+
+void Creature::resetForce3State() {
+    _guardianGuardTargetId = 0;
+    _guardianAuraTimer = 0.0f;
+    _hatredAuraCooldown = 0.0f;
+    _protectionRedirectCooldown = 0.0f;
+    _conquestAuraCooldown = 0.0f;
+    _conquestAuraMaxDmgThisRound = 0;
+    _lastSpellSaveHalvedId = std::numeric_limits<uint32_t>::max();
+    _lastSpellSaveHalvedTick = 0;
+    tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+    for (int32_t tag : {tactical_abilities::kAuraConvictionTag,
+                        tactical_abilities::kAuraHatredTag,
+                        tactical_abilities::kAuraPresenceTag,
+                        tactical_abilities::kAuraVigorTag,
+                        tactical_abilities::kAuraWardingTag}) {
+        tactical_abilities::removeEffectsBySpellId(*this, tag);
+    }
+}
+
 int Creature::superiorityMartialLevel() const {
     return tactical_abilities::martialClassLevel(_attributes);
 }
@@ -9247,6 +9452,18 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     if (_critKillBonusAttackCooldown > 0.0f) {
         _critKillBonusAttackCooldown = std::max(0.0f, _critKillBonusAttackCooldown - step);
     }
+    if (_hatredAuraCooldown > 0.0f) {
+        _hatredAuraCooldown = std::max(0.0f, _hatredAuraCooldown - step);
+    }
+    if (_protectionRedirectCooldown > 0.0f) {
+        _protectionRedirectCooldown = std::max(0.0f, _protectionRedirectCooldown - step);
+    }
+    if (_conquestAuraCooldown > 0.0f) {
+        _conquestAuraCooldown = std::max(0.0f, _conquestAuraCooldown - step);
+        if (_conquestAuraCooldown <= 0.0f) {
+            _conquestAuraMaxDmgThisRound = 0;
+        }
+    }
     if (_duelistRerollCooldown > 0.0f) {
         _duelistRerollCooldown = std::max(0.0f, _duelistRerollCooldown - step);
     }
@@ -9273,7 +9490,22 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         _lastLandedManeuverSpellId = 0;
         _lastLandedManeuverTargetId = 0;
         _lastLandedManeuverTtl = 0.0f;
+        if (_guardianAuraProjected) {
+            tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+        }
     } else {
+        if (_guardianAuraProjected && !hasActiveGuardianAura()) {
+            tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+            _guardianAuraTimer = 0.0f;
+        } else {
+            _guardianAuraTimer -= step;
+            if (_guardianAuraTimer <= 0.0f) {
+                _guardianAuraTimer = sw5e::kRoundSeconds;
+                if (hasActiveGuardianAura()) {
+                    tactical_abilities::updateGuardianAurasForCreature(_game, *this);
+                }
+            }
+        }
         if (_armedManeuverSeconds > 0.0f) {
             _armedManeuverSeconds = std::max(0.0f, _armedManeuverSeconds - step);
             if (_armedManeuverSeconds <= 0.0f) {
@@ -9447,6 +9679,7 @@ void Creature::updateForceBlades(float dt) {
         }
         auto dmg = std::make_shared<DamageEffect>(bladeDmg, DamageType::Blaster, DamagePower::Normal);
         dmg->setSaveFacingCreator(casterPtr);
+        dmg->setSaveFacingSpellId(tactical_abilities::kForceLightsabers);
         foe->applyEffect(dmg, DurationType::Instant);
         hitvisuals::presentOn(_game, _services, hitvisuals::kSparksMelee, *foe);
         if (++struck >= _forceBladesCount) {

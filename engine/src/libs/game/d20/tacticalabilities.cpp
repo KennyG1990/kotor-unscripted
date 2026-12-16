@@ -180,12 +180,37 @@ void addCombatFlashRing(Game &game, const std::string &id, const glm::vec3 &cent
     sceneGraph.addTransientPointLight(center + glm::vec3(0.0f, 0.0f, 1.0f), color, std::max(3.5f, radius), 1.8f, std::min(0.45f, duration));
 }
 
+bool hasTaggedEffect(const Object &object, int32_t spellId, uint32_t creatorId = 0) {
+    if (spellId < 0) {
+        return false;
+    }
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (const auto &applied : object.effects()) {
+        if (applied.spellId != targetId || applied.id == kUnassignedEffectId || !applied.hasLiveRuntimeSource()) {
+            continue;
+        }
+        if (creatorId == 0 || creatorId == kSavedEffectInvalidObjectId) {
+            return true;
+        }
+        auto bound = applied.boundCreator();
+        uint32_t effCreator = bound ? bound->id() : applied.creatorId;
+        if (effCreator == 0 || effCreator == kSavedEffectInvalidObjectId || effCreator == creatorId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 bool isEnemyBetween(Game &game, const Creature &a, const Creature &b) {
     if (a.id() == b.id() || game.services().game.reputes.phasesConflict(a.id(), b.id())) {
         return false;
     }
     return game.services().game.reputes.getIsEnemy(a, b);
 }
+
+namespace {
 
 bool isAllyBetween(Game &game, const Creature &a, const Creature &b) {
     if (a.id() == b.id()) {
@@ -196,6 +221,8 @@ bool isAllyBetween(Game &game, const Creature &a, const Creature &b) {
     }
     return a.faction() == b.faction();
 }
+
+} // namespace
 
 bool isCoopAllyOf(Game &game, const Creature &caster, const Creature &cand) {
     auto *coop = game.coop();
@@ -217,6 +244,8 @@ bool isCoopAllyOf(Game &game, const Creature &caster, const Creature &cand) {
     }
     return coop && coop->isRevivableCoopAlly(cand);
 }
+
+namespace {
 
 bool isRevivableAllyFor(Game &game, const Creature &caster, const Creature &cand) {
     if (cand.id() == caster.id()) {
@@ -430,6 +459,48 @@ bool hasAnyFightingStyle(const CreatureAttributes &attributes) {
     return false;
 }
 
+int guardianLineLevel(const CreatureAttributes &attributes, ClassType gaining) {
+    int level = attributes.getClassLevel(ClassType::JediGuardian) +
+                attributes.getClassLevel(ClassType::JediWeaponMaster) +
+                attributes.getClassLevel(ClassType::SithMarauder);
+    if (isGuardianLineClass(gaining)) {
+        ++level;
+    }
+    return level;
+}
+
+int ownedGuardianAuraCount(const CreatureAttributes &attributes) {
+    int count = 0;
+    for (int f = kFirstGuardianAuraFeat; f <= kLastGuardianAuraFeat; ++f) {
+        if (attributes.hasFeat(static_cast<FeatType>(f))) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool hasAnyGuardianAura(const CreatureAttributes &attributes) {
+    return ownedGuardianAuraCount(attributes) > 0;
+}
+
+bool isForcePowerSpell(Game &game, uint32_t spellId) {
+    if (spellId == std::numeric_limits<uint32_t>::max()) {
+        return false;
+    }
+    const int sid = static_cast<int>(spellId);
+    if (sid >= kFirstAbility && sid <= kLastAbility) {
+        return isForceAbility(sid);
+    }
+    auto spell = game.services().game.spells.get(static_cast<SpellType>(spellId));
+    if (!spell || spell->userType != 1) {
+        return false;
+    }
+    std::string lowerLabel = boost::to_lower_copy(spell->label);
+    return !boost::starts_with(lowerLabel, "g_") &&
+           !boost::starts_with(lowerLabel, "item") &&
+           lowerLabel.find("grenade") == std::string::npos;
+}
+
 float customAbilityCastRange(int spellId, float spellRange) {
     if (isStyleAbility(spellId) || spellId == kRescue || spellId == kShareLife || spellId == kSenseShatterpoint) {
         const float limit = isStyleAbility(spellId) ? sw5e::kStyleMarkRangeMeters : sw5e::kForce2ShortRangeMeters;
@@ -439,6 +510,9 @@ float customAbilityCastRange(int spellId, float spellRange) {
     if (spellId == kRevealShatterpoint) {
         const float maxCastDist = std::max(0.5f, sw5e::kForce2LongRangeMeters - 0.5f);
         return spellRange > 0.0f ? std::min(spellRange, maxCastDist) : maxCastDist;
+    }
+    if (spellId == kGuardianGuard) {
+        return std::max(0.5f, sw5e::kGuardianGuardCastRangeMeters - 0.5f);
     }
     if (spellId == kBeaconOfHope) {
         return 0.0f;
@@ -572,6 +646,9 @@ int abilityFromName(const std::string &name) {
     if (key == "331" || key == "beacon_of_hope" || key == "beacon" || key == "sw_beacon_of_hope") {
         return kBeaconOfHope;
     }
+    if (key == "332" || key == "guardian_guard" || key == "guard" || key == "sw_guardian_guard") {
+        return kGuardianGuard;
+    }
     return 0;
 }
 
@@ -641,6 +718,8 @@ const char *abilityName(int spellId) {
         return "Reveal Shatterpoint";
     case kBeaconOfHope:
         return "Beacon of Hope";
+    case kGuardianGuard:
+        return "Guardian Guard";
     default:
         return "Ability";
     }
@@ -684,6 +763,7 @@ float cooldownSeconds(int spellId) {
     case kSenseShatterpoint:
     case kRevealShatterpoint:
     case kBeaconOfHope:
+    case kGuardianGuard:
         return 0.0f;
     case kDuelistFeint:
         return 3.0f;
@@ -833,6 +913,9 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
     }
     if (attributes.hasFeat(static_cast<FeatType>(kFeatStyleEquilibrium))) {
         due.push_back(kEquilibriumMark);
+    }
+    if (attributes.hasFeat(static_cast<FeatType>(kFeatAuraProtection))) {
+        due.push_back(kGuardianGuard);
     }
 
     return due;
@@ -1149,6 +1232,7 @@ AbilityExecResult executeCustomAbility(
         int dmgAmt = std::max(6, static_cast<int>(std::lround((10.0f + static_cast<float>(level)) * dmgMult)));
         auto dmg = std::make_shared<DamageEffect>(dmgAmt, DamageType::Universal, DamagePower::Normal);
         dmg->setSaveFacingCreator(casterPtr);
+        dmg->setSaveFacingSpellId(spellId);
         tgtCreature->applyEffect(dmg, DurationType::Instant);
 
         bool boss = isBossLike(*tgtCreature);
@@ -1198,6 +1282,7 @@ AbilityExecResult executeCustomAbility(
             }
             auto dmg = std::make_shared<DamageEffect>(dmgAmt, DamageType::Universal, DamagePower::Normal);
             dmg->setSaveFacingCreator(casterPtr);
+            dmg->setSaveFacingSpellId(spellId);
             foe->applyEffect(dmg, DurationType::Instant);
             if (!isBossLike(*foe) && !foe->isDead()) {
                 glm::vec2 away(foe->position().x - caster.position().x, foe->position().y - caster.position().y);
@@ -1315,6 +1400,7 @@ AbilityExecResult executeCustomAbility(
             int beforeHp = std::max(0, foe->currentHitPoints());
             auto dmg = std::make_shared<DamageEffect>(hpPerTarget, DamageType::Universal, DamagePower::Normal);
             dmg->setSaveFacingCreator(casterPtr);
+            dmg->setSaveFacingSpellId(spellId);
             foe->applyEffect(dmg, DurationType::Instant);
             int actualHp = std::max(1, beforeHp - std::max(0, foe->currentHitPoints()));
             totalHpDrained += actualHp;
@@ -2107,6 +2193,62 @@ AbilityExecResult executeCustomAbility(
         return {true, "ok"};
     }
 
+    case kGuardianGuard: {
+        if (!cheat &&
+            (!caster.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraProtection)) ||
+             guardianLineLevel(caster.attributes()) < 3)) {
+            game.floatingText().addMessage(caster, "Requires Aura of Protection (Guardian 3+)");
+            return {false, "not_learned"};
+        }
+        std::shared_ptr<Creature> tgtCreature;
+        if (target && target.get() != &caster) {
+            tgtCreature = std::dynamic_pointer_cast<Creature>(target);
+            if (!tgtCreature || tgtCreature->isDead() || tgtCreature->isReplicaDowned() ||
+                tgtCreature->plotFlag() || !isCoopAllyOf(game, caster, *tgtCreature)) {
+                game.floatingText().addMessage(caster, "Invalid guard target");
+                return {false, "invalid_target"};
+            }
+            if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kGuardianGuardCastRangeMeters) {
+                game.floatingText().addMessage(caster, "Out of range");
+                return {false, "out_of_range"};
+            }
+        } else {
+            float bestDist = sw5e::kGuardianGuardCastRangeMeters + 0.01f;
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto cand = std::static_pointer_cast<Creature>(obj);
+                if (!cand || cand.get() == &caster || cand->isDead() || cand->isReplicaDowned() ||
+                    cand->plotFlag() || !isCoopAllyOf(game, caster, *cand)) {
+                    continue;
+                }
+                float dist = glm::distance(caster.position(), cand->position());
+                if (dist <= sw5e::kGuardianGuardCastRangeMeters &&
+                    (dist < bestDist - 1e-4f ||
+                     (std::abs(dist - bestDist) <= 1e-4f && (!tgtCreature || cand->id() < tgtCreature->id())))) {
+                    bestDist = dist;
+                    tgtCreature = cand;
+                }
+            }
+            if (!tgtCreature) {
+                game.floatingText().addMessage(caster, "No ally to guard in range");
+                return {false, "no_ally"};
+            }
+        }
+        spendCostAndStartCooldown();
+        caster.setGuardianGuardTarget(tgtCreature->id());
+        addCombatFlashRing(game, "force3_guard_" + std::to_string(caster.id()),
+                           tgtCreature->position(), 1.3f, glm::vec3(0.95f, 0.84f, 0.34f), 0.45f);
+        game.floatingText().addMessage(*tgtCreature, "GUARDING " + tgtCreature->name());
+        if (auto *coop = game.coop()) {
+            coop->hostBroadcastAuraFloatingText(*tgtCreature, "GUARDED BY " + caster.name());
+        }
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " guards " + tgtCreature->name() + " via Aura of Protection");
+        return {true, "ok"};
+    }
+
     default:
         return {false, "unknown"};
     }
@@ -2630,6 +2772,257 @@ void tryTriggerDefenseMasteryShove(Game &game, Creature &attacker, Creature &def
         &attacker,
         defender.name() + " Defense Mastery shove vs " + attacker.name() +
             " (DC " + std::to_string(dc) + ": " + outcome + ")");
+}
+
+void clearProjectedGuardianAuras(Game &game, Creature &guardian) {
+    guardian.clearGuardianAuraMembers();
+    guardian.setGuardianAuraProjected(false);
+    guardian.setGuardianGuardTarget(0);
+    guardian.clearGuardianAuraVisual();
+    if (auto *coop = game.coop(); coop && coop->isHost()) {
+        coop->hostBroadcastGuardianAuraVisual(guardian, false);
+    }
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return;
+    }
+    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+        if (!obj) {
+            continue;
+        }
+        for (int32_t tag : {kAuraConvictionTag, kAuraHatredTag, kAuraPresenceTag, kAuraWardingTag}) {
+            removeEffectsBySpellIdFromCreator(*obj, tag, guardian.id());
+        }
+    }
+}
+
+namespace {
+
+class GuardianAuraTagEffect final : public VisualEffect {
+public:
+    GuardianAuraTagEffect(int bonus, ServicesView &services) :
+        VisualEffect(-1, false, services) {
+        setSaveFacingInteger(1, bonus);
+    }
+};
+
+} // namespace
+
+void updateGuardianAurasForCreature(Game &game, Creature &guardian) {
+    auto *coop = game.coop();
+    if (coop && coop->isClient()) {
+        return;
+    }
+    if (!guardian.hasActiveGuardianAura()) {
+        if (guardian.guardianAuraProjected()) {
+            clearProjectedGuardianAuras(game, guardian);
+        }
+        return;
+    }
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return;
+    }
+
+    const int gLevel = guardianLineLevel(guardian.attributes());
+    const float radius = std::min(sw5e::guardianAuraRadiusMeters(gLevel), sw5e::kGuardianAuraNearTierCapMeters);
+    if (radius <= 0.0f) {
+        if (guardian.guardianAuraProjected()) {
+            clearProjectedGuardianAuras(game, guardian);
+        }
+        return;
+    }
+
+    guardian.setGuardianAuraProjected(true);
+    if (coop) {
+        coop->hostBroadcastGuardianAuraVisual(guardian, true);
+    }
+
+    const bool hasConquest = guardian.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraConquest));
+    const bool hasConviction = guardian.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraConviction));
+    const bool hasHatred = guardian.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraHatred));
+    const bool hasPresence = guardian.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraPresence));
+    const bool hasVigor = guardian.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraVigor));
+    const bool hasWarding = guardian.hasEffectiveFeat(static_cast<FeatType>(kFeatAuraWarding));
+
+    const int hatredBonus = sw5e::guardianHatredDamageBonus(guardian.getEffectiveAbilityModifier(Ability::Charisma));
+    const int presenceBonus = sw5e::guardianPresenceSaveBonus(guardian.getEffectiveAbilityModifier(Ability::Wisdom));
+    const int vigorHp = sw5e::guardianVigorTempHp(
+        guardian.getEffectiveAbilityModifier(Ability::Wisdom),
+        guardian.getEffectiveAbilityModifier(Ability::Charisma));
+    const int conquestDmg = sw5e::guardianConquestDamage(gLevel);
+
+    auto guardianPtr = game.getObjectById(guardian.id());
+    std::set<uint32_t> nextMembers;
+    const auto creatures = area->getObjectsByType(ObjectType::Creature);
+
+    auto notifyEntry = [&](Creature &ally, const std::string &label) {
+        game.floatingText().addMessage(ally, label);
+        if (coop) {
+            coop->hostBroadcastAuraFloatingText(ally, label);
+        }
+    };
+
+    for (const auto &obj : creatures) {
+        auto cand = std::static_pointer_cast<Creature>(obj);
+        if (!cand || !cand->isRuntimeLive()) {
+            continue;
+        }
+        const bool alive = !cand->isDead() && !cand->isReplicaDowned();
+        const bool inRadius = alive && glm::distance(guardian.position(), cand->position()) <= radius;
+
+        // Conquest targets frightened enemies of this guardian only (including LinkEffects-wrapped); never affects allies.
+        if (hasConquest && inRadius && !cand->plotFlag() && isEnemyBetween(game, guardian, *cand)) {
+            bool frightenedOfGuardian = false;
+            for (const EffectInstance *appliedPtr : cand->flatEffects()) {
+                const EffectInstance &applied = *appliedPtr;
+                if (!applied.hasLiveRuntimeSource()) {
+                    continue;
+                }
+                const EffectType et = applied.type();
+                if (et != EffectType::Frightened &&
+                    et != EffectType::Horrified &&
+                    et != EffectType::CutSceneHorrified) {
+                    continue;
+                }
+                auto bound = applied.boundCreator();
+                const uint32_t effCreator = bound ? bound->id() : applied.creatorId;
+                if (effCreator == guardian.id()) {
+                    frightenedOfGuardian = true;
+                    break;
+                }
+            }
+            if (frightenedOfGuardian) {
+                cand->applySlowedLevels(4, sw5e::kRoundSeconds, guardianPtr);
+                int delta = cand->consumeConquestAuraDelta(conquestDmg);
+                if (delta > 0 && !cand->isDead()) {
+                    auto dmg = std::make_shared<DamageEffect>(delta, DamageType::Universal, DamagePower::Normal);
+                    dmg->setSaveFacingCreator(guardianPtr);
+                    dmg->setSaveFacingSpellId(kAuraConquestTag);
+                    cand->applyEffect(std::move(dmg), DurationType::Instant);
+                    emitHostLog(
+                        game,
+                        &guardian,
+                        cand.get(),
+                        guardian.name() + "'s Aura of Conquest deals " + std::to_string(delta) +
+                            " psychic damage to " + cand->name());
+                }
+            }
+        }
+
+        const bool hadConvBefore = hasTaggedEffect(*cand, kAuraConvictionTag);
+        const bool hadHatBefore = hasTaggedEffect(*cand, kAuraHatredTag);
+        const bool hadPresBefore = hasTaggedEffect(*cand, kAuraPresenceTag);
+        const bool hadWardBefore = hasTaggedEffect(*cand, kAuraWardingTag);
+        const bool hadVigorBefore = hasTaggedEffect(*cand, kAuraVigorTag);
+
+        for (int32_t tag : {kAuraConvictionTag, kAuraHatredTag, kAuraPresenceTag, kAuraWardingTag}) {
+            removeEffectsBySpellIdFromCreator(*cand, tag, guardian.id());
+        }
+
+        const bool eligibleAlly = inRadius && isCoopAllyOf(game, guardian, *cand);
+        if (!eligibleAlly) {
+            continue;
+        }
+
+        nextMembers.insert(cand->id());
+        const bool wasMember = guardian.hasGuardianAuraMember(cand->id());
+
+        if (hasConviction) {
+            auto eff = std::make_shared<VisualEffect>(-1, false, game.services());
+            applyTaggedTempEffect(*cand, guardianPtr, kAuraConvictionTag, std::move(eff), sw5e::kRoundSeconds);
+            if (!wasMember && !hadConvBefore) {
+                notifyEntry(*cand, "Aura of Conviction");
+            }
+        }
+        if (hasHatred && hatredBonus > 0) {
+            auto eff = std::make_shared<GuardianAuraTagEffect>(hatredBonus, game.services());
+            applyTaggedTempEffect(*cand, guardianPtr, kAuraHatredTag, std::move(eff), sw5e::kRoundSeconds);
+            if (!wasMember && !hadHatBefore) {
+                notifyEntry(*cand, "Aura of Hatred");
+            }
+        }
+        if (hasPresence && presenceBonus > 0) {
+            auto eff = std::make_shared<GuardianAuraTagEffect>(presenceBonus, game.services());
+            applyTaggedTempEffect(*cand, guardianPtr, kAuraPresenceTag, std::move(eff), sw5e::kRoundSeconds);
+            if (!wasMember && !hadPresBefore) {
+                notifyEntry(*cand, "Aura of Presence");
+            }
+        }
+        if (hasWarding) {
+            auto eff = std::make_shared<VisualEffect>(-1, false, game.services());
+            applyTaggedTempEffect(*cand, guardianPtr, kAuraWardingTag, std::move(eff), sw5e::kRoundSeconds);
+            if (!wasMember && !hadWardBefore) {
+                notifyEntry(*cand, "Aura of Warding");
+            }
+        }
+        if (hasVigor && vigorHp > 0) {
+            auto eff = std::make_shared<TemporaryHitPointsEffect>(vigorHp);
+            applyTaggedTempEffect(*cand, guardianPtr, kAuraVigorTag, std::move(eff), sw5e::kRoundSeconds + 0.15f);
+            if (!wasMember && !hadVigorBefore && hasTaggedEffect(*cand, kAuraVigorTag)) {
+                notifyEntry(*cand, "Aura of Vigor");
+            }
+        }
+    }
+
+    guardian.setGuardianAuraMembers(std::move(nextMembers));
+}
+
+bool tryRedirectProtectionDamage(
+    Game &game,
+    Creature &defender,
+    const Object *attacker,
+    int incomingDamage,
+    std::shared_ptr<Creature> &outGuardian) {
+    outGuardian.reset();
+    if (incomingDamage <= 0 || defender.isDead() || defender.isReplicaDowned() ||
+        defender.protectionRedirectCooldown() > 0.0f) {
+        return false;
+    }
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return false;
+    }
+
+    std::shared_ptr<Creature> bestGuardian;
+    uint32_t bestId = std::numeric_limits<uint32_t>::max();
+    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+        auto cand = std::static_pointer_cast<Creature>(obj);
+        if (!cand || cand.get() == &defender || cand.get() == attacker ||
+            !cand->isRuntimeLive() || cand->isDead() || cand->isReplicaDowned() ||
+            cand->currentHitPoints() <= 0) {
+            continue;
+        }
+        if (cand->guardianGuardTargetId() != defender.id()) {
+            continue;
+        }
+        const int gLevel = guardianLineLevel(cand->attributes());
+        if (gLevel < 3 || !cand->hasEffectiveFeat(static_cast<FeatType>(kFeatAuraProtection)) ||
+            !cand->hasActiveGuardianAura() || !cand->reactionReady()) {
+            continue;
+        }
+        const float radius = std::min(sw5e::guardianAuraRadiusMeters(gLevel), sw5e::kGuardianAuraNearTierCapMeters);
+        if (glm::distance(cand->position(), defender.position()) > radius) {
+            continue;
+        }
+        if (!isCoopAllyOf(game, *cand, defender)) {
+            continue;
+        }
+        if (cand->id() < bestId) {
+            bestId = cand->id();
+            bestGuardian = std::move(cand);
+        }
+    }
+
+    if (!bestGuardian || !bestGuardian->tryConsumeReaction(attacker, false)) {
+        return false;
+    }
+    defender.markProtectionRedirected();
+    outGuardian = std::move(bestGuardian);
+    return true;
 }
 
 } // namespace tactical_abilities

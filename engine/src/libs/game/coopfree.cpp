@@ -862,7 +862,8 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         writeAttributes(creature->attributes(), guest);
         guest.xp = static_cast<int32_t>(creature->xp());
         guest.baseHp = static_cast<int16_t>(std::clamp(creature->hitPoints(), 1, 32767));
-        guest.currentHp = creature->isDead() ? 1 : static_cast<int16_t>(std::clamp(creature->currentHitPoints(), 1, 32767));
+        const int realHp = creature->currentHitPoints() - creature->temporaryHitPoints();
+        guest.currentHp = creature->isDead() ? 1 : static_cast<int16_t>(std::clamp(realHp, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(creature->forcePoints(), 0, 32767));
         guest.goodEvil = static_cast<uint8_t>(creature->goodEvil());
         // COMBAT-2: pools ride in the record, so a reconnect does not refill them.
@@ -950,6 +951,7 @@ void CoopSession::hostDespawnGuest(HostClient &client) {
     auto module = _game.module();
     if (creature && module && module->area()) {
         hostRememberAwaySpot(client, *creature);
+        tactical_abilities::clearProjectedGuardianAuras(_game, *creature);
         creature->clearAllActions();
         module->area()->destroyObject(*creature);
         flushDestroyedObjects(*module->area());
@@ -3492,7 +3494,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 return "coopsandbox move: invalid hp";
             }
             if (hpVal > 0 && !creature->isDead()) {
-                creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())));
+                creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())) + creature->temporaryHitPoints());
             }
         }
         const glm::vec3 finalPos = creature->position();
@@ -3535,7 +3537,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
         } else {
             int targetHp = std::max(1, static_cast<int>((static_cast<int64_t>(creature->maxHitPoints()) * hpPct) / 100));
-            creature->setCurrentHitPoints(std::max(creature->currentHitPoints(), targetHp));
+            creature->setCurrentHitPoints(std::max(creature->currentHitPoints(), targetHp + creature->temporaryHitPoints()));
         }
         creature->deactivateCombat(0.0f);
         creature->clearAllActions();
@@ -3775,9 +3777,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     return "coopsandbox tune_npc: invalid heal delta";
                 }
                 healDelta = std::clamp(healDelta, 1, 50000);
-                int actualMax = std::max(1, creature->maxHitPoints());
+                int actualCap = std::max(1, creature->maxHitPoints()) + creature->temporaryHitPoints();
                 int curHp = std::max(0, creature->currentHitPoints());
-                creature->setCurrentHitPoints(std::min(actualMax, curHp + healDelta));
+                creature->setCurrentHitPoints(std::min(actualCap, curHp + healDelta));
             } else {
                 bool isMult = false;
                 std::string numStr = hpSpec;
@@ -3803,15 +3805,16 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
                 desiredMaxHp = std::clamp(desiredMaxHp, 50, 50000);
                 int curMax = std::max(1, creature->maxHitPoints());
-                int curHp = std::max(0, creature->currentHitPoints());
+                int tempHp = creature->temporaryHitPoints();
+                int curRealHp = std::max(0, creature->currentHitPoints() - tempHp);
                 int safeBase = std::min(desiredMaxHp, 30000);
                 creature->setMaxHitPoints(safeBase);
                 int actualMax = creature->maxHitPoints();
-                if (curHp >= curMax) {
-                    creature->setCurrentHitPoints(actualMax);
-                } else if (curHp > 0) {
-                    int scaledCur = std::max(1, static_cast<int>(std::lround(static_cast<double>(curHp) * actualMax / curMax)));
-                    creature->setCurrentHitPoints(std::min(actualMax, scaledCur));
+                if (curRealHp >= curMax) {
+                    creature->setCurrentHitPoints(actualMax + tempHp);
+                } else if (curRealHp > 0) {
+                    int scaledCur = std::max(1, static_cast<int>(std::lround(static_cast<double>(curRealHp) * actualMax / curMax)));
+                    creature->setCurrentHitPoints(std::min(actualMax, scaledCur) + tempHp);
                 }
             }
         }
@@ -4633,6 +4636,157 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "";
         }
         return "coopsandbox force2: expected status, grant, or cast";
+    }
+
+    // FORCE-3: SW5e Guardian Auras inspection, granting, guard targeting, and pulse.
+    if (op == "force3") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox force3 <obj_id|player> [status | grant <aura|326_332> | guard [target_obj] | tick]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto auraFeatFromArg = [](const std::string &token) -> int {
+            int fid = 0;
+            try {
+                size_t used = 0;
+                int parsed = std::stoi(token, &used);
+                if (used == token.size() &&
+                    parsed >= tactical_abilities::kFirstGuardianAuraFeat &&
+                    parsed <= tactical_abilities::kLastGuardianAuraFeat) {
+                    return parsed;
+                }
+            } catch (...) {
+            }
+            std::string key = boost::to_lower_copy(token);
+            if (key == "conquest" || key == "aura_of_conquest" || key == "sw_aura_conquest") {
+                fid = tactical_abilities::kFeatAuraConquest;
+            } else if (key == "conviction" || key == "aura_of_conviction" || key == "sw_aura_conviction") {
+                fid = tactical_abilities::kFeatAuraConviction;
+            } else if (key == "hatred" || key == "aura_of_hatred" || key == "sw_aura_hatred") {
+                fid = tactical_abilities::kFeatAuraHatred;
+            } else if (key == "presence" || key == "aura_of_presence" || key == "sw_aura_presence") {
+                fid = tactical_abilities::kFeatAuraPresence;
+            } else if (key == "protection" || key == "aura_of_protection" || key == "sw_aura_protection") {
+                fid = tactical_abilities::kFeatAuraProtection;
+            } else if (key == "vigor" || key == "aura_of_vigor" || key == "sw_aura_vigor") {
+                fid = tactical_abilities::kFeatAuraVigor;
+            } else if (key == "warding" || key == "aura_of_warding" || key == "sw_aura_warding") {
+                fid = tactical_abilities::kFeatAuraWarding;
+            }
+            return fid;
+        };
+        auto writeStatus = [&]() {
+            const int gLevel = tactical_abilities::guardianLineLevel(creature->attributes());
+            boost::json::array auras;
+            for (int f = tactical_abilities::kFirstGuardianAuraFeat;
+                 f <= tactical_abilities::kLastGuardianAuraFeat;
+                 ++f) {
+                if (creature->hasEffectiveFeat(static_cast<FeatType>(f))) {
+                    auras.push_back(f);
+                }
+            }
+            out["id"] = creature->id();
+            out["guardian_level"] = gLevel;
+            out["auras_limit"] = sw5e::guardianAurasKnownLimit(gLevel);
+            out["aura_radius"] = sw5e::guardianAuraRadiusMeters(gLevel);
+            out["auras"] = std::move(auras);
+            out["active_aura"] = creature->hasActiveGuardianAura();
+            out["guard_target"] = creature->guardianGuardTargetId();
+            out["conviction"] = creature->hasAuraOfConviction();
+            out["hatred_bonus"] = creature->auraHatredBonus();
+            out["presence_bonus"] = creature->auraPresenceBonus();
+            out["warding"] = creature->hasAuraOfWarding();
+            out["temp_hp"] = creature->temporaryHitPoints();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["reaction_ready"] = creature->reactionReady();
+            out["x"] = creature->position().x;
+            out["y"] = creature->position().y;
+            out["z"] = creature->position().z;
+        };
+        auto syncForce3OwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+                hostSyncGuest(*owner, true);
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force3 <obj_id|player> grant <aura|326_332>";
+            }
+            int fid = auraFeatFromArg(args[3]);
+            if (fid < tactical_abilities::kFirstGuardianAuraFeat ||
+                fid > tactical_abilities::kLastGuardianAuraFeat) {
+                return "coopsandbox force3 grant: aura must be 326..332 or aura name";
+            }
+            creature->attributes().addFeat(static_cast<FeatType>(fid));
+            if (fid == tactical_abilities::kFeatAuraProtection) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+            }
+            syncForce3OwnerSheet();
+            if (creature->hasActiveGuardianAura()) {
+                creature->forceGuardianAuraPulse();
+            }
+            out["ok"] = true;
+            out["feat"] = fid;
+            writeStatus();
+            return "";
+        }
+        if (verb == "guard") {
+            if (args.size() >= 4 && (args[3] == "clear" || args[3] == "0")) {
+                creature->setGuardianGuardTarget(0);
+                out["ok"] = true;
+                out["reason"] = "cleared";
+                writeStatus();
+                return "";
+            }
+            auto spell = _game.services().game.spells.get(
+                static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+            if (!spell) {
+                return "coopsandbox force3 guard: SW_GUARDIAN_GUARD not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 4 && !args[3].empty() && args[3] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[3], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = tactical_abilities::kGuardianGuard;
+            writeStatus();
+            return "";
+        }
+        if (verb == "tick") {
+            creature->forceGuardianAuraPulse();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox force3: expected status, grant, guard, or tick";
     }
 
     // COMBAT-2: caster concentration inspection and verification harness.
@@ -5545,7 +5699,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!creature || !creature->isRuntimeLive()) {
             return "no such creature";
         }
-        creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())));
+        creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())) + creature->temporaryHitPoints());
         out["ok"] = true;
         out["id"] = creature->id();
         out["hp"] = creature->currentHitPoints();
@@ -6798,7 +6952,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
             creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints());
+            creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
             if (fpDelta > 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
@@ -6809,7 +6963,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             guest.currentHp = guest.baseHp;
         }
         writeAttributes(attrs, guest);
-        guest.currentHp = creature && creature->isRuntimeLive() ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints())) : guest.baseHp;
+        guest.currentHp = (creature && creature->isRuntimeLive())
+                              ? static_cast<int16_t>(std::clamp(creature->currentHitPoints() - creature->temporaryHitPoints(), 1, 32767))
+                              : guest.baseHp;
 
         client->sheetSent.clear();
         client->inventorySent.clear();
@@ -6885,7 +7041,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
             creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints());
+            creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
             if (fpDelta > 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
@@ -6894,7 +7050,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->syncSuperiorityPool();
         }
         writeAttributes(attrs, guest);
-        guest.currentHp = creature && creature->isRuntimeLive() ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints())) : guest.baseHp;
+        guest.currentHp = (creature && creature->isRuntimeLive())
+                              ? static_cast<int16_t>(std::clamp(creature->currentHitPoints() - creature->temporaryHitPoints(), 1, 32767))
+                              : guest.baseHp;
 
         client->sheetSent.clear();
         client->inventorySent.clear();
@@ -8077,6 +8235,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         guest.baseFp = static_cast<int16_t>(newBaseFp);
 
         if (creature && creature->isRuntimeLive()) {
+            if (creature->temporaryHitPoints() > 0 &&
+                creature->currentHitPoints() <= creature->temporaryHitPoints()) {
+                creature->setCurrentHitPoints(creature->temporaryHitPoints() + 1);
+            }
+            creature->resetForce3State();
             creature->attributes() = fresh;
             int fpDelta = newBaseFp - creature->forcePoints();
             if (fpDelta != 0) {
@@ -8085,7 +8248,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->recalculateForcePoints();
             creature->setCurrentForcePoints(creature->maxForcePoints());
             creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints());
+            creature->setCurrentHitPoints(creature->maxHitPoints() + creature->temporaryHitPoints());
             creature->setXP(guest.xp);
             creature->removeChargePool(sw5e::kSuperiorityPoolId);
             creature->removeChargePool(sw5e::kLuckPoolId);
@@ -8111,7 +8274,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             guest.chargePools.end());
         writeAttributes(fresh, guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
-                              ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints()))
+                              ? static_cast<int16_t>(std::min(32767, std::max(1, creature->currentHitPoints() - creature->temporaryHitPoints())))
                               : guest.baseHp;
 
         client->sheetSent.clear();
