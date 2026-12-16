@@ -54,6 +54,7 @@ jobs:
           tests/test_vendor_recovery.py
           tests/test_vendor_expiry.py
           tests/test_vendor_claims.py
+          tests/test_vendor_fees.py
           tests/test_savepoints.py
           tests/test_server_checkpoint.py
           tests/test_status_snapshot.py
