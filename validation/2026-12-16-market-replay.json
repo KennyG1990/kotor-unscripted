@@ -1,0 +1,72 @@
+{
+  "task": 591,
+  "specs": [
+    586,
+    588
+  ],
+  "revision": "50610f0bcf78461c75ea212270a4db9d19cbde54",
+  "date_utc": "2026-12-16",
+  "platform": "Windows Python 3.12.10",
+  "authority": "Codex local diagnostics only",
+  "status": "PARTIAL",
+  "python": {
+    "matrix": "90 files selected by ci.yml",
+    "passed": 2217,
+    "skipped": 1,
+    "reason": "No staged library directory",
+    "exit_code": 0,
+    "sha256": "a98ce4a0d7293839e5f32d6441d262560c715e2dc5c210f29c5b143a2842b2e5"
+  },
+  "native": {
+    "engine_sha256": "63486cdc7bc13e8a2e03ac3e1c4fea6b325669cf296d124217cbe07f8a006e3e",
+    "clients": 2,
+    "mode": "K1 hidden loopback, 1280x720, low textures",
+    "exit_code": 0,
+    "remaining_engines": 0,
+    "passed": [
+      "Vex shelf",
+      "Lyra shelf",
+      "first deed",
+      "first consignment",
+      "next_listing_id refused before spending",
+      "next_listing_id original ledger intact",
+      "next_vendor_id refused before spending",
+      "next_vendor_id original ledger intact",
+      "second deed",
+      "second consignment",
+      "one charge and item",
+      "normal ledger sent",
+      "normal menu open",
+      "normal rendered",
+      "one returned via menu",
+      "repeat refused",
+      "native grant then lost reply",
+      "no second claim",
+      "buyer blocked",
+      "held ledger sent",
+      "held menu open",
+      "held rendered",
+      "client profiles survived shutdown",
+      "cold owners listings",
+      "cold owners player_vendors",
+      "successful return saved once",
+      "prior inventory plus durable hold",
+      "buyer still blocked",
+      "no retry across restart",
+      "reopened ledger sent",
+      "reopened menu open",
+      "reopened rendered"
+    ],
+    "script_sha256": "cb0bb6e72876a12e66059e4472d1df2e94d5e9a0c1594e653fe3505ff32cd05c",
+    "log_sha256": "5058db5de21931184a9bd1352a8475f6b7d402a017af230eb34252a2c8f72496",
+    "report_sha256": "c5225923a878aee0bd76f90b7865ce896711f1e42879bc8d54b38a2097dfeab2",
+    "frames": {
+      "normal": "23bd8a4ae950a17943759df85cfbef0b40e30ab031a55f586d8ad7a08acbf622",
+      "held": "28811caf3c96de01b2375fffd9d0f8b9978d746529a8202463c4508141c6b374",
+      "reopened": "28811caf3c96de01b2375fffd9d0f8b9978d746529a8202463c4508141c6b374"
+    },
+    "observed": "Owner menu returned one copy. A second grant lost its reply. Pre-shutdown SQLite backup restored in restarted engines. The item stayed unavailable for resale and retry. Warning visible before and after restart. Offline report returned one unconfirmed reclaim.",
+    "limits": "Injected loss after native grant. No process crash in this run. One separate device and independent verification remain untested."
+  },
+  "resource_note": "Full reserve polled by harness. One external GPU reading of 762 MiB during client startup was below 768. Harness did not sample that dip. Repeat on a quieter host for a clean resource result."
+}
