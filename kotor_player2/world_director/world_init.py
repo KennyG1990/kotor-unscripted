@@ -544,6 +544,15 @@ class WorldInitMixin:
                 except Exception:
                     pass
                 setattr(self, _sim_attr, None)
+        if getattr(self, '_owns_caravan_sim', False):
+            prev_car = getattr(self, 'caravan_sim', None)
+            if prev_car is not None:
+                try:
+                    prev_car.close()
+                except Exception:
+                    pass
+                self.caravan_sim = None
+            self._owns_caravan_sim = False
         if (
             not suppress_wild_spawns
             and getattr(self.config, 'society_sim_enabled', False)
@@ -565,6 +574,24 @@ class WorldInitMixin:
                 if hasattr(self, '_log_admin'):
                     self._log_admin(f'[SOCIETY-SIM] Hub memory disabled on {self.zone.zone_id}: {err}')
                 self.hub_memory_sim = None
+        if (
+            getattr(self, 'caravan_sim', None) is None
+            and getattr(self, 'transfer_callback', None) is None
+            and getattr(self.config, 'society_sim_enabled', False)
+            and sim_mod.hub_zone_for_zone(self.zone.zone_id)
+        ):
+            try:
+                self.caravan_sim = sim_mod.CaravanLogisticsAdapter(
+                    self.root,
+                    self.server_dir,
+                    config=self.config,
+                )
+                self._owns_caravan_sim = True
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Caravans disabled on {self.zone.zone_id}: {err}')
+                self.caravan_sim = None
+                self._owns_caravan_sim = False
         self.broadcast_world_clock(self.world_hour, enabled=True)
         if self.transfer_callback is None:
             self.write_status()

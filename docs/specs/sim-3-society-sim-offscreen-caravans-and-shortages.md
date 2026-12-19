@@ -3,11 +3,11 @@ id: SIM-3
 title: Society Sim Offscreen NPC Freight Routes, Workday Schedules & Shortage Signals (Single-Authority Economy)
 repo: kotor-unscripted
 milestone: v0.10.0-living-galaxy
-status: Todo
+status: In Progress
 labels: enhancement, simulation, economy, world, spec-sheet, repo:kotor-unscripted
-source_ref: KennyG1990/society-sim@0961ab0 docs/{module-api.md,autonomy.md,runtime-behavior.md}; kotor-coop/kotor_player2/{ailive_councils.py,mmo_vendors.py,world_director/world_events.py}
+source_ref: KennyG1990/society-sim@e65ffdd docs/runtime-longevity.md; kotor-coop/kotor_player2/{society_sim/{caravans.py,__init__.py,validator.py},ailive_councils.py,mmo_vendors.py,sandbox_cluster.py,world_director/{world_events.py,world_cues.py,world_init.py},mmo_server/daemon_core.py}
 commits: -
-validation: Pending SIM-1 baseline
+validation: validation/2026-12-19-sim3-caravans-shortages-validity.json (69 passed pytest, 4/4 live tar_m02aa, 28d .NET 10 soak, upstream #291/#292/#293; Challenger R1 PASS)
 ---
 
 # [SIM-3] Society Sim Offscreen NPC Freight Routes, Workday Schedules & Shortage Signals (Single-Authority Economy)
@@ -50,4 +50,15 @@ Integrating `society-sim` (`workday`, `commerce`, `network`, `markets`) could su
 
 ## Validation
 
-- Depends on `SIM-1`; pending implementation (Python economy arbitrage & clamp tests, `.NET 10` multi-week logistics soak benchmark JSON under `validation/`, upstream `society-sim` issue filing if gaps appear, and Independent Challenger review).
+- **Sanitized Report:** [`validation/2026-12-19-sim3-caravans-shortages-validity.json`](../../validation/2026-12-19-sim3-caravans-shortages-validity.json)
+- **Python Unit, Arbitrage, Lane-Boundary, Resilience & Hygiene Suites (`69 passed, 0 failed, 0 skipped` in `30.22s` with `KOTOR_REQUIRE_SOCIETY_SIM=1`):** `tests/test_society_sim_caravans.py` (`test_off_by_default_parity_zero_subprocess_and_byte_identical`, `test_real_dotnet_wire_boundary_disruption_recovery_vendor_council_and_news`, `test_anti_arbitrage_multiplier_and_hostile_clamping`, `test_zero_idle_cost_restart_quarantine_sigkill_and_cluster_lifecycle`) plus `tests/test_society_sim_hub_memory.py`, `tests/test_society_sim.py`, `tests/test_ailive_councils.py`, `tests/test_mmo_vendors.py`, `tests/test_mmo_economy_and_comlink.py`, `tests/test_config_economy_crafting_hardening.py`, `tests/test_world_news.py`, `tests/test_repo_path_hygiene.py`, `tests/test_spec_sheets.py`.
+- **Live Hidden-Game K1 `tar_m02aa` (`4/4` passed, `0` stray processes, `1280x720` OpenGL frame visually inspected):** `CaravanLogisticsAdapter` booted healthy on cluster gateway `tar_m02aa` with `0` idle steps, `0` idle saves, and `0` idle LLM calls; world-boss corridor disruption drove `shortage_index` to `0.7667` (`disrupted_routes=6`), surfaced wrapped `<= 44`-char `Freight:` hints in `open_consignment_vendor_menu` with zero opaque tokens, raised `SupplyShortages` in zero-LLM `the_exchange`/`hidden_beks` council dossiers (`0` caravan/council LLM submits), preserved exact buy/sell/NPC-bid anti-arbitrage bounds across `0.25x`/`1.0x`/`5.0x`, recovered to `normal` (`0.0`) after `phase='over'`, preserved `tick=32` across paired `br2` reboot, kept `cluster.db` intact across checkpoint deletion, and degraded gracefully after mid-run `SIGKILL`.
+- **Empirical `.NET 10` Multi-Week Soak & Upstream Sim-Lane Filings (`KennyG1990/society-sim@e65ffdd`):**
+  - `multi_week_soak` (`28d / 672 ticks`): verified `hub_a` depletion during Week 2 disruption (`marketStressScore=100`, `stock=0`) and full Week 3–4 recovery (`marketStressScore=0`, `stock=12`), sub-millisecond RPC p50s (`0.108..0.275 ms`), and monotonic `br2` checkpoint growth (`10,558 -> 18,325 -> 32,317 B`).
+  - `work_order_ceiling_probe`: confirmed Sprint A `RetainSettledOrders` (`#273`) pruned 500 `ShortageOrder` cycles cleanly (`early_settled_pruned=True`, `latest_settled_retained=True`, `br2_bytes=1740`).
+  - `network_in_transit_lock_probe`: confirmed disjoint actor pools (`Workday` rejects scheduled workers on `dispatchCaravan`), `NetworkInTransit` blocks local `reconcileNeedLevel`, and both `arriveCaravan` + `abort` release locks cleanly.
+  - Filed 3 strictly domain-agnostic issues on `KennyG1990/society-sim`:
+    - `#291` (`Bug`): `br2` epoch compaction folds `Economy` transfers & `Workday.Uses` (`1,538`/`1,580`) while retaining unbounded `Markets`, `SettlementNetwork`, `Commerce`, and `Workday.Bridges` journals (`10,558 -> 32,317 B`).
+    - `#292` (`Bug`): `settlementSignals` omitting `asOfTick` defaults to stale `Network.Tick` (`marketStressScore=0` when `Markets` leads `Network`), and `EngineSession.AdvanceWorkday` rejects catch-up when pre-advance `Work.Tick < NetworkTick`.
+    - `#293` (`Enhancement`): Opt-in signal `Units` weighting, tick mean-reversion decay, and signed/surplus site score in `MarketsBook`.
+- **Independent Challenger Audit (R1):** `VERDICT: PASS` (`0` blocking CRITICAL/HIGH findings across all 13 allowlisted files, single-authority anti-arbitrage bounds across `0.25x..5.0x`, wire/prompt token separation, zero-idle cost gates, cluster vs standalone lifecycle boundaries, zero machine paths/secrets, untouched `society-sim` repo, and independent `69 passed in 29.80s` 10-suite pytest run; 2 MEDIUM / 4 LOW follow-up notes recorded in the validation report and AAR).

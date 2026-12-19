@@ -13,6 +13,12 @@ from .client import (
     probe_modules,
     quarantine_corrupt_checkpoint,
 )
+from .caravans import (
+    CAPTAIN_IDS,
+    HUB_CORRIDORS,
+    SITE_TO_HUB_ZONE,
+    build_caravans_manifest,
+)
 from .ecology import GENERIC_SITES, build_wilderness_manifest
 from .hub_memory import build_hub_memory_manifest
 
@@ -741,4 +747,569 @@ def run_hub_memory_validity_audit(
         'affect_decay': affect_decay,
         'churn_100_500_1000': churn,
         'faults': faults,
+    }
+
+
+def _probe_caravans_multi_week_soak(root: Path, dll: Path, dotnet: str) -> dict:
+    """28-day (672-tick) soak over workday + commerce + markets + network with Week 2 disruption & Week 3-4 recovery."""
+    wdir = root / 'caravans_soak'
+    wdir.mkdir(parents=True, exist_ok=True)
+    mpath = wdir / 'manifest.json'
+    spath = wdir / 'soak.sim'
+    mpath.write_text(json.dumps(build_caravans_manifest(world='caravans_soak'), indent=2), encoding='utf-8')
+
+    adv_lats: list[float] = []
+    mk_sig_lats: list[float] = []
+    sig_read_lats: list[float] = []
+    wd_read_lats: list[float] = []
+    milestones: dict[str, dict] = {}
+    day_marks = {42: 'day_7_normal', 84: 'day_14_disrupted', 168: 'day_28_recovered'}
+
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=15.0) as cli:
+        ev_seq = 0
+
+        def next_id(prefix: str, t: int) -> str:
+            nonlocal ev_seq
+            ev_seq += 1
+            return f'{prefix}_{t}_{ev_seq}'
+
+        for c in HUB_CORRIDORS:
+            cli.call('bindActor', hostKey=c.worker_id, actorId=c.worker_id, kind='courier', capabilities=['paidWork'])
+            cli.call('openAccount', account=f'acct_{c.worker_id}', currency='unit', amount=1_000)
+        for cap in CAPTAIN_IDS:
+            cli.call('bindActor', hostKey=cap, actorId=cap, kind='voyager', capabilities=[])
+            cli.call('openAccount', account=f'acct_{cap}', currency='unit', amount=100_000)
+        for site in sorted(SITE_TO_HUB_ZONE.keys()):
+            cli.call('openAccount', account=f'acct_{site}', currency='unit', amount=100_000_000)
+            cli.call('defineSettlement', eventId=next_id('set', 0), tick=0, siteId=site, kind='port', capacity=250)
+
+        residents = [{'actor': c.worker_id, 'home': c.from_site, 'account': f'acct_{c.worker_id}'} for c in HUB_CORRIDORS]
+        work_routes = [
+            {
+                'id': c.work_route_id,
+                'source': c.from_site,
+                'destination': c.to_site,
+                'good': c.good,
+                'employer': f'acct_{c.to_site}',
+                'targetStock': 12,
+                'batch': 6,
+                'productionTicks': 1,
+                'travelTicks': 1,
+                'wage': 1,
+                'initialStock': 12,
+                'carrier': c.worker_id,
+            }
+            for c in HUB_CORRIDORS
+        ]
+        cli.call('setupWorkday', residents=residents, routes=work_routes)
+
+        for c in HUB_CORRIDORS:
+            cli.call(
+                'defineRoute',
+                eventId=next_id('rte', 0),
+                tick=0,
+                routeId=c.route_id,
+                fromSiteId=c.from_site,
+                toSiteId=c.to_site,
+                latencyTicks=1,
+                travelTicks=1,
+                riskBps=100,
+                tariffBps=0,
+                bidirectional=True,
+                capacity=10,
+                status='open',
+            )
+            cli.call(
+                'configureMarket',
+                eventId=next_id('mkt', 0),
+                tick=0,
+                site=c.to_site,
+                good=c.good,
+                basePrice=100,
+                minPrice=50,
+                maxPrice=200,
+                stepBps=2000,
+            )
+
+        road_rev = {c.work_route_id: 0 for c in HUB_CORRIDORS}
+        route_open = {c.route_id: True for c in HUB_CORRIDORS}
+        active_caravans: dict[str, dict] = {}
+        caravan_seq = 0
+
+        for step_idx in range(1, 169):
+            tick = step_idx * 4
+            prev_tick = (step_idx - 1) * 4
+            if step_idx == 43:
+                for c in HUB_CORRIDORS:
+                    if c.from_site == 'hub_a' or c.to_site == 'hub_a':
+                        cli.call('setWorkRoad', route=c.work_route_id, open=False, revision=road_rev[c.work_route_id])
+                        road_rev[c.work_route_id] += 1
+                        cli.call(
+                            'defineRoute',
+                            eventId=next_id('rte', prev_tick),
+                            tick=prev_tick,
+                            routeId=c.route_id,
+                            fromSiteId=c.from_site,
+                            toSiteId=c.to_site,
+                            latencyTicks=1,
+                            travelTicks=1,
+                            riskBps=5000,
+                            tariffBps=0,
+                            bidirectional=True,
+                            capacity=10,
+                            status='blocked',
+                        )
+                        route_open[c.route_id] = False
+                for cid, cinfo in list(active_caravans.items()):
+                    if not route_open.get(cinfo['route_id'], True):
+                        cli.call(
+                            'reportCaravanEvent',
+                            eventId=next_id('dly', prev_tick),
+                            tick=prev_tick,
+                            caravanId=cid,
+                            kind='delay',
+                            delayTicks=4,
+                            reason='route_hazard',
+                        )
+                        cinfo['eta'] += 4
+            elif step_idx == 85:
+                for c in HUB_CORRIDORS:
+                    if not route_open[c.route_id]:
+                        cli.call('setWorkRoad', route=c.work_route_id, open=True, revision=road_rev[c.work_route_id])
+                        road_rev[c.work_route_id] += 1
+                        cli.call(
+                            'defineRoute',
+                            eventId=next_id('rte', prev_tick),
+                            tick=prev_tick,
+                            routeId=c.route_id,
+                            fromSiteId=c.from_site,
+                            toSiteId=c.to_site,
+                            latencyTicks=1,
+                            travelTicks=1,
+                            riskBps=100,
+                            tariffBps=0,
+                            bidirectional=True,
+                            capacity=10,
+                            status='open',
+                        )
+                        route_open[c.route_id] = True
+
+            t_wd0 = time.perf_counter()
+            wd_before = cli.call('workdayStatus')
+            wd_read_lats.append((time.perf_counter() - t_wd0) * 1000.0)
+            disrupted_now = 43 <= step_idx < 85
+            for srow in wd_before.get('stock') or ():
+                site = str(srow.get('place') or '')
+                good = str(srow.get('good') or '')
+                on_hand = int(srow.get('onHand') or 0)
+                if on_hand <= 0:
+                    continue
+                draw = min(4 if (disrupted_now and site == 'hub_a') else 1, on_hand)
+                cli.call('consumeStock', eventId=next_id('use', tick), place=site, good=good, quantity=draw)
+
+            t_adv0 = time.perf_counter()
+            cli.call('advanceWorkday', targetTick=tick, maxSteps=64)
+            adv_lats.append((time.perf_counter() - t_adv0) * 1000.0)
+
+            for cid in list(active_caravans.keys()):
+                if tick >= active_caravans[cid]['eta']:
+                    cli.call('arriveCaravan', eventId=next_id('arr', tick), tick=tick, caravanId=cid)
+                    del active_caravans[cid]
+            if len(active_caravans) < 2:
+                busy = {v['leader'] for v in active_caravans.values()}
+                cap = next((k for k in CAPTAIN_IDS if k not in busy), None)
+                open_cs = [c for c in HUB_CORRIDORS if route_open[c.route_id]]
+                if cap and open_cs:
+                    c = open_cs[caravan_seq % len(open_cs)]
+                    caravan_seq += 1
+                    cid = f'car_{tick}_{caravan_seq}'
+                    cli.call(
+                        'dispatchCaravan',
+                        eventId=next_id('dsp', tick),
+                        tick=tick,
+                        caravanId=cid,
+                        routeId=c.route_id,
+                        fromSiteId=c.from_site,
+                        toSiteId=c.to_site,
+                        leaderId=cap,
+                    )
+                    active_caravans[cid] = {'route_id': c.route_id, 'leader': cap, 'eta': tick + 1}
+
+            wd_after = cli.call('workdayStatus')
+            mk_after = cli.call('marketStatus', view='public')
+            stock_after = {(s['place'], s['good']): int(s['onHand']) for s in (wd_after.get('stock') or ())}
+            quotes_after = {(q['site'], q['good']): q for q in (mk_after.get('quotes') or ())}
+            for c in HUB_CORRIDORS:
+                oh = stock_after.get((c.to_site, c.good), 0)
+                q = quotes_after.get((c.to_site, c.good)) or {}
+                cpx = int(q.get('currentPrice') or 100)
+                bpx = int(q.get('basePrice') or 100)
+                sig_kind = None
+                sig_units = 1
+                if oh <= 6 or ((not route_open[c.route_id]) and oh < 12):
+                    sig_kind = 'shortage'
+                    sig_units = max(1, 12 - oh)
+                elif route_open[c.route_id] and oh >= 8 and cpx > bpx:
+                    sig_kind = 'surplus'
+                    sig_units = max(1, oh // 2)
+                if sig_kind:
+                    tm0 = time.perf_counter()
+                    cli.call(
+                        'recordMarketSignal',
+                        eventId=next_id('sig', tick),
+                        tick=tick,
+                        site=c.to_site,
+                        good=c.good,
+                        kind=sig_kind,
+                        units=sig_units,
+                    )
+                    mk_sig_lats.append((time.perf_counter() - tm0) * 1000.0)
+
+            t_sig0 = time.perf_counter()
+            nsig = cli.call('settlementSignals', asOfTick=tick)
+            sig_read_lats.append((time.perf_counter() - t_sig0) * 1000.0)
+
+            if step_idx in day_marks:
+                label = day_marks[step_idx]
+                t_save0 = time.perf_counter()
+                cli.begin_save_durable(timeout_sec=15.0)
+                save_ms = round((time.perf_counter() - t_save0) * 1000.0, 3)
+
+                exp_path = wdir / f'export_{label}.sim'
+                t_exp0 = time.perf_counter()
+                cli.export_checkpoint(exp_path, timeout_sec=15.0)
+                exp_ms = round((time.perf_counter() - t_exp0) * 1000.0, 3)
+
+                stats = cli.call('sessionStats')
+                hub_a_sig = next((s for s in (nsig.get('settlements') or ()) if s.get('siteId') == 'hub_a'), {})
+                milestones[label] = {
+                    'tick': tick,
+                    'br2_bytes': spath.stat().st_size if spath.exists() else 0,
+                    'export_bytes': exp_path.stat().st_size if exp_path.exists() else 0,
+                    'begin_save_ms': save_ms,
+                    'export_checkpoint_ms': exp_ms,
+                    'epoch': stats.get('epoch'),
+                    'hub_a_medical_stock': stock_after.get(('hub_a', 'medical_stock'), 0),
+                    'hub_a_alloy_parts': stock_after.get(('hub_a', 'alloy_parts'), 0),
+                    'hub_a_market_stress': int(hub_a_sig.get('marketStressScore') or 0),
+                }
+
+    def _stats(vals: list[float]) -> dict:
+        svals = sorted(vals)
+        return {'p50_ms': _percentile(svals, 0.50), 'p95_ms': _percentile(svals, 0.95), 'samples': len(svals)}
+
+    d7 = milestones.get('day_7_normal') or {}
+    d14 = milestones.get('day_14_disrupted') or {}
+    d28 = milestones.get('day_28_recovered') or {}
+    return {
+        'milestones': milestones,
+        'disruption_depleted_hub_a': d14.get('hub_a_medical_stock', 99) < d7.get('hub_a_medical_stock', 0) and d14.get('hub_a_market_stress', 0) > 0,
+        'recovery_restored_hub_a': d28.get('hub_a_medical_stock', 0) >= 10 and d28.get('hub_a_market_stress', 99) == 0,
+        'br2_monotonic_growth_bytes': [d7.get('br2_bytes', 0), d14.get('br2_bytes', 0), d28.get('br2_bytes', 0)],
+        'latencies': {
+            'advanceWorkday': _stats(adv_lats),
+            'recordMarketSignal': _stats(mk_sig_lats),
+            'settlementSignals': _stats(sig_read_lats),
+            'workdayStatus': _stats(wd_read_lats),
+        },
+    }
+
+
+def _probe_work_order_ceiling(root: Path, dll: Path, dotnet: str) -> dict:
+    """Verify Sprint A (#273) RetainSettledOrders runtime pruning vs default ceiling."""
+    wdir = root / 'work_orders'
+    wdir.mkdir(parents=True, exist_ok=True)
+    mpath = wdir / 'manifest.json'
+    spath = wdir / 'work_orders.sim'
+    mpath.write_text(
+        json.dumps({
+            'version': 1,
+            'world': 'work_orders',
+            'provides': ['actorIds', 'opportunities', 'actionOutcomes'],
+            'enable': ['identity', 'behavior'],
+            'checkpointEncoding': 'br2',
+            'compaction': {'retainObservations': 32, 'retainTransfers': 16, 'retainUses': 16, 'retainSettledOrders': 32},
+        }, indent=2),
+        encoding='utf-8',
+    )
+    t0 = time.perf_counter()
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=15.0) as cli:
+        cli.call('defineNeed', needId='energy', capacity=100, decay=0)
+        cli.call('setupAutonomy', execution='host', sites=[{'siteId': 's0', 'neighbors': [], 'targets': []}])
+        cli.call('defineProcedure', id='p_fast', version=1, operations=[{'id': 'op', 'input': 'raw', 'output': 'done', 'duration': 1}])
+        for i in range(500):
+            tk = f'tk_{i:04d}'
+            cli.call(
+                'postShortageOrder',
+                ticketId=tk,
+                orderId=f'ord_{i:04d}',
+                subjectId=f'sub_{i:04d}',
+                quantity=1,
+                condition='raw',
+                procedureId='p_fast',
+                version=1,
+                final='done',
+                destination='s0',
+                authority='auth',
+                deadline=50_000,
+                source='host',
+            )
+            cli.call('cancelShortageOrder', ticketId=tk, authority='auth', tick=0, reason='clear')
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        t_sv = time.perf_counter()
+        cli.begin_save_durable(timeout_sec=15.0)
+        save_ms = round((time.perf_counter() - t_sv) * 1000.0, 3)
+
+        early_pruned = False
+        try:
+            st0 = cli.call('shortageStatus', ticketId='tk_0000')
+            early_pruned = len(st0.get('tickets') or ()) == 0
+        except SocietySimError:
+            early_pruned = True
+        st499 = cli.call('shortageStatus', ticketId='tk_0499')
+        latest_present = len(st499.get('tickets') or ()) == 1
+    return {
+        'cycles_posted_and_cancelled': 500,
+        'early_settled_pruned': early_pruned,
+        'latest_settled_retained': latest_present,
+        'br2_bytes': spath.stat().st_size if spath.exists() else 0,
+        'total_elapsed_ms': elapsed_ms,
+        'begin_save_ms': save_ms,
+    }
+
+
+def _probe_network_in_transit_locks(root: Path, dll: Path, dotnet: str) -> dict:
+    """Verify NetworkInTransit skips workday workers, blocks behavior mutations, and releases on arrive/abort."""
+    wdir = root / 'net_locks'
+    wdir.mkdir(parents=True, exist_ok=True)
+    mpath = wdir / 'manifest.json'
+    spath = wdir / 'net_locks.sim'
+    mpath.write_text(
+        json.dumps({
+            'version': 1,
+            'world': 'net_locks',
+            'provides': ['actorIds', 'accountIds', 'openingBalances', 'placeIds', 'goodIds', 'opportunities', 'actionOutcomes'],
+            'enable': ['identity', 'economy', 'workday', 'commerce', 'network', 'behavior'],
+            'checkpointEncoding': 'br2',
+        }, indent=2),
+        encoding='utf-8',
+    )
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=10.0) as cli:
+        cli.call('defineNeed', needId='rest', capacity=100, decay=0)
+        cli.call('setupAutonomy', execution='host', sites=[
+            {'siteId': 'hub_a', 'neighbors': ['hub_b'], 'targets': []},
+            {'siteId': 'hub_b', 'neighbors': ['hub_a'], 'targets': []},
+        ])
+        cli.call('bindActor', hostKey='w_haul', actorId='w_haul', kind='courier', capabilities=['paidWork'])
+        cli.call('bindActor', hostKey='w_beh', actorId='w_beh', kind='agent', capabilities=[])
+        cli.call('bindActor', hostKey='w_abort', actorId='w_abort', kind='agent', capabilities=[])
+        cli.call('openAccount', account='acct_w_haul', currency='unit', amount=1_000)
+        cli.call('openAccount', account='acct_emp', currency='unit', amount=100_000)
+        cli.call('addNeed', actorId='w_beh', needId='rest', level=80)
+        cli.call('enrollActor', actorId='w_beh', home='hub_a', threshold=50)
+        cli.call('addNeed', actorId='w_abort', needId='rest', level=80)
+        cli.call('enrollActor', actorId='w_abort', home='hub_a', threshold=50)
+
+        cli.call(
+            'setupWorkday',
+            residents=[{'actor': 'w_haul', 'home': 'hub_a', 'account': 'acct_w_haul'}],
+            routes=[{
+                'id': 'wr_lock',
+                'source': 'hub_a',
+                'destination': 'hub_b',
+                'good': 'alloy_parts',
+                'employer': 'acct_emp',
+                'targetStock': 4,
+                'batch': 2,
+                'productionTicks': 1,
+                'travelTicks': 1,
+                'wage': 1,
+                'initialStock': 0,
+            }],
+        )
+        cli.call('defineSettlement', eventId='set_a', tick=0, siteId='hub_a', kind='port')
+        cli.call('defineSettlement', eventId='set_b', tick=0, siteId='hub_b', kind='port')
+        cli.call('defineRoute', eventId='rte_1', tick=0, routeId='lane_lock', fromSiteId='hub_a', toSiteId='hub_b', latencyTicks=1, travelTicks=1, capacity=10, status='open')
+
+        workday_rejected_from_caravan = False
+        try:
+            cli.call('dispatchCaravan', eventId='dsp_h', tick=0, caravanId='car_haul', routeId='lane_lock', fromSiteId='hub_a', toSiteId='hub_b', leaderId='w_haul')
+        except SocietySimError as err:
+            workday_rejected_from_caravan = 'Workday owns this actor' in str(err)
+
+        cli.call('dispatchCaravan', eventId='dsp_b', tick=0, caravanId='car_beh', routeId='lane_lock', fromSiteId='hub_a', toSiteId='hub_b', leaderId='w_beh')
+        cli.call('dispatchCaravan', eventId='dsp_ab', tick=0, caravanId='car_abort', routeId='lane_lock', fromSiteId='hub_a', toSiteId='hub_b', leaderId='w_abort')
+
+        cli.call('advanceAutonomy', until=4, budget=32, batch=1)
+        cli.call('advanceWorkday', targetTick=4, maxSteps=16)
+        wd_mid = cli.call('workdayStatus')
+        stock_during_run = int((wd_mid.get('stock') or [{}])[0].get('onHand') or 0)
+
+        beh_blocked = False
+        try:
+            cli.call('reconcileNeedLevel', world='net_locks', actorId='w_beh', needId='rest', level=60, revision=1, tick=4, source='probe', reason='transit_test', wake=False)
+        except SocietySimError:
+            beh_blocked = True
+
+        cli.call('arriveCaravan', eventId='arr_b', tick=4, caravanId='car_beh')
+        cli.call('reportCaravanEvent', eventId='abt_1', tick=4, caravanId='car_abort', kind='abort', reason='recalled')
+
+        cli.call('advanceAutonomy', until=8, budget=32, batch=2)
+        cli.call('reconcileNeedLevel', world='net_locks', actorId='w_beh', needId='rest', level=60, revision=1, tick=8, source='probe', reason='post_arrive', wake=False)
+        cli.call('reconcileNeedLevel', world='net_locks', actorId='w_abort', needId='rest', level=55, revision=1, tick=8, source='probe', reason='post_abort', wake=False)
+        cli.call('advanceWorkday', targetTick=8, maxSteps=16)
+        wd_after = cli.call('workdayStatus')
+        stock_after_run = int((wd_after.get('stock') or [{}])[0].get('onHand') or 0)
+
+    return {
+        'workday_resident_rejected_by_dispatchCaravan': workday_rejected_from_caravan,
+        'behavior_blocked_while_in_transit': beh_blocked,
+        'arrive_and_abort_released_locks': beh_blocked,
+        'workday_stock_progressed_on_disjoint_pool': (stock_during_run > 0 or stock_after_run > 0),
+        'stock_tick_4': stock_during_run,
+        'stock_tick_8': stock_after_run,
+    }
+
+
+def _probe_markets_dynamics(root: Path, dll: Path, dotnet: str) -> dict:
+    """Scrutinize MarketsBook signal unit-invariance, zero passive mean-reversion, and SiteStressScore surplus floor."""
+    wdir = root / 'markets_scrutiny'
+    wdir.mkdir(parents=True, exist_ok=True)
+    mpath = wdir / 'manifest.json'
+    spath = wdir / 'markets.sim'
+    mpath.write_text(json.dumps(build_caravans_manifest(world='mkt_scrutiny'), indent=2), encoding='utf-8')
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=10.0) as cli:
+        cli.call('openAccount', account='acct_mk_w', currency='unit', amount=1_000)
+        cli.call('openAccount', account='acct_mk_h', currency='unit', amount=10_000)
+        cli.call('bindActor', hostKey='w_mk', actorId='w_mk', kind='courier', capabilities=['paidWork'])
+        cli.call(
+            'setupWorkday',
+            residents=[{'actor': 'w_mk', 'home': 'site_test', 'account': 'acct_mk_w'}],
+            routes=[{
+                'id': 'wr_mk',
+                'source': 'site_test',
+                'destination': 'site_surplus',
+                'good': 'good_surplus',
+                'employer': 'acct_mk_h',
+                'targetStock': 10,
+                'batch': 5,
+                'productionTicks': 1,
+                'travelTicks': 1,
+                'wage': 1,
+                'initialStock': 10,
+            }],
+        )
+        cli.call('defineSettlement', eventId='s_test', tick=0, siteId='site_test', kind='port')
+        cli.call('defineSettlement', eventId='s_sur', tick=0, siteId='site_surplus', kind='port')
+        cli.call('configureMarket', eventId='c1', tick=0, site='site_test', good='good_small', basePrice=100, minPrice=50, maxPrice=200, stepBps=1000)
+        cli.call('configureMarket', eventId='c2', tick=0, site='site_test', good='good_huge', basePrice=100, minPrice=50, maxPrice=200, stepBps=1000)
+        cli.call('configureMarket', eventId='c3', tick=0, site='site_surplus', good='good_surplus', basePrice=100, minPrice=50, maxPrice=200, stepBps=1000)
+
+        cli.call('recordMarketSignal', eventId='sig_s1', tick=1, site='site_test', good='good_small', kind='shortage', units=1)
+        cli.call('recordMarketSignal', eventId='sig_h1', tick=1, site='site_test', good='good_huge', kind='shortage', units=1000)
+        q_step1 = {(q['site'], q['good']): int(q['currentPrice']) for q in cli.call('marketStatus', view='public').get('quotes') or ()}
+        px_small_1 = q_step1[('site_test', 'good_small')]
+        px_huge_1000 = q_step1[('site_test', 'good_huge')]
+
+        for idx in range(2, 14):
+            cli.call('recordMarketSignal', eventId=f'sat_{idx}', tick=idx, site='site_test', good='good_small', kind='shortage', units=1)
+        cli.call('recordMarketSignal', eventId='sur_1', tick=14, site='site_surplus', good='good_surplus', kind='surplus', units=100)
+        cli.call('recordMarketSignal', eventId='sur_2', tick=15, site='site_surplus', good='good_surplus', kind='surplus', units=100)
+        cli.call('advanceWorkday', targetTick=220, maxSteps=32)
+
+        q_after_200 = {(q['site'], q['good']): int(q['currentPrice']) for q in cli.call('marketStatus', view='public').get('quotes') or ()}
+        nsig_default = cli.call('settlementSignals')
+        nsig_explicit = cli.call('settlementSignals', asOfTick=220)
+        sur_sig = next((s for s in (nsig_explicit.get('settlements') or ()) if s.get('siteId') == 'site_surplus'), {})
+        test_sig_default = next((s for s in (nsig_default.get('settlements') or ()) if s.get('siteId') == 'site_test'), {})
+        test_sig_explicit = next((s for s in (nsig_explicit.get('settlements') or ()) if s.get('siteId') == 'site_test'), {})
+        return {
+            'units_1_price': px_small_1,
+            'units_1000_price': px_huge_1000,
+            'units_ignored_in_step': px_small_1 == px_huge_1000,
+            'good_small_after_200_quiet_ticks': q_after_200[('site_test', 'good_small')],
+            'zero_passive_mean_reversion': q_after_200[('site_test', 'good_small')] == 200,
+            'surplus_quote_price': q_after_200[('site_surplus', 'good_surplus')],
+            'surplus_site_stress_score': int(sur_sig.get('marketStressScore') or 0),
+            'surplus_collapsed_to_zero_stress': int(sur_sig.get('marketStressScore') or 0) == 0 and q_after_200[('site_surplus', 'good_surplus')] < 100,
+            'shortage_site_stress_default_omitted_asOf': int(test_sig_default.get('marketStressScore') or 0),
+            'shortage_site_stress_with_explicit_asOf': int(test_sig_explicit.get('marketStressScore') or 0),
+            'settlementSignals_default_asOf_clock_skew_bug': (
+                int(test_sig_default.get('marketStressScore') or 0) == 0
+                and int(test_sig_explicit.get('marketStressScore') or 0) > 0
+            ),
+        }
+
+
+def _probe_caravans_faults(root: Path, dll: Path, dotnet: str) -> dict:
+    wdir = root / 'caravans_faults'
+    wdir.mkdir(parents=True, exist_ok=True)
+    mpath = wdir / 'manifest.json'
+    spath = wdir / 'world.sim'
+    marker = wdir / 'pair.json'
+    cluster_db = wdir / 'cluster.db'
+    sentinel = b'KOTOR_CLUSTER_DB_SAFE'
+    cluster_db.write_bytes(sentinel)
+    mpath.write_text(json.dumps(build_caravans_manifest(world='car_fault'), indent=2), encoding='utf-8')
+
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0) as cli:
+        cli.call('defineSettlement', eventId='f_set', tick=0, siteId='hub_a', kind='port')
+        receipt = cli.begin_save_durable(timeout_sec=10.0)
+        sha = str(receipt.get('payloadSha256') or '')
+
+    raw = bytearray(spath.read_bytes())
+    raw[-1] ^= 0xFF
+    spath.write_bytes(bytes(raw))
+    corrupt_rejected = False
+    try:
+        SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, expected_sha256=sha, dotnet=dotnet, default_timeout_sec=8.0).close()
+    except SocietySimError:
+        corrupt_rejected = True
+
+    moved = quarantine_corrupt_checkpoint(spath, marker)
+    cli_kill = SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0)
+    cli_kill.process.kill()
+    cli_kill.process.wait(timeout=3.0)
+    sigkill_clean = False
+    try:
+        cli_kill.call('sessionStats')
+    except SocietySimUnavailable:
+        sigkill_clean = True
+    finally:
+        cli_kill.close()
+
+    return {
+        'corrupt_checkpoint_rejected': corrupt_rejected,
+        'quarantined_count': len(moved),
+        'cluster_db_untouched': cluster_db.read_bytes() == sentinel,
+        'sigkill_raises_unavailable_cleanly': sigkill_clean,
+    }
+
+
+def run_caravans_validity_audit(
+    cli_dll: Path | str,
+    *,
+    dotnet: str = 'dotnet',
+    work_dir: Path | None = None,
+) -> dict:
+    """Execute the full SIM-3 28-day soak, WorkOrder ceiling, NetworkInTransit, Markets & fault audit."""
+    dll = Path(cli_dll)
+    caps = probe_modules(dll, dotnet=dotnet)
+    with tempfile.TemporaryDirectory(prefix='sim3_validity_', dir=(str(work_dir) if work_dir else None)) as td:
+        root = Path(td)
+        soak = _probe_caravans_multi_week_soak(root, dll, dotnet)
+        work_orders = _probe_work_order_ceiling(root, dll, dotnet)
+        transit_locks = _probe_network_in_transit_locks(root, dll, dotnet)
+        markets = _probe_markets_dynamics(root, dll, dotnet)
+        faults = _probe_caravans_faults(root, dll, dotnet)
+
+    return {
+        'schema_version': 1,
+        'spec': 'SIM-3 (#612)',
+        'capabilities_verified': sorted((caps.get('capabilities') or {}).keys()),
+        'multi_week_soak': soak,
+        'work_order_ceiling_probe': work_orders,
+        'network_in_transit_lock_probe': transit_locks,
+        'markets_dynamics_scrutiny': markets,
+        'faults_and_isolation': faults,
     }

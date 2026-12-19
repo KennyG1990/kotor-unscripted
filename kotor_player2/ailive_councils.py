@@ -27,6 +27,7 @@ import time
 
 from . import conquest as conquest_mod
 from . import factions as factions_mod
+from .society_sim.caravans import clamp_unit_float, hub_zone_for_zone
 
 COUNCIL_MOVES: tuple[str, ...] = (
     'launch_conquest_push',
@@ -73,6 +74,7 @@ def compute_faction_grievances(
     *,
     events: list[dict] | tuple[dict, ...] = (),
     base_pressure: float = 0.0,
+    supply_signals: dict | None = None,
 ) -> dict:
     """Compute factual 4X telemetry & grievance pressure (`0..100`) with zero LLM calls."""
     fid = str(faction_id or '').strip().lower()
@@ -93,7 +95,29 @@ def compute_faction_grievances(
     beacon_losses = 0
     exposed_agents = 0
     harvester_shortages = 0
+    supply_shortages = 0
+    max_supply_shortage = 0.0
     grievance_by_faction: dict[str, int] = {}
+
+    if isinstance(supply_signals, dict) and supply_signals:
+        seen_hubs: set[str] = set()
+        candidate_zones = list(held_zones)
+        if spec and spec.hq_zone:
+            candidate_zones.append(str(spec.hq_zone).strip().lower())
+        for cz in candidate_zones:
+            hz = hub_zone_for_zone(cz) or str(cz or '').strip().lower()
+            if not hz or hz in seen_hubs:
+                continue
+            sig = supply_signals.get(hz)
+            if sig is None and cz:
+                sig = supply_signals.get(cz)
+            if not isinstance(sig, dict):
+                continue
+            seen_hubs.add(hz)
+            s_idx = clamp_unit_float(sig.get('shortage_index'), 0.0)
+            if s_idx >= 0.35:
+                supply_shortages += 1
+                max_supply_shortage = max(max_supply_shortage, s_idx)
 
     for t in terrs:
         if str(t.get('owner') or '') == fid and t.get('challenger'):
@@ -123,7 +147,13 @@ def compute_faction_grievances(
         if other and other != fid:
             grievance_by_faction[other] = grievance_by_faction.get(other, 0) + amt
 
-    event_pressure = sum(grievance_by_faction.values()) + (18 if underdog else 0) + (harvester_shortages * 10)
+    supply_pressure = min(15, int(round(max_supply_shortage * 15.0))) if supply_shortages > 0 else 0
+    event_pressure = (
+        sum(grievance_by_faction.values())
+        + (18 if underdog else 0)
+        + (harvester_shortages * 10)
+        + supply_pressure
+    )
     pressure = int(max(0, min(100, round(float(base_pressure or 0.0) + event_pressure))))
 
     ranked_rivals = sorted(
@@ -144,6 +174,7 @@ def compute_faction_grievances(
         'beacon_losses': beacon_losses,
         'contested_borders': [t['zone_id'] for t in contested_borders],
         'harvester_shortages': harvester_shortages,
+        'supply_shortages': supply_shortages,
         'exposed_agents': exposed_agents,
         'underdog_status': underdog,
         'rival_targets': rival_targets[:4],
@@ -159,6 +190,7 @@ def run_zero_llm_census(
     events: list[dict] | tuple[dict, ...] = (),
     galaxy_mode: str = 'k1',
     now: float | None = None,
+    supply_signals: dict | None = None,
 ) -> dict:
     """Run deterministic Stage 1 4X census across all 12 factions (`0` LLM calls)."""
     snap = conquest_mgr.galaxy_overview(now=now)
@@ -167,13 +199,21 @@ def run_zero_llm_census(
     for spec in factions_mod.FACTIONS:
         fid = spec.faction_id
         base_p = float((pressure_map or {}).get(fid, 0.0))
-        g = compute_faction_grievances(snap, fid, events=events, base_pressure=base_p)
+        g = compute_faction_grievances(
+            snap,
+            fid,
+            events=events,
+            base_pressure=base_p,
+            supply_signals=supply_signals,
+        )
         g['galaxy_mode'] = galaxy_mode
+        supply_suffix = f" | SupplyShortages={g['supply_shortages']}" if g['supply_shortages'] > 0 else ''
         g['strat_picture_text'] = (
             f"Faction={g['faction_name']} | Held={g['held_count']} ({','.join(g['held_zones']) or 'none'}) | "
             f"Contested={','.join(g['contested_borders']) or 'none'} | BeaconLosses={g['beacon_losses']} | "
             f"Shortages={g['harvester_shortages']} | ExposedAgents={g['exposed_agents']} | "
             f"Underdog={g['underdog_status']} | Grievances={','.join(g['rival_targets']) or 'none'}"
+            f"{supply_suffix}"
         )
         dossiers[fid] = g
         out_pressure[fid] = int(g['pressure'])
@@ -437,12 +477,14 @@ class CouncilManager:
         ai_router=None,
         lock=None,
         rng=None,
+        caravan_sim=None,
     ):
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.conquest_mgr = conquest_mgr
         self.config = config
         self.ai_router = ai_router
+        self.caravan_sim = caravan_sim
         self.lock = lock if lock is not None else threading.RLock()
         self.rng = rng if rng is not None else random.Random()
         self._book_path = self.state_dir / 'influence_book.json'
@@ -611,8 +653,19 @@ class CouncilManager:
 
         gmode = getattr(self.config, 'galaxy_mode', 'k1') or 'k1'
         autonomy = _normalize_autonomy_mode(getattr(self.config, 'council_autonomy_mode', 'directives_only'))
+        supply_signals = None
+        if self.caravan_sim is not None:
+            try:
+                supply_signals = self.caravan_sim.council_supply_signals()
+            except Exception:
+                supply_signals = None
         census = run_zero_llm_census(
-            self.conquest_mgr, pressure_map=prev_pressure, events=events, galaxy_mode=gmode, now=ts,
+            self.conquest_mgr,
+            pressure_map=prev_pressure,
+            events=events,
+            galaxy_mode=gmode,
+            now=ts,
+            supply_signals=supply_signals,
         )
         pressure_now = dict(census['pressure'])
         to_sit = probabilistic_council_roll(pressure_now, max_sittings=2, rng=self.rng)

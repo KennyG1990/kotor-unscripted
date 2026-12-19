@@ -46,6 +46,7 @@ from . import (
     network_access,
     sandbox as sandbox_mod,
     sandbox_server as sbx_srv,
+    society_sim as sim_mod,
 )
 
 
@@ -745,12 +746,14 @@ class SandboxClusterCoordinator:
             cluster_store=self.cluster_store,
         )
         self.npc_cards = ailive_cards_mod.NpcCardStore(self.state_dir, lock=self.players_lock)
+        self.caravan_sim = None
         self.council_mgr = ailive_councils_mod.CouncilManager(
             self.state_dir,
             conquest_mgr=self.conquest_mgr,
             config=self.config,
             ai_router=self.ai_router,
             lock=self.players_lock,
+            caravan_sim=None,
         )
         self.shards = {}  # zone_id -> shard dict
         self._boot_lock = threading.RLock()
@@ -803,6 +806,17 @@ class SandboxClusterCoordinator:
             lambda: self.config,
             status_getter=self._directory_status_snapshot,
         )
+        if getattr(self.config, 'society_sim_enabled', False):
+            try:
+                self.caravan_sim = sim_mod.CaravanLogisticsAdapter(
+                    self.root,
+                    self.state_dir,
+                    config=self.config,
+                )
+            except Exception as err:
+                self._record_error('cluster', 'caravan_sim', err)
+                self.caravan_sim = None
+            self.council_mgr.caravan_sim = self.caravan_sim
 
     def _allocate_shard_port(self) -> int:
         """Pick a contiguous UDP port from `[port + 1, port + shard_port_span - 1]` for firewall predictability."""
@@ -1207,6 +1221,7 @@ class SandboxClusterCoordinator:
                 cluster_store=self.cluster_store,
                 npc_cards=self.npc_cards,
                 council_mgr=self.council_mgr,
+                caravan_sim=getattr(self, 'caravan_sim', None),
             )
             daemon.shard_key = zid
             daemon.is_gateway = (base_zid == self.gateway_zone and plan['instance_num'] == 1)
@@ -1661,6 +1676,16 @@ class SandboxClusterCoordinator:
                     sim.close()
                 except Exception:
                     pass
+        if daemon is not None and getattr(daemon, 'caravan_sim', None) is not None:
+            csim = daemon.caravan_sim
+            owns = bool(getattr(daemon, '_owns_caravan_sim', False))
+            daemon.caravan_sim = None
+            daemon._owns_caravan_sim = False
+            if owns:
+                try:
+                    csim.close()
+                except Exception:
+                    pass
         if host is not None:
             if not shutdown_sent:
                 try:
@@ -1920,6 +1945,13 @@ class SandboxClusterCoordinator:
         gw_poll = polls.get(self.gateway_zone)
         gw_clients = gw_poll.net.get('clients') if (gw_poll is not None and isinstance(gw_poll.net, dict)) else None
         self._sync_gateway_vaults(gw_clients=gw_clients)
+        if getattr(self, 'caravan_sim', None) is not None:
+            try:
+                active_cl = sum(len(sh.get('last_clients') or ()) for sh in self.shards.values())
+                self.caravan_sim.step(now, conquest_mgr=self.conquest_mgr, active_players=active_cl)
+                self.caravan_sim.maybe_save(now)
+            except Exception as err:
+                self._record_error('cluster', 'caravan_sim', err)
         if hasattr(self, 'council_mgr') and self.council_mgr is not None:
             for c_entry in self.council_mgr.maybe_tick_census(now=time.time(), async_dispatch=True):
                 tag_ok = 'DECREE' if c_entry.get('accepted') else 'BLOCKED'
@@ -2816,6 +2848,12 @@ class SandboxClusterCoordinator:
                         pass
         for shard in active_shards:
             self._close_shard(shard, shutdown_sent=True)
+        if getattr(self, 'caravan_sim', None) is not None:
+            try:
+                self.caravan_sim.close()
+            except Exception:
+                pass
+            self.caravan_sim = None
         if hasattr(self.ai_router, 'shutdown'):
             self.ai_router.shutdown(wait=False)
         if getattr(self, 'cluster_store', None) is not None:

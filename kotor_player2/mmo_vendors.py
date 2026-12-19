@@ -28,6 +28,7 @@ from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
 from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase
+from .society_sim.caravans import clamp_unit_float
 from .crafting.rules_attunement import (
     strip_forge_spec_attuned,
     strip_forged_metadata_attuned,
@@ -64,6 +65,13 @@ NPC_BUYER_FLAVOR_NAMES: tuple[str, ...] = (
     'Bith Cantina Patron (NPC)',
     'Ithorian Botanist (NPC)',
     'Selkath Envoy (NPC)',
+)
+
+SHORTAGE_NPC_BUYER_FLAVOR_NAMES: tuple[str, ...] = (
+    'Emergency Med-Courier (NPC)',
+    'Blockade Runner (NPC)',
+    'Frontier Quartermaster (NPC)',
+    'Outer Rim Salvage Factor (NPC)',
 )
 
 
@@ -338,6 +346,25 @@ def max_npc_bid(
     if low in ('g_i_medeqpmnt02', 'g_i_medeqpmnt03', 'g_i_medeqpmnt04'):
         return min(96, fallback_bid)
     return fallback_bid
+
+
+def bounded_shortage_npc_bid_cap(
+    resref: str,
+    *,
+    game_id: str = 'k1',
+    price_multiplier: float = 1.0,
+    crafted_material_value: int = 0,
+    shortage_index: float = 0.0,
+) -> int:
+    """Single-authority anti-arbitrage NPC offer cap under freight shortage (strictly `<= max_npc_bid`)."""
+    # Sanitize extreme/NaN/Inf/negative shortage telemetry, then return exact `max_npc_bid` ceiling.
+    _ = clamp_unit_float(shortage_index, 0.0)
+    return max_npc_bid(
+        resref,
+        game_id=game_id,
+        price_multiplier=price_multiplier,
+        crafted_material_value=crafted_material_value,
+    )
 
 
 def _craft_mgr_for(daemon):
@@ -1684,11 +1711,20 @@ class VendorManager:
                 meta = rec.get('metadata') if isinstance(rec.get('metadata'), dict) else {}
                 mat_val = _clean_int(meta.get('material_value'), 0, low=0)
                 gid = _zone_game_id(daemon, rec.get('zone_id'))
-                bid_cap = max_npc_bid(
+                shortage_idx = 0.0
+                caravan_sim = getattr(daemon, 'caravan_sim', None)
+                if caravan_sim is not None:
+                    try:
+                        sig = caravan_sim.hub_signal(rec.get('zone_id') or getattr(getattr(daemon, 'zone', None), 'zone_id', ''))
+                        shortage_idx = clamp_unit_float((sig or {}).get('shortage_index'), 0.0)
+                    except Exception:
+                        shortage_idx = 0.0
+                bid_cap = bounded_shortage_npc_bid_cap(
                     rec.get('resref') or '',
                     game_id=gid,
                     price_multiplier=v_mult,
                     crafted_material_value=mat_val,
+                    shortage_index=shortage_idx,
                 )
                 asking = _clean_int(rec.get('asking_price'), 0)
                 if bid_cap <= 0 or asking <= 0 or asking > bid_cap:
@@ -1701,7 +1737,8 @@ class VendorManager:
                     self.data['npc_quota'][owner_l] = recent_q
                     continue
 
-                npc_label = str(rand.choice(NPC_BUYER_FLAVOR_NAMES))
+                flavor_pool = SHORTAGE_NPC_BUYER_FLAVOR_NAMES if shortage_idx >= 0.35 else NPC_BUYER_FLAVOR_NAMES
+                npc_label = str(rand.choice(flavor_pool))
                 rec['status'] = 'sold_npc'
                 rec['buyer_label'] = npc_label
                 rec['commission_paid'] = fee
@@ -2155,15 +2192,26 @@ def open_consignment_vendor_menu(
         shelf = dict(raw_shelf) if isinstance(raw_shelf, dict) else None
     lease_ok = isinstance(shelf, dict) and _clean_float(shelf.get('expires_at'), 0.0) > time.time()
     shelf_txt = f"Shelf: Active ({_clean_int(shelf.get('slots'), DEFAULT_SHELF_SLOTS, low=1, high=MAX_SHELF_SLOTS)} slots)" if lease_ok else f'Shelf: Unrented ({SHELF_RENT_COST}cr/7d)'
+    body_text = settings_page._clip_utf8(
+        f'Player Consignment Shelf ({len(stock)} listed)\n'
+        f'{shelf_txt}\n'
+        f'Waiting Earnings: {accrued} cr',
+        2000,
+    )
+    caravan_sim = getattr(daemon, 'caravan_sim', None)
+    if caravan_sim is not None:
+        try:
+            freight_hint = str(caravan_sim.vendor_display_hint(spec.zone_id) or '').strip()
+        except Exception:
+            freight_hint = ''
+        if freight_hint:
+            wrapped_hint = settings_page._wrap_desc([freight_hint], 44)
+            if wrapped_hint:
+                body_text = settings_page._clip_utf8(f'{body_text}\n{wrapped_hint}', 2000)
     menu_spec = {
         'button': settings_page._clip_utf8(spec.name, 24) or 'Vendor',
         'title': settings_page._clip_utf8(f'VENDOR: {spec.name.upper()}'.replace('—', '-'), 40),
-        'text': settings_page._clip_utf8(
-            f'Player Consignment Shelf ({len(stock)} listed)\n'
-            f'{shelf_txt}\n'
-            f'Waiting Earnings: {accrued} cr',
-            2000,
-        ),
+        'text': body_text,
         'rows': [
             settings_page._clip_utf8(f'1. Browse Consigned Stock ({len(stock)})', 64),
             settings_page._clip_utf8(f'2. {"Renew" if lease_ok else "Rent"} Shelf Space ({SHELF_RENT_COST} cr)', 64),

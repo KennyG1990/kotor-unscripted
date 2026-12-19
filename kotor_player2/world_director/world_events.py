@@ -6,6 +6,7 @@ import time
 from .. import factions as factions_mod
 from .. import mmo_krayt as krayt_mod
 from .. import world_news as news_mod
+from ..society_sim.caravans import scrub_opaque_tokens
 
 from .catalog import RELIC_CRYSTAL_LOOT
 
@@ -279,3 +280,40 @@ class WorldEventsMixin:
         self._dirty_players.add(str(player_name))
         self._save_players()
         return True
+
+    def _tick_caravan_shortage_news(self, now: float) -> int:
+        """Surface sanitized offscreen freight shortage/recovery transitions into world news."""
+        caravan_sim = getattr(self, 'caravan_sim', None)
+        if caravan_sim is None or not hasattr(self, 'world_event'):
+            return 0
+        zid = str(getattr(getattr(self, 'zone', None), 'zone_id', '') or '').strip().lower()
+        if not zid:
+            return 0
+        last_at = float(getattr(self, '_last_caravan_news_at', 0.0) or 0.0)
+        ts = float(now or 0.0)
+        if last_at > 0.0 and (ts - last_at) < 30.0:
+            return 0
+        try:
+            alerts = caravan_sim.consume_news_alerts(zone_id=zid)
+        except Exception:
+            return 0
+        posted = 0
+        for alert in (alerts or ()):
+            if not isinstance(alert, dict):
+                continue
+            what_clean = scrub_opaque_tokens(str(alert.get('what') or ''))[:180]
+            if not what_clean:
+                continue
+            self.world_event(
+                'galaxy_event',
+                phase=str(alert.get('phase') or 'shortage'),
+                what=what_clean,
+                zone_id=str(alert.get('zone_id') or zid),
+                key=str(alert.get('key') or f'freight:{zid}'),
+                name=scrub_opaque_tokens(str(alert.get('name') or 'freight brokers'))[:64],
+                admin_line=scrub_opaque_tokens(str(alert.get('admin_line') or ''))[:180],
+            )
+            posted += 1
+        if posted > 0:
+            self._last_caravan_news_at = ts
+        return posted

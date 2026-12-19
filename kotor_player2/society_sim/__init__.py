@@ -12,6 +12,17 @@ from .client import (
     resolve_cli_dll,
     write_pair_marker,
 )
+from .caravans import (
+    CARAVAN_HUB_ZONES,
+    GOOD_CODES,
+    HUB_ZONE_TO_SITE,
+    SITE_TO_HUB_ZONE,
+    CaravanLogisticsAdapter,
+    build_caravans_manifest,
+    clamp_unit_float,
+    hub_zone_for_zone,
+    sanitize_shortage_signal,
+)
 from .ecology import (
     GENERIC_SITES,
     PILOT_WILDERNESS_ZONES,
@@ -23,25 +34,35 @@ from .hub_memory import (
     HubMemoryAdapter,
     build_hub_memory_manifest,
 )
-from .validator import run_hub_memory_validity_audit, run_validity_audit
+from .validator import run_caravans_validity_audit, run_hub_memory_validity_audit, run_validity_audit
 
 __all__ = [
+    'CARAVAN_HUB_ZONES',
+    'CaravanLogisticsAdapter',
     'GENERIC_SITES',
+    'GOOD_CODES',
     'HUB_PILOT_ZONES',
+    'HUB_ZONE_TO_SITE',
     'HubMemoryAdapter',
     'PILOT_WILDERNESS_ZONES',
+    'SITE_TO_HUB_ZONE',
     'SocietySimClient',
     'SocietySimError',
     'SocietySimTimeout',
     'SocietySimUnavailable',
     'WildernessEcologyAdapter',
     'WildernessSiteMap',
+    'build_caravans_manifest',
     'build_hub_memory_manifest',
+    'clamp_unit_float',
+    'hub_zone_for_zone',
     'probe_modules',
     'quarantine_corrupt_checkpoint',
     'read_pair_marker',
     'resolve_cli_dll',
+    'run_caravans_validity_audit',
     'run_hub_memory_validity_audit',
     'run_validity_audit',
+    'sanitize_shortage_signal',
     'write_pair_marker',
 ]

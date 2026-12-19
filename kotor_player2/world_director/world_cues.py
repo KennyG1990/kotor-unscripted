@@ -85,11 +85,18 @@ class WorldCuesMixin:
         self._cue_log(kind='news', at=round(now, 2), id=item['id'], phase=item['phase'], zone=zid, what=item['what'])
         if item['phase'] not in END_PHASES:
             self._next_tremor_at = {}          # a change of phase is felt at once
-        self._word_news_remarks(item)
+        if not str(item.get('id') or '').startswith('freight:'):
+            self._word_news_remarks(item)
         hub_sim = getattr(self, 'hub_memory_sim', None)
         if hub_sim is not None:
             try:
                 hub_sim.on_world_event(self, kind=kind, phase=phase, pos=pos, key=item['id'])
+            except Exception:
+                pass
+        caravan_sim = getattr(self, 'caravan_sim', None)
+        if caravan_sim is not None and not str(item.get('id') or '').startswith('freight:'):
+            try:
+                caravan_sim.on_world_event(zid, kind=kind, phase=phase, key=item['id'])
             except Exception:
                 pass
         return item

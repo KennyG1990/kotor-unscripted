@@ -48,7 +48,7 @@ class DaemonCoreMixin:
                  ai_router=None, seed=None, transfer_callback=None, broadcast_callback=None,
                  shared_players_lock=None, game_dir=None, k1_game_dir=None, k2_game_dir=None,
                  conquest_mgr=None, cluster_store=None, npc_cards=None, council_mgr=None,
-                 keep_store_open: bool | None = None):
+                 keep_store_open: bool | None = None, caravan_sim=None):
         self.root = Path(root)
         self.game_dir = Path(game_dir) if game_dir is not None else (self.root / 'test-install')
         self.k1_game_dir = Path(k1_game_dir) if k1_game_dir is not None else None
@@ -219,6 +219,8 @@ class DaemonCoreMixin:
         self.bounty_mgr = bounties_mod.WeeklyBountyManager()
         self.society_sim = None
         self.hub_memory_sim = None
+        self.caravan_sim = caravan_sim
+        self._owns_caravan_sim = False
         self.conquest_mgr = (
             conquest_mgr
             if conquest_mgr is not None
@@ -604,6 +606,29 @@ class DaemonCoreMixin:
             except Exception as err:
                 if hasattr(self, '_log_admin'):
                     self._log_admin(f'[SOCIETY-SIM] Hub save error ignored: {err}')
+        if getattr(self, 'caravan_sim', None) is not None:
+            if getattr(self, '_owns_caravan_sim', False):
+                try:
+                    self.caravan_sim.step(
+                        now,
+                        conquest_mgr=getattr(self, 'conquest_mgr', None),
+                        active_players=len(clients),
+                    )
+                except Exception as err:
+                    if hasattr(self, '_log_admin'):
+                        self._log_admin(f'[SOCIETY-SIM] Caravans step error ignored: {err}')
+            if hasattr(self, '_tick_caravan_shortage_news'):
+                try:
+                    self._tick_caravan_shortage_news(now)
+                except Exception as err:
+                    if hasattr(self, '_log_admin'):
+                        self._log_admin(f'[SOCIETY-SIM] Caravans news error ignored: {err}')
+            if getattr(self, '_owns_caravan_sim', False):
+                try:
+                    self.caravan_sim.maybe_save(now)
+                except Exception as err:
+                    if hasattr(self, '_log_admin'):
+                        self._log_admin(f'[SOCIETY-SIM] Caravans save error ignored: {err}')
         active_guests = self._active_guest_rows(clients)
         self._step_short_rest_attunement(active_guests)
         self._publish_mmo_hud(active_guests, by_id, now, roster=raw.get("clients") or [])
@@ -718,6 +743,15 @@ class DaemonCoreMixin:
                 except Exception:
                     pass
                 setattr(self, _sim_attr, None)
+        if getattr(self, '_owns_caravan_sim', False):
+            _csim = getattr(self, 'caravan_sim', None)
+            if _csim is not None:
+                try:
+                    _csim.close()
+                except Exception:
+                    pass
+                self.caravan_sim = None
+            self._owns_caravan_sim = False
         if hasattr(self.ai_router, 'shutdown'):
             self.ai_router.shutdown(wait=False)
         if getattr(self, '_owns_cluster_store', False) and getattr(self, 'cluster_store', None) is not None:
