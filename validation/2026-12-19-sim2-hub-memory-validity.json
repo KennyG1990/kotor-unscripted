@@ -1,0 +1,379 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "SIM-2 (#611)",
+  "society_sim_snapshot": "KennyG1990/society-sim@e65ffdd",
+  "status": "VERIFIED_WITH_UPSTREAM_FINDINGS",
+  "capabilities_verified": [
+    "adjudication",
+    "affect",
+    "agreement",
+    "apprenticeship",
+    "autonomy",
+    "behavior",
+    "borrowedAssets",
+    "br1",
+    "br2",
+    "business",
+    "chronicle",
+    "coalition",
+    "command",
+    "commerce",
+    "commitment",
+    "comparison",
+    "contest",
+    "cooperation",
+    "covertMarket",
+    "crewProject",
+    "deception",
+    "decisionPacket",
+    "deliberation",
+    "deliveryEndpoints",
+    "deltaFeed",
+    "direction",
+    "discretionaryIntents",
+    "domain",
+    "epochCompaction",
+    "externalHelp",
+    "externalOffer",
+    "facility",
+    "forkSession",
+    "fundedDispatch",
+    "gossipDialogue",
+    "habitat",
+    "habitatCompaction",
+    "handoff",
+    "help",
+    "helpArbitration",
+    "household",
+    "identity",
+    "inclination",
+    "inspector",
+    "institution",
+    "instruction",
+    "journeyStop",
+    "lease",
+    "lifecycle",
+    "linkedAgreement",
+    "locklessCheckpointExport",
+    "mandate",
+    "marketDynamics",
+    "marketZone",
+    "multiHeirEstate",
+    "multiInputBom",
+    "needDelta",
+    "needReconciliation",
+    "norm",
+    "operationCancellation",
+    "operationEffects",
+    "passiveChange",
+    "preference",
+    "procedure",
+    "procedureProgress",
+    "process",
+    "procurement",
+    "progress",
+    "project",
+    "providerNegotiation",
+    "retirement",
+    "reusableCapacity",
+    "rivalry",
+    "routeLearning",
+    "runtimeLongevity",
+    "secretBallot",
+    "settlement",
+    "settlementNetwork",
+    "shortageDispatch",
+    "skillMastery",
+    "social",
+    "socialExchange",
+    "sourcedDialogue",
+    "stationaryCustody",
+    "succession",
+    "supplier",
+    "sustainedActivity",
+    "targetReconciliation",
+    "taxation",
+    "transientHazards",
+    "turnContext",
+    "utility",
+    "windowRelease",
+    "workday",
+    "workdayCommerceBridge",
+    "workshop"
+  ],
+  "witness_isolation": {
+    "a_evidence_count": 2,
+    "disclose_to_allowed_seen_by_b": true,
+    "disclose_to_blocked_for_c": true,
+    "b_saw_rumor_only": true,
+    "c_isolated_empty": true,
+    "expired_card_excluded_at_tick_25": true,
+    "chronicle_a_count": 1,
+    "chronicle_c_isolated_empty": true
+  },
+  "affect_decay": {
+    "decay_curve": [
+      {
+        "offset_ticks": 1,
+        "as_of_tick": 11,
+        "mood": "distressed",
+        "stress": 52,
+        "grief": 42,
+        "resentment": 0,
+        "morale": 3,
+        "visible_causes": 2
+      },
+      {
+        "offset_ticks": 10,
+        "as_of_tick": 20,
+        "mood": "grieving",
+        "stress": 34,
+        "grief": 37,
+        "resentment": 0,
+        "morale": 12,
+        "visible_causes": 2
+      },
+      {
+        "offset_ticks": 50,
+        "as_of_tick": 60,
+        "mood": "steady",
+        "stress": 0,
+        "grief": 17,
+        "resentment": 0,
+        "morale": 50,
+        "visible_causes": 2
+      },
+      {
+        "offset_ticks": 200,
+        "as_of_tick": 210,
+        "mood": "steady",
+        "stress": 0,
+        "grief": 0,
+        "resentment": 0,
+        "morale": 50,
+        "visible_causes": 2
+      },
+      {
+        "offset_ticks": 1000,
+        "as_of_tick": 1010,
+        "mood": "steady",
+        "stress": 0,
+        "grief": 0,
+        "resentment": 0,
+        "morale": 50,
+        "visible_causes": 2
+      }
+    ],
+    "saw_non_steady_mood": true,
+    "recovered_to_steady": true,
+    "unregistered_other_actor_rejected": true,
+    "unregistered_error": "Unknown otherActorId 'visitor_unregistered'."
+  },
+  "churn_100_500_1000": {
+    "100": {
+      "events": 100,
+      "br2_bytes": 7981,
+      "export_bytes": 7981,
+      "begin_save_ms": 224.924,
+      "export_checkpoint_ms": 6.838,
+      "compileContext": {
+        "p50_ms": 0.494,
+        "p95_ms": 44.716,
+        "samples": 15
+      },
+      "affectStatus": {
+        "p50_ms": 0.142,
+        "p95_ms": 8.08,
+        "samples": 15
+      },
+      "chronicleStatus": {
+        "p50_ms": 0.242,
+        "p95_ms": 7.589,
+        "samples": 15
+      },
+      "epoch": {
+        "encoding": "br2",
+        "sequence": 2,
+        "foldedObservations": 0,
+        "foldedTransfers": 0,
+        "foldedUses": 0
+      },
+      "observations_reported": 100
+    },
+    "500": {
+      "events": 500,
+      "br2_bytes": 34906,
+      "export_bytes": 34906,
+      "begin_save_ms": 12.833,
+      "export_checkpoint_ms": 7.4,
+      "compileContext": {
+        "p50_ms": 1.452,
+        "p95_ms": 24.317,
+        "samples": 15
+      },
+      "affectStatus": {
+        "p50_ms": 0.245,
+        "p95_ms": 0.387,
+        "samples": 15
+      },
+      "chronicleStatus": {
+        "p50_ms": 0.451,
+        "p95_ms": 1.137,
+        "samples": 15
+      },
+      "epoch": {
+        "encoding": "br2",
+        "sequence": 4,
+        "foldedObservations": 0,
+        "foldedTransfers": 0,
+        "foldedUses": 0
+      },
+      "observations_reported": 500
+    },
+    "1000": {
+      "events": 1000,
+      "br2_bytes": 68565,
+      "export_bytes": 68565,
+      "begin_save_ms": 23.42,
+      "export_checkpoint_ms": 15.702,
+      "compileContext": {
+        "p50_ms": 1.827,
+        "p95_ms": 6.959,
+        "samples": 15
+      },
+      "affectStatus": {
+        "p50_ms": 0.352,
+        "p95_ms": 0.516,
+        "samples": 15
+      },
+      "chronicleStatus": {
+        "p50_ms": 1.237,
+        "p95_ms": 11.553,
+        "samples": 15
+      },
+      "epoch": {
+        "encoding": "br2",
+        "sequence": 6,
+        "foldedObservations": 0,
+        "foldedTransfers": 0,
+        "foldedUses": 0
+      },
+      "observations_reported": 1000
+    }
+  },
+  "faults": {
+    "corrupt_checkpoint_rejected": true,
+    "quarantined_count": 1,
+    "reopened_after_quarantine": true,
+    "cluster_db_untouched": true,
+    "sigkill_raises_unavailable_cleanly": true
+  },
+  "critical_scrutiny": {
+    "verified_strengths": [
+      "Witness isolation and DiscloseTo audience gating hold across observe, learn, compileContext, and chronicleStatus(view='actor').",
+      "Expired UntilTick knowledge cards are excluded cleanly at query time (asOfTick=25 after untilTick=20).",
+      "Affect mood transitions distressed (52/42/3 at +1) -> grieving (34/37/12 at +10) -> steady (0/17/50 at +50; 0/0/50 at +200..+1000) and rejects unregistered otherActorId.",
+      "Sub-2ms p50 compileContext / affectStatus / chronicleStatus latency through 1,000 high-churn hub cycles with zero corruption of sibling cluster.db."
+    ],
+    "upstream_findings_and_limits": [
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/289",
+        "kind": "Bug",
+        "summary": "br2 epoch compaction omits Chronicle/Social/Affect/expired ContextKnowledge and cascade-pins PersonalMemory observations via ChronicleBook.ReferencedEvidenceIds() (EngineSession.cs:553-574; foldedObservations=0 across 1,000 cycles despite retainObservations=32, growing br2 7,981->34,906->68,565 B and p50 compileContext/chronicleStatus 3.7x-5.1x)."
+      },
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/290",
+        "kind": "Enhancement",
+        "summary": "Social.Visible (Social.cs:711-726) injects synthetic 'intelligence' domain prose containing raw opaque actor/site IDs ('local_0001 told me site_plaza status threat') without domain filters or structured fields on ContextQuery. Mitigated in adapter by skipping domain in ('intelligence', 'persona') and scrubbing opaque tokens via _sanitize_prose_for_prompt."
+      }
+    ]
+  },
+  "lane_boundary_audit": {
+    "wire_spy_forbidden_tokens": 0,
+    "prompt_opaque_token_leaks": 0,
+    "opsec_blocked_tiers": [
+      "operational",
+      "strategic",
+      "crown"
+    ],
+    "opsec_blocked_roles": [
+      "secret"
+    ],
+    "npc_card_max_bytes": 12288,
+    "cluster_db_mutated_on_corrupt_sim_checkpoint": false,
+    "upstream_issues_domain_neutral": true,
+    "notes": "Verified against isolated SocietySim CLI staged from immutable git archive KennyG1990/society-sim@e65ffdd (independent of any separate local working-tree edits). Zero KotOR nouns/player names cross onto Society Sim RPCs/manifests and zero opaque sim IDs (local_*, visitor_*, site_*, obs_*/aff_*) enter compiled NPC prompts."
+  },
+  "checks": {
+    "python_pytest": {
+      "passed": true,
+      "suites": [
+        "tests/test_society_sim_hub_memory.py",
+        "tests/test_society_sim.py",
+        "tests/test_ailive_mmo.py",
+        "tests/test_ailive_decisions.py",
+        "tests/test_story_director.py",
+        "tests/test_hub_guides.py",
+        "tests/test_world_news.py",
+        "tests/test_spending_ailive_and_social_hardening.py",
+        "tests/test_repo_path_hygiene.py",
+        "tests/test_spec_sheets.py"
+      ],
+      "tests_passed": 83,
+      "tests_failed": 0,
+      "duration_seconds": 22.3
+    },
+    "live_hidden_game_k1": {
+      "passed": true,
+      "zone": "danm13",
+      "pilot_zones_tar_and_tat_scope": "Unit/daemon/wire-boundary coverage across danm13, tar_m02aa, and tat_m17aa; live hidden-game engine capture scoped to danm13 HQ.",
+      "checks_passed": 4,
+      "checks_failed": 0,
+      "witness_a": "p2legend_hq_jedi_leader",
+      "peer_b": "p2legend_hq_jedi_qm (hub quartermaster outside _pick_witness_keys limit=2)",
+      "isolated_c": "p2legend_hq_jedi_secret",
+      "a_compiled_block_included": true,
+      "b_witnessed_count": 0,
+      "b_reported_count": 1,
+      "c_witness_context_empty": true,
+      "clean_prompts_zero_opaque_tokens": true,
+      "idle_llm_calls": 0,
+      "sim_and_dossier_llm_calls": 0,
+      "max_npc_card_bytes_observed": 321,
+      "paired_br2_saved_tick": 4,
+      "paired_br2_reloaded_tick": 4,
+      "paired_br2_sha256_prefix": "d948a87b4718cdfe",
+      "forced_sigkill_degraded_cleanly": true,
+      "screenshots_inspected": [
+        "01_sim2_danm13_hub.png (1280x720, non_black, danm13 Jedi Enclave Landing & HUD)"
+      ],
+      "cleanup_junc_exists": false,
+      "stray_engine": 0,
+      "stray_dotnet_sim": 0
+    },
+    "cpp_engine_diff": "none (Python-only; society_sim_enabled defaults False across all presets)",
+    "independent_challenger": {
+      "status": "VERIFIED",
+      "rounds": 2,
+      "final_verdict": "PASS",
+      "blocking_findings": 0,
+      "r1_remediations_verified": [
+        "Imported world_news.END_WORDS ('over', 'withdrawn', 'called_off', 'fallen', 'gone') so ended/withdrawn invasions emit disruption_cleared.",
+        "Enforced OPSEC role=='secret' defense-in-depth in both story_director.py and hub_memory.py across registration, witnessing, rumor propagation, interaction, and retrieval.",
+        "Moved checkpoint_lock_held into client.py with POSIX fcntl.flock plus Windows r+b probing and guarded corrupt quarantine against active lock unlink.",
+        "Hooked world_cues._tick_world_cues to hub_memory.sync_world_news before early-return with persisted seenNewsPhases deduplication.",
+        "Extended story_director.py PDVA dialogue interactions to npc_cards=None, non-faction HUB_NPCS (fid==''), and hostility >= 35 turns while keeping p2lead_* and role=='secret' excluded from witnesses/peers.",
+        "Filtered synthetic intelligence/persona domain hints and scrubbed opaque Society Sim IDs/site codes/event tokens before prompt injection.",
+        "Expanded neutral site/question mappings, checked listener registration before passing listenerId, rolled back failed actor bindings, and gated close() save_checkpoint on _dirty.",
+        "Updated _probe_hub_affect_decay in validator.py with combined hardship + bereavement stimuli verifying distressed -> grieving -> steady transitions and expanded unit/live tests."
+      ],
+      "non_blocking_low_notes": [
+        "build_npc_ground_truth_dossier and validate_and_apply_pdva exclude role=='secret' and exclude p2lead_* from witnesses/sim_peers, though speaking directly to an ephemeral p2lead_* messenger could register that key.",
+        "on_world_event routes active phases for non-boss/non-rift event kinds to frontier_clash and sync_world_news forwards remote item pos coordinates.",
+        "ecology.py retains an unused SocietySimUnavailable import; validator.py nests affect snapshot fields under actor_snapshot while this report flattens the verified live metrics."
+      ],
+      "r2_independent_pytest": "83 passed in 20.70s (KOTOR_REQUIRE_SOCIETY_SIM=1, 10 suites)"
+    }
+  }
+}

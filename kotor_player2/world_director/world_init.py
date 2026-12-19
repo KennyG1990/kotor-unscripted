@@ -536,13 +536,14 @@ class WorldInitMixin:
                 ward_vulnerable_until=0.0,
             )
             self._spawn_world_boss()
-        prev_sim = getattr(self, 'society_sim', None)
-        if prev_sim is not None:
-            try:
-                prev_sim.close()
-            except Exception:
-                pass
-            self.society_sim = None
+        for _sim_attr in ('society_sim', 'hub_memory_sim'):
+            prev_sim = getattr(self, _sim_attr, None)
+            if prev_sim is not None:
+                try:
+                    prev_sim.close()
+                except Exception:
+                    pass
+                setattr(self, _sim_attr, None)
         if (
             not suppress_wild_spawns
             and getattr(self.config, 'society_sim_enabled', False)
@@ -554,6 +555,16 @@ class WorldInitMixin:
                 if hasattr(self, '_log_admin'):
                     self._log_admin(f'[SOCIETY-SIM] Disabled on {self.zone.zone_id}: {err}')
                 self.society_sim = None
+        if (
+            getattr(self.config, 'society_sim_enabled', False)
+            and self.zone.zone_id in sim_mod.HUB_PILOT_ZONES
+        ):
+            try:
+                self.hub_memory_sim = sim_mod.HubMemoryAdapter(self)
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Hub memory disabled on {self.zone.zone_id}: {err}')
+                self.hub_memory_sim = None
         self.broadcast_world_clock(self.world_hour, enabled=True)
         if self.transfer_callback is None:
             self.write_status()

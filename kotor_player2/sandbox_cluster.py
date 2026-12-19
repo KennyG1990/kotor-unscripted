@@ -1653,13 +1653,14 @@ class SandboxClusterCoordinator:
         proc = shard.get('proc')
         log_handle = shard.get('log_handle')
         daemon = shard.get('daemon')
-        sim = getattr(daemon, 'society_sim', None) if daemon is not None else None
-        if sim is not None:
-            daemon.society_sim = None
-            try:
-                sim.close()
-            except Exception:
-                pass
+        for _sim_attr in ('society_sim', 'hub_memory_sim'):
+            sim = getattr(daemon, _sim_attr, None) if daemon is not None else None
+            if sim is not None:
+                setattr(daemon, _sim_attr, None)
+                try:
+                    sim.close()
+                except Exception:
+                    pass
         if host is not None:
             if not shutdown_sent:
                 try:

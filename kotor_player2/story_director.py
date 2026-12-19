@@ -840,9 +840,26 @@ def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entr
     dossier['area_text'] = area_mod.format_area_card(card)
     tone = dict(tone_override) if isinstance(tone_override, dict) else dec_mod.read_player_tone(speech)
     dossier['tone'] = tone
+    npc_key = cards_mod.sanitize_npc_key(npc_rec.get('tag') or f"{fid or 'ind'}_{npc_name}")
+    dossier['npc_key'] = npc_key
+    hub_sim = getattr(daemon, 'hub_memory_sim', None)
+    if hub_sim is not None and str(npc_role or '').strip().lower() != 'secret':
+        try:
+            sim_ctx = hub_sim.query_dialogue_context(
+                npc_key,
+                question=str(speech or ''),
+                player_name=pname,
+                max_chars=200,
+                npc_role=npc_role,
+                daemon=daemon,
+            )
+            if isinstance(sim_ctx, dict) and sim_ctx.get('summary'):
+                dossier['sim_witness_context'] = str(sim_ctx['summary'])
+                dossier['sim_witness_meta'] = sim_ctx
+        except Exception:
+            pass
     npc_cards = getattr(daemon, 'npc_cards', None)
     if npc_cards is not None:
-        npc_key = cards_mod.sanitize_npc_key(npc_rec.get('tag') or f"{fid or 'ind'}_{npc_name}")
         card = npc_cards.load_or_mint(
             npc_key,
             name=npc_name,
@@ -1138,19 +1155,21 @@ def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict
     ch.setdefault('npc_memory', {})[npc_name] = mem_bucket[-3:]
 
     npc_cards = getattr(daemon, 'npc_cards', None)
-    npc_key = str(dossier.get('npc_key') or '')
+    npc_key = str(dossier.get('npc_key') or '') or cards_mod.sanitize_npc_key(npc_rec.get('tag') or f"{fid or 'ind'}_{npc_name}")
+    pt = str(res.get('player_tone') or '').strip().lower()
+    if pt in dec_mod.TONE_VALUES:
+        sim_tone = dec_mod.explicit_tone(pt, source='model')
+        sim_tone['prompt_version'] = dec_mod.TONE_READ_PROMPT_V
+        dossier['tone'] = sim_tone
+        dossier['live_tone_pending'] = False
+    else:
+        sim_tone = dossier.get('tone') or dec_mod.read_player_tone(dossier.get('speech') or '')
     if npc_cards is not None and npc_key:
         card = npc_cards.load_or_mint(npc_key, name=npc_name, role=role, faction_id=fid, zone_id=str(dossier.get('zone_id') or ''))
-        pt = str(res.get('player_tone') or '').strip().lower()
+        tone = sim_tone
         if pt in dec_mod.TONE_VALUES:
-            tone = dec_mod.explicit_tone(pt, source='model')
-            tone['prompt_version'] = dec_mod.TONE_READ_PROMPT_V
-            dossier['tone'] = tone
-            dossier['live_tone_pending'] = False
             pl_lvl = _safe_int((dossier.get('player') or {}).get('level'), 1, minimum=1)
             dossier['dnd_band'] = dec_mod.compute_dnd_band(card, pname, tone, player_level=pl_lvl)
-        else:
-            tone = dossier.get('tone') or dec_mod.read_player_tone(dossier.get('speech') or '')
         if rejected_reason:
             cards_mod.record_rejection_receipt(card, rejected_reason, action=action)
         trust_delta = 3 if applied not in ('none', '') else (-10 if tone.get('hostility', 0) >= 35 else (2 if tone.get('respect') else 0))
@@ -1180,6 +1199,47 @@ def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict
                     peer_keys=peers,
                     superior_keys=superiors,
                 )
+
+    hub_sim = getattr(daemon, 'hub_memory_sim', None)
+    if hub_sim is not None and npc_key and str(role or '').strip().lower() != 'secret':
+        sim_peers: list[str] = []
+        is_hostile = (
+            int(sim_tone.get('threat') or 0) > 0
+            or int(sim_tone.get('insult') or 0) > 0
+            or int(sim_tone.get('hostility') or 0) >= 35
+        )
+        if is_hostile:
+            for hrec in (getattr(daemon, 'hub_legends', None) or {}).values():
+                if not isinstance(hrec, dict):
+                    continue
+                hfid = str(hrec.get('faction_id') or '').strip().lower()
+                if fid and hfid != fid:
+                    continue
+                if not fid and hfid:
+                    continue
+                raw_htag = str(hrec.get('tag') or f"{fid or 'ind'}_{hrec.get('name')}")
+                if raw_htag.lower().startswith('p2lead_'):
+                    continue
+                hrole = str(hrec.get('role') or '').strip().lower()
+                if hrole == 'secret':
+                    continue
+                hkey = cards_mod.sanitize_npc_key(raw_htag)
+                if hkey and hkey != npc_key and hkey not in sim_peers:
+                    sim_peers.append(hkey)
+                    if len(sim_peers) >= 4:
+                        break
+        try:
+            hub_sim.on_dialogue_interaction(
+                daemon,
+                npc_key=npc_key,
+                npc_role=role,
+                player_name=pname,
+                tone=sim_tone,
+                applied_action=applied,
+                peer_keys=sim_peers,
+            )
+        except Exception:
+            pass
 
     daemon._dirty_players.add(pname)
     daemon._save_players()

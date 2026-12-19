@@ -218,6 +218,7 @@ class DaemonCoreMixin:
         self.holodeck_mgr = raids_mod.HolodeckPracticeManager()
         self.bounty_mgr = bounties_mod.WeeklyBountyManager()
         self.society_sim = None
+        self.hub_memory_sim = None
         self.conquest_mgr = (
             conquest_mgr
             if conquest_mgr is not None
@@ -597,6 +598,12 @@ class DaemonCoreMixin:
             except Exception as err:
                 if hasattr(self, '_log_admin'):
                     self._log_admin(f'[SOCIETY-SIM] Step error ignored: {err}')
+        if getattr(self, 'hub_memory_sim', None) is not None:
+            try:
+                self.hub_memory_sim.maybe_save(now, daemon=self)
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Hub save error ignored: {err}')
         active_guests = self._active_guest_rows(clients)
         self._step_short_rest_attunement(active_guests)
         self._publish_mmo_hud(active_guests, by_id, now, roster=raw.get("clients") or [])
@@ -703,12 +710,14 @@ class DaemonCoreMixin:
                 self.holodeck_mgr.cleanup(self)
             except Exception:
                 pass
-        if getattr(self, 'society_sim', None) is not None:
-            try:
-                self.society_sim.close()
-            except Exception:
-                pass
-            self.society_sim = None
+        for _sim_attr in ('society_sim', 'hub_memory_sim'):
+            _sim = getattr(self, _sim_attr, None)
+            if _sim is not None:
+                try:
+                    _sim.close()
+                except Exception:
+                    pass
+                setattr(self, _sim_attr, None)
         if hasattr(self.ai_router, 'shutdown'):
             self.ai_router.shutdown(wait=False)
         if getattr(self, '_owns_cluster_store', False) and getattr(self, 'cluster_store', None) is not None:

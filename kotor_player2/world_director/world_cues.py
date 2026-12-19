@@ -86,6 +86,12 @@ class WorldCuesMixin:
         if item['phase'] not in END_PHASES:
             self._next_tremor_at = {}          # a change of phase is felt at once
         self._word_news_remarks(item)
+        hub_sim = getattr(self, 'hub_memory_sim', None)
+        if hub_sim is not None:
+            try:
+                hub_sim.on_world_event(self, kind=kind, phase=phase, pos=pos, key=item['id'])
+            except Exception:
+                pass
         return item
 
     def end_world_event(self, key: str) -> None:
@@ -123,6 +129,11 @@ class WorldCuesMixin:
     def _tick_world_cues(self, now: float, clients) -> None:
         zid = getattr(getattr(self, 'zone', None), 'zone_id', '')
         items = self._news().felt_in(zid, self._news_clock())
+        if items and getattr(self, 'hub_memory_sim', None) is not None:
+            try:
+                self.hub_memory_sim.sync_world_news(self, items)
+            except Exception:
+                pass
         if not items or not clients:
             return
         if not hasattr(self, '_next_tremor_at'):

@@ -6,8 +6,15 @@ from pathlib import Path
 import tempfile
 import time
 
-from .client import SocietySimClient, SocietySimError, SocietySimUnavailable, probe_modules
+from .client import (
+    SocietySimClient,
+    SocietySimError,
+    SocietySimUnavailable,
+    probe_modules,
+    quarantine_corrupt_checkpoint,
+)
 from .ecology import GENERIC_SITES, build_wilderness_manifest
+from .hub_memory import build_hub_memory_manifest
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -344,4 +351,394 @@ def run_validity_audit(
         'scale_tiers': tiers,
         'mixed_handoff_and_sustained': handoff,
         'longevity_and_faults': longevity,
+    }
+
+
+def _time_op_stats(fn, samples: int = 12) -> dict:
+    lats: list[float] = []
+    for _ in range(max(1, int(samples))):
+        t0 = time.perf_counter()
+        fn()
+        lats.append((time.perf_counter() - t0) * 1000.0)
+    lats.sort()
+    return {
+        'p50_ms': _percentile(lats, 0.50),
+        'p95_ms': _percentile(lats, 0.95),
+        'samples': len(lats),
+    }
+
+
+def _probe_hub_witness_isolation(root: Path, dll: Path, dotnet: str) -> dict:
+    mpath = root / 'hub_witness_manifest.json'
+    spath = root / 'hub_witness.sim'
+    mpath.write_text(json.dumps(build_hub_memory_manifest(world='hub_audit_witness'), indent=2), encoding='utf-8')
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0) as cli:
+        for aid, kind in (('local_a', 'local'), ('local_b', 'local'), ('local_c', 'local'), ('visitor_v', 'visitor')):
+            cli.call('bindActor', actorId=aid, hostKey=aid, kind=kind, capabilities=['witness'])
+            cli.call('registerActor', actorId=aid)
+
+        cli.call(
+            'observe',
+            eventId='obs_1',
+            tick=10,
+            text='An armed threat was spotted near the central plaza.',
+            witnesses=['local_a'],
+            site='site_plaza',
+            kind='threat',
+            subject='visitor_v',
+        )
+        cli.call(
+            'recordChronicle',
+            entryId='chr_1',
+            tick=10,
+            kind='threat',
+            salience=80,
+            summary='An armed threat was spotted near the central plaza.',
+            site='site_plaza',
+            actors=['local_a', 'visitor_v'],
+            evidenceIds=['obs_1'],
+            witnesses=['local_a'],
+            visibility='witnessed',
+        )
+        cli.call(
+            'learn',
+            recordId='card_rumor',
+            domain='gossip',
+            basis='reported',
+            source='local_a',
+            tick=11,
+            knownTo=['local_b'],
+            originId='obs_1',
+            text='A colleague shared word of a plaza threat.',
+        )
+        cli.call(
+            'learn',
+            recordId='card_secret',
+            domain='rumor',
+            basis='reported',
+            source='local_a',
+            tick=12,
+            knownTo=['local_a'],
+            discloseTo=['local_b'],
+            text='Confidential patrol cipher schedule.',
+        )
+        cli.call(
+            'learn',
+            recordId='card_temp',
+            domain='gossip',
+            basis='reported',
+            source='local_a',
+            tick=13,
+            untilTick=20,
+            knownTo=['local_a'],
+            text='Temporary gate lockdown notice.',
+        )
+
+        pkt_a_to_b = cli.call('compileContext', actorId='local_a', listenerId='local_b', question='plaza threat cipher', asOfTick=13, limit=6, maxBytes=2048)
+        pkt_a_to_c = cli.call('compileContext', actorId='local_a', listenerId='local_c', question='cipher patrol', asOfTick=13, limit=6, maxBytes=2048)
+        pkt_b = cli.call('compileContext', actorId='local_b', listenerId='visitor_v', question='plaza threat rumor', asOfTick=13, limit=6, maxBytes=2048)
+        pkt_c = cli.call('compileContext', actorId='local_c', listenerId='visitor_v', question='plaza threat rumor', asOfTick=13, limit=6, maxBytes=2048)
+        pkt_expired = cli.call('compileContext', actorId='local_a', question='temporary gate lockdown notice', asOfTick=25, limit=6, maxBytes=2048)
+
+        chr_a = cli.call('chronicleStatus', view='actor', actorId='local_a', asOfTick=13, limit=10)
+        chr_c = cli.call('chronicleStatus', view='actor', actorId='local_c', asOfTick=13, limit=10)
+
+        ev_ab_texts = [str(e.get('text') or '') for e in (pkt_a_to_b.get('evidence') or ())]
+        ev_ac_texts = [str(e.get('text') or '') for e in (pkt_a_to_c.get('evidence') or ())]
+        ev_b_texts = [str(e.get('text') or '') for e in (pkt_b.get('evidence') or ())]
+        ev_c_texts = [str(e.get('text') or '') for e in (pkt_c.get('evidence') or ())]
+        ev_exp_texts = [str(e.get('text') or '') for e in (pkt_expired.get('evidence') or ())]
+
+        return {
+            'a_evidence_count': len(ev_ab_texts),
+            'disclose_to_allowed_seen_by_b': any('Confidential patrol cipher' in t for t in ev_ab_texts),
+            'disclose_to_blocked_for_c': not any('Confidential patrol cipher' in t for t in ev_ac_texts),
+            'b_saw_rumor_only': len(ev_b_texts) >= 1 and all(e.get('basis') != 'witnessed' for e in (pkt_b.get('evidence') or ())),
+            'c_isolated_empty': len(ev_c_texts) == 0,
+            'expired_card_excluded_at_tick_25': not any('Temporary gate lockdown' in t for t in ev_exp_texts),
+            'chronicle_a_count': len(chr_a.get('entries') or ()),
+            'chronicle_c_isolated_empty': len(chr_c.get('entries') or ()) == 0,
+        }
+
+
+def _probe_hub_affect_decay(root: Path, dll: Path, dotnet: str) -> dict:
+    mpath = root / 'hub_affect_manifest.json'
+    spath = root / 'hub_affect.sim'
+    mpath.write_text(json.dumps(build_hub_memory_manifest(world='hub_audit_affect'), indent=2), encoding='utf-8')
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0) as cli:
+        for aid, kind in (('local_a', 'local'), ('visitor_v', 'visitor')):
+            cli.call('bindActor', actorId=aid, hostKey=aid, kind=kind, capabilities=['witness'])
+            cli.call('registerActor', actorId=aid)
+
+        cli.call(
+            'observe',
+            eventId='obs_aff',
+            tick=10,
+            text='A tense dispute occurred near the central plaza.',
+            witnesses=['local_a'],
+            site='site_plaza',
+            kind='dispute',
+            subject='visitor_v',
+        )
+        cli.call(
+            'observe',
+            eventId='obs_aff_ber',
+            tick=10,
+            text='A fallen ally was mourned near the central plaza.',
+            witnesses=['local_a'],
+            site='site_plaza',
+            kind='loss',
+            subject='visitor_v',
+        )
+        cli.call(
+            'recordAffect',
+            eventId='aff_1',
+            tick=10,
+            actorId='local_a',
+            otherActorId='visitor_v',
+            evidenceId='obs_aff',
+            site='site_plaza',
+            kind='hardship',
+            intensity=3,
+        )
+        cli.call(
+            'recordAffect',
+            eventId='aff_ber',
+            tick=10,
+            actorId='local_a',
+            otherActorId='visitor_v',
+            evidenceId='obs_aff_ber',
+            site='site_plaza',
+            kind='bereavement',
+            intensity=3,
+        )
+
+        decay_curve: list[dict] = []
+        for delta in (1, 10, 50, 200, 1000):
+            as_of = 10 + delta
+            res = cli.call('affectStatus', actorId='local_a', asOfTick=as_of)
+            actors = res.get('actors') or ()
+            snap = dict(actors[0]) if actors else {}
+            decay_curve.append({
+                'offset_ticks': delta,
+                'as_of_tick': as_of,
+                'mood': snap.get('mood'),
+                'actor_snapshot': snap,
+            })
+
+        saw_non_steady = any(str(pt.get('mood') or 'steady') != 'steady' for pt in decay_curve)
+        recovered_steady = bool(decay_curve and decay_curve[-1].get('mood') == 'steady')
+
+        unreg_rejected = False
+        unreg_error = ''
+        try:
+            cli.call(
+                'recordAffect',
+                eventId='aff_bad_other',
+                tick=11,
+                actorId='local_a',
+                otherActorId='visitor_unregistered',
+                evidenceId='obs_aff',
+                site='site_plaza',
+                kind='hardship',
+                intensity=1,
+            )
+        except SocietySimError as err:
+            unreg_rejected = True
+            unreg_error = str(err)[:160]
+
+        return {
+            'decay_curve': decay_curve,
+            'saw_non_steady_mood': saw_non_steady,
+            'recovered_to_steady': recovered_steady,
+            'unregistered_other_actor_rejected': unreg_rejected,
+            'unregistered_error': unreg_error,
+        }
+
+
+def _probe_hub_churn_tier(root: Path, dll: Path, dotnet: str) -> dict:
+    mpath = root / 'hub_churn_manifest.json'
+    spath = root / 'hub_churn.sim'
+    mpath.write_text(json.dumps(build_hub_memory_manifest(world='hub_audit_churn'), indent=2), encoding='utf-8')
+    milestones: dict[int, dict] = {}
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=15.0) as cli:
+        actors = [f'local_{i:02d}' for i in range(1, 5)] + ['visitor_01']
+        for aid in actors:
+            cli.call('bindActor', actorId=aid, hostKey=aid, kind=('visitor' if aid.startswith('visitor') else 'local'), capabilities=['witness'])
+            cli.call('registerActor', actorId=aid)
+
+        for idx in range(1, 1001):
+            tick = 10 + idx
+            w_aid = actors[(idx - 1) % 4]
+            peer_aid = actors[idx % 4]
+            ev_id = f'obs_{idx}'
+            cli.call(
+                'observe',
+                eventId=ev_id,
+                tick=tick,
+                text=f'Public alert event {idx} noted near plaza.',
+                witnesses=[w_aid],
+                site='site_plaza',
+                kind='threat',
+                subject='visitor_01',
+            )
+            cli.call(
+                'learn',
+                recordId=f'exp_{idx}',
+                domain='gossip',
+                basis='reported',
+                source=w_aid,
+                tick=tick,
+                untilTick=tick + 5,
+                knownTo=[peer_aid],
+                originId=ev_id,
+                text=f'Short lived rumor {idx} near plaza.',
+            )
+            cli.call(
+                'recordSocial',
+                eventId=f'soc_{idx}',
+                tick=tick,
+                actorId=w_aid,
+                kind='help',
+                other=peer_aid,
+            )
+            cli.call(
+                'recordChronicle',
+                entryId=f'chr_{idx}',
+                tick=tick,
+                kind='threat',
+                salience=60,
+                summary=f'Chronicle alert {idx} near plaza.',
+                site='site_plaza',
+                actors=[w_aid, 'visitor_01'],
+                evidenceIds=[ev_id],
+                witnesses=[w_aid],
+                visibility='witnessed',
+            )
+            if idx % 5 == 0:
+                cli.call(
+                    'recordAffect',
+                    eventId=f'aff_{idx}',
+                    tick=tick,
+                    actorId=w_aid,
+                    otherActorId='visitor_01',
+                    evidenceId=ev_id,
+                    site='site_plaza',
+                    kind='recognition',
+                    intensity=1,
+                )
+
+            if idx in (100, 500, 1000):
+                t_save0 = time.perf_counter()
+                cli.begin_save_durable(timeout_sec=15.0)
+                save_ms = round((time.perf_counter() - t_save0) * 1000.0, 3)
+
+                exp_path = root / f'hub_churn_export_{idx}.sim'
+                t_exp0 = time.perf_counter()
+                cli.export_checkpoint(exp_path, timeout_sec=15.0)
+                exp_ms = round((time.perf_counter() - t_exp0) * 1000.0, 3)
+
+                ctx_lat = _time_op_stats(
+                    lambda t=tick: cli.call('compileContext', actorId='local_01', listenerId='visitor_01', question='plaza threat rumor', asOfTick=t, limit=3, maxBytes=1024),
+                    samples=15,
+                )
+                aff_lat = _time_op_stats(
+                    lambda t=tick: cli.call('affectStatus', actorId='local_01', asOfTick=t),
+                    samples=15,
+                )
+                chr_lat = _time_op_stats(
+                    lambda t=tick: cli.call('chronicleStatus', view='actor', actorId='local_01', asOfTick=t, limit=5),
+                    samples=15,
+                )
+                stats = cli.call('sessionStats')
+                milestones[idx] = {
+                    'events': idx,
+                    'br2_bytes': spath.stat().st_size if spath.exists() else 0,
+                    'export_bytes': exp_path.stat().st_size if exp_path.exists() else 0,
+                    'begin_save_ms': save_ms,
+                    'export_checkpoint_ms': exp_ms,
+                    'compileContext': ctx_lat,
+                    'affectStatus': aff_lat,
+                    'chronicleStatus': chr_lat,
+                    'epoch': stats.get('epoch'),
+                    'observations_reported': stats.get('observations'),
+                }
+    return {'milestones': milestones}
+
+
+def _probe_hub_faults(root: Path, dll: Path, dotnet: str) -> dict:
+    mpath = root / 'hub_fault_manifest.json'
+    spath = root / 'hub_fault.sim'
+    marker = root / 'hub_fault.pair.json'
+    cluster_db = root / 'cluster.db'
+    sentinel = b'KOTOR_CLUSTER_DB_UNTOUCHED'
+    cluster_db.write_bytes(sentinel)
+    mpath.write_text(json.dumps(build_hub_memory_manifest(world='hub_audit_fault'), indent=2), encoding='utf-8')
+
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0) as cli:
+        cli.call('bindActor', actorId='local_01', hostKey='local_01', kind='local', capabilities=['witness'])
+        cli.call('registerActor', actorId='local_01')
+        cli.call('observe', eventId='obs_f1', tick=5, text='Routine plaza arrival.', witnesses=['local_01'], site='site_plaza', kind='civic')
+        receipt = cli.begin_save_durable(timeout_sec=10.0)
+        sha = str(receipt.get('payloadSha256') or '')
+
+    raw = bytearray(spath.read_bytes())
+    raw[-1] ^= 0xFF
+    spath.write_bytes(bytes(raw))
+
+    corrupt_rejected = False
+    try:
+        SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, expected_sha256=sha, dotnet=dotnet, default_timeout_sec=8.0).close()
+    except SocietySimError:
+        corrupt_rejected = True
+
+    moved = quarantine_corrupt_checkpoint(spath, marker)
+    reopened_clean = False
+    with SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0) as cli_new:
+        reopened_clean = bool(cli_new.call('sessionStats').get('world'))
+
+    cli_kill = SocietySimClient(dll, manifest_path=mpath, checkpoint_path=spath, dotnet=dotnet, default_timeout_sec=8.0)
+    cli_kill.process.kill()
+    cli_kill.process.wait(timeout=3.0)
+    sigkill_clean = False
+    try:
+        cli_kill.call('sessionStats')
+    except SocietySimUnavailable:
+        sigkill_clean = True
+    finally:
+        cli_kill.close()
+
+    return {
+        'corrupt_checkpoint_rejected': corrupt_rejected,
+        'quarantined_count': len(moved),
+        'reopened_after_quarantine': reopened_clean,
+        'cluster_db_untouched': cluster_db.read_bytes() == sentinel,
+        'sigkill_raises_unavailable_cleanly': sigkill_clean,
+    }
+
+
+def run_hub_memory_validity_audit(
+    cli_dll: Path | str,
+    *,
+    dotnet: str = 'dotnet',
+    work_dir: Path | None = None,
+) -> dict:
+    """Execute the full SIM-2 hub memory witness isolation, affect decay, churn, and fault audit against `.NET 10`."""
+    dll = Path(cli_dll)
+    caps = probe_modules(dll, dotnet=dotnet)
+    with tempfile.TemporaryDirectory(prefix='sim2_validity_', dir=(str(work_dir) if work_dir else None)) as td:
+        root = Path(td)
+        isolation = _probe_hub_witness_isolation(root, dll, dotnet)
+        affect_decay = _probe_hub_affect_decay(root, dll, dotnet)
+        churn = _probe_hub_churn_tier(root, dll, dotnet)
+        faults = _probe_hub_faults(root, dll, dotnet)
+
+    return {
+        'schema_version': 1,
+        'spec': 'SIM-2 (#611)',
+        'capabilities_verified': sorted((caps.get('capabilities') or {}).keys()),
+        'witness_isolation': isolation,
+        'affect_decay': affect_decay,
+        'churn_100_500_1000': churn,
+        'faults': faults,
     }

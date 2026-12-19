@@ -19,6 +19,8 @@ import time
 from .client import (
     SocietySimClient,
     SocietySimError,
+    SocietySimUnavailable,
+    checkpoint_lock_held as _checkpoint_lock_held,
     quarantine_corrupt_checkpoint,
     read_pair_marker,
     resolve_cli_dll,
@@ -48,21 +50,10 @@ def _is_lock_contention_error(err: BaseException) -> bool:
         'sharing violation',
         'lock held',
         'checkpoint slot',
+        'resource temporarily unavailable',
+        'would block',
+        'locked by another',
     ))
-
-
-def _checkpoint_lock_held(checkpoint_path: Path) -> bool:
-    """Return True if `.sim.lock` is actively held by another running sidecar."""
-    lock_path = checkpoint_path.with_name(f'{checkpoint_path.name}.lock')
-    if not lock_path.is_file():
-        return False
-    if os.name == 'nt':
-        try:
-            with open(lock_path, 'r+b'):
-                return False
-        except OSError:
-            return True
-    return False
 
 
 def _safe_int(value, default: int = 0) -> int:

@@ -124,6 +124,37 @@ def read_pair_marker(marker_path: Path) -> dict | None:
     return raw
 
 
+def checkpoint_lock_held(checkpoint_path: Path) -> bool:
+    """Return True if `.sim.lock` is actively held by another running sidecar."""
+    cp = Path(checkpoint_path)
+    lock_path = cp.with_name(f'{cp.name}.lock')
+    if not lock_path.is_file():
+        return False
+    if os.name == 'nt':
+        try:
+            with open(lock_path, 'r+b'):
+                return False
+        except OSError:
+            return True
+    try:
+        import fcntl
+    except ImportError:
+        return False
+    try:
+        with open(lock_path, 'r+b') as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                return False
+            except OSError:
+                return True
+    except OSError:
+        return True
+
+
 def quarantine_corrupt_checkpoint(slot_path: Path, marker_path: Path) -> list[str]:
     """Quarantine broken `.sim` / marker artifacts without mutating any game DB files."""
     moved: list[str] = []
@@ -146,7 +177,7 @@ def quarantine_corrupt_checkpoint(slot_path: Path, marker_path: Path) -> list[st
                     p.unlink(missing_ok=True)
                     moved.append(p.name)
         lock_sidecar = p.with_name(f'{p.name}.lock')
-        if lock_sidecar.exists():
+        if lock_sidecar.exists() and not checkpoint_lock_held(Path(slot_path)):
             lock_sidecar.unlink(missing_ok=True)
     return moved
 
