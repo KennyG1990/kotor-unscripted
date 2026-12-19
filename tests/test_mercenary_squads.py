@@ -498,6 +498,86 @@ class DroidProtocolTests(unittest.TestCase):
             lt_after = daemon.merc_mgr.lieutenant_for_owner('Carth')
             self.assertLessEqual(lt_after['next_upkeep_at'], 3810.0)
 
+    def test_comlink_t3_lieutenant_fit_protocols_and_admission_guard(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            host, daemon, _ = self._make_daemon(Path(td), galaxy_mode='combined', zone_id='danm13')
+            g_carth = host.clients[0]
+
+            # Admission block guard prevents opening protocol menu
+            with mock.patch('kotor_player2.mmo_comlink.admission.service_blocked', return_value=True):
+                self.assertFalse(comlink_mod.open_droid_protocol_menu(daemon, 1, 'Carth', g_carth, 'ranged'))
+                self.assertFalse(
+                    comlink_mod.open_droid_protocol_menu(daemon, 1, 'Carth', g_carth, '', lieutenant_preset='slicer')
+                )
+
+            # Switch preset to T3-V9 ('slicer') -> row 0 reads Fit & Summon T3-V9 (Slicer)
+            daemon.merc_mgr.get_or_init_lieutenant_profile(daemon, 'Carth', preset_key='slicer')
+            self.assertTrue(comlink_mod.open_lieutenant_menu(daemon, 1, 'Carth', g_carth))
+            lt_menu = self._last_menu(host)
+            settings_page._validate_spec(lt_menu)
+            self.assertIn('Fit & Summon T3-V9 (Slicer)', lt_menu['rows'][0])
+
+            # Pick row 0 -> opens Fit Droid Protocols (1/2) with 0 cr base cost
+            host.chat_inbox.append('Carth: !_menu 0')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            p0 = self._last_menu(host)
+            settings_page._validate_spec(p0)
+            self.assertEqual(p0['title'], 'FIT DROID PROTOCOLS (1/2)')
+            self.assertIn('Total Summon: 0 cr', p0['text'])
+
+            # Pick Dura Plating Mk II (row 1), go to page 2 (row 3), pick Medic Interface (row 1 in Combined)
+            host.chat_inbox.append('Carth: !_menu 1')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            host.chat_inbox.append('Carth: !_menu 3')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            p1 = self._last_menu(host)
+            settings_page._validate_spec(p1)
+            self.assertEqual(p1['title'], 'FIT DROID PROTOCOLS (2/2)')
+            medic_idx = next(i for i, r in enumerate(p1['rows']) if 'Medic Interface' in r)
+            host.chat_inbox.append(f'Carth: !_menu {medic_idx}')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            p1_sel = self._last_menu(host)
+            settings_page._validate_spec(p1_sel)
+            self.assertIn('Slots (2/2)', p1_sel['text'])
+            self.assertIn('Total Summon: 400 cr | Upkeep: 40 cr/hr', p1_sel['text'])
+
+            # Summon T3-V9 via Summon row (400cr, 2/2) -> tune_npc includes ac_bonus=2 + active menu shows Protocols
+            summon_idx = next(i for i, r in enumerate(p1_sel['rows']) if 'Summon T3-V9 (400cr, 2/2)' in r)
+            host.chat_inbox.append(f'Carth: !_menu {summon_idx}')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+
+            lt = daemon.merc_mgr.lieutenant_for_owner('Carth')
+            self.assertIsNotNone(lt)
+            self.assertEqual(lt['ac_bonus'], 2)
+            self.assertTrue(lt['has_medic_interface'])
+            self.assertEqual(lt['protocols'], ['dura_plating_2', 'medic_interface'])
+            tune_cmd = next(c for c in reversed(host.commands) if c.startswith('coopsandbox tune_npc '))
+            parts = tune_cmd.split()
+            self.assertEqual(len(parts), 12)
+            self.assertEqual(parts[10], '-')
+            self.assertEqual(parts[11], '2')
+
+            self.assertTrue(comlink_mod.open_lieutenant_menu(daemon, 1, 'Carth', g_carth))
+            lt_active = self._last_menu(host)
+            settings_page._validate_spec(lt_active)
+            self.assertTrue(all(len(ln) <= 44 for ln in lt_active['text'].splitlines()))
+            self.assertIn('Protocols: Dura Plating Mk II, Medic Interface', lt_active['text'].replace('\n', ' '))
+
+            # Non-droid preset ('vanguard') skips Fit Protocols and summons directly
+            host2, daemon2, _ = self._make_daemon(Path(td) / 'van', galaxy_mode='combined', zone_id='danm13')
+            g2 = host2.clients[0]
+            daemon2.merc_mgr.get_or_init_lieutenant_profile(daemon2, 'Carth', preset_key='vanguard')
+            self.assertTrue(comlink_mod.open_lieutenant_menu(daemon2, 1, 'Carth', g2))
+            v_menu = self._last_menu(host2)
+            self.assertNotIn('Fit & Summon', v_menu['rows'][0])
+            host2.chat_inbox.append('Carth: !_menu 0')
+            daemon2._process_chat_and_clicks({'clients': host2.clients})
+            v_lt = daemon2.merc_mgr.lieutenant_for_owner('Carth')
+            self.assertIsNotNone(v_lt)
+            self.assertEqual(v_lt['persona_key'], 'vanguard')
+
 
 if __name__ == '__main__':
     unittest.main()

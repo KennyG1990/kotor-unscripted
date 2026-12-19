@@ -981,17 +981,23 @@ def open_lieutenant_menu(daemon, cid: int, pname: str, guest_entry: dict) -> boo
     cur_p = str(prof.get('preset') or 'vanguard')
     nxt_p = presets[(presets.index(cur_p) + 1) % len(presets)] if cur_p in presets else 'vanguard'
 
+    is_droid_lt = merc_mod.is_droid_merc(preset_key=cur_p)
     lines = [
         f"Lieutenant: {prof['name']} ({prof.get('title') or cur_p})",
         f"State: {'ACTIVE' if active else 'Quarters (Opt-In)'} | Cost: 0 cr/hr",
         f"LLM Budget: {spent:g}/{daily:g}J | {snap.get('last_minute', 0)}/{snap.get('minute_limit', 6)}/min",
-        f"Persona: {_clip_words(prof['personality'], 84)}",
     ]
+    if active and active.get('protocol_names'):
+        lines.append(f"Protocols: {', '.join(active['protocol_names'])}")
+    lines.append(f"Persona: {_clip_words(prof['personality'], 84)}")
+
+    summon_lbl = (
+        f"1. Dismiss {prof['name']} to Quarters"
+        if active else
+        (f"1. Fit & Summon {prof['name']} ({cur_p.title()})" if is_droid_lt else f"1. Summon {prof['name']} ({cur_p.title()})")
+    )
     rows = [
-        settings_page._clip_utf8(
-            f"1. Dismiss {prof['name']} to Quarters" if active else f"1. Summon {prof['name']} ({cur_p.title()})",
-            62,
-        ),
+        settings_page._clip_utf8(summon_lbl, 62),
         settings_page._clip_utf8(f"2. Switch Preset -> {nxt_p.title()}", 62),
         '3. Quick Tactical Check-In',
         '4. Print Persona & Joule Budget',
@@ -1001,8 +1007,15 @@ def open_lieutenant_menu(daemon, cid: int, pname: str, guest_entry: dict) -> boo
     def _toggle_summon():
         if mgr.lieutenant_for_owner(pname) is not None:
             _, msg = mgr.dismiss_lieutenant(daemon, pname)
-        else:
-            _, msg, _ = mgr.summon_lieutenant(daemon, guest_entry, pname, cur_p)
+            daemon._say_to_player(pname, guest_entry, msg)
+            open_lieutenant_menu(daemon, int(cid), pname, guest_entry)
+            return
+        if is_droid_lt:
+            open_droid_protocol_menu(
+                daemon, int(cid), pname, guest_entry, '', lieutenant_preset=cur_p,
+            )
+            return
+        _, msg, _ = mgr.summon_lieutenant(daemon, guest_entry, pname, cur_p)
         daemon._say_to_player(pname, guest_entry, msg)
         open_lieutenant_menu(daemon, int(cid), pname, guest_entry)
 
@@ -1043,23 +1056,54 @@ def open_droid_protocol_menu(
     selected: tuple[str, ...] = (),
     page: int = 0,
     return_page: int = 0,
+    lieutenant_preset: str = '',
 ) -> bool:
-    """Open 2-slot Droid Protocol fitting page before hiring a droid merc (`DROID-1`)."""
+    """Open 2-slot Droid Protocol fitting page before hiring a droid merc or summoning T3-V9 (`DROID-1`)."""
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     mgr = getattr(daemon, 'merc_mgr', None)
-    spec = merc_mod.resolve_merc_spec(spec_key)
-    if mgr is None or spec is None or not merc_mod.is_droid_merc(spec):
-        return open_mercenary_menu(daemon, cid, pname, guest_entry, page=return_page)
-
+    if mgr is None:
+        return False
+    lt_preset = mgr._clean_lt_preset(lieutenant_preset) if str(lieutenant_preset or '').strip() else ''
     k2_ok = merc_mod.has_k2_content(daemon)
-    _, _, resolved_sel = merc_mod.validate_droid_protocols(
-        selected,
-        spec=spec,
-        k2_available=k2_ok,
-    )
+
+    if lt_preset:
+        if not merc_mod.is_droid_merc(preset_key=lt_preset):
+            return open_lieutenant_menu(daemon, int(cid), pname, guest_entry)
+        prof = mgr.get_or_init_lieutenant_profile(daemon, pname, preset_key=lt_preset)
+        _, _, resolved_sel = merc_mod.validate_droid_protocols(
+            selected,
+            preset_key=lt_preset,
+            k2_available=k2_ok,
+        )
+        base_cost = 0
+        base_upkeep = 0
+        chassis_name = str(prof['name'])
+        chassis_role = str(prof.get('title') or 'Droid Lieutenant')
+        confirm_verb = 'Summon'
+        cancel_label = '< Cancel to Lieutenant'
+        sk_arg = ''
+    else:
+        spec = merc_mod.resolve_merc_spec(spec_key)
+        if spec is None or not merc_mod.is_droid_merc(spec):
+            return open_mercenary_menu(daemon, cid, pname, guest_entry, page=return_page)
+        _, _, resolved_sel = merc_mod.validate_droid_protocols(
+            selected,
+            spec=spec,
+            k2_available=k2_ok,
+        )
+        base_cost = int(spec.hire_cost)
+        base_upkeep = int(spec.upkeep_per_hr)
+        chassis_name = spec.name
+        chassis_role = spec.role.title()
+        confirm_verb = 'Hire'
+        cancel_label = '< Cancel to Mercenary Squads'
+        sk_arg = spec.key
+
     sel_keys = tuple(p.key for p in resolved_sel)
     extra_cost, extra_upkeep = merc_mod.protocol_cost_and_upkeep(resolved_sel)
-    total_cost = int(spec.hire_cost) + extra_cost
-    total_upkeep = int(spec.upkeep_per_hr) + extra_upkeep
+    total_cost = base_cost + extra_cost
+    total_upkeep = base_upkeep + extra_upkeep
     fitted_lbl = ' + '.join(p.name for p in resolved_sel) if resolved_sel else 'None (Base Chassis)'
 
     def _next_selection(toggle_key: str) -> tuple[str, ...]:
@@ -1077,13 +1121,28 @@ def open_droid_protocol_menu(
         out.append(toggle_key)
         return tuple(out)
 
+    def _confirm_action(c=int(cid), p=pname, g=guest_entry, sk=sk_arg, sl=sel_keys, rp=return_page, lp=lt_preset):
+        if lp:
+            daemon._say_to_player(p, g, mgr.summon_lieutenant(daemon, g, p, lp, protocols=sl)[1])
+            open_lieutenant_menu(daemon, c, p, g)
+        else:
+            daemon._say_to_player(p, g, mgr.hire_merc(daemon, g, p, sk, protocols=sl)[1])
+            open_mercenary_menu(daemon, c, p, g, page=rp)
+
+    def _cancel_action(c=int(cid), p=pname, g=guest_entry, rp=return_page, lp=lt_preset):
+        if lp:
+            open_lieutenant_menu(daemon, c, p, g)
+        else:
+            open_mercenary_menu(daemon, c, p, g, page=rp)
+
     pg = int(page) % 2
-    short_nm = spec.name.split()[-1] if len(spec.name) > 16 else spec.name
+    short_nm = chassis_name.split()[-1] if len(chassis_name) > 16 else chassis_name
     hire_row = f"{total_cost}cr"
+    total_lbl = 'Total Summon' if lt_preset else 'Total Hire'
     lines = [
-        f"Chassis: {spec.name} ({spec.role.title()})",
+        f"Chassis: {chassis_name} ({chassis_role})",
         f"Slots ({len(sel_keys)}/{merc_mod.DROID_PROTOCOL_SLOTS}): {fitted_lbl}",
-        f"Total Hire: {total_cost} cr | Upkeep: {total_upkeep} cr/hr",
+        f"{total_lbl}: {total_cost} cr | Upkeep: {total_upkeep} cr/hr",
     ]
     rows: list[str] = []
     actions = []
@@ -1094,44 +1153,42 @@ def open_droid_protocol_menu(
             mark = '[ON] ' if pspec.key in sel_keys else ''
             rows.append(_clip(f"{idx}. {mark}{pspec.name} (+{pspec.ac_bonus} Def, {pspec.hire_cost}cr)", 64))
             actions.append(
-                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=spec.key, rp=return_page:
-                open_droid_protocol_menu(daemon, c, p, g, sk, selected=_next_selection(pk), page=0, return_page=rp)
+                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=sk_arg, rp=return_page, lp=lt_preset:
+                open_droid_protocol_menu(
+                    daemon, c, p, g, sk, selected=_next_selection(pk), page=0, return_page=rp, lieutenant_preset=lp,
+                )
             )
         rows.append('4. Next: Systems & Cancel (2/2) >')
         actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page:
-            open_droid_protocol_menu(daemon, c, p, g, sk, selected=sl, page=1, return_page=rp)
-        )
-        rows.append(_clip(f"5. Hire {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
-        actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page: (
-                daemon._say_to_player(p, g, mgr.hire_merc(daemon, g, p, sk, protocols=sl)[1]),
-                open_mercenary_menu(daemon, c, p, g, page=rp),
+            lambda c=int(cid), p=pname, g=guest_entry, sk=sk_arg, sl=sel_keys, rp=return_page, lp=lt_preset:
+            open_droid_protocol_menu(
+                daemon, c, p, g, sk, selected=sl, page=1, return_page=rp, lieutenant_preset=lp,
             )
         )
+        rows.append(_clip(f"5. {confirm_verb} {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
+        actions.append(_confirm_action)
     else:
         systems = [p for p in merc_mod.available_droid_protocols(daemon) if p.category != 'plating']
         for idx, pspec in enumerate(systems, 1):
             mark = '[ON] ' if pspec.key in sel_keys else ''
             rows.append(_clip(f"{idx}. {mark}{pspec.name} ({pspec.summary}, {pspec.hire_cost}cr)", 64))
             actions.append(
-                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=spec.key, rp=return_page:
-                open_droid_protocol_menu(daemon, c, p, g, sk, selected=_next_selection(pk), page=1, return_page=rp)
+                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=sk_arg, rp=return_page, lp=lt_preset:
+                open_droid_protocol_menu(
+                    daemon, c, p, g, sk, selected=_next_selection(pk), page=1, return_page=rp, lieutenant_preset=lp,
+                )
             )
         rows.append(_clip(f"{len(rows) + 1}. < Back: Dura Plating (1/2)", 64))
         actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page:
-            open_droid_protocol_menu(daemon, c, p, g, sk, selected=sl, page=0, return_page=rp)
-        )
-        rows.append(_clip(f"{len(rows) + 1}. Hire {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
-        actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page: (
-                daemon._say_to_player(p, g, mgr.hire_merc(daemon, g, p, sk, protocols=sl)[1]),
-                open_mercenary_menu(daemon, c, p, g, page=rp),
+            lambda c=int(cid), p=pname, g=guest_entry, sk=sk_arg, sl=sel_keys, rp=return_page, lp=lt_preset:
+            open_droid_protocol_menu(
+                daemon, c, p, g, sk, selected=sl, page=0, return_page=rp, lieutenant_preset=lp,
             )
         )
-        rows.append(_clip(f"{len(rows) + 1}. < Cancel to Mercenary Squads", 64))
-        actions.append(lambda c=int(cid), p=pname, g=guest_entry, rp=return_page: open_mercenary_menu(daemon, c, p, g, page=rp))
+        rows.append(_clip(f"{len(rows) + 1}. {confirm_verb} {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
+        actions.append(_confirm_action)
+        rows.append(_clip(f"{len(rows) + 1}. {cancel_label}", 64))
+        actions.append(_cancel_action)
 
     menu_spec = settings_page._validate_spec({
         'button': 'Fit Protocols',

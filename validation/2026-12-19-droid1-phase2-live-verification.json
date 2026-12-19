@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "DROID-1 (#192)",
+  "status": "VERIFIED",
+  "phase_2_scope": [
+    "C++ coopsandbox tune_npc [ac_bonus|-] & Creature::getDefense() (_mmoDefenseBonus) + npc_status reporting verified against live engine.exe and GTest",
+    "kotor_player2/mmo_comlink.py: T3-V9 (slicer) Fit & Summon routing through open_droid_protocol_menu + admission.held/service_blocked guard + active Protocols display",
+    "tests/test_mercenary_squads.py: test_comlink_t3_lieutenant_fit_protocols_and_admission_guard"
+  ],
+  "automated_tests": {
+    "pytest_command": "python -m pytest -q tests/test_mercenary_squads.py tests/test_mmo_economy_and_comlink.py tests/test_repo_path_hygiene.py tests/test_spec_sheets.py",
+    "pytest_passed": 22,
+    "pytest_failed": 0,
+    "pytest_skipped": 0,
+    "pytest_duration_sec": 7.56,
+    "gtest_command": "tests.exe --gtest_filter=CoopDedicatedSessionTest.krayt_layers_boss_margins_and_area_effects",
+    "gtest_passed": 1,
+    "gtest_failed": 0,
+    "gtest_duration_ms": 5
+  },
+  "live_hidden_game_verification": {
+    "module": "tar_m02aa",
+    "summary": "3/3 passed",
+    "stray_procs": 0,
+    "cleanup_junc_exists": false,
+    "combined_mode_k1_plus_k2": {
+      "czerka_heavy_unfitted_defense": 22,
+      "czerka_heavy_unfitted_defense_bonus_tuned": 0,
+      "czerka_heavy_fitted_dura2_reflex_defense": 24,
+      "czerka_heavy_fitted_defense_bonus_tuned": 2,
+      "t3_v9_slicer_dura1_medic_defense": 23,
+      "t3_v9_defense_bonus_tuned": 1,
+      "roster_lists_protocols": true,
+      "player_vault_clean": true,
+      "four_slot_cap_enforced": true,
+      "medic_interface_16s_live_heal": {
+        "target_maxhp": 6,
+        "dropped_hp": 1,
+        "after_first_heal_hp": 6,
+        "at_plus_10s_hp_no_heal": 1,
+        "at_plus_17s_hp_healed": 6
+      },
+      "render_resolution": [1280, 720],
+      "rendered_non_black": true,
+      "cluster_db_integrity_check": "ok"
+    },
+    "k1_only_mode": {
+      "reflex_protocol_hidden_from_available": true,
+      "reflex_protocol_refused_by_hire_merc": true,
+      "ranged_unfitted_defense": 22,
+      "ranged_unfitted_defense_bonus_tuned": 0,
+      "ranged_dura3_fitted_defense": 25,
+      "ranged_dura3_defense_bonus_tuned": 3
+    }
+  },
+  "challenger_review": {
+    "round": 1,
+    "verdict": "PASS",
+    "blocking_findings": 0,
+    "independent_pytest_passed": 22,
+    "independent_signature_lt_passed": 4,
+    "independent_gtest_passed": 1,
+    "non_blocking_notes": [
+      "LOW: open_lieutenant_menu line 987 displays static 'Cost: 0 cr/hr' even when active T3-V9 carries fitted protocol upkeep (step billing and Fit Protocols screen use actual upkeep)",
+      "INFO: test_comlink_t3_lieutenant_fit_protocols_and_admission_guard mocks admission.service_blocked directly and relies on code inspection + Challenger read-only probe for admission.held & Back/Cancel round-trips"
+    ]
+  }
+}
