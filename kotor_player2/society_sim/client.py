@@ -28,7 +28,7 @@ class SocietySimTimeout(SocietySimError):
 _CREATION_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
-def resolve_cli_dll(configured_path: str = '') -> Path | None:
+def resolve_cli_dll(configured_path: str = '', *, root: Path | None = None) -> Path | None:
     """Resolve `SocietySim.Cli.dll` from explicit config, env override, or local staging."""
     raw = str(configured_path or '').strip()
     if raw:
@@ -46,7 +46,7 @@ def resolve_cli_dll(configured_path: str = '') -> Path | None:
         if ep.is_dir():
             ep = ep / 'SocietySim.Cli.dll'
         candidates.append(ep)
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(root) if root is not None else Path(__file__).resolve().parents[2]
     candidates.append(repo_root / 'local' / 'society_sim' / 'SocietySim.Cli.dll')
     for cand in candidates:
         try:
@@ -55,6 +55,19 @@ def resolve_cli_dll(configured_path: str = '') -> Path | None:
         except OSError:
             continue
     return None
+
+
+def society_sim_availability(configured_path: str = '', *, root: Path | None = None) -> dict:
+    """Return zero-subprocess boolean availability flags for Launcher & CLI diagnostics."""
+    dll = resolve_cli_dll(configured_path, root=root)
+    has_binary = dll is not None
+    has_dotnet = bool(shutil.which('dotnet'))
+    needs_dotnet = bool(dll is not None and str(dll).lower().endswith('.dll'))
+    return {
+        'ready': bool(has_binary and (not needs_dotnet or has_dotnet)),
+        'has_binary': bool(has_binary),
+        'has_dotnet': bool(has_dotnet),
+    }
 
 
 def probe_modules(cli_dll: Path | str, *, dotnet: str = 'dotnet', timeout_sec: float = 10.0) -> dict:

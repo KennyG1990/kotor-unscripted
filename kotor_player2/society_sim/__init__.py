@@ -10,6 +10,7 @@ from .client import (
     quarantine_corrupt_checkpoint,
     read_pair_marker,
     resolve_cli_dll,
+    society_sim_availability,
     write_pair_marker,
 )
 from .caravans import (
@@ -64,5 +65,6 @@ __all__ = [
     'run_hub_memory_validity_audit',
     'run_validity_audit',
     'sanitize_shortage_signal',
+    'society_sim_availability',
     'write_pair_marker',
 ]

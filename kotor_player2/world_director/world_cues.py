@@ -299,7 +299,8 @@ class WorldCuesMixin:
 
         router = getattr(self, 'ai_router', None)
         if (router is not None and getattr(router, 'has_live_backend', lambda: False)()
-                and hasattr(router, 'voice_news') and hasattr(router, 'submit_async')):
+                and hasattr(router, 'voice_news') and hasattr(router, 'submit_async')
+                and not str(item.get('id') or '').startswith('freight:')):
             packet = dict(mode='call', kind=item['kind'], phase=item['phase'], what=item['what'], place=item['place'],
                           planet=item['planet'], name=item.get('name'), route=route, first_step=first_step,
                           here=here, contact=contact, player=pname)

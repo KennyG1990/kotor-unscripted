@@ -1477,6 +1477,17 @@
             </div>
           </div>
 
+          <div id="sbxSocietySimBox" style="padding:8px 10px;border-radius:8px;background:rgba(10,18,32,0.72);border:1px solid rgba(94,156,220,0.28);display:flex;flex-direction:column;gap:6px;">
+            <span style="font-size:11.5px;font-weight:700;color:var(--gold-bright);">Optional Living World Sidecar (Off by Default)</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <label title="Optional .NET 10 Society Sim sidecar for offscreen wilderness ecology (SIM-1), hub NPC witnessed memory (SIM-2), and planetary freight shortages (SIM-3)" style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:11.5px;color:var(--text-main);">
+                <input type="checkbox" id="sbxSrvSocietySim" onchange="updateServerCliPreview()" />
+                Society Sim Sidecar (SIM-1..3: Ecology, Hub Memory &amp; Freight)
+              </label>
+              <span id="sbxSrvSocietySimStatus" style="font-size:11px;font-weight:600;color:var(--text-muted);">Optional (.NET 10 sidecar)</span>
+            </div>
+          </div>
+
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div>
               <label for="sbxSrvBots">Ambient AI Travellers (0–8)</label>
@@ -3230,6 +3241,7 @@ function updateServerCliPreview() {
   const gearAttune = document.getElementById('sbxSrvGearAttunement') && document.getElementById('sbxSrvGearAttunement').checked;
   const speciesTraits = document.getElementById('sbxSrvSpeciesTraits') && document.getElementById('sbxSrvSpeciesTraits').checked;
   const alignBoons = document.getElementById('sbxSrvAlignmentBoons') && document.getElementById('sbxSrvAlignmentBoons').checked;
+  const societySim = document.getElementById('sbxSrvSocietySim') && document.getElementById('sbxSrvSocietySim').checked;
   let cmd = `python tools/sandbox_server.py --port ${port} --max-players ${maxP} --max-galaxy-players ${maxGal} --xp-mult ${xp} --jedi-level ${jedi} --bots ${bots}`;
   if (mode !== 'k1') cmd += ` --galaxy-mode ${mode}`;
   if (singleMux) cmd += ' --single-port-mux';
@@ -3245,6 +3257,7 @@ function updateServerCliPreview() {
   if (gearAttune) cmd += ' --gear-attunement';
   if (speciesTraits) cmd += ' --species-traits';
   if (alignBoons) cmd += ' --alignment-boons';
+  if (societySim) cmd += ' --society-sim';
   if (pw) cmd += ' --password ***';
   document.getElementById('sandboxVpsCmd').textContent = cmd;
 }
@@ -3729,6 +3742,25 @@ function populateSandboxModal() {
   if (speciesEl) speciesEl.checked = Boolean(cfg.species_traits);
   const alignEl = document.getElementById('sbxSrvAlignmentBoons');
   if (alignEl) alignEl.checked = Boolean(cfg.alignment_boons);
+  const simEl = document.getElementById('sbxSrvSocietySim');
+  if (simEl) simEl.checked = Boolean(cfg.society_sim_enabled);
+  const simStat = document.getElementById('sbxSrvSocietySimStatus');
+  if (simStat) {
+    const simAvail = (srv && srv.society_sim) || {};
+    if (simAvail.ready === true) {
+      simStat.textContent = 'Sidecar Ready (.NET 10)';
+      simStat.style.color = '#7de3a7';
+    } else if (simAvail.has_dotnet === false) {
+      simStat.textContent = 'Optional (.NET 10 not detected — safe vanilla fallback)';
+      simStat.style.color = '#e6c27a';
+    } else if (simAvail.has_binary === false) {
+      simStat.textContent = 'Optional (Sidecar binary not staged — safe vanilla fallback)';
+      simStat.style.color = '#e6c27a';
+    } else {
+      simStat.textContent = 'Optional (.NET 10 sidecar)';
+      simStat.style.color = 'var(--text-muted)';
+    }
+  }
   const presetSel = document.getElementById('sbxSrvPreset');
   if (presetSel) presetSel.value = _matchingPresetKey(cfg);
   if (cfg.ai_provider) document.getElementById('sbxAiProvider').value = cfg.ai_provider;
@@ -4685,6 +4717,7 @@ function _readServerFormPayload() {
     gear_attunement_enabled: Boolean(document.getElementById('sbxSrvGearAttunement') && document.getElementById('sbxSrvGearAttunement').checked),
     species_traits: Boolean(document.getElementById('sbxSrvSpeciesTraits') && document.getElementById('sbxSrvSpeciesTraits').checked),
     alignment_boons: Boolean(document.getElementById('sbxSrvAlignmentBoons') && document.getElementById('sbxSrvAlignmentBoons').checked),
+    society_sim_enabled: Boolean(document.getElementById('sbxSrvSocietySim') && document.getElementById('sbxSrvSocietySim').checked),
     single_port_mux: Boolean(document.getElementById('sbxSrvSingleMux') && document.getElementById('sbxSrvSingleMux').checked),
     public_listing: Boolean(document.getElementById('sbxSrvPublic') && document.getElementById('sbxSrvPublic').checked),
     directory_url: (document.getElementById('sbxSrvDirectoryUrl') && document.getElementById('sbxSrvDirectoryUrl').value || '').trim(),

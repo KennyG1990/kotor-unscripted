@@ -75,6 +75,7 @@ def compute_faction_grievances(
     events: list[dict] | tuple[dict, ...] = (),
     base_pressure: float = 0.0,
     supply_signals: dict | None = None,
+    galaxy_mode: str = 'k1',
 ) -> dict:
     """Compute factual 4X telemetry & grievance pressure (`0..100`) with zero LLM calls."""
     fid = str(faction_id or '').strip().lower()
@@ -102,8 +103,9 @@ def compute_faction_grievances(
     if isinstance(supply_signals, dict) and supply_signals:
         seen_hubs: set[str] = set()
         candidate_zones = list(held_zones)
-        if spec and spec.hq_zone:
-            candidate_zones.append(str(spec.hq_zone).strip().lower())
+        hq_z = factions_mod.hq_zone_for_mode(fid, galaxy_mode) if spec else ''
+        if hq_z:
+            candidate_zones.append(str(hq_z).strip().lower())
         for cz in candidate_zones:
             hz = hub_zone_for_zone(cz) or str(cz or '').strip().lower()
             if not hz or hz in seen_hubs:
@@ -205,6 +207,7 @@ def run_zero_llm_census(
             events=events,
             base_pressure=base_p,
             supply_signals=supply_signals,
+            galaxy_mode=galaxy_mode,
         )
         g['galaxy_mode'] = galaxy_mode
         supply_suffix = f" | SupplyShortages={g['supply_shortages']}" if g['supply_shortages'] > 0 else ''

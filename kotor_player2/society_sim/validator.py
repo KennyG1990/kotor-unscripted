@@ -1155,8 +1155,16 @@ def _probe_network_in_transit_locks(root: Path, dll: Path, dotnet: str) -> dict:
         cli.call('reportCaravanEvent', eventId='abt_1', tick=4, caravanId='car_abort', kind='abort', reason='recalled')
 
         cli.call('advanceAutonomy', until=8, budget=32, batch=2)
-        cli.call('reconcileNeedLevel', world='net_locks', actorId='w_beh', needId='rest', level=60, revision=1, tick=8, source='probe', reason='post_arrive', wake=False)
-        cli.call('reconcileNeedLevel', world='net_locks', actorId='w_abort', needId='rest', level=55, revision=1, tick=8, source='probe', reason='post_abort', wake=False)
+        post_arrive_ok = True
+        try:
+            cli.call('reconcileNeedLevel', world='net_locks', actorId='w_beh', needId='rest', level=60, revision=1, tick=8, source='probe', reason='post_arrive', wake=False)
+        except SocietySimError:
+            post_arrive_ok = False
+        post_abort_ok = True
+        try:
+            cli.call('reconcileNeedLevel', world='net_locks', actorId='w_abort', needId='rest', level=55, revision=1, tick=8, source='probe', reason='post_abort', wake=False)
+        except SocietySimError:
+            post_abort_ok = False
         cli.call('advanceWorkday', targetTick=8, maxSteps=16)
         wd_after = cli.call('workdayStatus')
         stock_after_run = int((wd_after.get('stock') or [{}])[0].get('onHand') or 0)
@@ -1164,7 +1172,7 @@ def _probe_network_in_transit_locks(root: Path, dll: Path, dotnet: str) -> dict:
     return {
         'workday_resident_rejected_by_dispatchCaravan': workday_rejected_from_caravan,
         'behavior_blocked_while_in_transit': beh_blocked,
-        'arrive_and_abort_released_locks': beh_blocked,
+        'arrive_and_abort_released_locks': (post_arrive_ok and post_abort_ok),
         'workday_stock_progressed_on_disjoint_pool': (stock_during_run > 0 or stock_after_run > 0),
         'stock_tick_4': stock_during_run,
         'stock_tick_8': stock_after_run,

@@ -2167,6 +2167,25 @@ class SandboxClusterCoordinator:
             pending_count = len(self._pending_transfers)
         port_span = max(2, int(getattr(self.config, 'shard_port_span', 16)))
         single_mux = bool(getattr(self.config, 'single_port_mux', False))
+        sim_shards = {}
+        for szid, sh in self.shards.items():
+            sd = sh.get('daemon')
+            if sd is None:
+                continue
+            eco = getattr(sd, 'society_sim', None)
+            hub = getattr(sd, 'hub_memory_sim', None)
+            if eco is not None or hub is not None:
+                sim_shards[szid] = dict(
+                    ecology_active=bool(eco is not None and not getattr(eco, 'degraded', True)),
+                    hub_memory_active=bool(hub is not None and not getattr(hub, 'degraded', True)),
+                )
+        car = getattr(self, 'caravan_sim', None)
+        society_sim_snap = dict(
+            enabled=bool(getattr(self.config, 'society_sim_enabled', False)),
+            caravans_active=bool(car is not None and not getattr(car, 'degraded', True)),
+            caravans=(car.snapshot_summary() if car is not None else None),
+            shards=sim_shards,
+        )
         summary = dict(
             mode='multishard_cluster',
             server_name=self.config.server_name,
@@ -2204,6 +2223,7 @@ class SandboxClusterCoordinator:
             conquest=self.conquest_mgr.held_counts() if storage_ready else {},
             councils=self.council_mgr.summary_snapshot() if storage_ready and getattr(self, 'council_mgr', None) else {},
             ailive=self.ai_router.ai_telemetry_snapshot() if hasattr(self.ai_router, 'ai_telemetry_snapshot') else {},
+            society_sim=society_sim_snap,
             updated_at=time.time() if now is None else now,
         )
         write_snapshot(self.state_dir, summary)
@@ -2342,7 +2362,7 @@ class SandboxClusterCoordinator:
             output_lines = [
                 f"Preset Knobs: galaxy={cfg_snap['galaxy_mode']} xp={cfg_snap['xp_multiplier']}x credits={cfg_snap['credit_multiplier']}x loot={cfg_snap['loot_drop_multiplier']}x vendor={cfg_snap['vendor_price_multiplier']}x",
                 f"Combat Knobs: enemy_hp={cfg_snap['enemy_hp_multiplier']}x enemy_dmg={cfg_snap['enemy_damage_multiplier']}x per_player={cfg_snap['enemy_scaling_per_player']} boss_hp={cfg_snap['boss_hp_multiplier']}x pvp={cfg_snap['pvp_enabled']}",
-                f"Optional Rules: keyed_gear={cfg_snap.get('gear_attunement_enabled', False)} species_traits={cfg_snap.get('species_traits', False)} alignment_boons={cfg_snap.get('alignment_boons', False)} raid_attunement={cfg_snap.get('enforce_raid_attunement', True)}",
+                f"Optional Rules: keyed_gear={cfg_snap.get('gear_attunement_enabled', False)} species_traits={cfg_snap.get('species_traits', False)} alignment_boons={cfg_snap.get('alignment_boons', False)} society_sim={cfg_snap.get('society_sim_enabled', False)} raid_attunement={cfg_snap.get('enforce_raid_attunement', True)}",
                 f"MOTD: {cfg_snap['motd'] or '(none)'} | RCON Port: {self._rcon_port or cfg_snap['rcon_port'] or 'ephemeral'}",
             ]
             data = cfg_snap

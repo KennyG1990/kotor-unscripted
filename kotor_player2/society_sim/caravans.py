@@ -312,6 +312,7 @@ class CaravanLogisticsAdapter:
         }
         self._last_tiers: dict[str, str] = {zid: 'normal' for zid in CARAVAN_HUB_ZONES}
         self._shortage_announced: set[str] = set()
+        self._active_alert_keys: dict[str, str] = {}
         self._last_alert_at: dict[str, float] = {}
         self._pending_alerts: list[dict] = []
 
@@ -565,6 +566,13 @@ class CaravanLogisticsAdapter:
         announced = meta.get('shortageAnnounced')
         if isinstance(announced, list):
             self._shortage_announced = {str(z) for z in announced if str(z) in HUB_ZONE_TO_SITE}
+        alert_keys = meta.get('activeAlertKeys')
+        if isinstance(alert_keys, dict):
+            self._active_alert_keys = {
+                str(z): str(k)
+                for z, k in alert_keys.items()
+                if str(z) in HUB_ZONE_TO_SITE and isinstance(k, str) and k.startswith('freight:')
+            }
 
     def _sync_corridor_access_locked(self) -> bool:
         cli = self.client
@@ -728,8 +736,17 @@ class CaravanLogisticsAdapter:
         with self._lock:
             if not self._client_ready_locked():
                 return self.all_hub_signals()
-            if conquest_mgr is not None:
-                self.sync_conquest_state(conquest_mgr)
+            if not force and self._last_step_at > 0.0 and (ts - self._last_step_at) < self.step_interval_sec:
+                return self.all_hub_signals()
+
+        # Sync conquest state outside self._lock so conquest_mgr (players_lock) never nests
+        # inside self._lock (eliminates AB-BA lock-order inversion across coordinator threads).
+        if conquest_mgr is not None:
+            self.sync_conquest_state(conquest_mgr)
+
+        with self._lock:
+            if not self._client_ready_locked():
+                return self.all_hub_signals()
             if not force and active_players is not None and int(active_players) <= 0 and not self.has_active_activity():
                 return self.all_hub_signals()
             if not force and self._last_step_at > 0.0 and (ts - self._last_step_at) < self.step_interval_sec:
@@ -947,10 +964,12 @@ class CaravanLogisticsAdapter:
                 return
             self._shortage_announced.add(zid)
             self._last_alert_at[zid] = now_ts
+            alert_key = f'freight:{zid}:{self._tick}'
+            self._active_alert_keys[zid] = alert_key
             self._pending_alerts.append({
                 'zone_id': zid,
                 'phase': 'shortage',
-                'key': f'freight:{zid}:{self._tick}',
+                'key': alert_key,
                 'name': 'freight brokers',
                 'what': f"outbound haulers fell behind and {goods} are running tight around {place}",
                 'admin_line': f"[FREIGHT SHORTAGE] {zid}: {goods} shortage index={sig['shortage_index']:.2f}",
@@ -958,10 +977,11 @@ class CaravanLogisticsAdapter:
         elif cur_tier in ('normal', 'surplus') and zid in self._shortage_announced:
             self._shortage_announced.discard(zid)
             self._last_alert_at[zid] = now_ts
+            alert_key = self._active_alert_keys.pop(zid, f'freight:{zid}')
             self._pending_alerts.append({
                 'zone_id': zid,
                 'phase': 'over',
-                'key': f'freight:{zid}:{self._tick}',
+                'key': alert_key,
                 'name': 'freight brokers',
                 'what': f"incoming supply runs caught up around {place} and crates are stacked again",
                 'admin_line': f"[FREIGHT CLEARED] {zid}: supply routes normalized",
@@ -1024,7 +1044,7 @@ class CaravanLogisticsAdapter:
             return ''
         return scrub_opaque_tokens(hint)[:80]
 
-    def save_checkpoint(self, *, force: bool = False) -> bool:
+    def save_checkpoint(self, *, force: bool = False, now: float | None = None) -> bool:
         with self._lock:
             if not self._client_ready_locked():
                 return False
@@ -1046,10 +1066,11 @@ class CaravanLogisticsAdapter:
                         'activeDisruptions': {k: list(v) for k, v in self._active_disruptions.items()},
                         'lastTiers': dict(self._last_tiers),
                         'shortageAnnounced': sorted(self._shortage_announced),
+                        'activeAlertKeys': dict(self._active_alert_keys),
                     },
                 )
                 self._dirty = False
-                self._last_save_at = time.monotonic()
+                self._last_save_at = float(time.monotonic() if now is None else now)
                 self.saves_completed += 1
                 return True
             except Exception as err:
@@ -1063,7 +1084,7 @@ class CaravanLogisticsAdapter:
                 return False
             if self._last_save_at > 0.0 and (ts - self._last_save_at) < self.save_interval_sec:
                 return False
-        return self.save_checkpoint(force=True)
+        return self.save_checkpoint(force=True, now=ts)
 
     def snapshot_summary(self) -> dict:
         with self._lock:

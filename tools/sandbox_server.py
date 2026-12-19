@@ -61,6 +61,8 @@ def main(argv=None):
     parser.add_argument('--gear-attunement', action='store_true', help='Opt-in GEAR-3: enable level-scaled Keyed gear attunement slots (default off).')
     parser.add_argument('--species-traits', action='store_true', help='Opt-in RACE-5: enable SW5e species gameplay traits host option (default off).')
     parser.add_argument('--alignment-boons', action='store_true', help='Opt-in ALIGN-1: enable SW5e Force Alignment boons host option (default off).')
+    parser.add_argument('--society-sim', action='store_true', help='Opt-in SIM-1..3: enable optional .NET 10 Society Sim sidecar for wilderness ecology, hub NPC memory, and offscreen freight routes (default off).')
+    parser.add_argument('--society-sim-binary', default='', help='Optional path override to SocietySim.Cli.dll / executable.')
     parser.add_argument('--motd', default=None, help='Message of the Day shown when players arrive.')
     parser.add_argument('--rcon-port', type=int, default=-1, help='Pin loopback RCON HTTP port (0 = ephemeral, 1024-65535 for SSH tunnel).')
     parser.add_argument('--auto-update', action='store_true', help='Opt-in: poll GitHub for clean fast-forward updates and restart cleanly.')
@@ -143,6 +145,10 @@ def main(argv=None):
         cfg.species_traits = True
     if args.alignment_boons:
         cfg.alignment_boons = True
+    if args.society_sim:
+        cfg.society_sim_enabled = True
+    if args.society_sim_binary:
+        cfg.society_sim_binary = args.society_sim_binary
     if args.motd is not None:
         cfg.motd = args.motd
     if args.rcon_port >= 0:

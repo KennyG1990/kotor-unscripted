@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "SIM-4 (#617)",
+  "epic": "#609",
+  "society_sim_snapshot": "KennyG1990/society-sim@e65ffdd",
+  "status": "VERIFIED",
+  "summary": {
+    "opt_in_surfaces": [
+      "tools/sandbox_server.py (--society-sim, --society-sim-binary)",
+      "kotor_player2/launcher_app.py (society_sim_availability, cli_preview, payload allowlist)",
+      "kotor_player2/launcher_ui.html (#sbxSocietySimBox, #sbxSrvSocietySim, #sbxSrvSocietySimStatus, #sandboxVpsCmd)",
+      "kotor_player2/sandbox_cluster.py (write_cluster_status['society_sim'], RCON config read-only, RCON set rejected)"
+    ],
+    "sim3_challenger_hardening_items_resolved": [
+      "CaravanLogisticsAdapter.step() releases self._lock before sync_conquest_state() and skips galaxy_overview() on sub-interval polls",
+      "CaravanLogisticsAdapter._maybe_queue_alert_locked() reuses stored activeAlertKeys across paired br2 restarts so phase='over' transitions WorldNews in place",
+      "CaravanLogisticsAdapter.save_checkpoint(now=...) and maybe_save(now=...) share one monotonic clock domain",
+      "ailive_councils.compute_faction_grievances/run_zero_llm_census resolve HQ hubs via hq_zone_for_mode(fid, galaxy_mode)",
+      "WorldCuesMixin._send_event_call() bypasses live LLM router.voice_news for freight:* alerts ($0 fallback)",
+      "society_sim/validator._probe_network_in_transit_locks() tracks post_arrive_ok and post_abort_ok independently"
+    ],
+    "default_off_verified": true,
+    "society_sim_repo_untouched": true
+  },
+  "automated_pytest": {
+    "env": {
+      "KOTOR_REQUIRE_SOCIETY_SIM": "1",
+      "dotnet_sdk": "10.0.405"
+    },
+    "suites": [
+      "tests/test_society_sim_integrated.py",
+      "tests/test_society_sim_caravans.py",
+      "tests/test_society_sim_hub_memory.py",
+      "tests/test_society_sim.py",
+      "tests/test_launcher_server.py",
+      "tests/test_ailive_councils.py",
+      "tests/test_world_news.py",
+      "tests/test_mmo_vendors.py",
+      "tests/test_mmo_economy_and_comlink.py",
+      "tests/test_repo_path_hygiene.py",
+      "tests/test_spec_sheets.py"
+    ],
+    "passed": 80,
+    "failed": 0,
+    "skipped": 0,
+    "duration_sec": 61.79,
+    "challenger_independent_rerun": {
+      "passed": 80,
+      "failed": 0,
+      "skipped": 0,
+      "duration_sec": 65.60
+    }
+  },
+  "browser_launcher_ui_verification": {
+    "origin": "http://127.0.0.1:57072",
+    "route": "/?modal=sandbox&tab=server",
+    "viewport": "1280x800",
+    "pre_click": {
+      "checkbox_checked": false,
+      "status_text": "Sidecar Ready (.NET 10)",
+      "cli_contains_society_sim": false
+    },
+    "post_click": {
+      "checkbox_checked": true,
+      "status_text": "Sidecar Ready (.NET 10)",
+      "cli_contains_society_sim": true,
+      "cli_text": "python tools/sandbox_server.py --port 27016 --max-players 16 --max-galaxy-players 64 --xp-mult 1 --jedi-level 8 --bots 4 --single-port-mux --society-sim"
+    },
+    "layout_defects": 0
+  },
+  "live_hidden_game_k1_tar_m02aa": {
+    "checks_passed": 3,
+    "checks_total": 3,
+    "stray_engine_or_dotnet_procs": 0,
+    "render_resolution": [1280, 720],
+    "rendered_non_black": true,
+    "cluster_status_verified": {
+      "enabled": true,
+      "caravans_active": true,
+      "tar_m02aa_hub_memory_active": true
+    },
+    "rcon_config_has_society_sim_true": true,
+    "rcon_set_society_sim_enabled_rejected": true,
+    "in_place_world_news_transition": {
+      "shortage_keys": ["freight:tar_m02aa:8"],
+      "recovery_keys": ["freight:tar_m02aa:8"],
+      "phase_after": "over",
+      "zero_council_or_freight_llm": true,
+      "hub_memory_not_degraded": true
+    },
+    "cluster_db_integrity_check": "ok"
+  },
+  "challenger_review": {
+    "round": 1,
+    "verdict": "PASS",
+    "blocking_findings": 0,
+    "non_blocking_notes": [
+      "MEDIUM resolved pre-commit: replaced raw workspace path reference in docs/specs/sim-4-society-sim-launcher-opt-in-and-integrated-hardening.md with KennyG1990/society-sim",
+      "LOW deferred: CaravanLogisticsAdapter._boot (and ecology.py/hub_memory.py _boot) resolve DLL via resolve_cli_dll(cfg_bin) without passing root=self.root; future SIM-5 polish",
+      "LOW documented: CaravanLogisticsAdapter.step() runs lightweight in-memory sync_conquest_state before idle gate when _last_step_at == 0.0 so contested conquest transitions can activate offscreen freight tracking cleanly"
+    ]
+  },
+  "upstream_society_sim_issues_program_total": [
+    "KennyG1990/society-sim#284",
+    "KennyG1990/society-sim#285",
+    "KennyG1990/society-sim#286",
+    "KennyG1990/society-sim#287",
+    "KennyG1990/society-sim#288",
+    "KennyG1990/society-sim#289",
+    "KennyG1990/society-sim#290",
+    "KennyG1990/society-sim#291",
+    "KennyG1990/society-sim#292",
+    "KennyG1990/society-sim#293"
+  ]
+}

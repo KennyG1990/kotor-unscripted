@@ -51,6 +51,7 @@ from . import sandbox_server as sandbox_srv
 from . import server_guard
 from .mmo_server import held_recovery
 from . import settings as mod_settings
+from .society_sim import society_sim_availability
 from .locker import Locker, LockerError
 from .profile import ProfileStore
 
@@ -940,6 +941,8 @@ class LauncherState:
             cli_parts.append('--species-traits')
         if getattr(cfg, 'alignment_boons', False):
             cli_parts.append('--alignment-boons')
+        if getattr(cfg, 'society_sim_enabled', False):
+            cli_parts.append('--society-sim')
         if cfg.password:
             cli_parts.append('--password <REDACTED>')
         if exit_code not in (None, 0, held_recovery.SAVED, held_recovery.FAILED):
@@ -997,6 +1000,7 @@ class LauncherState:
                 from_env=bool(tok_cfg.get('from_env')),
             ),
             config=public_cfg,
+            society_sim=society_sim_availability(getattr(cfg, 'society_sim_binary', ''), root=self.root),
             status=live_status,
             active_shards=list(live_status.get('active_shards') or []),
             cli_preview=' '.join(cli_parts),
@@ -1066,7 +1070,7 @@ class LauncherState:
             'enemy_scaling_per_player', 'credit_multiplier', 'loot_drop_multiplier',
             'vendor_price_multiplier', 'starting_level', 'starting_credits',
             'death_credit_penalty_pct', 'pvp_enabled', 'enforce_raid_attunement',
-            'enforce_raid_level_gate', 'gear_attunement_enabled', 'species_traits', 'alignment_boons', 'motd',
+            'enforce_raid_level_gate', 'gear_attunement_enabled', 'species_traits', 'alignment_boons', 'society_sim_enabled', 'motd',
             'public_host', 'public_listing', 'directory_url', 'idle_shard_ttl_sec', 'single_port_mux',
             'auto_update_enabled', 'github_repo', 'github_branch', 'github_remote_url',
             'ai_provider', 'primary_model', 'fallback_models', 'temperature', 'usd_hour_cap',
