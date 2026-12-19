@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "ORIGIN-1 (#200)",
+  "status": "VERIFIED",
+  "phase_2_scope": [
+    "engine/{include/reone/game/d20/sw5erules.h,src/libs/game/d20/sw5erules.cpp}: canonical 13 SW5e origin background specs, skill index/CSV parser, bit counter",
+    "engine/{include/reone/net/protocol.h,src/libs/net/protocol.cpp}: backwards-compatible CharacterSheet Tag 2 and GuestCharacter Tag 6 originId + originSkillMask serialization with libnet isolation",
+    "engine/{include/reone/game/object/creature.h,src/libs/game/object/creature.cpp}: Creature origin/species proficiency masks, non-stacking effectiveSkillProficiencyMask(), explicit droid/npcCanUse gate fixing negative ability modifier clamping, CoopSession Persuade parity for Free-Mode guests/stand-ins, SW5e proficiencyBonus scaling",
+    "engine/src/libs/game/{coopfree.cpp,coopprogress.cpp,coopgame.cpp,coopsession.cpp}: coopsandbox set_origin/clear, hostHandleGuest initial-join anti-spoof strip, vault_export/import/hostSpawnGuest persistence, respec clear, CharacterSheet/npc_status/coopsheet/netstatus telemetry",
+    "kotor_player2/{origins.py,mmo_progression.py,mmo_server/daemon_arrivals.py,mmo_economy.py}: sync_origin_to_engine helper, ModMenu Skill Pick submenu for free-pick & Insurgent origins, arrival re-sync, !respec confirm clear",
+    "engine/test/{net/roundtrip.cpp,game/coopnet.cpp} & tests/test_origins.py: C++ wire compatibility, host authority, scaling, negative gates, and Python menu/arrival/respec tests"
+  ],
+  "automated_tests": {
+    "pytest_command": "python -m pytest tests/test_origins.py tests/test_story_director.py tests/test_mmo_economy_and_comlink.py tests/test_dynamic_quests_and_origins.py tests/test_spec_sheets.py -q",
+    "pytest_passed": 33,
+    "pytest_failed": 0,
+    "pytest_skipped": 0,
+    "pytest_duration_sec": 10.20,
+    "gtest_primary_command": "tests.exe --gtest_filter=CoopDedicatedSessionTest.*:NetRoundTrip.*:SkillRules.*:*CunningIntellect*",
+    "gtest_primary_passed": 92,
+    "gtest_primary_failed": 0,
+    "gtest_secondary_command": "tests.exe --gtest_filter=*Skill*:*origin*:*Origin*:*prog1*",
+    "gtest_secondary_passed": 20,
+    "gtest_secondary_failed": 0,
+    "gtest_secondary_duration_ms": 140
+  },
+  "friend_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "exit_code": 0
+    }
+  },
+  "live_hidden_game_verification": {
+    "module": "tar_m02aa",
+    "summary": "5/5 passed",
+    "stray_procs": 0,
+    "cleanup_junc_exists": false,
+    "baseline_skills_host_and_client": {
+      "computeruse": 4,
+      "demolitions": 6,
+      "stealth": 7,
+      "awareness": 5,
+      "persuade": 2,
+      "repair": 4,
+      "security": 0,
+      "treatinjury": 1
+    },
+    "lv1_soldier_persuade_repair": {
+      "background": "soldier",
+      "republic_fleet_rep": 25,
+      "guest_net_origin": "soldier",
+      "coopsheet_origin": "soldier",
+      "persuade": 4,
+      "repair": 6,
+      "awareness": 5,
+      "computeruse": 4,
+      "host_matches_client": true
+    },
+    "lv5_proficiency_delta_plus_3": {
+      "clear_persuade": 2,
+      "clear_repair": 4,
+      "lv5_persuade": 5,
+      "lv5_repair": 7,
+      "clear_awareness": 5,
+      "lv5_awareness": 5,
+      "host_matches_client": true
+    },
+    "negative_and_respec_checks": {
+      "unknown_background_refused": true,
+      "unknown_player_refused": true,
+      "respec_cleared_origin": true,
+      "respec_bounty_hunter_repick_stealth": 2,
+      "respec_bounty_hunter_repick_persuade": 4,
+      "repick_hunters_lodge_reseeded": false,
+      "host_matches_client": true
+    },
+    "render_capture": {
+      "screen": "SOLDIER: PICK SKILL (2/2)",
+      "resolution": [1280, 720],
+      "non_black": true,
+      "visual_inspection": "PASS - centered title, 5 bordered rows without truncation, 44-char wrapped description box, Later footer button"
+    },
+    "cluster_db_integrity_check": "ok"
+  },
+  "challenger_review": {
+    "round": 1,
+    "verdict": "PASS",
+    "blocking_findings": 0,
+    "independent_gtest_core_passed": 42,
+    "independent_gtest_vault_audit_passed": 5,
+    "independent_gtest_rules_passed": 52,
+    "independent_pytest_passed": 33,
+    "non_blocking_notes": [
+      "LOW: CharacterSheet Tag 2 decode permits empty originId with non-empty originSkillMask and omits <=2 bit count restriction (intentional future RACE-5 flexibility; strictly host->client)",
+      "LOW: Insurgent row on _open_background_menu renders static 'Persuade + Stealth' label before opening INSURGENT: PICK SKILL (1/1)"
+    ]
+  }
+}

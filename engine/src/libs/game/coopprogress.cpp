@@ -755,6 +755,10 @@ std::string coopOwnSheetJson(const IFeats &feats, const ISpells &spells, const C
     root["maxForce"] = state.maxForce;
     root["xp"] = state.xp;
     root["stealthed"] = state.stealthed;
+    if (!state.origin.empty()) {
+        root["origin"] = state.origin;
+        root["originSkillMask"] = static_cast<int>(state.originSkillMask);
+    }
     return json::serialize(root);
 }
 
@@ -842,6 +846,8 @@ CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed)
     sheet.baseHp = static_cast<int16_t>(std::clamp(creature.hitPoints(), 0, 32767));
     sheet.baseFp = static_cast<int16_t>(std::clamp(creature.forcePoints(), 0, 32767));
     sheet.activeForm = static_cast<uint16_t>(forms::isForm(creature.activeForm()) ? creature.activeForm() : forms::kNoForm);
+    sheet.originId = creature.originId();
+    sheet.originSkillMask = creature.originSkillMask();
     for (const auto &[slot, item] : creature.equipment()) {
         if (!item || slot < 0 || slot > 255 || sheet.equipment.size() >= kMaxSheetEquipment) {
             continue;
@@ -887,6 +893,11 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
     creature.setXP(sheet.xp);
     int syncedForm = static_cast<int>(sheet.activeForm);
     creature.setActiveForm(forms::isForm(syncedForm) ? syncedForm : forms::kNoForm);
+    if (!sheet.originId.empty() && sheet.originSkillMask != 0) {
+        creature.setOrigin(sheet.originId, sheet.originSkillMask);
+    } else {
+        creature.clearOrigin();
+    }
     // Every equipment slot, by the client's own copy of the host's item.
     std::set<int> slots;
     bool refreshed = false;

@@ -5,6 +5,7 @@ import base64
 import math
 import struct
 import time
+from .. import origins as origins_mod
 from .. import sandbox as sandbox_mod
 from ..mmo_director import ZONE_HUB_SPAWN_OVERRIDES
 from ..mmo_progression import effective_level
@@ -893,6 +894,9 @@ class ArrivalsMixin:
                 self._sync_player_dynamic_journals(aname, guest_entry=ag, notify=False)
                 if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None:
                     self.bounty_mgr.sync_engine_title(self, aname, guest_entry=ag)
+                arr_prec = self._ensure_player(aname)
+                if arr_prec.get('background'):
+                    origins_mod.sync_origin_to_engine(self, aname, ag)
                 motd = str(getattr(self.config, 'motd', '') or '').strip()
                 if motd:
                     self._say_private(aname, ag, f"[MOTD] {motd}")

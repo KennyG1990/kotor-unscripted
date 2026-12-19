@@ -384,3 +384,29 @@ def format_background_tag(prec: dict) -> str:
     if spec is None:
         return ''
     return f'{spec.name} ({spec.feature})'
+
+
+def sync_origin_to_engine(daemon, pname: str, guest_entry: dict | None = None, *, species_skills=()) -> dict:
+    """Push active origin background & proficiency skills (or `clear`) via `coopsandbox set_origin`."""
+    if daemon is None or not pname or not hasattr(daemon, '_sandbox_op'):
+        return {'ok': False, 'error': 'daemon_unavailable'}
+    prec = daemon._ensure_player(pname)
+    ensure_origin_fields(prec)
+    cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
+    tref = str(int(cid)) if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0 else str(pname)
+    bg_id = str(prec.get('background') or '').strip()
+    try:
+        if bg_id:
+            skills = effective_skills(
+                bg_id,
+                skill_pick=prec.get('background_skill_pick', ''),
+                species_skills=species_skills,
+            )
+            if not skills:
+                return {'ok': False, 'error': f'unknown_background:{bg_id}'}
+            res = daemon._sandbox_op('set_origin', tref, bg_id, ','.join(skills))
+        else:
+            res = daemon._sandbox_op('set_origin', tref, 'clear')
+        return dict(res or {'ok': True})
+    except RuntimeError as err:
+        return {'ok': False, 'error': str(err)}

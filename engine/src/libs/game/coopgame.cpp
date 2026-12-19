@@ -1709,6 +1709,8 @@ void Game::initCoopConsole() {
         state.maxForce = member->maxForcePoints();
         state.xp = member->xp();
         state.stealthed = member->isStealthed();
+        state.origin = member->originId();
+        state.originSkillMask = member->originSkillMask();
         _console.printLine(coopOwnSheetJson(_services.game.feats, _services.game.spells, member->attributes(), state));
     });
     _console.registerCommand("cooplevelupchoose", "co-op client: ask the host for the next level with these choices, checked by the host against the game's rules: cooplevelupchoose c<class>|a<ability>|s<skill>:<ranks>,...|f<feat>,...|p<power>,...", [=](const ConsoleArgs &args) {

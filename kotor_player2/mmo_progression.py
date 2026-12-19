@@ -2106,10 +2106,62 @@ class ProgressionAndQuestsMixin:
         if res.get('ok'):
             self._dirty_players.add(pname)
             self._save_players()
+            res['engine_sync'] = origins_mod.sync_origin_to_engine(self, pname, guest_entry)
             self._say(f"[BACKGROUND] {pname}: {res['message']}")
         elif res.get('message'):
             self._say(f"[BACKGROUND] {pname}: {res['message']}")
         return res
+
+    def _open_background_skill_pick_menu(self, cid: int, pname: str, guest_entry: dict, background_id: str, page: int = 0):
+        if admission.service_blocked(self, pname):
+            return False
+        spec_bg = origins_mod.resolve_background(background_id)
+        if spec_bg is None:
+            return False
+        if spec_bg.background_id == 'insurgent':
+            candidates = ['stealth', 'computeruse']
+        else:
+            candidates = [sk for sk in origins_mod.KOTOR_SKILLS if sk not in spec_bg.skills]
+        page_size = 4
+        total_pages = max(1, (len(candidates) + page_size - 1) // page_size)
+        cur_page = int(page) % total_pages
+        chunk = candidates[cur_page * page_size:(cur_page + 1) * page_size]
+        rows = []
+        actions = []
+        for idx, sk in enumerate(chunk, 1):
+            label = origins_mod.SKILL_LABELS.get(sk, sk)
+            rows.append(f"{idx}. {label} (+Proficiency)"[:64])
+            actions.append(
+                lambda p=pname, g=guest_entry, bid=spec_bg.background_id, pick=sk: self._apply_background(
+                    p, g, bid, skill_pick=pick
+                )
+            )
+        if total_pages > 1:
+            next_page = (cur_page + 1) % total_pages
+            rows.append(f"{len(rows) + 1}. More Skills ({next_page + 1}/{total_pages})"[:64])
+            actions.append(
+                lambda c=cid, p=pname, g=guest_entry, bid=spec_bg.background_id, np=next_page:
+                self._open_background_skill_pick_menu(c, p, g, bid, page=np)
+            )
+        if len(rows) < 5:
+            rows.append(f"{len(rows) + 1}. < Back to Backgrounds"[:64])
+            actions.append(
+                lambda c=cid, p=pname, g=guest_entry: self._open_background_menu(c, p, g, page=0)
+            )
+        base_txt = ' + '.join(origins_mod.SKILL_LABELS.get(s, s) for s in spec_bg.skills[:1]) if spec_bg.background_id == 'insurgent' else ' + '.join(origins_mod.SKILL_LABELS.get(s, s) for s in spec_bg.skills)
+        desc_lines = [
+            f"Background: {spec_bg.name} ({spec_bg.feature})",
+            f"Included: {base_txt}.",
+            "Choose your second proficient skill (+2 at Lv1 to +6 at Lv17+):",
+        ]
+        spec = settings_page._validate_spec({
+            'button': 'Origin Skill',
+            'title': f"{spec_bg.name.upper()}: PICK SKILL ({cur_page + 1}/{total_pages})"[:40],
+            'text': settings_page._wrap_desc(desc_lines, width=44)[:1990],
+            'rows': rows,
+            'back': 'Later',
+        })
+        return self.send_remote_menu(cid, spec, actions)
 
     def _open_background_menu(self, cid: int, pname: str, guest_entry: dict, page: int = 0):
         if admission.service_blocked(self, pname):
@@ -2132,7 +2184,15 @@ class ProgressionAndQuestsMixin:
             if bg.needs_free_pick:
                 sk_txt = f"{sk_txt} + Pick"
             rows.append(f"{idx}. {bg.name} ({sk_txt})"[:64])
-            actions.append(lambda p=pname, g=guest_entry, bid=bg.background_id: self._apply_background(p, g, bid))
+            if bg.needs_free_pick or bg.background_id == 'insurgent':
+                actions.append(
+                    lambda c=cid, p=pname, g=guest_entry, bid=bg.background_id:
+                    self._open_background_skill_pick_menu(c, p, g, bid, page=0)
+                )
+            else:
+                actions.append(
+                    lambda p=pname, g=guest_entry, bid=bg.background_id: self._apply_background(p, g, bid)
+                )
         next_page = (cur_page + 1) % total_pages
         rows.append(f"{len(chunk) + 1}. More Backgrounds ({next_page + 1}/{total_pages})"[:64])
         actions.append(lambda c=cid, p=pname, g=guest_entry, np=next_page: self._open_background_menu(c, p, g, page=np))

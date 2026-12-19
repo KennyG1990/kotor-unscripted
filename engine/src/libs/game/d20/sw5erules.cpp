@@ -20,6 +20,8 @@
 #include "reone/system/randomutil.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 
 namespace reone {
 
@@ -519,6 +521,144 @@ int rollSecondWindTempHp(int scoutLevel, const RandomIntFn &random) {
     int rolled = random ? random(1, kSecondWindDieSides) : randomInt(1, kSecondWindDieSides);
     rolled = std::clamp(rolled, 1, kSecondWindDieSides);
     return std::max(1, rolled + std::max(0, scoutLevel));
+}
+
+namespace {
+
+std::string trimLowerAscii(std::string_view raw) {
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start])) != 0) {
+        ++start;
+    }
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1])) != 0) {
+        --end;
+    }
+    std::string out;
+    out.reserve(end - start);
+    for (size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    }
+    return out;
+}
+
+constexpr uint8_t skillBit(int index) {
+    return static_cast<uint8_t>(1u << index);
+}
+
+constexpr std::array<OriginBackgroundSpec, 13> kOriginBackgrounds {{
+    {"soldier", skillBit(4) | skillBit(3), true},
+    {"mandalorian", skillBit(4) | skillBit(3), true},
+    {"bounty_hunter", skillBit(2) | skillBit(4), false},
+    {"criminal", skillBit(2) | skillBit(4), false},
+    {"urchin", skillBit(2) | skillBit(4), false},
+    {"smuggler", skillBit(2) | skillBit(4), false},
+    {"noble", skillBit(4) | skillBit(3), true},
+    {"scientist", skillBit(7) | skillBit(0), false},
+    {"spacer", skillBit(0) | skillBit(3), true},
+    {"insurgent", skillBit(4) | skillBit(2), false},
+    {"force_adept", skillBit(3) | skillBit(4), false},
+    {"jedi", skillBit(4) | skillBit(3), true},
+    {"sith", skillBit(4) | skillBit(3), true},
+}};
+
+constexpr std::array<const char *, 8> kCanonicalSkillNames {{
+    "computeruse",
+    "demolitions",
+    "stealth",
+    "awareness",
+    "persuade",
+    "repair",
+    "security",
+    "treatinjury",
+}};
+
+} // namespace
+
+const OriginBackgroundSpec *findOriginBackground(std::string_view id) {
+    const std::string key = trimLowerAscii(id);
+    if (key.empty()) {
+        return nullptr;
+    }
+    for (const auto &spec : kOriginBackgrounds) {
+        if (key == spec.id) {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
+bool isKnownOriginBackground(std::string_view id) {
+    return findOriginBackground(id) != nullptr;
+}
+
+uint8_t defaultOriginSkillMask(std::string_view id) {
+    const auto *spec = findOriginBackground(id);
+    return spec ? spec->defaultSkillMask : 0;
+}
+
+int countSkillMaskBits(uint8_t mask) {
+    int count = 0;
+    for (int i = 0; i < 8; ++i) {
+        if ((mask & skillBit(i)) != 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int parseSkillIndex(std::string_view token) {
+    const std::string key = trimLowerAscii(token);
+    if (key.empty()) {
+        return -1;
+    }
+    if (key.size() == 1 && key[0] >= '0' && key[0] <= '7') {
+        return key[0] - '0';
+    }
+    for (size_t i = 0; i < kCanonicalSkillNames.size(); ++i) {
+        if (key == kCanonicalSkillNames[i]) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+const char *canonicalSkillName(int index) {
+    if (index < 0 || index >= static_cast<int>(kCanonicalSkillNames.size())) {
+        return "";
+    }
+    return kCanonicalSkillNames[static_cast<size_t>(index)];
+}
+
+bool parseOriginSkillMask(std::string_view csv, uint8_t &outMask) {
+    uint8_t mask = 0;
+    int count = 0;
+    size_t pos = 0;
+    while (pos <= csv.size()) {
+        size_t comma = csv.find(',', pos);
+        const std::string_view part = (comma == std::string_view::npos)
+                                          ? csv.substr(pos)
+                                          : csv.substr(pos, comma - pos);
+        const int idx = parseSkillIndex(part);
+        if (idx < 0) {
+            return false;
+        }
+        const uint8_t bit = skillBit(idx);
+        if ((mask & bit) != 0) {
+            return false;
+        }
+        mask |= bit;
+        ++count;
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1;
+    }
+    if (count < 1 || count > kMaxOriginSkills) {
+        return false;
+    }
+    outMask = mask;
+    return true;
 }
 
 } // namespace sw5e

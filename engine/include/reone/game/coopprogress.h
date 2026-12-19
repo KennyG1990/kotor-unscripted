@@ -145,6 +145,8 @@ struct CoopOwnSheetState {
     int maxForce {0};
     int xp {0};
     bool stealthed {false};
+    std::string origin;
+    uint8_t originSkillMask {0};
 };
 std::string coopOwnSheetJson(const IFeats &feats, const ISpells &spells, const CreatureAttributes &attributes,
                              const CoopOwnSheetState &state);

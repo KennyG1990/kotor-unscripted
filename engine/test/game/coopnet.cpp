@@ -17290,5 +17290,178 @@ TEST_F(CoopDedicatedSessionTest, gear3_item_attune_lifecycle_replication_vault_b
               out.at("flags").as_int64());
 }
 
+TEST_F(CoopDedicatedSessionTest, origin_set_origin_proficiency_scaling_anti_spoof_and_sync) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(soldierCls);
+
+    // Install Skill rules including Persuade with npcCanUse=false (matches KotOR skills.2da)
+    // to verify host Free-Mode guest creatures & replicas match cleanly without returning -1.
+    auto makeSkill = [](Ability ab, bool untrained, bool npcCanUse) {
+        auto s = std::make_shared<Skill>();
+        s->keyAbility = ab;
+        s->untrained = untrained;
+        s->npcCanUse = npcCanUse;
+        return s;
+    };
+    auto *mockSkills = dynamic_cast<MockSkills *>(&_engine.gameModule().services().skills);
+    ASSERT_NE(nullptr, mockSkills);
+    auto skComp = makeSkill(Ability::Intelligence, true, true);
+    auto skAw = makeSkill(Ability::Wisdom, true, true);
+    auto skPer = makeSkill(Ability::Charisma, true, false);
+    auto skRep = makeSkill(Ability::Intelligence, true, true);
+    ON_CALL(*mockSkills, get(SkillType::ComputerUse)).WillByDefault(Return(skComp));
+    ON_CALL(*mockSkills, get(SkillType::Awareness)).WillByDefault(Return(skAw));
+    ON_CALL(*mockSkills, get(SkillType::Persuade)).WillByDefault(Return(skPer));
+    ON_CALL(*mockSkills, get(SkillType::Repair)).WillByDefault(Return(skRep));
+
+    _password = "tableword";
+    _client.autoAck = false;
+    // Anti-spoof: client forging originId/originSkillMask on join must be stripped by host.
+    net::GuestCharacter forged = sampleGuest();
+    forged.abilities[static_cast<int>(Ability::Charisma)] = 14;     // +2 mod
+    forged.abilities[static_cast<int>(Ability::Intelligence)] = 12; // +1 mod
+    forged.skills[static_cast<int>(SkillType::Persuade)] = 2;
+    forged.skills[static_cast<int>(SkillType::Repair)] = 3;
+    forged.originId = "soldier";
+    forged.originSkillMask = static_cast<uint8_t>((1u << 4) | (1u << 5));
+    join(forged);
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(soldierCls.get(), 1);
+    alice->attributes().setAbilityScore(Ability::Charisma, 14);
+    alice->attributes().setAbilityScore(Ability::Intelligence, 12);
+    alice->attributes().setSkillRank(SkillType::Persuade, 2);
+    alice->attributes().setSkillRank(SkillType::Repair, 3);
+    alice->attributes().setSkillRank(SkillType::ComputerUse, 1);
+
+    EXPECT_TRUE(alice->originId().empty());
+    EXPECT_EQ(0u, alice->originSkillMask());
+
+    // Baseline checks: host Free-Mode guest Persuade is usable (>= 0), while regular NPC is -1.
+    auto bystander = addCreature("bystander", alice->position(), Faction::Neutral);
+    ASSERT_TRUE(bystander);
+    EXPECT_EQ(-1, bystander->getSkillValue(SkillType::Persuade));
+
+    const int basePer = alice->getSkillValue(SkillType::Persuade);
+    const int baseRep = alice->getSkillValue(SkillType::Repair);
+    const int baseComp = alice->getSkillValue(SkillType::ComputerUse);
+    const int baseAw = alice->getSkillValue(SkillType::Awareness);
+    EXPECT_EQ(4, basePer);  // 2 ranks + 2 CHA
+    EXPECT_EQ(4, baseRep);  // 3 ranks + 1 INT
+    EXPECT_EQ(2, baseComp); // 1 rank + 1 INT
+    EXPECT_EQ(0, baseAw);   // 0 ranks + (-1 WIS default 8) clamped cleanly at 0
+
+    // Low ability (-1 WIS mod) + proficiency at Lv1 (+2) yields max(0, -1 + 2) = 1 rather than unusable -1.
+    boost::json::object faOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"set_origin", "Alice", "force_adept"}, faOut));
+    EXPECT_EQ(1, alice->getSkillValue(SkillType::Awareness));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_origin", "Alice", "clear"}, faOut));
+
+    // Negative gates: unknown player, unknown background, invalid/duplicate/>2 skills mutate nothing.
+    boost::json::object out;
+    EXPECT_NE("", _session->hostSandboxOp({"set_origin", "GhostPlayer", "soldier"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"set_origin", "Alice", "sith_emperor_godmode"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"set_origin", "Alice", "soldier", "persuade,badskill"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"set_origin", "Alice", "soldier", "persuade,persuade"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"set_origin", "Alice", "soldier", "persuade,repair,stealth"}, out));
+    EXPECT_TRUE(alice->originId().empty());
+    EXPECT_EQ(basePer, alice->getSkillValue(SkillType::Persuade));
+
+    // Apply Soldier (persuade + repair) at Level 1 (+2 proficiency) and verify host & replica sync.
+    exchange();
+    _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"set_origin", "Alice", "soldier", "persuade,repair"}, out));
+    EXPECT_TRUE(out.at("ok").as_bool());
+    EXPECT_EQ("soldier", std::string(out.at("origin").as_string().c_str()));
+    EXPECT_EQ(2, out.at("proficiency_bonus").as_int64());
+    EXPECT_EQ(basePer + 2, alice->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseRep + 2, alice->getSkillValue(SkillType::Repair));
+    EXPECT_EQ(baseComp, alice->getSkillValue(SkillType::ComputerUse));
+    EXPECT_EQ(baseAw, alice->getSkillValue(SkillType::Awareness));
+    EXPECT_EQ(basePer + 2, out.at("skill_values").as_object().at("persuade").as_int64());
+    EXPECT_EQ(baseRep + 2, out.at("skill_values").as_object().at("repair").as_int64());
+
+    exchange();
+    auto sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets.empty());
+    EXPECT_EQ("soldier", sheets.back().originId);
+    auto replica = _game->newCreature();
+    ASSERT_TRUE(replica);
+    _game->party().addAvailableMember(0, replica);
+    ASSERT_TRUE(_game->party().addMember(0, replica));
+    applyCoopCharacterSheet(*_game, *replica, sheets.back());
+    EXPECT_EQ("soldier", replica->originId());
+    EXPECT_EQ(basePer + 2, replica->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseRep + 2, replica->getSkillValue(SkillType::Repair));
+    EXPECT_EQ(baseComp, replica->getSkillValue(SkillType::ComputerUse));
+
+    // Level scaling: Lv 5 (+3), Lv 17 (+6), Lv 30 (+6 capped) synced to replica.
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "5"}, out));
+    EXPECT_EQ(basePer + 3, alice->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseRep + 3, alice->getSkillValue(SkillType::Repair));
+    EXPECT_EQ(baseComp, alice->getSkillValue(SkillType::ComputerUse));
+    exchange();
+    sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets.empty());
+    applyCoopCharacterSheet(*_game, *replica, sheets.back());
+    EXPECT_EQ(basePer + 3, replica->getSkillValue(SkillType::Persuade));
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "17"}, out));
+    EXPECT_EQ(basePer + 6, alice->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseRep + 6, alice->getSkillValue(SkillType::Repair));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "30"}, out));
+    EXPECT_EQ(basePer + 6, alice->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseComp, alice->getSkillValue(SkillType::ComputerUse));
+
+    // Non-stacking: setting species skill mask on same skill (Persuade) still adds 1x proficiency only.
+    alice->setSpeciesSkillMask(static_cast<uint8_t>(1u << static_cast<int>(SkillType::Persuade)));
+    EXPECT_EQ(basePer + 6, alice->getSkillValue(SkillType::Persuade));
+    alice->setSpeciesSkillMask(0);
+
+    // Vault export preserves originId + originSkillMask cleanly.
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const std::string b64Str = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
+    const std::string rawBytes = decodeBase64(b64Str);
+    net::GuestCharacter exportedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawBytes.begin(), rawBytes.end()), exportedGuest));
+    EXPECT_EQ("soldier", exportedGuest.originId);
+    EXPECT_EQ(alice->originSkillMask(), exportedGuest.originSkillMask);
+
+    // Clear removes proficiency on both host & replica.
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"set_origin", "Alice", "clear"}, out));
+    EXPECT_TRUE(alice->originId().empty());
+    EXPECT_EQ(0u, alice->originSkillMask());
+    EXPECT_EQ(basePer, alice->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseRep, alice->getSkillValue(SkillType::Repair));
+    exchange();
+    sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets.empty());
+    applyCoopCharacterSheet(*_game, *replica, sheets.back());
+    EXPECT_TRUE(replica->originId().empty());
+    EXPECT_EQ(basePer, replica->getSkillValue(SkillType::Persuade));
+
+    // Re-set then respec -> respec clears origin & proficiency bonus.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_origin", "Alice", "scientist"}, out));
+    EXPECT_EQ("scientist", alice->originId());
+    EXPECT_GT(alice->getSkillValue(SkillType::ComputerUse), baseComp);
+    boost::json::object respecOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    EXPECT_TRUE(alice->originId().empty());
+    EXPECT_EQ(0u, alice->originSkillMask());
+}
+
+
 
 

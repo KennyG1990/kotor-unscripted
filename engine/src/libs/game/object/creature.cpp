@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -2609,18 +2610,20 @@ int Creature::getSkillValue(SkillType skill) const {
     SkillUser user;
     user.ranks = _attributes.getSkillRank(skill);
     user.droid = _race == RacialType::Droid;
-    user.partyMember = _game.party().isMember(*this);
+    const auto *coop = _game.coop();
+    user.partyMember = _game.party().isMember(*this) ||
+                       (coop && (coop->isPlayerControlled(_id) || coop->isStandIn(_id)));
     if (auto armor = getEquippedItem(InventorySlots::body)) {
         user.armorCheckPenalty = armor->armorCheckPenalty();
     }
     std::shared_ptr<Skill> info(_services.game.skills.get(skill));
     int value = user.ranks;
     if (info) {
+        if ((user.droid && !info->droidCanUse) || (!user.partyMember && !info->npcCanUse)) {
+            return -1; // unusable by this creature: effects and proficiency do not make it usable
+        }
         user.keyAbilityModifier = getEffectiveAbilityModifier(info->keyAbility);
         value = computeSkillValue(*info, user);
-    }
-    if (value < 0) {
-        return value; // unusable untrained: effects do not make it usable
     }
     // One spell's effects do not add up with themselves; different sources do.
     EffectModifierReducer reducer;
@@ -2645,6 +2648,9 @@ int Creature::getSkillValue(SkillType skill) const {
          skill == SkillType::Repair ||
          skill == SkillType::Security)) {
         bonus += sw5e::proficiencyBonus(_attributes.getAggregateLevel()) / 2;
+    }
+    if (hasSkillProficiency(skill)) {
+        bonus += sw5e::proficiencyBonus(_attributes.getAggregateLevel());
     }
     return std::max(0, value + modifier + bonus);
 }
@@ -2900,6 +2906,33 @@ void Creature::clearSpeciesLook() {
         refreshSpeciesAndDarkSideVisuals();
     } catch (const std::exception &) {
     }
+}
+
+void Creature::setOrigin(const std::string &originId, uint8_t skillMask) {
+    std::string norm = originId;
+    std::transform(norm.begin(), norm.end(), norm.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    const int bits = sw5e::countSkillMaskBits(skillMask);
+    if (norm.empty() || !sw5e::isKnownOriginBackground(norm) || bits <= 0 || bits > sw5e::kMaxOriginSkills) {
+        clearOrigin();
+        return;
+    }
+    _originId = std::move(norm);
+    _originSkillMask = skillMask;
+}
+
+void Creature::clearOrigin() {
+    _originId.clear();
+    _originSkillMask = 0;
+}
+
+bool Creature::hasSkillProficiency(SkillType skill) const {
+    const int idx = static_cast<int>(skill);
+    if (idx < 0 || idx >= 8) {
+        return false;
+    }
+    return (effectiveSkillProficiencyMask() & static_cast<uint8_t>(1u << idx)) != 0;
 }
 
 void Creature::refreshSpeciesAndDarkSideVisuals() {

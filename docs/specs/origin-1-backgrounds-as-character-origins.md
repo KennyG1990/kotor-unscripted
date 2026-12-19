@@ -5,9 +5,9 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, character, progression, factions, story, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/{origins.py,mmo_progression.py,sandbox_server.py,story_director.py,mmo_economy.py}; kotor-coop/engine/{src/libs/game/coopfree.cpp,src/libs/game/object/creature.cpp,src/libs/game/coopprogress.cpp}; SW5e (sw5e.com), Backgrounds, as inspiration
-commits: -
-validation: Phase 1 (Python backgrounds table, +25/+1 standing/trait seeding, !respec, !story, ModMenu origin prompt) VERIFIED (validation/2026-12-10-origin1-phase1-backgrounds-verification.json); Phase 2 C++ set_origin awaits COMBAT-2 / #155
+source_ref: kotor-coop/kotor_player2/{origins.py,mmo_progression.py,mmo_server/daemon_arrivals.py,mmo_economy.py,story_director.py}; kotor-coop/engine/{include/reone/game/d20/sw5erules.h,src/libs/game/d20/sw5erules.cpp,include/reone/net/protocol.h,src/libs/net/protocol.cpp,include/reone/game/object/creature.h,src/libs/game/object/creature.cpp,include/reone/game/coopprogress.h,src/libs/game/coopprogress.cpp,src/libs/game/coopfree.cpp,src/libs/game/coopsession.cpp,src/libs/game/coopgame.cpp}; SW5e (sw5e.com), Backgrounds, as inspiration
+commits: Phase 1 (2026-12-10); Phase 2 (pending push)
+validation: "Phase 1 & Phase 2 VERIFIED (validation/2026-12-19-origin1-phase2-verification.json): C++ GTest 92+20 passed; pytest 33 passed; smoke_reone free 32/32, story 24/24, friend_seat 9/9; live tar_m02aa 5/5 (1280x720 ModMenu PNG inspected); Challenger R1 VERDICT PASS"
 ---
 
 # [ORIGIN-1] Character Backgrounds at the Persistent Galaxy Origin Step (SW5e Backgrounds)
@@ -77,6 +77,9 @@ A new Persistent Galaxy character picks a class (vanilla chargen), a species (RA
 
 ## Validation
 
-- pytest: `origins.py` table, `apply_background` idempotence, rival deductions, menu flow and old-record migration (**Phase 1 VERIFIED** via `tests/test_origins.py`, `validation/2026-12-10-origin1-phase1-backgrounds-verification.json`).
-- **Phase 2 (C++ `coopsandbox set_origin` & proficiency skill bonuses):** Remains pending `COMBAT-2` proficiency bonus wiring in `#155` `engine/` lane.
-- GTests: `set_origin` storage, character-sheet round-trip, skill proficiency by level. After the engine change: `tools/smoke_reone.py` (free and story) and `tools/friend_seat_bot_check.py`; one live Galaxy origin flow in a hidden game.
+- pytest: `origins.py` table, `apply_background` idempotence, rival deductions, menu flow, old-record migration (**Phase 1 VERIFIED** via `tests/test_origins.py`, `validation/2026-12-10-origin1-phase1-backgrounds-verification.json`), plus Phase 2 `sync_origin_to_engine`, skill-pick ModMenu pagination, `!respec confirm` clear, and arrival re-sync (`33 passed` across `tests/test_origins.py`, `tests/test_story_director.py`, `tests/test_mmo_economy_and_comlink.py`, `tests/test_dynamic_quests_and_origins.py`, `tests/test_spec_sheets.py`).
+- **Phase 2 (C++ `coopsandbox set_origin`, wire sync & `Creature::getSkillValue` proficiency — VERIFIED, `validation/2026-12-19-origin1-phase2-verification.json`):**
+  - GTests: `92/92` (`CoopDedicatedSessionTest.*:NetRoundTrip.*:SkillRules.*:*CunningIntellect*`) + `20/20` (`*Skill*:*origin*:*Origin*:*prog1*`), covering `CharacterSheet` Tag 2 and `GuestCharacter` Tag 6 backwards-compatible serialization, host join anti-spoof stripping, `coopsandbox set_origin` + `clear`, unknown player/background/skill rejections, SW5e proficiency scaling (`+2` Lv 1, `+3` Lv 5, `+6` Lv 17 & Lv 30 cap), non-stacking species/origin masks, negative ability modifier clamping (`WIS 8 -> -1` + prof), Free-Mode Persuade parity, vault export/import, and `respec` clearing.
+  - Engine friend checks: `tools/smoke_reone.py --mode free` (`32 passed, 0 failed`), `tools/smoke_reone.py --mode story` (`24 passed, 0 failed`), `tools/friend_seat_bot_check.py` (`9 passed, 0 failed`).
+  - Live hidden-game Galaxy (`tar_m02aa`, K1): `5/5 passed` driving real host + Free-Mode client (`persuade`/`repair` `+2` at Lv 1 & `+3` at Lv 5 matching on host `npc_status` and guest `coopsheet`, `!respec confirm` clearing, `bounty_hunter` re-pick without double-seeding, `1280x720` `SOLDIER: PICK SKILL (2/2)` ModMenu OpenGL capture inspected, `0` stray processes).
+  - Independent Challenger R1 (`VERDICT: PASS`): `0` HIGH/MEDIUM findings (`42 passed` core GTests + `5` + `52` regression GTests; `33 passed` pytest).

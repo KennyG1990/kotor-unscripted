@@ -1153,6 +1153,16 @@ public:
     void clearSpeciesLook();
     void refreshSpeciesAndDarkSideVisuals();
 
+    /** ORIGIN-1 / RACE-5: SW5e background & species skill proficiencies (non-stacking bitmasks over SkillType 0..7). */
+    const std::string &originId() const { return _originId; }
+    uint8_t originSkillMask() const { return _originSkillMask; }
+    void setOrigin(const std::string &originId, uint8_t skillMask);
+    void clearOrigin();
+    uint8_t speciesSkillMask() const { return _speciesSkillMask; }
+    void setSpeciesSkillMask(uint8_t skillMask) { _speciesSkillMask = skillMask; }
+    uint8_t effectiveSkillProficiencyMask() const { return static_cast<uint8_t>(_originSkillMask | _speciesSkillMask); }
+    bool hasSkillProficiency(SkillType skill) const;
+
     /** GetDamageDealtByType: damage of one DAMAGE_TYPE_* bit in the last damage event. */
     int lastDamageOfType(int damageTypeBit) const;
     /** Record a typed part of damage about to be applied by damage(). */
@@ -1421,6 +1431,9 @@ private:
     int _replicaTextureVariation {-1}; /**< co-op stand-in look; runtime only */
     bool _alignmentVisualsEnabled {false};
     SpeciesLook _speciesLook;
+    std::string _originId;
+    uint8_t _originSkillMask {0};
+    uint8_t _speciesSkillMask {0};
     std::vector<std::pair<scene::MeshSceneNode *, graphics::Texture *>> _originalMeshTextures;
     std::vector<std::shared_ptr<graphics::Texture>> _speciesVisualTextures;
     // Serializable

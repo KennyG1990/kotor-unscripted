@@ -34,6 +34,7 @@
 #include "reone/game/d20/gearcheck.h"
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/blind.h"
 #include "reone/game/effect/damage.h"
@@ -280,6 +281,15 @@ std::string CoopSession::hostCheckGuest(const GuestCharacter &guest) const {
             return "unknown species";
         }
     }
+    if (!guest.originId.empty() || guest.originSkillMask != 0) {
+        if (!sw5e::isKnownOriginBackground(guest.originId)) {
+            return "unknown origin";
+        }
+        const int bits = sw5e::countSkillMaskBits(guest.originSkillMask);
+        if (bits < 1 || bits > sw5e::kMaxOriginSkills) {
+            return "invalid origin skills";
+        }
+    }
     for (const auto &item : guest.items) {
         if (item.craft.customProps.size() > net::kMaxItemCustomProps ||
             (item.craft.durability > 100 && item.craft.durability != 255)) {
@@ -496,6 +506,9 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
     for (auto &item : accepted.items) {
         item.craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
     }
+    // ORIGIN-1: hosts/servers assign backgrounds; clients cannot self-grant one on join.
+    accepted.originId.clear();
+    accepted.originSkillMask = 0;
     auto why = hostCheckGuest(accepted);
     if (!why.empty()) {
         warn("Co-op: refused " + client.name + "'s character: " + why);
@@ -646,6 +659,9 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
                 look.accentVariant = guest.species.accentVariant;
                 creature->setSpeciesLook(look);
             }
+        }
+        if (!guest.originId.empty() && guest.originSkillMask != 0) {
+            creature->setOrigin(guest.originId, guest.originSkillMask);
         }
         creature->restoreExhaustionLevel(
             std::min<int>(guest.exhaustionLevel, Creature::kMaxExhaustionLevel - 1));
@@ -901,6 +917,8 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         } else {
             guest.species = net::SpeciesLookData {};
         }
+        guest.originId = creature->originId();
+        guest.originSkillMask = creature->originSkillMask();
         guest.items.clear();
         for (const auto &[slot, item] : creature->equipment()) {
             auto resref = item ? itemResRef(*item) : std::string();
@@ -5691,6 +5709,17 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["pack_tactics"] = creature->hasPackTactics();
         out["heal_blocked"] = creature->isHealBlocked();
         out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
+        if (!creature->originId().empty()) {
+            out["origin"] = creature->originId();
+            out["originSkillMask"] = static_cast<int>(creature->originSkillMask());
+        }
+        {
+            boost::json::object skillsObj;
+            for (int i = 0; i < 8; ++i) {
+                skillsObj[sw5e::canonicalSkillName(i)] = creature->getSkillValue(static_cast<SkillType>(i));
+            }
+            out["skills"] = std::move(skillsObj);
+        }
         return "";
     }
 
@@ -5780,6 +5809,97 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["player"] = client->name;
         out["species"] = look.speciesId;
         out["skin_variant"] = static_cast<int>(look.skinVariant);
+        return "";
+    }
+
+    if (op == "set_origin") {
+        if (args.size() < 3) {
+            return "Usage: coopsandbox set_origin <who> <background_id|clear> [skills_csv|-]";
+        }
+        auto *client = findClient(args[1]);
+        if (!client) {
+            return "no such player";
+        }
+        const std::string bg = boost::to_lower_copy(boost::trim_copy(args[2]));
+        auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        if (bg == "clear" || bg == "none") {
+            if (auto rec = _guests.find(client->name); rec != _guests.end()) {
+                rec->second.originId.clear();
+                rec->second.originSkillMask = 0;
+            }
+            if (creature) {
+                creature->clearOrigin();
+            }
+            client->sheetSent.clear();
+            hostSyncGuest(*client, true);
+            hostSendSheets();
+            out["ok"] = true;
+            out["player"] = client->name;
+            out["origin"] = "";
+            out["originSkillMask"] = 0;
+            out["skills"] = boost::json::array {};
+            out["proficiency_bonus"] = 0;
+            if (creature) {
+                boost::json::object skillVals;
+                for (int i = 0; i < 8; ++i) {
+                    skillVals[sw5e::canonicalSkillName(i)] = creature->getSkillValue(static_cast<SkillType>(i));
+                }
+                out["skill_values"] = std::move(skillVals);
+            }
+            return "";
+        }
+        if (!sw5e::isKnownOriginBackground(bg)) {
+            return "coopsandbox set_origin: unknown background '" + bg + "'";
+        }
+        uint8_t mask = 0;
+        if (args.size() >= 4 && args[3] != "-" && !args[3].empty()) {
+            if (!sw5e::parseOriginSkillMask(args[3], mask)) {
+                return "coopsandbox set_origin: invalid skills '" + args[3] + "'";
+            }
+        } else {
+            mask = sw5e::defaultOriginSkillMask(bg);
+        }
+        int guestLevel = 1;
+        if (auto rec = _guests.find(client->name); rec != _guests.end()) {
+            rec->second.originId = bg;
+            rec->second.originSkillMask = mask;
+            int summed = 0;
+            for (const auto &c : rec->second.classes) {
+                summed += c.level;
+            }
+            if (summed > 0) {
+                guestLevel = summed;
+            }
+        }
+        if (creature) {
+            creature->setOrigin(bg, mask);
+            const int clvl = creature->attributes().getAggregateLevel();
+            if (clvl > 0) {
+                guestLevel = clvl;
+            }
+        }
+        client->sheetSent.clear();
+        hostSyncGuest(*client, true);
+        hostSendSheets();
+        boost::json::array skillsArr;
+        for (int i = 0; i < 8; ++i) {
+            if ((mask & static_cast<uint8_t>(1u << i)) != 0) {
+                skillsArr.push_back(boost::json::value(sw5e::canonicalSkillName(i)));
+            }
+        }
+        out["ok"] = true;
+        out["player"] = client->name;
+        out["origin"] = bg;
+        out["originSkillMask"] = static_cast<int>(mask);
+        out["skills"] = std::move(skillsArr);
+        out["proficiency_bonus"] = sw5e::proficiencyBonus(guestLevel);
+        if (creature) {
+            boost::json::object skillVals;
+            for (int i = 0; i < 8; ++i) {
+                skillVals[sw5e::canonicalSkillName(i)] = creature->getSkillValue(static_cast<SkillType>(i));
+            }
+            out["skill_values"] = std::move(skillVals);
+        }
         return "";
     }
 
@@ -9284,6 +9404,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->resetCombat6State();
             creature->endConcentration(nullptr);
             creature->resetForce2State();
+            creature->clearOrigin();
             creature->syncSuperiorityPool();
         }
         guest.chargePools.erase(
@@ -9299,6 +9420,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);
+        guest.originId.clear();
+        guest.originSkillMask = 0;
         guest.currentHp = (creature && creature->isRuntimeLive())
                               ? static_cast<int16_t>(std::min(32767, std::max(1, creature->currentHitPoints() - creature->temporaryHitPoints())))
                               : guest.baseHp;

@@ -1290,6 +1290,7 @@ def respec_player(daemon, guest_entry: dict, speaker: str, *, confirm: bool = Fa
     prec = daemon._ensure_player(speaker, mark_dirty=True)
     prec['last_level'] = 1
     origins_mod.allow_background_respec(prec)
+    origins_mod.sync_origin_to_engine(daemon, speaker, guest_entry)
     unkeyed_note = ''
     cmgr = getattr(daemon, 'craft_mgr', None)
     if (

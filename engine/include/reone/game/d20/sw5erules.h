@@ -19,8 +19,10 @@
 
 #include "../types.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace reone {
@@ -420,6 +422,26 @@ constexpr float kSecondWindTempHpDurationSeconds = 600.0f;
 
 WeaponFocusCritRider weaponFocusCritRider(FeatType focusFeat, bool isLightsaber);
 int rollSecondWindTempHp(int scoutLevel, const RandomIntFn &random = {});
+
+/**
+ * ORIGIN-1: SW5e Character Backgrounds for Persistent Galaxy origin skill proficiencies.
+ * Skill indices match SkillType 0..7 (ComputerUse..TreatInjury).
+ */
+constexpr int kMaxOriginSkills = 2;
+
+struct OriginBackgroundSpec {
+    const char *id;
+    uint8_t defaultSkillMask;
+    bool needsFreePick;
+};
+
+const OriginBackgroundSpec *findOriginBackground(std::string_view id);
+bool isKnownOriginBackground(std::string_view id);
+uint8_t defaultOriginSkillMask(std::string_view id);
+int countSkillMaskBits(uint8_t mask);
+int parseSkillIndex(std::string_view token);
+const char *canonicalSkillName(int index);
+bool parseOriginSkillMask(std::string_view csv, uint8_t &outMask);
 
 } // namespace sw5e
 

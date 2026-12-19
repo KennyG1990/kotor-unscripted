@@ -1561,3 +1561,174 @@ TEST(NetRoundTrip, guest_character_species_tag3_roundtrip_and_backward_compat) {
         EXPECT_FALSE(decode(encode(bad), back));
     }
 }
+
+TEST(NetRoundTrip, character_sheet_origin_tag2_roundtrip_and_compat) {
+    auto makeSheet = []() {
+        CharacterSheet s;
+        s.creature = 77;
+        s.xp = 1000;
+        s.classes.push_back({1, 2});
+        s.baseHp = 24;
+        s.baseFp = 10;
+        s.equipment.push_back({4, 11, "g_w_lghtsbr01", {}});
+        return s;
+    };
+
+    // 1. Plain sheet without origin decodes with empty origin
+    {
+        CharacterSheet plain = makeSheet();
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(plain), back));
+        EXPECT_TRUE(back.originId.empty());
+        EXPECT_EQ(0u, back.originSkillMask);
+    }
+
+    // 2. Origin Tag 2 alone (no craft metadata) roundtrips cleanly
+    {
+        CharacterSheet org = makeSheet();
+        org.originId = "soldier";
+        org.originSkillMask = static_cast<uint8_t>((1u << 4) | (1u << 5));
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(org), back));
+        EXPECT_EQ("soldier", back.originId);
+        EXPECT_EQ(org.originSkillMask, back.originSkillMask);
+    }
+
+    // 3. Craft Tag 1 + Origin Tag 2 together roundtrip cleanly
+    {
+        CharacterSheet both = makeSheet();
+        both.equipment[0].craft.craftId = "cr_org_1";
+        both.equipment[0].craft.makerMark = "Built";
+        both.equipment[0].craft.durability = 100;
+        both.originId = "bounty_hunter";
+        both.originSkillMask = static_cast<uint8_t>((1u << 2) | (1u << 4));
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(both), back));
+        EXPECT_EQ("cr_org_1", back.equipment[0].craft.craftId);
+        EXPECT_EQ("bounty_hunter", back.originId);
+        EXPECT_EQ(both.originSkillMask, back.originSkillMask);
+    }
+
+    // 4. Reject duplicate tag 2, unknown tag, truncated tag 2, invalid token, and empty mask
+    {
+        CharacterSheet plain = makeSheet();
+        auto plainBytes = encode(plain);
+        CharacterSheet org = makeSheet();
+        org.originId = "scientist";
+        org.originSkillMask = static_cast<uint8_t>((1u << 7) | (1u << 0));
+        auto bytes = encode(org);
+        ASSERT_GT(bytes.size(), plainBytes.size());
+        CharacterSheet back;
+
+        auto truncated = bytes;
+        truncated.pop_back();
+        EXPECT_FALSE(decode(truncated, back));
+
+        auto dup = bytes;
+        dup.insert(dup.end(), bytes.begin() + static_cast<ptrdiff_t>(plainBytes.size()), bytes.end());
+        EXPECT_FALSE(decode(dup, back));
+
+        auto unknown = bytes;
+        unknown.push_back(99);
+        EXPECT_FALSE(decode(unknown, back));
+
+        CharacterSheet badToken = makeSheet();
+        badToken.originId = "../bad";
+        badToken.originSkillMask = 0x01;
+        EXPECT_FALSE(decode(encode(badToken), back));
+
+        auto zeroMask = bytes;
+        zeroMask.back() = 0;
+        EXPECT_FALSE(decode(zeroMask, back));
+    }
+}
+
+TEST(NetRoundTrip, guest_character_origin_tag6_roundtrip_and_compat) {
+    auto makeBase = []() {
+        GuestCharacter g;
+        g.name = "Ronan";
+        g.appearance = 90;
+        g.gender = 0;
+        g.portrait = 4;
+        g.classes.push_back({1, 3});
+        for (int i = 0; i < 6; ++i) g.abilities[i] = 12;
+        g.baseHp = 28;
+        g.currentHp = 28;
+        g.items.push_back({"g_a_clothes01", 1, 1});
+        return g;
+    };
+
+    // 1. Pre-ORIGIN-1 GuestCharacter decodes cleanly with empty origin
+    {
+        GuestCharacter plain = makeBase();
+        GuestCharacter back;
+        ASSERT_TRUE(decode(encode(plain), back));
+        EXPECT_TRUE(back.originId.empty());
+        EXPECT_EQ(0u, back.originSkillMask);
+    }
+
+    // 2. Origin Tag 6 alone roundtrips cleanly
+    {
+        GuestCharacter g = makeBase();
+        g.originId = "smuggler";
+        g.originSkillMask = static_cast<uint8_t>((1u << 2) | (1u << 4));
+        GuestCharacter back;
+        ASSERT_TRUE(decode(encode(g), back));
+        EXPECT_EQ("smuggler", back.originId);
+        EXPECT_EQ(g.originSkillMask, back.originSkillMask);
+    }
+
+    // 3. Tags 2 + 3 + 4 + 5 + 6 roundtrip together
+    {
+        GuestCharacter full = makeBase();
+        full.items[0].craft.craftId = "cr_o6";
+        full.items[0].craft.makerMark = "Ronan";
+        full.items[0].craft.durability = 100;
+        full.species = {"chiss", "chiss_m", 1, 0};
+        full.chargePools.push_back({"luck", 3, 2, 1, 0});
+        full.exhaustionLevel = 2;
+        full.originId = "insurgent";
+        full.originSkillMask = static_cast<uint8_t>((1u << 4) | (1u << 0));
+        GuestCharacter back;
+        ASSERT_TRUE(decode(encode(full), back));
+        EXPECT_EQ("cr_o6", back.items[0].craft.craftId);
+        EXPECT_EQ(full.species, back.species);
+        ASSERT_EQ(1u, back.chargePools.size());
+        EXPECT_EQ(2u, back.exhaustionLevel);
+        EXPECT_EQ("insurgent", back.originId);
+        EXPECT_EQ(full.originSkillMask, back.originSkillMask);
+    }
+
+    // 4. Reject truncated, duplicate, bad token, 0 bits, or >2 bits on Tag 6
+    {
+        auto baseBytes = encode(makeBase());
+        GuestCharacter g = makeBase();
+        g.originId = "jedi";
+        g.originSkillMask = static_cast<uint8_t>((1u << 4) | (1u << 3));
+        auto bytes = encode(g);
+        ASSERT_GT(bytes.size(), baseBytes.size());
+        GuestCharacter back;
+
+        auto truncated = bytes;
+        truncated.pop_back();
+        EXPECT_FALSE(decode(truncated, back));
+
+        auto dup = bytes;
+        dup.insert(dup.end(), bytes.begin() + static_cast<ptrdiff_t>(baseBytes.size()), bytes.end());
+        EXPECT_FALSE(decode(dup, back));
+
+        auto zeroMask = bytes;
+        zeroMask.back() = 0;
+        EXPECT_FALSE(decode(zeroMask, back));
+
+        GuestCharacter badTok = makeBase();
+        badTok.originId = "../bad";
+        badTok.originSkillMask = 0x10;
+        EXPECT_FALSE(decode(encode(badTok), back));
+
+        GuestCharacter threeBits = makeBase();
+        threeBits.originId = "jedi";
+        threeBits.originSkillMask = 0x07;
+        EXPECT_FALSE(decode(encode(threeBits), back));
+    }
+}

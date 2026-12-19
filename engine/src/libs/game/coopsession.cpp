@@ -4745,6 +4745,10 @@ json::object CoopSession::statusJson() const {
                     guest["xp"] = record->second.xp;
                     guest["credits"] = record->second.credits;
                     guest["items"] = record->second.items.size();
+                    if (!record->second.originId.empty()) {
+                        guest["origin"] = record->second.originId;
+                        guest["originSkillMask"] = static_cast<int>(record->second.originSkillMask);
+                    }
                 }
                 if (auto creature = client.guestId ? _game.getObjectById<Creature>(client.guestId) : nullptr) {
                     guest["position"] = json::array {creature->position().x, creature->position().y, creature->position().z};

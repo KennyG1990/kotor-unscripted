@@ -780,6 +780,8 @@ struct CharacterSheet {
     int16_t baseFp {0};
     uint16_t activeForm {0};
     std::vector<SheetEquipment> equipment;
+    std::string originId;        // tag 2 (ORIGIN-1): empty when none
+    uint8_t originSkillMask {0}; // tag 2: bitmask over SkillType 0..7
 };
 
 /** A guest's item: slot is an equipment slot, or kGuestInventory for the bag. */
@@ -832,6 +834,8 @@ struct GuestCharacter {
     SpeciesLookData species;
     std::vector<GuestChargePool> chargePools; // tag 4, written only when there are any
     uint8_t exhaustionLevel {0}; // tag 5, written only when > 0
+    std::string originId;        // tag 6 (ORIGIN-1): written only when set
+    uint8_t originSkillMask {0}; // tag 6: bitmask over SkillType 0..7
 };
 
 struct StoreEntry {
