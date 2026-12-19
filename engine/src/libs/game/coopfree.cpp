@@ -5002,6 +5002,156 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "coopsandbox force4: expected status, grant, toggle, or clear";
     }
 
+    // COMBAT-6: Weapon-Focus riders & Class Improvements inspection, focus grants, and casting.
+    if (op == "combat6") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox combat6 <obj_id|player> [status | sync | grant_focus <feat> | cast <spell> [target_obj] | spend_fp <amount>]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto poolCur = [&](const char *id) {
+            const auto *p = creature->chargePool(id);
+            return p ? p->current : 0;
+        };
+        auto poolMax = [&](const char *id) {
+            const auto *p = creature->chargePool(id);
+            return p ? p->max : 0;
+        };
+        auto writeStatus = [&]() {
+            out["id"] = creature->id();
+            out["channel_current"] = poolCur(sw5e::kChannelForcePoolId);
+            out["channel_max"] = poolMax(sw5e::kChannelForcePoolId);
+            out["second_wind_current"] = poolCur(sw5e::kSecondWindPoolId);
+            out["second_wind_max"] = poolMax(sw5e::kSecondWindPoolId);
+            out["fp"] = creature->currentForce();
+            out["max_fp"] = creature->maxForcePoints();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["temp_hp"] = creature->temporaryHitPoints();
+            out["exhaustion_level"] = creature->exhaustionLevel();
+            out["steady_aim_adv"] = creature->hasSteadyAimAdvantage();
+            out["steady_aim_rooted"] = creature->isSteadyAimRooted();
+            out["moved_recently"] = creature->movedRecentlyForSteadyAim();
+            out["next_incoming_adv"] = creature->hasNextIncomingAttackAdvantage();
+            out["next_attack_dis"] = creature->hasNextAttackDisadvantage();
+            out["speed_factor"] = creature->getMovementSpeedFactor();
+            out["slowed_level"] = creature->slowedLevel();
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "sync") {
+            if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+                for (int sid : tactical_abilities::abilitiesDue(creature->attributes(), creature->goodEvil())) {
+                    creature->attributes().addSpell(static_cast<SpellType>(sid));
+                }
+            }
+            creature->syncCombat6Pools();
+            syncOwnerSheet();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant_focus") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat6 <obj_id|player> grant_focus <feat_32_38|name>";
+            }
+            const std::string key = boost::to_lower_copy(boost::trim_copy(args[3]));
+            FeatType ft = FeatType::Invalid;
+            int fid = -1;
+            if (parseInt(key, fid) &&
+                fid >= static_cast<int>(FeatType::WeaponFocusBlaster) &&
+                fid <= static_cast<int>(FeatType::WeaponFocusSimpleWeapons)) {
+                ft = static_cast<FeatType>(fid);
+            } else if (key == "blaster" || key == "sidearm" || key == "pistol") {
+                ft = FeatType::WeaponFocusBlaster;
+            } else if (key == "rifle" || key == "blaster_rifle") {
+                ft = FeatType::WeaponFocusBlasterRifle;
+            } else if (key == "grenade") {
+                ft = FeatType::WeaponFocusGrenade;
+            } else if (key == "heavy" || key == "heavy_weapons") {
+                ft = FeatType::WeaponFocusHeavyWeapons;
+            } else if (key == "lightsaber") {
+                ft = FeatType::WeaponFocusLightsaber;
+            } else if (key == "melee" || key == "blade") {
+                ft = FeatType::WeaponFocusMeleeWeapons;
+            } else if (key == "simple" || key == "crushing") {
+                ft = FeatType::WeaponFocusSimpleWeapons;
+            } else {
+                return "coopsandbox combat6 grant_focus: unknown focus feat '" + args[3] + "'";
+            }
+            creature->attributes().addFeat(ft);
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = static_cast<int>(ft);
+            writeStatus();
+            return "";
+        }
+        if (verb == "spend_fp") {
+            int amt = 0;
+            if (args.size() < 4 || !parseInt(args[3], amt) || amt < 0) {
+                return "Usage: coopsandbox combat6 <obj_id|player> spend_fp <amount>";
+            }
+            creature->setCurrentForcePoints(std::max(0, creature->currentForce() - amt));
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat6 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isCombat6Ability(sid)) {
+                return "coopsandbox combat6 cast: unknown COMBAT-6 spell '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox combat6 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt = creature;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox combat6: expected status, sync, grant_focus, spend_fp, or cast";
+    }
+
     // COMBAT-2: caster concentration inspection and verification harness.
     if (op == "concentration") {
         if (args.size() < 2) {
@@ -7328,6 +7478,39 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    auto reconcileCombat6Membership = [&](CreatureAttributes &attrs,
+                                          std::vector<net::GuestChargePool> &storedPools,
+                                          int goodEvil,
+                                          const std::shared_ptr<Creature> &liveCreature,
+                                          bool resetLiveState) {
+        const bool wantSteady = attrs.getClassLevel(ClassType::Scoundrel) >= sw5e::kCombat6SteadyAimMinLevel;
+        const bool wantChannel = tactical_abilities::guardianLineLevel(attrs) >= sw5e::kCombat6ChannelForceMinLevel;
+        const bool wantSecondWind = attrs.getClassLevel(ClassType::Scout) >= sw5e::kCombat6SecondWindMinLevel;
+        if (!wantSteady) {
+            attrs.removeSpell(static_cast<SpellType>(tactical_abilities::kSteadyAim));
+        }
+        if (!wantChannel) {
+            attrs.removeSpell(static_cast<SpellType>(tactical_abilities::kChannelForcePoints));
+        }
+        if (!wantSecondWind) {
+            attrs.removeSpell(static_cast<SpellType>(tactical_abilities::kSecondWind));
+        }
+        if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+            for (int sid : tactical_abilities::abilitiesDue(attrs, goodEvil)) {
+                attrs.addSpell(static_cast<SpellType>(sid));
+            }
+        }
+        storedPools.erase(
+            std::remove_if(storedPools.begin(), storedPools.end(), [&](const auto &p) {
+                return (!wantChannel && p.id == sw5e::kChannelForcePoolId) ||
+                       (!wantSecondWind && p.id == sw5e::kSecondWindPoolId);
+            }),
+            storedPools.end());
+        if (liveCreature && liveCreature->isRuntimeLive() && resetLiveState) {
+            liveCreature->resetCombat6State();
+        }
+    };
+
     if (op == "promote_class") {
         if (args.size() < 3) {
             return "Usage: coopsandbox promote_class <who> <class_id>";
@@ -7490,6 +7673,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         guest.baseHp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseHp) + hpDelta, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseFp) + fpDelta, 0, 32767));
         guest.xp = std::max(guest.xp, minXp);
+        reconcileCombat6Membership(attrs, guest.chargePools, guest.goodEvil, creature, curLvl >= kCoopGuestLevelCap);
 
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
@@ -7635,6 +7819,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     }),
                     guest.chargePools.end());
             }
+            reconcileCombat6Membership(attrs, guest.chargePools, guest.goodEvil, creature, true);
         }
         int newAgg = attrs.getAggregateLevel();
         int32_t minXp = static_cast<int32_t>(newAgg * (newAgg - 1) * 500);
@@ -8843,6 +9028,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             fresh.setAbilityScore(ab, std::clamp(score, 8, 18));
         }
         baseClazz->grantFeatsUpToLevel(fresh, 1);
+        if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+            for (int sid : tactical_abilities::abilitiesDue(fresh, guest.goodEvil)) {
+                fresh.addSpell(static_cast<SpellType>(sid));
+            }
+        }
 
         int newBaseHp = std::clamp(baseClazz->hitdie(), 1, 32767);
         int newBaseFp = std::clamp(baseClazz->forcePointsPerLevel(), 0, 32767);
@@ -8871,6 +9061,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->removeChargePool(sw5e::kSnappyInterjectionPoolId);
             creature->removeChargePool(sw5e::kStrokeOfLuckPoolId);
             creature->removeChargePool(sw5e::kOverwhelmingPresencePoolId);
+            creature->removeChargePool(sw5e::kChannelForcePoolId);
+            creature->removeChargePool(sw5e::kSecondWindPoolId);
             creature->armManeuver(0, 0.0f);
             creature->clearReactionManeuver();
             creature->setCommanderAttackForfeit(false);
@@ -8878,6 +9070,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->resetCombat5State();
             creature->resetCombat4State();
             creature->resetProg1State();
+            creature->resetCombat6State();
             creature->endConcentration(nullptr);
             creature->resetForce2State();
             creature->syncSuperiorityPool();
@@ -8889,7 +9082,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                        p.id == sw5e::kGalvanizingPoolId ||
                        p.id == sw5e::kSnappyInterjectionPoolId ||
                        p.id == sw5e::kStrokeOfLuckPoolId ||
-                       p.id == sw5e::kOverwhelmingPresencePoolId;
+                       p.id == sw5e::kOverwhelmingPresencePoolId ||
+                       p.id == sw5e::kChannelForcePoolId ||
+                       p.id == sw5e::kSecondWindPoolId;
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);

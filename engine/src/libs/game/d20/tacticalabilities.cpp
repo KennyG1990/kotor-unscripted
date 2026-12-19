@@ -700,7 +700,7 @@ bool isForcePowerSpell(Game &game, uint32_t spellId) {
         return false;
     }
     const int sid = static_cast<int>(spellId);
-    if (sid >= kFirstAbility && sid <= kLastAbility) {
+    if (isCustomAbility(sid)) {
         return isForceAbility(sid);
     }
     auto spell = game.services().game.spells.get(static_cast<SpellType>(spellId));
@@ -861,6 +861,16 @@ int abilityFromName(const std::string &name) {
     if (key == "332" || key == "guardian_guard" || key == "guard" || key == "sw_guardian_guard") {
         return kGuardianGuard;
     }
+    if (key == "341" || key == "steady_aim" || key == "sw_steady_aim") {
+        return kSteadyAim;
+    }
+    if (key == "342" || key == "channel_force_points" || key == "channel_fp" ||
+        key == "channel_force" || key == "sw_channel_force_points") {
+        return kChannelForcePoints;
+    }
+    if (key == "343" || key == "second_wind" || key == "sw_second_wind") {
+        return kSecondWind;
+    }
     return 0;
 }
 
@@ -932,6 +942,12 @@ const char *abilityName(int spellId) {
         return "Beacon of Hope";
     case kGuardianGuard:
         return "Guardian Guard";
+    case kSteadyAim:
+        return "Steady Aim";
+    case kChannelForcePoints:
+        return "Channel for Force Points";
+    case kSecondWind:
+        return "Second Wind";
     default:
         return "Ability";
     }
@@ -976,9 +992,12 @@ float cooldownSeconds(int spellId) {
     case kRevealShatterpoint:
     case kBeaconOfHope:
     case kGuardianGuard:
+    case kChannelForcePoints:
+    case kSecondWind:
         return 0.0f;
     case kDuelistFeint:
-        return 3.0f;
+    case kSteadyAim:
+        return sw5e::kRoundSeconds;
     default:
         return 0.0f;
     }
@@ -1128,6 +1147,15 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
     }
     if (attributes.hasFeat(static_cast<FeatType>(kFeatAuraProtection))) {
         due.push_back(kGuardianGuard);
+    }
+    if (attributes.getClassLevel(ClassType::Scoundrel) >= sw5e::kCombat6SteadyAimMinLevel) {
+        due.push_back(kSteadyAim);
+    }
+    if (guardianLineLevel(attributes) >= sw5e::kCombat6ChannelForceMinLevel) {
+        due.push_back(kChannelForcePoints);
+    }
+    if (attributes.getClassLevel(ClassType::Scout) >= sw5e::kCombat6SecondWindMinLevel) {
+        due.push_back(kSecondWind);
     }
     for (auto opt : empower::knownOptions(attributes)) {
         due.push_back(empower::spellForOption(opt));
@@ -1310,6 +1338,10 @@ AbilityExecResult executeCustomAbility(
 
     switch (spellId) {
     case kTacticalRoll: {
+        if (caster.isSteadyAimRooted()) {
+            game.floatingText().addMessage(caster, "Steady Aim Active");
+            return {false, "steady_aim_rooted"};
+        }
         glm::vec2 dirXY {0.0f};
         if (target && target.get() != &caster) {
             glm::vec2 away(caster.position().x - target->position().x, caster.position().y - target->position().y);
@@ -1329,6 +1361,7 @@ AbilityExecResult executeCustomAbility(
         spendCostAndStartCooldown();
         caster.setPosition(step.pos);
         area->snapObjectToWalkmeshSafe(caster, 0.40f, 2.0f);
+        caster.recordVoluntaryMovement();
         removeEffectsBySpellId(caster, spellId);
         applyTaggedTempEffect(
             caster,
@@ -1606,6 +1639,10 @@ AbilityExecResult executeCustomAbility(
     }
 
     case kForceStep: {
+        if (caster.isSteadyAimRooted()) {
+            game.floatingText().addMessage(caster, "Steady Aim Active");
+            return {false, "steady_aim_rooted"};
+        }
         glm::vec2 dirXY {0.0f};
         const float dashCap = 7.0f * rangeScale;
         float maxDash = dashCap;
@@ -1638,6 +1675,7 @@ AbilityExecResult executeCustomAbility(
         addCombatFlashRing(game, "wave2_step_from_" + std::to_string(caster.id()), caster.position(), 1.1f, glm::vec3(0.30f, 0.85f, 1.0f), 0.35f);
         caster.setPosition(step.pos);
         area->snapObjectToWalkmeshSafe(caster, 0.40f, 2.0f);
+        caster.recordVoluntaryMovement();
         addCombatFlashRing(game, "wave2_step_to_" + std::to_string(caster.id()), step.pos, 1.3f, glm::vec3(0.30f, 0.85f, 1.0f), 0.35f);
         game.floatingText().addMessage(caster, "FORCE STEP!");
         emitHostLog(game, &caster, target.get(), "Combat: " + caster.name() + " Force Steps " + std::to_string(static_cast<int>(std::lround(step.moved))) + "m");
@@ -2700,6 +2738,118 @@ AbilityExecResult executeCustomAbility(
             &caster,
             tgtCreature.get(),
             caster.name() + " guards " + tgtCreature->name() + " via Aura of Protection");
+        return {true, "ok"};
+    }
+
+    case kSteadyAim: {
+        if (caster.isDebilitated()) {
+            return {false, "unavailable"};
+        }
+        if (!cheat && caster.attributes().getClassLevel(ClassType::Scoundrel) < sw5e::kCombat6SteadyAimMinLevel) {
+            game.floatingText().addMessage(caster, "Requires Scoundrel 3+");
+            return {false, "class_req"};
+        }
+        if (!cheat && caster.movedRecentlyForSteadyAim()) {
+            game.floatingText().addMessage(caster, "Moved Recently");
+            return {false, "moved_recently"};
+        }
+        spendCostAndStartCooldown();
+        caster.activateSteadyAim(sw5e::kSteadyAimDurationSeconds);
+        addCombatFlashRing(game, "combat6_steady_aim_" + std::to_string(caster.id()),
+                           caster.position(), 1.4f, glm::vec3(0.95f, 0.78f, 0.28f), 0.40f);
+        game.floatingText().addMessage(caster, "STEADY AIM!");
+        emitHostLog(game, &caster, nullptr, caster.name() + " takes Steady Aim (Advantage next attack, rooted 3s)");
+        return {true, "ok"};
+    }
+
+    case kChannelForcePoints: {
+        if (caster.isDebilitated()) {
+            return {false, "unavailable"};
+        }
+        if (!cheat && guardianLineLevel(caster.attributes()) < sw5e::kCombat6ChannelForceMinLevel) {
+            game.floatingText().addMessage(caster, "Requires Guardian 3+");
+            return {false, "class_req"};
+        }
+        if (caster.maxForcePoints() <= 0 || caster.currentForce() >= caster.maxForcePoints()) {
+            game.floatingText().addMessage(caster, "Force Points Full");
+            return {false, "full_fp"};
+        }
+        const auto *pool = caster.chargePool(sw5e::kChannelForcePoolId);
+        if (!cheat && (!pool || pool->current < 1)) {
+            game.floatingText().addMessage(caster, "Requires Long Rest");
+            return {false, "no_charges"};
+        }
+        if (!cheat) {
+            caster.spendCharge(sw5e::kChannelForcePoolId, 1);
+        }
+        spendCostAndStartCooldown();
+        const int beforeFp = caster.currentForce();
+        const int restoreFp = sw5e::pointsToForcePoints(sw5e::kChannelForceSw5ePoints);
+        const int afterFp = std::min(caster.maxForcePoints(), beforeFp + restoreFp);
+        caster.setCurrentForcePoints(afterFp);
+        const int gained = afterFp - beforeFp;
+        addCombatFlashRing(game, "combat6_channel_" + std::to_string(caster.id()),
+                           caster.position(), 1.5f, glm::vec3(0.35f, 0.80f, 1.0f), 0.45f);
+        game.floatingText().addMessage(caster, "CHANNEL FORCE (+" + std::to_string(gained) + " FP)");
+        emitHostLog(
+            game,
+            &caster,
+            nullptr,
+            caster.name() + " channels the Force (+" + std::to_string(gained) + " FP)");
+        return {true, "ok"};
+    }
+
+    case kSecondWind: {
+        if (caster.isDebilitated()) {
+            return {false, "unavailable"};
+        }
+        const int scoutLevel = caster.attributes().getClassLevel(ClassType::Scout);
+        if (!cheat && scoutLevel < sw5e::kCombat6SecondWindMinLevel) {
+            game.floatingText().addMessage(caster, "Requires Scout 3+");
+            return {false, "class_req"};
+        }
+        const auto *pool = caster.chargePool(sw5e::kSecondWindPoolId);
+        if (!cheat && (!pool || pool->current < 1)) {
+            game.floatingText().addMessage(caster, "Requires Short Rest");
+            return {false, "no_charges"};
+        }
+        if (!cheat) {
+            caster.spendCharge(sw5e::kSecondWindPoolId, 1);
+        }
+        spendCostAndStartCooldown();
+        const bool removedEx = caster.removeExhaustionLevels(1);
+        const int effectiveScoutLevel = scoutLevel > 0 ? scoutLevel : level;
+        const int tempHp = sw5e::rollSecondWindTempHp(effectiveScoutLevel);
+        const int tempBefore = caster.temporaryHitPoints();
+        applyTaggedTempEffect(
+            caster,
+            casterPtr,
+            spellId,
+            std::make_shared<TemporaryHitPointsEffect>(tempHp),
+            sw5e::kSecondWindTempHpDurationSeconds);
+        const int tempAfter = caster.temporaryHitPoints();
+        const int netTempGain = std::max(0, tempAfter - tempBefore);
+        addCombatFlashRing(game, "combat6_second_wind_" + std::to_string(caster.id()),
+                           caster.position(), 1.6f, glm::vec3(0.35f, 0.95f, 0.55f), 0.45f);
+        if (netTempGain > 0) {
+            game.floatingText().addMessage(caster, "SECOND WIND (+" + std::to_string(netTempGain) + " TEMP HP)");
+            emitHostLog(
+                game,
+                &caster,
+                nullptr,
+                caster.name() + " uses Second Wind (+" + std::to_string(netTempGain) + " Temp HP" +
+                    (removedEx ? ", -1 Exhaustion)" : ")"));
+        } else {
+            game.floatingText().addMessage(
+                caster,
+                removedEx ? "SECOND WIND (-1 EXHAUSTION)" : "SECOND WIND (TEMP HP HELD)");
+            emitHostLog(
+                game,
+                &caster,
+                nullptr,
+                caster.name() + " uses Second Wind (" +
+                    (removedEx ? "-1 Exhaustion, Temp HP superseded)" : "Temp HP superseded)"));
+        }
         return {true, "ok"};
     }
 

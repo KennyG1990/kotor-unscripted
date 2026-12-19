@@ -585,6 +585,11 @@ TEST(K2Forms, standalone_forms_injects_258_to_268_without_k2_merge) {
         EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
         EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "spelldesc", -1)));
     }
+    for (int a = tactical_abilities::kFirstCombat6Ability; a <= tactical_abilities::kLastCombat6Ability; ++a) {
+        EXPECT_EQ(1, spells->getInt(a, "usertype"));
+        EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
+        EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "spelldesc", -1)));
+    }
 }
 
 TEST(K2Forms, kotor2_table_gets_wave2_rows_and_keeps_its_own_forms) {
@@ -616,6 +621,9 @@ TEST(K2Forms, kotor2_table_gets_wave2_rows_and_keeps_its_own_forms) {
     EXPECT_EQ("SW_TACTICAL_ROLL", spells->getString(tactical_abilities::kTacticalRoll, "label"));
     EXPECT_EQ("SW_VOID_DRAIN", spells->getString(tactical_abilities::kVoidDrain, "label"));
     for (int a = tactical_abilities::kFirstAbility; a <= tactical_abilities::kLastAbility; ++a) {
+        EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
+    }
+    for (int a = tactical_abilities::kFirstCombat6Ability; a <= tactical_abilities::kLastCombat6Ability; ++a) {
         EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
     }
 }
@@ -668,6 +676,33 @@ TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
         EXPECT_EQ(def.label, s1Spells->getString(def.rowId, "label"));
         EXPECT_EQ(def.label, s2Spells->getString(def.rowId, "label"));
     }
+
+    // COMBAT-6 class improvement spell rows 341..343 stay aligned across merged/K1/K2 tables.
+    for (int row : {341, 342, 343}) {
+        EXPECT_EQ(1, mSpells->getInt(row, "usertype"));
+        EXPECT_EQ(1, s1Spells->getInt(row, "usertype"));
+        EXPECT_EQ(1, s2Spells->getInt(row, "usertype"));
+        EXPECT_TRUE(resource::isOwnStrRef(mSpells->getInt(row, "name", -1)));
+        EXPECT_TRUE(resource::isOwnStrRef(mSpells->getInt(row, "spelldesc", -1)));
+    }
+    EXPECT_EQ("SW_STEADY_AIM", mSpells->getString(341, "label"));
+    EXPECT_EQ("SW_CHANNEL_FORCE_POINTS", mSpells->getString(342, "label"));
+    EXPECT_EQ("SW_SECOND_WIND", mSpells->getString(343, "label"));
+    EXPECT_EQ("0x1801", mSpells->getString(341, "category"));
+    EXPECT_EQ("0x1801", mSpells->getString(342, "category"));
+    EXPECT_EQ("0x1401", mSpells->getString(343, "category"));
+    EXPECT_EQ("0x1801", s1Spells->getString(341, "category"));
+    EXPECT_EQ("0x1801", s1Spells->getString(342, "category"));
+    EXPECT_EQ("0x1401", s1Spells->getString(343, "category"));
+    EXPECT_EQ("0x1801", s2Spells->getString(341, "category"));
+    EXPECT_EQ("0x1801", s2Spells->getString(342, "category"));
+    EXPECT_EQ("0x1401", s2Spells->getString(343, "category"));
+    EXPECT_EQ(0, mSpells->getInt(341, "conjtime"));
+    EXPECT_EQ(0, mSpells->getInt(341, "casttime"));
+    EXPECT_EQ(0, mSpells->getInt(342, "conjtime"));
+    EXPECT_EQ(0, mSpells->getInt(342, "casttime"));
+    EXPECT_EQ(400, mSpells->getInt(343, "conjtime"));
+    EXPECT_EQ(1000, mSpells->getInt(343, "casttime"));
 
     // COMBAT-3 maneuver feats 300..309 sync identically across merged/K1/K2 tables while keeping K2M_GREY intact.
     std::vector<std::string> featCols {

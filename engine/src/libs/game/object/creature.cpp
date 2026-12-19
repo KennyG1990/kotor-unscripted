@@ -820,6 +820,9 @@ void forEachLiveEffect(const std::deque<EffectInstance> &effects, F &&fn) {
 } // namespace
 
 float Creature::getMovementSpeedFactor() const {
+    if (!_dead && _steadyAimRootSeconds > 0.0f) {
+        return 0.0f; // COMBAT-6 Steady Aim roots without stacking slowed levels
+    }
     // The largest increase and the largest decrease apply (nwscript notes:
     // an increase under 100 adds to 100 %; a decrease of 100 or more does
     // nothing, a negative one is an increase).
@@ -9084,6 +9087,14 @@ Creature::EdgeSources Creature::edgeSourcesFor(
             }
         }
     }
+    if (kind == sw5e::RollKind::Attack) {
+        if (hasSteadyAimAdvantage()) {
+            sources.advantage = true;
+        }
+        if (hasNextAttackDisadvantage()) {
+            sources.disadvantage = true;
+        }
+    }
     if (kind == sw5e::RollKind::Attack && opponent) {
         if (isSingleWeaponWield() && duelistFeintActiveFor(opponent)) {
             sources.advantage = true;
@@ -9092,6 +9103,9 @@ Creature::EdgeSources Creature::edgeSourcesFor(
             sources.advantage = true;
         }
         if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
+            if (tgt->hasNextIncomingAttackAdvantage()) {
+                sources.advantage = true;
+            }
             if (tgt->isDistractedFor(*this)) {
                 sources.advantage = true;
             }
@@ -9220,6 +9234,7 @@ void Creature::onRested(sw5e::RestKind kind) {
     _duelistRerollCooldown = 0.0f;
     _gwmRepeatCooldown = 0.0f;
     _foeSlayerCooldown = 0.0f;
+    resetCombat6State();
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -9275,6 +9290,7 @@ bool Creature::removeChargePool(const std::string &id) {
 void Creature::syncSuperiorityPool() {
     syncCombat5Pools();
     syncProg1Pools();
+    syncCombat6Pools();
     if (tactical_abilities::ownedManeuverCount(_attributes) <= 0) {
         const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
         if (existing && existing->refill == sw5e::RestKind::Short &&
@@ -9338,6 +9354,104 @@ void Creature::syncProg1Pools() {
 
 void Creature::resetProg1State() {
     _foeSlayerCooldown = 0.0f;
+}
+
+void Creature::syncCombat6Pools() {
+    if (tactical_abilities::guardianLineLevel(_attributes) >= sw5e::kCombat6ChannelForceMinLevel) {
+        const int uses = sw5e::proficiencyBonus(_attributes.getAggregateLevel());
+        const auto *existing = chargePool(sw5e::kChannelForcePoolId);
+        const bool hadPool = existing != nullptr;
+        const int oldMax = existing ? existing->max : 0;
+        const int oldCurrent = existing ? existing->current : uses;
+        setChargePool(sw5e::kChannelForcePoolId, uses, sw5e::RestKind::Long, uses);
+        if (hadPool && uses > oldMax) {
+            for (auto &pool : _chargePools) {
+                if (pool.id == sw5e::kChannelForcePoolId) {
+                    pool.current = std::min(uses, oldCurrent + (uses - oldMax));
+                    break;
+                }
+            }
+        }
+    } else {
+        const auto *existing = chargePool(sw5e::kChannelForcePoolId);
+        if (existing && existing->refill == sw5e::RestKind::Long) {
+            removeChargePool(sw5e::kChannelForcePoolId);
+        }
+    }
+    if (_attributes.getClassLevel(ClassType::Scout) >= sw5e::kCombat6SecondWindMinLevel) {
+        setChargePool(sw5e::kSecondWindPoolId, 1, sw5e::RestKind::Short, 1);
+    } else {
+        const auto *existing = chargePool(sw5e::kSecondWindPoolId);
+        if (existing && existing->refill == sw5e::RestKind::Short && existing->refillAmount == 1) {
+            removeChargePool(sw5e::kSecondWindPoolId);
+        }
+    }
+}
+
+void Creature::resetCombat6State() {
+    _nextIncomingAttackAdvantageSeconds = 0.0f;
+    _nextAttackDisadvantageSeconds = 0.0f;
+    _steadyAimAdvSeconds = 0.0f;
+    _steadyAimRootSeconds = 0.0f;
+    _recentMoveBlockSeconds = 0.0f;
+}
+
+void Creature::setNextIncomingAttackAdvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _nextIncomingAttackAdvantageSeconds = 0.0f;
+        return;
+    }
+    _nextIncomingAttackAdvantageSeconds = std::max(_nextIncomingAttackAdvantageSeconds, seconds);
+}
+
+bool Creature::consumeNextIncomingAttackAdvantage() const {
+    if (!hasNextIncomingAttackAdvantage()) {
+        return false;
+    }
+    _nextIncomingAttackAdvantageSeconds = 0.0f;
+    return true;
+}
+
+void Creature::setNextAttackDisadvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _nextAttackDisadvantageSeconds = 0.0f;
+        return;
+    }
+    _nextAttackDisadvantageSeconds = std::max(_nextAttackDisadvantageSeconds, seconds);
+}
+
+bool Creature::consumeNextAttackDisadvantage() const {
+    if (!hasNextAttackDisadvantage()) {
+        return false;
+    }
+    _nextAttackDisadvantageSeconds = 0.0f;
+    return true;
+}
+
+void Creature::recordVoluntaryMovement() {
+    if (!isDead()) {
+        _recentMoveBlockSeconds = sw5e::kSteadyAimMoveWindowSeconds;
+    }
+}
+
+void Creature::activateSteadyAim(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _steadyAimAdvSeconds = 0.0f;
+        _steadyAimRootSeconds = 0.0f;
+        return;
+    }
+    _steadyAimAdvSeconds = seconds;
+    _steadyAimRootSeconds = seconds;
+    clearPath();
+    setMovementType(MovementType::None);
+}
+
+bool Creature::consumeSteadyAimAdvantage() const {
+    if (!hasSteadyAimAdvantage()) {
+        return false;
+    }
+    _steadyAimAdvSeconds = 0.0f;
+    return true;
 }
 
 bool Creature::canUseFoeSlayer() const {
@@ -10248,10 +10362,14 @@ void Creature::updateTacticalAbilityTimers(float dt) {
             _attackRoundForfeit = false; // a debt does not outlive the condition
         }
     }
+    if (_recentMoveBlockSeconds > 0.0f) {
+        _recentMoveBlockSeconds = std::max(0.0f, _recentMoveBlockSeconds - step);
+    }
     if (isDead()) {
         _commanderAttackForfeit = false;
         clearStyleMark();
         clearShatterpoint();
+        resetCombat6State();
         _duelistFeintTargetId = 0;
         _duelistFeintSeconds = 0.0f;
         _armedManeuverSpellId = 0;
@@ -10314,6 +10432,18 @@ void Creature::updateTacticalAbilityTimers(float dt) {
             if (_shatterpoint.seconds <= 0.0f || (!isConcentrating() && !_shatterpoint.lingering)) {
                 clearShatterpoint();
             }
+        }
+        if (_nextIncomingAttackAdvantageSeconds > 0.0f) {
+            _nextIncomingAttackAdvantageSeconds = std::max(0.0f, _nextIncomingAttackAdvantageSeconds - step);
+        }
+        if (_nextAttackDisadvantageSeconds > 0.0f) {
+            _nextAttackDisadvantageSeconds = std::max(0.0f, _nextAttackDisadvantageSeconds - step);
+        }
+        if (_steadyAimAdvSeconds > 0.0f) {
+            _steadyAimAdvSeconds = std::max(0.0f, _steadyAimAdvSeconds - step);
+        }
+        if (_steadyAimRootSeconds > 0.0f) {
+            _steadyAimRootSeconds = std::max(0.0f, _steadyAimRootSeconds - step);
         }
     }
     // COMBAT-2 short rest: only creatures with a pool keep the count, and the

@@ -678,7 +678,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp11";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp12";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -712,7 +712,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp11",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp12",
               coopBuildVersion({}));
 }
 
@@ -11362,6 +11362,7 @@ constexpr int kCombat4LightArmorBase = 17;
 constexpr int kCombat4MediumBladeBase = 18;
 constexpr int kCombat4TinyBladeBase = 19;
 constexpr int kCombat4DeflectPistolBase = 20;
+constexpr int kCombat6RifleBase = 21;
 
 struct Combat3Env {
     std::unique_ptr<Classes> classes;
@@ -11446,21 +11447,22 @@ Combat3Env installCombat3Environment(
     auto spells2da = std::make_shared<resource::TwoDA>(spellCols, std::move(spellRows));
     env.keepAlive.push_back(spells2da);
 
-    std::vector<std::vector<std::string>> baseItemRows(kCombat4DeflectPistolBase + 1, std::vector<std::string>(14, ""));
-    baseItemRows[kCombat3SaberBase] = {"1.5", "2", "2", "2", "8", "48", "w_lghtsbr", "1", "1", "2", "-1", "", "3", "-1"};
-    baseItemRows[kCombat3PistolBase] = {"23", "2", "2", "8", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1"};
-    baseItemRows[kCombat4DoubleSwordBase] = {"1.5", "2", "1", "4", "6", "16", "w_dblswrd", "2", "1", "3", "-1", "", "4", "-1"};
-    baseItemRows[kCombat4LargeSwordBase] = {"1.5", "2", "1", "4", "10", "16", "w_lrgswrd", "1", "1", "2", "-1", "", "4", "-1"};
-    baseItemRows[kCombat4HeavyArmorBase] = {"0", "0", "0", "0", "0", "2", "a_heavy", "0", "0", "0", "-1", "G", "3", "4"};
-    baseItemRows[kCombat4MediumArmorBase] = {"0", "0", "0", "0", "0", "2", "a_medium", "0", "0", "0", "-1", "D", "3", "6"};
-    baseItemRows[kCombat4LightArmorBase] = {"0", "0", "0", "0", "0", "2", "a_light", "0", "0", "0", "-1", "B", "3", "5"};
-    baseItemRows[kCombat4MediumBladeBase] = {"1.5", "2", "1", "4", "6", "48", "w_medswrd", "1", "1", "2", "-1", "", "3", "-1"};
-    baseItemRows[kCombat4TinyBladeBase] = {"1.5", "2", "1", "4", "4", "48", "w_tinyswrd", "1", "1", "2", "-1", "", "1", "-1"};
-    baseItemRows[kCombat4DeflectPistolBase] = {"23", "2", "2", "4096", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1"};
+    std::vector<std::vector<std::string>> baseItemRows(kCombat6RifleBase + 1, std::vector<std::string>(15, "-1"));
+    baseItemRows[kCombat3SaberBase] = {"1.5", "2", "2", "2", "8", "48", "w_lghtsbr", "1", "1", "2", "-1", "", "3", "-1", "-1"};
+    baseItemRows[kCombat3PistolBase] = {"23", "2", "2", "8", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1", "-1"};
+    baseItemRows[kCombat4DoubleSwordBase] = {"1.5", "2", "1", "4", "6", "16", "w_dblswrd", "2", "1", "3", "-1", "", "4", "-1", "-1"};
+    baseItemRows[kCombat4LargeSwordBase] = {"1.5", "2", "1", "4", "10", "16", "w_lrgswrd", "1", "1", "2", "-1", "", "4", "-1", "-1"};
+    baseItemRows[kCombat4HeavyArmorBase] = {"0", "0", "0", "0", "0", "2", "a_heavy", "0", "0", "0", "-1", "G", "3", "4", "-1"};
+    baseItemRows[kCombat4MediumArmorBase] = {"0", "0", "0", "0", "0", "2", "a_medium", "0", "0", "0", "-1", "D", "3", "6", "-1"};
+    baseItemRows[kCombat4LightArmorBase] = {"0", "0", "0", "0", "0", "2", "a_light", "0", "0", "0", "-1", "B", "3", "5", "-1"};
+    baseItemRows[kCombat4MediumBladeBase] = {"1.5", "2", "1", "4", "6", "48", "w_medswrd", "1", "1", "2", "-1", "", "3", "-1", "-1"};
+    baseItemRows[kCombat4TinyBladeBase] = {"1.5", "2", "1", "4", "4", "48", "w_tinyswrd", "1", "1", "2", "-1", "", "1", "-1", "-1"};
+    baseItemRows[kCombat4DeflectPistolBase] = {"23", "2", "2", "4096", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1", "-1"};
+    baseItemRows[kCombat6RifleBase] = {"23", "2", "2", "8", "8", "48", "w_blstrrfl", "1", "4", "5", "-1", "", "3", "-1", "33"};
     auto baseitems2da = makeTable(
         {"maxattackrange", "crithitmult", "critthreat", "damageflags", "dietoroll",
          "equipableslots", "itemclass", "numdice", "weapontype", "weaponwield",
-         "ammunitiontype", "bodyvar", "weaponsize", "reqfeat0"},
+         "ammunitiontype", "bodyvar", "weaponsize", "reqfeat0", "focfeat"},
         baseItemRows);
 
     ON_CALL(mStrings, getText(_)).WillByDefault(Return("Combat3Test"));
@@ -11489,7 +11491,7 @@ Combat3Env installCombat3Environment(
     env.feats = std::make_unique<Feats>(*env.textures, env.strings, mTwoDas);
     env.feats->init();
 
-    for (int sid = tactical_abilities::kFirstAbility; sid <= tactical_abilities::kLastAbility; ++sid) {
+    auto registerCustomSpell = [&](int sid) {
         auto sp = std::make_shared<Spell>();
         sp->type = static_cast<SpellType>(sid);
         sp->name = tactical_abilities::abilityName(sid);
@@ -11498,6 +11500,8 @@ Combat3Env installCombat3Environment(
             sp->label = spells2da->getString(sid, "label");
             sp->forcePoints = std::max(0, spells2da->getInt(sid, "forcepoints", 0));
             sp->hostile = spells2da->getBool(sid, "hostilesetting", false);
+            sp->conjTime = spells2da->getInt(sid, "conjtime", 0) / 1000.0f;
+            sp->castTime = spells2da->getInt(sid, "casttime", 0) / 1000.0f;
             std::string ge = spells2da->getString(sid, "goodevil");
             if (!ge.empty()) {
                 char tag = static_cast<char>(std::toupper(static_cast<unsigned char>(ge[0])));
@@ -11507,6 +11511,12 @@ Combat3Env installCombat3Environment(
         sp->range = 20.0f;
         env.keepSpells.push_back(sp);
         ON_CALL(engine.gameModule().spells(), get(static_cast<SpellType>(sid))).WillByDefault(Return(sp));
+    };
+    for (int sid = tactical_abilities::kFirstAbility; sid <= tactical_abilities::kLastAbility; ++sid) {
+        registerCustomSpell(sid);
+    }
+    for (int sid = tactical_abilities::kFirstCombat6Ability; sid <= tactical_abilities::kLastCombat6Ability; ++sid) {
+        registerCustomSpell(sid);
     }
 
     auto isHostileFaction = [](Faction f) {
@@ -16699,6 +16709,118 @@ TEST_F(CoopDedicatedSessionTest, cond1_exhaustion_riders_repeat_saves_and_guest_
     }
     EXPECT_TRUE(sawPhasedLog);
     EXPECT_TRUE(sawPhasedCue);
+}
+
+TEST_F(CoopDedicatedSessionTest, combat6_rifle_crit_log_and_class_improvements_sync) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto guardCls = env.classes->get(ClassType::JediGuardian);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(guardCls);
+    ASSERT_TRUE(soldierCls);
+
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+    join(sampleGuest());
+    tick();
+    exchange();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+
+    auto foe = addCreature("combat6_foe", glm::vec3(4.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(foe);
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 1);
+    foe->setMaxHitPoints(1000);
+    foe->setCurrentHitPoints(1000);
+
+    // 1. Promote Alice to Guardian Lv 3 (Soldier 8 / JediGuardian 3, agg Lv 11 -> PB 4) -> gains kChannelForcePoints & 4-use pool.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "8"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))},
+                      out));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "11"}, out));
+    ASSERT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kChannelForcePoints)));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kChannelForcePoolId));
+    EXPECT_EQ(4, alice->chargePool(sw5e::kChannelForcePoolId)->max);
+
+    // 2. Spend FP and Channel -> +10 FP, pool decrements (4 -> 3), survives despawn/respawn.
+    alice->addBaseForcePoints(30);
+    alice->setCurrentForcePoints(30);
+    ASSERT_EQ("", _session->hostSandboxOp({"combat6", "Alice", "spend_fp", "15"}, out));
+    ASSERT_EQ(15, alice->currentForce());
+    ASSERT_EQ("", _session->hostSandboxOp({"combat6", "Alice", "cast", "channel_fp"}, out));
+    EXPECT_TRUE(out.at("ok").as_bool());
+    EXPECT_EQ(25, out.at("fp").as_int64());
+    EXPECT_EQ(3, out.at("channel_current").as_int64());
+
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    tick();
+    exchange();
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    tick();
+    exchange();
+    alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kChannelForcePoolId));
+    EXPECT_EQ(3, alice->chargePool(sw5e::kChannelForcePoolId)->current);
+
+    // 2b. Down-leveling below Guardian Lv 3 revokes kChannelForcePoints, strips offline pool snapshot, and resets COMBAT-6 transient state.
+    alice->activateSteadyAim(sw5e::kSteadyAimDurationSeconds);
+    alice->setNextIncomingAttackAdvantage(sw5e::kWeaponFocusRiderDurationSeconds);
+    ASSERT_TRUE(alice->isSteadyAimRooted());
+    ASSERT_TRUE(alice->hasNextIncomingAttackAdvantage());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "10"}, out));
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kChannelForcePoints)));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kChannelForcePoolId));
+    EXPECT_FALSE(alice->isSteadyAimRooted());
+    EXPECT_FALSE(alice->hasNextIncomingAttackAdvantage());
+
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    tick();
+    exchange();
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    tick();
+    exchange();
+    alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kChannelForcePoints)));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kChannelForcePoolId));
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "11"}, out));
+    ASSERT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kChannelForcePoints)));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kChannelForcePoolId));
+
+    // 3. Respec clears COMBAT-6 pools cleanly.
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, out));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kChannelForcePoolId));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kSecondWindPoolId));
+
+    // 4. Blaster Rifle crit emits "Critical (Rifle focus): +1d8" to host/guest chat log.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "12"}, out));
+    alice->attributes().setAbilityScore(Ability::Dexterity, 24);
+    ASSERT_EQ("", _session->hostSandboxOp({"combat6", "Alice", "grant_focus", "rifle"}, out));
+    alice->equip(InventorySlots::rightWeapon, makeCombat3Weapon(*_game, "rifle_crit", kCombat6RifleBase));
+    alice->setForcedNextD20(20);
+    _client.inbox.clear();
+    AttackBuffer buf;
+    buf.addPhysicalAttacks(*alice, *foe);
+    buf.resolve(*alice, *foe);
+    buf.signal(*_game, _engine.services(), *alice, *foe);
+    exchange();
+
+    bool sawRifleLog = false;
+    for (const auto &lg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (lg.name == "Combat" && lg.text.find("Critical (Rifle focus): +1d8") != std::string::npos) {
+            sawRifleLog = true;
+        }
+    }
+    EXPECT_TRUE(sawRifleLog);
 }
 
 

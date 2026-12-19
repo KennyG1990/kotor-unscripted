@@ -361,7 +361,10 @@ static AttackResolution computeAttack(
     resolution.edge = attacker.edgeFor(sw5e::RollKind::Attack, &target);
     if (targetCreature) {
         targetCreature->consumeDistractedFor(attacker);
+        targetCreature->consumeNextIncomingAttackAdvantage();
     }
+    attacker.consumeNextAttackDisadvantage();
+    attacker.consumeSteadyAimAdvantage();
     attacker.consumeDuelistFeintFor(&target);
     attacker.consumeShatterpointAttackOn(&target);
     {
@@ -554,10 +557,14 @@ static void computeWeaponDamage(
     AttackBuffer::Source source, AttackResultType result,
     int damageBonus, DamagePacket &damage,
     std::string *diceLogOut = nullptr,
-    bool allowStyleFloor = true) {
+    bool allowStyleFloor = true,
+    std::string *focusRiderLogOut = nullptr) {
 
     if (diceLogOut) {
         diceLogOut->clear();
+    }
+    if (focusRiderLogOut) {
+        focusRiderLogOut->clear();
     }
 
     int multiplier = result == AttackResultType::CriticalHit
@@ -600,6 +607,50 @@ static void computeWeaponDamage(
 
     amount += attacker.getMassiveCriticalDamage(
         &weapon, result == AttackResultType::CriticalHit);
+
+    // COMBAT-6: Rifle (+1 weapon die), Heavy (+ability mod), Crushing (+Str mod) outside critical multiplier.
+    if (result == AttackResultType::CriticalHit &&
+        weapon.weaponFocusFeat() != FeatType::Invalid &&
+        attacker.hasEffectiveFeat(weapon.weaponFocusFeat()) &&
+        !hasActiveItemProperty(weapon, ItemProperty::NoDamage)) {
+        switch (sw5e::weaponFocusCritRider(weapon.weaponFocusFeat(), weapon.isLightsaber())) {
+        case sw5e::WeaponFocusCritRider::Rifle:
+            if (weapon.dieToRoll() > 0) {
+                const int extra = rollDamageDiceForDifficulty(
+                    attacker, target, 1, weapon.dieToRoll(), minPerDie, nullptr);
+                amount += extra;
+                if (focusRiderLogOut) {
+                    *focusRiderLogOut = "Critical (Rifle focus): +1d" + std::to_string(weapon.dieToRoll()) +
+                                        " (+" + std::to_string(extra) + ")";
+                }
+            }
+            break;
+        case sw5e::WeaponFocusCritRider::Heavy: {
+            const int mod = weapon.isRanged()
+                                ? attacker.getEffectiveAbilityModifier(Ability::Dexterity)
+                                : attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (mod > 0) {
+                amount += mod;
+                if (focusRiderLogOut) {
+                    *focusRiderLogOut = "Critical (Heavy focus): +" + std::to_string(mod);
+                }
+            }
+            break;
+        }
+        case sw5e::WeaponFocusCritRider::Crushing: {
+            const int mod = attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (mod > 0) {
+                amount += mod;
+                if (focusRiderLogOut) {
+                    *focusRiderLogOut = "Critical (Crushing focus): +" + std::to_string(mod);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
 
     DamageType type = getPrimaryDamageType(weapon.damageFlags());
     damage.add(weaponBaseDamage(amount, hasActiveItemProperty(weapon, ItemProperty::NoDamage)), type);
@@ -971,6 +1022,13 @@ void AttackBuffer::addPhysicalAttack(
     }
 
     if (weapon) {
+        if (resolution.result == AttackResultType::CriticalHit &&
+            weapon->weaponFocusFeat() != FeatType::Invalid &&
+            attacker.hasEffectiveFeat(weapon->weaponFocusFeat()) &&
+            !hasActiveItemProperty(*weapon, ItemProperty::NoDamage)) {
+            _attacks.back().focusCritRider =
+                sw5e::weaponFocusCritRider(weapon->weaponFocusFeat(), weapon->isLightsaber());
+        }
         computeWeaponDamage(
             attacker,
             target,
@@ -980,7 +1038,8 @@ void AttackBuffer::addPhysicalAttack(
             damageBonus,
             _attacks.back().damage,
             &_attacks.back().damageDiceText,
-            true);
+            true,
+            &_attacks.back().focusCritRiderLog);
     } else {
         computeUnarmedDamage(
             attacker,
@@ -1172,6 +1231,27 @@ void AttackBuffer::applyEffects(
         }
         target.applyEffect(std::move(effect), DurationType::Instant);
     }
+    if (attack.result == AttackResultType::CriticalHit) {
+        if (auto *targetCreature = dyn_cast<Creature>(&target); targetCreature && !targetCreature->isDead()) {
+            if (attack.focusCritRider == sw5e::WeaponFocusCritRider::Sidearm) {
+                targetCreature->setNextIncomingAttackAdvantage(sw5e::kWeaponFocusRiderDurationSeconds);
+                if (auto *coop = game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        &attacker,
+                        targetCreature,
+                        "Critical (Sidearm focus): next attack against " + targetCreature->name() + " has advantage");
+                }
+            } else if (attack.focusCritRider == sw5e::WeaponFocusCritRider::Blade) {
+                targetCreature->setNextAttackDisadvantage(sw5e::kWeaponFocusRiderDurationSeconds);
+                if (auto *coop = game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        &attacker,
+                        targetCreature,
+                        "Critical (Blade focus): " + targetCreature->name() + "'s next attack has disadvantage");
+                }
+            }
+        }
+    }
     if (attack.redirected && !attacker.isDead()) {
         if (!attack.redirectedDamage.empty()) {
             auto effect = game.newEffect<DamageEffect>(std::move(attack.redirectedDamage));
@@ -1283,6 +1363,9 @@ void AttackBuffer::signalAttack(
             }
             summary += ")";
             coop->hostSendCombatLog(&attacker, &target, summary);
+            if (landed && !attack.focusCritRiderLog.empty()) {
+                coop->hostSendCombatLog(&attacker, &target, attack.focusCritRiderLog);
+            }
         }
     }
     hitvisuals::presentAttack(game, services, target, attack.ranged,

@@ -393,6 +393,34 @@ constexpr float kOverwhelmingPresenceRangeMeters = 9.0f;
 int abilityCapstoneFeatsLimit(int aggregateLevel);
 int unnaturalResilienceHealFloor(int aggregateLevel, int conModifier);
 
+/**
+ * COMBAT-6: SW5e Weapon-Focus Critical Riders and Class Improvements
+ * (Steady Aim, Channel for Force Points, Scout Second Wind).
+ */
+enum class WeaponFocusCritRider {
+    None = 0,
+    Sidearm,  // WeaponFocusBlaster (32): next attack anyone makes vs target within 6 s has Advantage
+    Rifle,    // WeaponFocusBlasterRifle (33): roll 1 extra weapon damage die (outside crit mult)
+    Heavy,    // WeaponFocusHeavyWeapons (35): add governing ability mod once (outside crit mult)
+    Blade,    // WeaponFocusMeleeWeapons (37): target's next attack within 6 s has Disadvantage
+    Crushing, // WeaponFocusSimpleWeapons (38): add Strength mod once (outside crit mult)
+};
+
+constexpr char kChannelForcePoolId[] = "channel_force";
+constexpr char kSecondWindPoolId[] = "second_wind";
+constexpr float kWeaponFocusRiderDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kSteadyAimDurationSeconds = kRoundSeconds;                     // 3.0f
+constexpr float kSteadyAimMoveWindowSeconds = kRoundSeconds;                   // 3.0f
+constexpr int kCombat6SteadyAimMinLevel = 3;
+constexpr int kCombat6ChannelForceMinLevel = 3;
+constexpr int kCombat6SecondWindMinLevel = 3;
+constexpr int kChannelForceSw5ePoints = 2; // pointsToForcePoints(2) = 10 FP
+constexpr int kSecondWindDieSides = 10;
+constexpr float kSecondWindTempHpDurationSeconds = 600.0f;
+
+WeaponFocusCritRider weaponFocusCritRider(FeatType focusFeat, bool isLightsaber);
+int rollSecondWindTempHp(int scoutLevel, const RandomIntFn &random = {});
+
 } // namespace sw5e
 
 } // namespace game

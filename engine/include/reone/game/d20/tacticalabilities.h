@@ -174,6 +174,13 @@ constexpr int kLastProg1Feat = kFeatCapstoneOverwhelmingPresence;
 constexpr int kFirstAbility = kTacticalRoll;
 constexpr int kLastAbility = kGuardianGuard;
 
+// COMBAT-6: Class Improvements (`spells.2da` rows 341..343).
+constexpr int kSteadyAim = 341;
+constexpr int kChannelForcePoints = 342;
+constexpr int kSecondWind = 343;
+constexpr int kFirstCombat6Ability = kSteadyAim;
+constexpr int kLastCombat6Ability = kSecondWind;
+
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
 constexpr float kTutaminisAbsorbFraction = 0.65f;
@@ -185,8 +192,16 @@ struct AbilityExecResult {
     std::string reason;
 };
 
+inline bool isCombat6Ability(int spellId) {
+    return spellId >= kFirstCombat6Ability && spellId <= kLastCombat6Ability;
+}
+
+inline bool isNormalSpeedCustomAbility(int spellId) {
+    return spellId == kSecondWind;
+}
+
 inline bool isCustomAbility(int spellId) {
-    return spellId >= kFirstAbility && spellId <= kLastAbility;
+    return (spellId >= kFirstAbility && spellId <= kLastAbility) || isCombat6Ability(spellId);
 }
 
 inline bool isForce2Spell(int spellId) {

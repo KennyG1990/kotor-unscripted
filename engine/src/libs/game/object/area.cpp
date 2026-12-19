@@ -2178,6 +2178,9 @@ bool Area::moveCreature(const std::shared_ptr<Creature> &creature, const glm::ve
     creature->setRoom(userRoom);
     creature->setPosition(glm::vec3(dest.x, dest.y, collision.intersection.z));
     creature->setWalkmeshMaterial(collision.material);
+    if (glm::distance2(glm::vec2(origin), glm::vec2(dest)) > 1e-6f) {
+        creature->recordVoluntaryMovement();
+    }
 
     if (creature == _game.party().getLeader()) {
         onPartyLeaderMoved(userRoom != prevRoom);

@@ -495,6 +495,32 @@ int unnaturalResilienceHealFloor(int aggregateLevel, int conModifier) {
     return std::max(0, aggregateLevel / 2 + conModifier);
 }
 
+WeaponFocusCritRider weaponFocusCritRider(FeatType focusFeat, bool isLightsaber) {
+    if (isLightsaber) {
+        return WeaponFocusCritRider::None;
+    }
+    switch (focusFeat) {
+    case FeatType::WeaponFocusBlaster:
+        return WeaponFocusCritRider::Sidearm;
+    case FeatType::WeaponFocusBlasterRifle:
+        return WeaponFocusCritRider::Rifle;
+    case FeatType::WeaponFocusHeavyWeapons:
+        return WeaponFocusCritRider::Heavy;
+    case FeatType::WeaponFocusMeleeWeapons:
+        return WeaponFocusCritRider::Blade;
+    case FeatType::WeaponFocusSimpleWeapons:
+        return WeaponFocusCritRider::Crushing;
+    default:
+        return WeaponFocusCritRider::None;
+    }
+}
+
+int rollSecondWindTempHp(int scoutLevel, const RandomIntFn &random) {
+    int rolled = random ? random(1, kSecondWindDieSides) : randomInt(1, kSecondWindDieSides);
+    rolled = std::clamp(rolled, 1, kSecondWindDieSides);
+    return std::max(1, rolled + std::max(0, scoutLevel));
+}
+
 } // namespace sw5e
 
 } // namespace game

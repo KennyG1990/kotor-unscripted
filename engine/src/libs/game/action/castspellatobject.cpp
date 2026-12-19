@@ -236,7 +236,8 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
     }
 
     const int spellId = static_cast<int>(_spell->type);
-    if (tactical_abilities::isCustomAbility(spellId)) {
+    if (tactical_abilities::isCustomAbility(spellId) &&
+        (!tactical_abilities::isNormalSpeedCustomAbility(spellId) || _instant)) {
         if (!_empowerPrepared) {
             _empowerPrepared = true;
             const float baseRange = tactical_abilities::customAbilityCastRange(spellId, _spell->range);
@@ -285,13 +286,42 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         return;
     }
 
-    if (_target->isDead()) {
+    if (spellId == tactical_abilities::kSecondWind && _target.get() != &caster) {
+        if (auto casterPtr = _game.getObjectById(caster.id())) {
+            _target = casterPtr;
+        }
+    }
+
+    if ((spellId != tactical_abilities::kSecondWind) && _target->isDead()) {
         finish(caster);
         return;
     }
 
     if (!_affordabilityChecked) {
         _affordabilityChecked = true;
+        if (tactical_abilities::isCustomAbility(spellId)) {
+            if (caster.isDead() || caster.isDebilitated()) {
+                finish(caster);
+                return;
+            }
+            if (caster.abilityCooldownRemaining(spellId) > 0.0f) {
+                _game.floatingText().addMessage(caster, "Cooldown active");
+                finish(caster);
+                return;
+            }
+            if (spellId == tactical_abilities::kSecondWind && !_cheat) {
+                if (caster.attributes().getClassLevel(ClassType::Scout) < sw5e::kCombat6SecondWindMinLevel) {
+                    finish(caster);
+                    return;
+                }
+                const auto *pool = caster.chargePool(sw5e::kSecondWindPoolId);
+                if (!pool || pool->current < 1) {
+                    _game.floatingText().addMessage(caster, "Requires Short Rest");
+                    finish(caster);
+                    return;
+                }
+            }
+        }
         _candidateEmpowerMask = paysForcePoints()
                                     ? empower::filterQualifyingMask(
                                           caster.armedEmpowerMask(),
@@ -486,6 +516,11 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
     case SpellSchedule::Effect: {
         hitvisuals::endCastHand(_castHand);
         releaseCastPose(caster);
+        if (tactical_abilities::isCustomAbility(spellId)) {
+            tactical_abilities::executeCustomAbility(_game, caster, _target, *_spell, _cheat, nullptr);
+            releaseConsumedItem();
+            break;
+        }
         caster.recordForcePowerUsed(_spell->type);
         // A cast excites the caster (excitedduration.2da row 2) and the
         // target (row 1): battle music, see Area::exciteCombat.

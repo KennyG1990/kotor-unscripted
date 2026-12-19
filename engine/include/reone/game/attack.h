@@ -252,6 +252,8 @@ private:
         bool usedDuelistReroll {false}; // COMBAT-4: missed attack consumed Duelist reroll
         bool turnedByEquilibrium {false}; // COMBAT-4: hit turned into miss by Equilibrium Mastery
         std::string damageDiceText;
+        sw5e::WeaponFocusCritRider focusCritRider {sw5e::WeaponFocusCritRider::None};
+        std::string focusCritRiderLog;
         int damageFlags {static_cast<int>(DamageType::Bludgeoning)};
         int pureNonForceHeroBonus {0};
         int foeSlayerAttackBonus {0};

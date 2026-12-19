@@ -151,6 +151,11 @@ int autoLevelCreature(Game &game, Creature &creature, int targetLevel) {
         }
         auto picks = autoLevelPicks(services.feats, services.spells, *clazz, creature.attributes(), creature.goodEvil() < 50);
         creature.attributes() = applyAutoLevelPicks(*clazz, creature.attributes(), picks);
+        if (services.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+            for (int sid : tactical_abilities::abilitiesDue(creature.attributes(), creature.goodEvil())) {
+                creature.attributes().addSpell(static_cast<SpellType>(sid));
+            }
+        }
         creature.setMaxHitPoints(creature.hitPoints() + clazz->hitdie());
         creature.addBaseForcePoints(clazz->forcePointsPerLevel());
         creature.syncSuperiorityPool();

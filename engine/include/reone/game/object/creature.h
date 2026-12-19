@@ -1006,6 +1006,26 @@ public:
     void syncProg1Pools();
     void resetProg1State();
 
+    /** COMBAT-6: Weapon-Focus timed riders & Class Improvements (Steady Aim, Channel, Second Wind). */
+    void syncCombat6Pools();
+    void resetCombat6State();
+    void setNextIncomingAttackAdvantage(float seconds);
+    bool hasNextIncomingAttackAdvantage() const { return !isDead() && _nextIncomingAttackAdvantageSeconds > 0.0f; }
+    float nextIncomingAttackAdvantageSeconds() const { return _nextIncomingAttackAdvantageSeconds; }
+    bool consumeNextIncomingAttackAdvantage() const;
+    void setNextAttackDisadvantage(float seconds);
+    bool hasNextAttackDisadvantage() const { return !isDead() && _nextAttackDisadvantageSeconds > 0.0f; }
+    float nextAttackDisadvantageSeconds() const { return _nextAttackDisadvantageSeconds; }
+    bool consumeNextAttackDisadvantage() const;
+    void recordVoluntaryMovement();
+    bool movedRecentlyForSteadyAim() const { return _recentMoveBlockSeconds > 0.0f; }
+    float recentMoveBlockSeconds() const { return _recentMoveBlockSeconds; }
+    void activateSteadyAim(float seconds);
+    bool hasSteadyAimAdvantage() const { return !isDead() && _steadyAimAdvSeconds > 0.0f; }
+    bool consumeSteadyAimAdvantage() const;
+    bool isSteadyAimRooted() const { return !isDead() && _steadyAimRootSeconds > 0.0f; }
+    float steadyAimRootSeconds() const { return _steadyAimRootSeconds; }
+
     /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
     struct ShatterpointTarget {
         uint32_t id {0};
@@ -1708,6 +1728,11 @@ private:
     mutable float _duelistRerollCooldown {0.0f};
     float _gwmRepeatCooldown {0.0f};
     mutable float _foeSlayerCooldown {0.0f};
+    mutable float _nextIncomingAttackAdvantageSeconds {0.0f};
+    mutable float _nextAttackDisadvantageSeconds {0.0f};
+    mutable float _steadyAimAdvSeconds {0.0f};
+    float _steadyAimRootSeconds {0.0f};
+    float _recentMoveBlockSeconds {0.0f};
     mutable ShatterpointState _shatterpoint;
     uint32_t _guardianGuardTargetId {0};
     float _guardianAuraTimer {0.0f};

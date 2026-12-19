@@ -153,6 +153,7 @@ void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
         if (sid == tactical_abilities::kRescue ||
             sid == tactical_abilities::kShareLife ||
             sid == tactical_abilities::kGuardianGuard ||
+            tactical_abilities::isCombat6Ability(sid) ||
             empower::isEmpowerSpell(sid)) {
             continue;
         }
@@ -230,6 +231,44 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
             sid == tactical_abilities::kGuardianGuard ||
             empower::isEmpowerSpell(sid)) {
             continue;
+        }
+        if (sid == tactical_abilities::kSteadyAim) {
+            bool meleeOutOfReach = false;
+            if (!wieldsRanged(creature)) {
+                const float reach = view.attackRange + 0.5f;
+                const glm::vec2 selfXY(creature.position().x, creature.position().y);
+                meleeOutOfReach = std::none_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    return glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY) <= reach;
+                });
+            }
+            if (creature.attributes().getClassLevel(ClassType::Scoundrel) < sw5e::kCombat6SteadyAimMinLevel ||
+                creature.abilityCooldownRemaining(sid) > 0.0f ||
+                creature.movedRecentlyForSteadyAim() ||
+                creature.hasSteadyAimAdvantage() ||
+                creature.isSteadyAimRooted() ||
+                meleeOutOfReach) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kChannelForcePoints) {
+            const auto *pool = creature.chargePool(sw5e::kChannelForcePoolId);
+            const int missingFp = std::max(0, creature.maxForcePoints() - creature.currentForce());
+            if (tactical_abilities::guardianLineLevel(creature.attributes()) < sw5e::kCombat6ChannelForceMinLevel ||
+                !pool || pool->current < 1 || creature.maxForcePoints() <= 0 ||
+                missingFp <= 0 ||
+                (creature.currentForce() > 0 &&
+                 missingFp < sw5e::pointsToForcePoints(sw5e::kChannelForceSw5ePoints))) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kSecondWind) {
+            const auto *pool = creature.chargePool(sw5e::kSecondWindPoolId);
+            const int scoutLevel = creature.attributes().getClassLevel(ClassType::Scout);
+            const int maxWindTemp = sw5e::kSecondWindDieSides + scoutLevel;
+            if (scoutLevel < sw5e::kCombat6SecondWindMinLevel || !pool || pool->current < 1 ||
+                (creature.exhaustionLevel() == 0 && creature.temporaryHitPoints() >= maxWindTemp)) {
+                continue;
+            }
         }
         auto spell = spells.get(type);
         if (!spell || !creature.canAffordForcePower(*spell)) {

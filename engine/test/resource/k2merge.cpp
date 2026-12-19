@@ -305,8 +305,8 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(41u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellForce4StartRow + 8, ownSpellEndRow());
+    EXPECT_EQ(44u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellCombat6StartRow + 3, ownSpellEndRow());
     EXPECT_EQ(50u, ownFeatRegistry().size());
     EXPECT_EQ(kOwnFeatProg1StartRow + 9, ownFeatEndRow());
 
@@ -394,6 +394,23 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("****", spellRows[kOwnSpellForce4StartRow + 7].values[5]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 132), spellRows[kOwnSpellForce4StartRow + 0].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 147), spellRows[kOwnSpellForce4StartRow + 7].values[2]);
+    // COMBAT-6: Class Improvements (`spells.2da` rows 341..343)
+    EXPECT_EQ("SW_STEADY_AIM", spellRows[kOwnSpellCombat6StartRow + 0].values[0]);
+    EXPECT_EQ("0x1801", spellRows[kOwnSpellCombat6StartRow + 0].values[5]);
+    EXPECT_EQ("0", spellRows[kOwnSpellCombat6StartRow + 0].values[11]); // conjtime
+    EXPECT_EQ("0", spellRows[kOwnSpellCombat6StartRow + 0].values[12]); // casttime
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 166), spellRows[kOwnSpellCombat6StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 167), spellRows[kOwnSpellCombat6StartRow + 0].values[2]);
+    EXPECT_EQ("SW_CHANNEL_FORCE_POINTS", spellRows[kOwnSpellCombat6StartRow + 1].values[0]);
+    EXPECT_EQ("0x1801", spellRows[kOwnSpellCombat6StartRow + 1].values[5]);
+    EXPECT_EQ("0", spellRows[kOwnSpellCombat6StartRow + 1].values[11]);
+    EXPECT_EQ("0", spellRows[kOwnSpellCombat6StartRow + 1].values[12]);
+    EXPECT_EQ("SW_SECOND_WIND", spellRows[kOwnSpellCombat6StartRow + 2].values[0]);
+    EXPECT_EQ("0x1401", spellRows[kOwnSpellCombat6StartRow + 2].values[5]);
+    EXPECT_EQ("400", spellRows[kOwnSpellCombat6StartRow + 2].values[11]);
+    EXPECT_EQ("1000", spellRows[kOwnSpellCombat6StartRow + 2].values[12]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 170), spellRows[kOwnSpellCombat6StartRow + 2].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 171), spellRows[kOwnSpellCombat6StartRow + 2].values[2]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 

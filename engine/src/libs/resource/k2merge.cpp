@@ -274,7 +274,14 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Exalted Awareness",
         "Ability Capstone (Lv 38+, Wis 20): Gain +6 (+proficiency) to Will saves, and hostile creatures within 18 m roll Stealth against you with Disadvantage.",
         "Overwhelming Presence",
-        "Ability Capstone (Lv 38+, Cha 20): Gain +6 (+proficiency) to Will saves, and once per short or long rest an ally within 9 m may add your Charisma modifier to turn a failed Will save into a pass."};
+        "Ability Capstone (Lv 38+, Cha 20): Gain +6 (+proficiency) to Will saves, and once per short or long rest an ally within 9 m may add your Charisma modifier to turn a failed Will save into a pass.",
+        // COMBAT-6: Class Improvements (indices 166..171, resolved via kOwnStrRefFlag)
+        "Steady Aim",
+        "Scoundrel Improvement (Lv 3, Instant): If you have not moved in the last 3 s, your next attack within 3 s has Advantage and you cannot move for 3 s (once per round).",
+        "Channel for Force Points",
+        "Guardian Improvement (Lv 3, Instant): Spend one Channel use (proficiency bonus per long rest) to restore 10 Force Points. Refused at full Force Points.",
+        "Second Wind",
+        "Scout Improvement (Lv 3): Once per short or long rest, remove 1 Exhaustion level and gain 1d10 + Scout level Temporary Hit Points."};
     return kStrings;
 }
 
@@ -616,6 +623,10 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellForce4StartRow + 5, "SW_EMPOWER_LINGERING", 142, 143, "ip_f_aura_01", "7", "0", "0", "P", "0", "0", nullptr},
         {kOwnSpellForce4StartRow + 6, "SW_EMPOWER_REFOCUSED", 144, 145, "ip_f_val_01", "7", "0", "0", "P", "0", "0", nullptr},
         {kOwnSpellForce4StartRow + 7, "SW_EMPOWER_SEEKING", 146, 147, "ip_f_brst_01", "7", "0", "0", "P", "0", "0", nullptr},
+        // COMBAT-6: Class Improvements (`spells.2da` rows 341..343)
+        {kOwnSpellCombat6StartRow + 0, "SW_STEADY_AIM", 166, 167, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        {kOwnSpellCombat6StartRow + 1, "SW_CHANNEL_FORCE_POINTS", 168, 169, "ip_f_med_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        {kOwnSpellCombat6StartRow + 2, "SW_SECOND_WIND", 170, 171, "ip_f_heal_01", "1", "0", "0", "P", "400", "1000", "0x1401", "1", "-", nullptr, nullptr, nullptr},
     };
     return kSpells;
 }
