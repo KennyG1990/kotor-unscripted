@@ -4755,6 +4755,8 @@ json::object CoopSession::statusJson() const {
                     guest["puppet"] = creature->isPuppet();
                     guest["downed"] = creature->isDead();
                     guest["beingRevived"] = _reviveManager.isTargetBeingRevived(creature->id());
+                    guest["shortRests"] = creature->restCount(sw5e::RestKind::Short);
+                    guest["longRests"] = creature->restCount(sw5e::RestKind::Long);
                     // Items carrying upgrades (template@bits), from the bag and the equipment.
                     json::array upgraded;
                     auto addUpgraded = [&upgraded](const std::shared_ptr<Item> &item) {

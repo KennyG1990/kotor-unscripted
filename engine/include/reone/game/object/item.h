@@ -58,7 +58,12 @@ public:
     static constexpr uint8_t kCraftFlagCorrupted = 1 << 0;
     static constexpr uint8_t kCraftFlagMasterwork = 1 << 1;
     static constexpr uint8_t kCraftFlagAttenuated = 1 << 2;
+    static constexpr uint8_t kCraftFlagRequiresAttunement = 1 << 3;
+    static constexpr uint8_t kCraftFlagAttuned = 1 << 4;
     static constexpr uint8_t kCraftFlagUnarmouredOnly = 1 << 5;
+    static constexpr uint8_t kCraftFlagKnownMask =
+        kCraftFlagCorrupted | kCraftFlagMasterwork | kCraftFlagAttenuated |
+        kCraftFlagRequiresAttunement | kCraftFlagAttuned | kCraftFlagUnarmouredOnly;
     static constexpr uint16_t kSaveEdgeAdvantage = 1;
     static constexpr uint16_t kSaveEdgeDisadvantage = 2;
     static constexpr uint8_t kNoDurability = 255;
@@ -214,16 +219,22 @@ public:
     bool hasCraftMetadata() const {
         return !_craftId.empty() || !_customName.empty() || !_makerMark.empty() ||
                !_customProperties.empty() || _durability != kNoDurability ||
-               (_craftFlags & (kCraftFlagCorrupted | kCraftFlagMasterwork | kCraftFlagAttenuated | kCraftFlagUnarmouredOnly)) != 0;
+               (_craftFlags & kCraftFlagKnownMask) != 0;
     }
     const std::string &craftId() const { return _craftId; }
     const std::string &customName() const { return _customName; }
     const std::string &makerMark() const { return _makerMark; }
     uint8_t craftFlags() const { return _craftFlags; }
     uint8_t durability() const { return _durability; }
-    bool isAttenuated() const {
+    bool requiresAttunement() const { return (_craftFlags & kCraftFlagRequiresAttunement) != 0; }
+    bool isAttuned() const { return (_craftFlags & kCraftFlagAttuned) != 0; }
+    bool isUnattuned() const { return requiresAttunement() && !isAttuned(); }
+    bool isDurabilityAttenuated() const {
         return (_durability != kNoDurability && _durability < 20) ||
                (_craftFlags & kCraftFlagAttenuated) != 0;
+    }
+    bool isAttenuated() const {
+        return isDurabilityAttenuated() || isUnattuned();
     }
     bool isUnarmouredOnly() const { return (_craftFlags & kCraftFlagUnarmouredOnly) != 0; }
     bool isUnarmouredSuppressed() const { return _unarmouredSuppressed; }
@@ -237,6 +248,7 @@ public:
         uint8_t durability,
         std::vector<PropertyEntry> customProps);
     void setCraftDurability(uint8_t durability);
+    void setCraftAttuned(bool attuned);
 
 private:
     friend class ModuleSnapshotBuilder;

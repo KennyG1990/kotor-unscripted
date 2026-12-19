@@ -108,7 +108,10 @@
 #include "reone/game/visualeffects.h"
 #include "reone/game/object/item.h"
 #include "reone/game/object/module.h"
+#include "reone/game/equipmentrules.h"
+#include "reone/game/itemdescription.h"
 #include "reone/game/object/placeable.h"
+#include "reone/game/object/store.h"
 #include "reone/game/object/trigger.h"
 #include "reone/game/party.h"
 #include "reone/game/reputes.h"
@@ -1638,6 +1641,15 @@ public:
 
     static glm::vec3 replicaVelocity(const CoopSession &session, uint32_t hostId) {
         return session._replicas.at(hostId).velocity;
+    }
+
+    static bool openGuestStore(CoopSession &session, const std::string &name, const std::shared_ptr<Object> &merchant) {
+        for (auto &[conn, client] : session._clients) {
+            if (client.name == name) {
+                return session.hostOpenGuestStore(client, merchant);
+            }
+        }
+        return false;
     }
 
     static void hostPartyDefeated(CoopSession &session) {
@@ -15910,6 +15922,11 @@ TEST_F(CoopDedicatedSessionTest, gear2_implant_forge_save_edge_unarmoured_ion_vu
         .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
                                      {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"},
                                       {"3", "+3", "3", "3"}, {"4", "+4", "4", "4"}})));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_meleecost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"},
+                                      {"3", "+3", "3", "3"}})));
     EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_neg5cost"))
         .Times(AnyNumber())
         .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
@@ -16945,6 +16962,332 @@ TEST_F(CoopDedicatedSessionTest, foe1_npc_trait_and_forge_policy_sync) {
         }
     }
     EXPECT_TRUE(sawAdv);
+}
+
+TEST_F(CoopDedicatedSessionTest, gear3_item_attune_lifecycle_replication_vault_bank_and_negative_gates) {
+    auto twoDa = [](const std::vector<std::string> &cols, const std::vector<std::vector<std::string>> &rows) {
+        TwoDA::Builder b;
+        b.columns(cols);
+        for (const auto &r : rows) b.row(r);
+        return std::shared_ptr<TwoDA>(b.build());
+    };
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("baseitems"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa(
+            {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
+             "baseac", "dexbonus", "numdice", "dietoroll", "damageflags", "critthreat", "crithitmult"},
+            {{"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "2", "8", "128", "2", "2"}})));
+    std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
+    costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
+    costTables[4] = {"iprp_meleecost", "Melee", "0"};
+    costTables[12] = {"iprp_neg5cost", "Neg5", "0"};
+    costTables[25] = {"iprp_onhitdc", "OnHitDC", "0"};
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_costtable"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "clientload"}, costTables)));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_bonuscost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"},
+                                      {"3", "+3", "3", "3"}, {"4", "+4", "4", "4"}})));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_meleecost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"},
+                                      {"3", "+3", "3", "3"}})));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("iprp_neg5cost"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"name", "label", "cost", "value"},
+                                     {{"0", "0", "0", "0"}, {"1", "-1", "1", "-1"}, {"2", "-2", "2", "-2"}})));
+
+    auto uti = Gff::Builder()
+                   .field(Gff::Field::newCExoString("Tag", "mock_saber"))
+                   .field(Gff::Field::newResRef("TemplateResRef", "mock_saber"))
+                   .field(Gff::Field::newInt("BaseItem", 0))
+                   .field(Gff::Field::newWord("StackSize", 1))
+                   .field(Gff::Field::newDword("Cost", 500))
+                   .build();
+    ON_CALL(_engine.resourceModule().gffs(), get("mock_saber", ResType::Uti))
+        .WillByDefault(Return(uti));
+
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+    join(sampleGuest());
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    ASSERT_TRUE(alice->chargePools().empty());
+
+    // 1. Short-rest progress stays dormant when a creature holds neither charge pools nor unattuned gear.
+    auto statusGuest = [&]() -> boost::json::object {
+        auto st = _session->statusJson();
+        for (const auto &c : st.at("clients").as_array()) {
+            const auto &co = c.as_object();
+            if (co.contains("guest") && co.at("guest").is_object()) {
+                return co.at("guest").as_object();
+            }
+        }
+        return {};
+    };
+    EXPECT_EQ(0, statusGuest().at("shortRests").as_int64());
+    alice->update(125.0f);
+    EXPECT_EQ(0, statusGuest().at("shortRests").as_int64());
+
+    // 2. Forge an equipped keyed saber (via requires_attunement bool) -> unattuned suppresses positive feat
+    //    and enables 120s short-rest tracking even with zero charge pools.
+    const std::string keyedSpec = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_key_1","name":"Keyed Master Saber","maker_mark":"Forged by Alice - Q920","flags":2,"requires_attunement":true,"durability":100,"equip":true,"props":[{"kind":"attack_bonus","value":3},{"kind":"bonus_feat","subtype":"toughness"}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", keyedSpec}, out));
+    EXPECT_TRUE(out.at("requiresAttunement").as_bool());
+    EXPECT_FALSE(out.at("attuned").as_bool());
+    EXPECT_TRUE(out.at("attenuated").as_bool());
+    EXPECT_FALSE(alice->hasEffectiveFeat(FeatType::Toughness));
+
+    ASSERT_TRUE(alice->chargePools().empty());
+    alice->update(119.0f);
+    EXPECT_EQ(0, statusGuest().at("shortRests").as_int64());
+    alice->update(1.5f);
+    EXPECT_EQ(1, statusGuest().at("shortRests").as_int64());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"rest", "Alice", "short"}, out));
+    EXPECT_TRUE(out.at("rested").as_bool());
+    EXPECT_EQ(2, out.at("short_rests").as_int64());
+    EXPECT_EQ(2, statusGuest().at("shortRests").as_int64());
+    EXPECT_NE("", _session->hostSandboxOp({"rest", "Alice", "nap"}, out));
+
+    // Non-requiring crafted item in bag.
+    const std::string normalSpec = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_norm_1","name":"Plain Saber","flags":2,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":1}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", normalSpec}, out));
+    EXPECT_FALSE(out.at("requiresAttunement").as_bool());
+
+    // Negative gates: unknown player, unknown craft_id, "-", non-requiring item, bad mode.
+    EXPECT_NE("", _session->hostSandboxOp({"item_attune", "Nobody", "cr_key_1", "on"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"item_attune", "Alice", "NOPE999", "on"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"item_attune", "Alice", "-", "on"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"item_attune", "Alice", "cr_norm_1", "on"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"item_attune", "Alice", "cr_key_1", "maybe"}, out));
+
+    // 3. Attune ON -> activates feat and replicates over ENet CharacterSheet + tooltip to client replica.
+    _client.inbox.clear();
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"item_attune", "Alice", "cr_key_1", "on"}, out));
+    EXPECT_TRUE(out.at("attuned").as_bool());
+    EXPECT_FALSE(out.at("attenuated").as_bool());
+    EXPECT_EQ(static_cast<int>(Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement | Item::kCraftFlagAttuned),
+              static_cast<int>(out.at("craftFlags").as_int64()));
+    EXPECT_TRUE(alice->hasEffectiveFeat(FeatType::Toughness));
+
+    exchange();
+    auto sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets.empty());
+    auto replica = _game->newCreature();
+    ASSERT_TRUE(replica);
+    applyCoopCharacterSheet(*_game, *replica, sheets.back());
+    auto repSaber = replica->getEquippedItem(InventorySlots::rightWeapon);
+    ASSERT_TRUE(repSaber);
+    EXPECT_TRUE(repSaber->requiresAttunement());
+    EXPECT_TRUE(repSaber->isAttuned());
+    EXPECT_FALSE(repSaber->isAttenuated());
+    const std::string repDesc = joinItemDescriptionLines(buildItemDescriptionLines(*repSaber, _engine.services()));
+    EXPECT_NE(std::string::npos, repDesc.find("Keyed Gear: Keyed (Full Power)")) << repDesc;
+
+    // 4. Vault export preserves kCraftFlagRequiresAttunement | kCraftFlagAttuned.
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const std::string b64Str = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
+    const std::string rawBytes = decodeBase64(b64Str);
+    net::GuestCharacter exportedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawBytes.begin(), rawBytes.end()), exportedGuest));
+    auto expIt = std::find_if(exportedGuest.items.begin(), exportedGuest.items.end(), [](const net::GuestItem &gi) {
+        return gi.craft.craftId == "cr_key_1";
+    });
+    ASSERT_NE(exportedGuest.items.end(), expIt);
+    EXPECT_NE(0u, expIt->craft.flags & Item::kCraftFlagAttuned);
+    EXPECT_NE(0u, expIt->craft.flags & Item::kCraftFlagRequiresAttunement);
+
+    // 5. Bank deposit of an attuned backpack item succeeds when bank recipe clears kCraftFlagAttuned,
+    // and rejects recipes attempting to keep kCraftFlagAttuned or tamper with kCraftFlagRequiresAttunement.
+    const std::string bankForge = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_bank_1","name":"Bank Keyed Saber","maker_mark":"Forged by Alice","flags":10,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", bankForge}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"item_attune", "Alice", "cr_bank_1", "on"}, out));
+    const std::string clientIdStr = std::to_string(clientId());
+    const std::string badKeepAttuned = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_bank_1","name":"Bank Keyed Saber","maker_mark":"Forged by Alice","flags":26,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"take_item", clientIdStr, "mock_saber", "1", "cr_bank_1", "bank", "Alice", badKeepAttuned}, out));
+    EXPECT_EQ(0, out.at("removed").as_int64());
+
+    const std::string badTamperReq = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_bank_1","name":"Bank Keyed Saber","maker_mark":"Forged by Alice","flags":2,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"take_item", clientIdStr, "mock_saber", "1", "cr_bank_1", "bank", "Alice", badTamperReq}, out));
+    EXPECT_EQ(0, out.at("removed").as_int64());
+
+    const std::string goodBankRecipe = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_bank_1","name":"Bank Keyed Saber","maker_mark":"Forged by Alice","flags":10,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"take_item", clientIdStr, "mock_saber", "1", "cr_bank_1", "bank", "Alice", goodBankRecipe}, out));
+    EXPECT_EQ(1, out.at("removed").as_int64());
+    EXPECT_TRUE(out.at("attunedCleared").as_bool());
+
+    // 6. StoreSell clears kCraftFlagAttuned on sold item added to merchant stock.
+    const std::string sellSpec = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_sell_1","name":"Sellable Keyed","flags":10,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", sellSpec}, out));
+    std::shared_ptr<Item> sellItem;
+    for (const auto &it : alice->items()) {
+        if (it && it->craftId() == "cr_sell_1") {
+            sellItem = it;
+            break;
+        }
+    }
+    ASSERT_TRUE(sellItem);
+    EXPECT_FALSE(sellItem->isAttuned());
+    ASSERT_EQ("", _session->hostSandboxOp({"item_attune", "Alice", "cr_sell_1", "on"}, out));
+    EXPECT_TRUE(sellItem->isAttuned());
+
+    auto store = _game->newStore();
+    store->setTag("test_store");
+    store->setPosition(alice->position());
+    _area->add(store);
+    auto merchant = addCreature("merch", alice->position(), Faction::Neutral);
+    ASSERT_TRUE(TestCoopSession::openGuestStore(*_session, "Alice", merchant));
+    exchange();
+
+    net::Command sellCmd;
+    sellCmd.seq = 9001;
+    sellCmd.type = net::CommandType::StoreSell;
+    sellCmd.actor = alice->id();
+    sellCmd.target = store->id();
+    sellCmd.param = static_cast<int32_t>(sellItem->id());
+    _client.transport->send(_client.connection, net::encode(sellCmd), net::SendMode::Reliable);
+    exchange();
+    tick();
+
+    bool foundSoldUnattuned = false;
+    for (const auto &stItem : store->items()) {
+        if (stItem && stItem->craftId() == "cr_sell_1") {
+            foundSoldUnattuned = true;
+            EXPECT_TRUE(stItem->requiresAttunement());
+            EXPECT_FALSE(stItem->isAttuned());
+            EXPECT_TRUE(stItem->isAttenuated());
+        }
+    }
+    EXPECT_TRUE(foundSoldUnattuned);
+
+    // 7. Initial GuestCharacter arrival strips kCraftFlagAttuned (host owns the flag),
+    // and another player cannot attune a different player's forged item.
+    auto hub2 = std::make_unique<MultiHubHostTransport>();
+    auto *hub2Ptr = hub2.get();
+    CoopConfig cfg2;
+    cfg2.role = CoopRole::Host;
+    cfg2.mode = "free";
+    cfg2.dedicated = true;
+    cfg2.password = "tableword";
+    cfg2.maxClients = 3;
+    cfg2.build = "build-A";
+    cfg2.k1 = {true, 1, 2, 3};
+    auto host2 = std::make_shared<CoopSession>(*_game, cfg2, std::move(hub2));
+
+    auto joinNonAuthWithGear = [&](uint64_t conn, const std::string &name, const std::vector<net::GuestItem> &items) {
+        net::Hello h;
+        h.build = "build-A";
+        h.mode = "free";
+        h.playerName = name;
+        h.password = "tableword";
+        h.rejoinToken = 900 + conn;
+        h.k1 = {true, 1, 2, 3};
+        hub2Ptr->connect(conn);
+        hub2Ptr->push(conn, net::encode(h));
+        host2->pollNetwork();
+        net::SlotRequest req;
+        hub2Ptr->push(conn, net::encode(req));
+        auto g = sampleGuest();
+        g.name = name;
+        g.items = items;
+        hub2Ptr->push(conn, net::encode(g));
+        host2->pollNetwork();
+    };
+
+    net::GuestItem smuggledAttuned;
+    smuggledAttuned.resref = "mock_saber";
+    smuggledAttuned.stack = 1;
+    smuggledAttuned.slot = net::kGuestInventory;
+    smuggledAttuned.craft.craftId = "cr_smuggle_1";
+    smuggledAttuned.craft.customName = "Smuggled Keyed";
+    smuggledAttuned.craft.flags = Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement | Item::kCraftFlagAttuned;
+    smuggledAttuned.craft.durability = 100;
+
+    joinNonAuthWithGear(11, "Mallory", {smuggledAttuned});
+    joinNonAuthWithGear(12, "Bob", {});
+
+    boost::json::object malInv;
+    ASSERT_EQ("", host2->hostSandboxOp({"inventory", "Mallory"}, malInv));
+    bool foundSmuggled = false;
+    for (const auto &entry : malInv.at("items").as_array()) {
+        const auto &eo = entry.as_object();
+        if (eo.contains("craftId") && std::string(eo.at("craftId").as_string()) == "cr_smuggle_1") {
+            foundSmuggled = true;
+            EXPECT_TRUE(eo.at("requiresAttunement").as_bool());
+            EXPECT_FALSE(eo.at("attuned").as_bool());
+            EXPECT_TRUE(eo.at("attenuated").as_bool());
+            EXPECT_EQ(static_cast<int>(Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement),
+                      static_cast<int>(eo.at("craftFlags").as_int64()));
+        }
+    }
+    EXPECT_TRUE(foundSmuggled);
+
+    boost::json::object bobAtt;
+    EXPECT_NE("", host2->hostSandboxOp({"item_attune", "Bob", "cr_smuggle_1", "on"}, bobAtt))
+        << "another player must never attune someone else's forged item";
+
+    // 8. vendor_item (forge_item + "vendor") and bank withdrawal (forge_item + "bank")
+    // always strip kCraftFlagAttuned even if a listing or legacy vault payload still sets bit 4.
+    boost::json::object vendInv;
+    ASSERT_EQ("", _session->hostSandboxOp({"inventory", clientIdStr, "vendor"}, vendInv));
+    const int64_t creditsNow = vendInv.at("credits").as_int64();
+    std::string prevDebit = "-";
+    const auto &prevObj = vendInv.at("vendorCredits").as_object();
+    if (prevObj.contains("id") && prevObj.at("id").is_string()) {
+        prevDebit = std::string(prevObj.at("id").as_string().c_str());
+    }
+    const std::string buyReqId = "0123456789abcdef0123456789abcdef";
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vendor_credits", clientIdStr, "Alice", prevDebit, buyReqId, std::to_string(creditsNow), "-100"}, out));
+    EXPECT_TRUE(out.at("vendorCredits").as_object().at("applied").as_bool());
+
+    const std::string vendorTaintedSpec = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_vbuy_1","name":"Vendor Tainted","flags":26,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vendor_item", clientIdStr, "Alice", buyReqId, "forge_item", vendorTaintedSpec}, out));
+    EXPECT_TRUE(out.at("vendorCredits").as_object().at("item").as_object().at("applied").as_bool());
+    std::shared_ptr<Item> vbuyItem;
+    for (const auto &it : alice->items()) {
+        if (it && it->craftId() == "cr_vbuy_1") {
+            vbuyItem = it;
+            break;
+        }
+    }
+    ASSERT_TRUE(vbuyItem);
+    EXPECT_TRUE(vbuyItem->requiresAttunement());
+    EXPECT_FALSE(vbuyItem->isAttuned());
+    EXPECT_TRUE(vbuyItem->isAttenuated());
+    EXPECT_EQ(static_cast<uint8_t>(Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement),
+              vbuyItem->craftFlags());
+
+    const std::string bankWithdrawTaintedSpec = encodeBase64(
+        R"({"resref":"mock_saber","craft_id":"cr_bwith_1","name":"Bank Tainted Withdraw","flags":26,"durability":100,"equip":false,"props":[{"kind":"attack_bonus","value":2}]})");
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", clientIdStr, bankWithdrawTaintedSpec, "bank", "Alice"}, out));
+    EXPECT_TRUE(out.at("requiresAttunement").as_bool());
+    EXPECT_FALSE(out.at("attuned").as_bool());
+    EXPECT_TRUE(out.at("attenuated").as_bool());
+    EXPECT_EQ(static_cast<int64_t>(Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement),
+              out.at("flags").as_int64());
 }
 
 

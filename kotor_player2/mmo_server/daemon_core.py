@@ -37,6 +37,7 @@ from .constants import _SANDBOX_OP_NAME_RE
 _MUTATING_GUEST_SANDBOX_OPS = frozenset({
     'grant', 'take_item', 'forge_item', 'promote_class', 'respec',
     'perk', 'set_level', 'set_alignment', 'revive', 'move', 'send_menu', 'title',
+    'item_attune',
 })
 
 
@@ -115,6 +116,7 @@ class DaemonCoreMixin:
         self.players = self._load_players()
         party_identity.remember_existing(self.cluster_store, self.players)
         self._guest_sessions = {}
+        self._guest_short_rests = {}
         self._level_retry = {}
         self._held_profiles = set()
         self._shutdown = held_recovery.Shutdown()
@@ -201,14 +203,15 @@ class DaemonCoreMixin:
         self._request_gateway_vault_sync = None
         self._stale_gateway_vault_sessions = {}
         self._stale_gateway_vault_blocked = {}
+        self.events = []
         self.whisper_mgr = social_mod.WhisperManager()
-        self.vendor_mgr = vendors_mod.VendorManager(
-            self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
-        )
         self.craft_mgr = craft_mod.CraftingManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
         )
         self.craft_mgr._daemon = weakref.ref(self)
+        self.vendor_mgr = vendors_mod.VendorManager(
+            self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store, daemon=self
+        )
         self.merc_mgr = merc_mod.MercenaryManager()
         self.event_mgr = events_mod.GalaxyEventManager()
         self.krayt_mgr = krayt_mod.KraytHuntManager()
@@ -249,7 +252,6 @@ class DaemonCoreMixin:
         self._last_combat_hit = {}
         self.menus_opened = 0
         self.interactions_handled = 0
-        self.events = []
         party_restore.initialize(self)
 
     def _sandbox_op(self, op, *args, require_receipt=False):
@@ -589,6 +591,7 @@ class DaemonCoreMixin:
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.step(self, clients, by_id, now, polled_events=polled_events)
         active_guests = self._active_guest_rows(clients)
+        self._step_short_rest_attunement(active_guests)
         self._publish_mmo_hud(active_guests, by_id, now, roster=raw.get("clients") or [])
         if (now - self._last_vendor_tick) >= 15.0:
             self._last_vendor_tick = now
@@ -742,6 +745,45 @@ class DaemonCoreMixin:
             else:
                 self._say(f"[DESTINY] {pname}: {res['message']}")
         return res
+
+    def _step_short_rest_attunement(self, active_guests):
+        """Complete queued GEAR-3 short-rest keying when a guest finishes a short rest."""
+        tracker = getattr(self, '_guest_short_rests', None)
+        if tracker is None:
+            tracker = {}
+            self._guest_short_rests = tracker
+        active_pkeys: set[str] = set()
+        cmgr = getattr(self, 'craft_mgr', None)
+        attune_on = bool(cmgr is not None and craft_mod.gear_attune_enabled(self))
+        for c_ent in active_guests:
+            g = c_ent.get('guest') or {}
+            pn_c = (g.get('name') or c_ent.get('name') or '').strip()
+            if not pn_c:
+                continue
+            pkey = pn_c.lower()
+            active_pkeys.add(pkey)
+            raw_sr = g.get('shortRests')
+            if raw_sr is None:
+                continue
+            try:
+                gid = int(g.get('id') or 0)
+                cur_sr = int(raw_sr)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            prev = tracker.get(pkey)
+            tracker[pkey] = (gid, cur_sr)
+            if (
+                prev is not None
+                and prev[0] == gid
+                and cur_sr > prev[1]
+                and attune_on
+                and not admission.service_blocked(self, pn_c)
+            ):
+                _, kmsg = cmgr.complete_short_rest_attunement(self, c_ent, pn_c)
+                if kmsg:
+                    self._say_to_player(pn_c, c_ent, kmsg)
+        for stale_key in [k for k in tracker if k not in active_pkeys]:
+            del tracker[stale_key]
 
     def _active_guest_rows(self, clients):
         """Keep connection-only and departing rows out of character services."""

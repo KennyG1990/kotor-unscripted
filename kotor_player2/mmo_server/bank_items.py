@@ -7,6 +7,7 @@ import re
 from uuid import uuid4
 
 from . import admission, bank_credits, bank_reservation
+from ..crafting.rules_attunement import strip_forge_spec_attuned
 
 
 @dataclass
@@ -46,8 +47,9 @@ class _Bag:
                     raise ValueError('Conflicting forged identity')
                 continue
             if self.craft:
+                # Mask 0x2F = all known craft bits except CRAFT_FLAG_ATTUNED (0x10), which clears on vault deposit.
                 if (item['durability'] != self.spec['durability']
-                        or (item['craftFlags'] & 7) != (self.spec.get('flags', 0) & 7)
+                        or (item['craftFlags'] & 0x2F) != (self.spec.get('flags', 0) & 0x2F)
                         or item.get('makerMark', '') != self.spec.get('maker_mark', '')
                         or len(item.get('customProps', item.get('props', []))) != len(self.spec.get('props', []))):
                     raise ValueError('Forged details changed')
@@ -71,7 +73,8 @@ class _Bag:
 
     def give(self, qty):
         if self.craft:
-            result = self.command('forge_item', self.recipe())
+            payload = json.dumps(strip_forge_spec_attuned(self.spec), separators=(',', ':'), allow_nan=False).encode()
+            result = self.command('forge_item', base64.b64encode(payload).decode('ascii'))
             if result['craftId'] != self.craft or result['resref'] != self.template:
                 raise ValueError('Unconfirmed forged item')
             if result.get('noSpace') is True:

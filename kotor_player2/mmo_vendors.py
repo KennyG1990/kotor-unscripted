@@ -9,6 +9,7 @@ Implements:
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import wraps
 import json
@@ -21,11 +22,18 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 
 from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
 from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase
+from .crafting.rules_attunement import (
+    strip_forge_spec_attuned,
+    strip_forged_metadata_attuned,
+    sync_forged_live_flags,
+)
+from .crafting_storage import CraftingConflict
 from .mmo_server import admission, bank_state
 
 SHELF_RENT_COST = 100
@@ -336,15 +344,17 @@ def _craft_mgr_for(daemon):
     return getattr(daemon, 'craft_mgr', None)
 
 
-def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, query: str):
+def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, query: str, *, held_lock=None):
     """Take one tradeable item, forged craft (by craftId), sub-component (sc*), essence, or schematic scroll safely."""
     q = str(query or '').strip()
     if q and econ.is_raid_restricted(q):
         return False, '', f"'{q}' is Bind-on-Pickup and cannot be listed or traded", {}
     cmgr = _craft_mgr_for(daemon)
+    cmgr_lock_held = cmgr is not None and held_lock is cmgr.lock
+    cmgr_guard = nullcontext() if (cmgr is None or cmgr_lock_held) else cmgr.lock
     if cmgr is not None and q:
         qlow = q.lower()
-        with cmgr.lock:
+        with cmgr_guard:
             cmgr._load_unlocked()
             rec = cmgr._ensure_crafter_unlocked(speaker)
             sub_idx = next((i for i, s in enumerate(rec['subcomponents']) if str(s.get('sub_id') or '').lower() == qlow), None)
@@ -424,7 +434,7 @@ def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, q
     if craft_id:
         spec = None
         if cmgr is not None:
-            with cmgr.lock:
+            with cmgr_guard:
                 cmgr._load_unlocked()
                 led = cmgr.data['crafted_ledger'].get(craft_id)
                 if isinstance(led, dict):
@@ -445,6 +455,12 @@ def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, q
                 'props': [],
             }
             meta.setdefault('material_value', 300)
+        spec = strip_forge_spec_attuned(spec)
+        if match.get('durability') is not None:
+            spec['durability'] = int(match.get('durability'))
+        if 'flags' in spec or type(match.get('craftFlags')) is int or spec.get('requires_attunement') is True:
+            spec['flags'] = sync_forged_live_flags(spec, match.get('craftFlags'))
+        spec['equip'] = False
         meta['craft_kind'] = 'forged'
         meta['craft_id'] = craft_id
         meta['makers_mark'] = str(match.get('makerMark') or spec.get('maker_mark') or '')
@@ -464,20 +480,33 @@ def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, q
     except RuntimeError as terr:
         return False, '', f'cannot take item ({terr})', {}
 
+    if cmgr is not None and craft_id:
+        cmgr.clear_item_attunement(craft_id, reason='listed', lock_held=cmgr_lock_held)
+
     return True, resref, econ.display_name_for(match), meta
 
 
-def _deliver_listing_item(daemon, recipient: str, tref: str, resref: str, metadata: dict | None) -> tuple[bool, str]:
+def _deliver_listing_item(
+    daemon,
+    recipient: str,
+    tref: str,
+    resref: str,
+    metadata: dict | None,
+    *,
+    held_lock=None,
+) -> tuple[bool, str]:
     """Deliver a sold/reclaimed/vaulted vanilla item, forged item, sub-component, or Augment Essence."""
     meta = metadata if isinstance(metadata, dict) else {}
     kind = str(meta.get('craft_kind') or '')
     cmgr = _craft_mgr_for(daemon)
+    cmgr_lock_held = cmgr is not None and held_lock is cmgr.lock
+    cmgr_guard = nullcontext() if (cmgr is None or cmgr_lock_held) else cmgr.lock
 
     if kind == 'subcomponent':
         sub = meta.get('subcomponent')
         if cmgr is None or not isinstance(sub, dict):
             return False, 'crafting manager unavailable for sub-component delivery'
-        with cmgr.lock:
+        with cmgr_guard:
             cmgr._load_unlocked()
             rec = cmgr._ensure_crafter_unlocked(recipient)
             if len(rec['subcomponents']) >= 36:
@@ -490,18 +519,18 @@ def _deliver_listing_item(daemon, recipient: str, tref: str, resref: str, metada
         eid = str(meta.get('essence_id') or '')
         if cmgr is None or not eid:
             return False, 'crafting manager unavailable for essence delivery'
-        ok, emsg = cmgr.grant_essence(recipient, eid, 1)
+        ok, emsg = cmgr.grant_essence(recipient, eid, 1, lock_held=cmgr_lock_held)
         return ok, '' if ok else emsg
 
     if kind == 'schematic':
         bp_id = str(meta.get('blueprint_id') or '')
         if cmgr is None or not bp_id:
             return False, 'crafting manager unavailable for schematic delivery'
-        ok, smsg = cmgr.grant_schematic_scroll(recipient, bp_id, 1)
+        ok, smsg = cmgr.grant_schematic_scroll(recipient, bp_id, 1, lock_held=cmgr_lock_held)
         return ok, '' if ok else smsg
 
     if kind == 'forged' and isinstance(meta.get('forge_spec'), dict):
-        spec = dict(meta['forge_spec'])
+        spec = strip_forge_spec_attuned(meta['forge_spec'])
         b64 = base64.b64encode(json.dumps(spec, separators=(',', ':'), allow_nan=False).encode('utf-8')).decode('ascii')
         try:
             fres = daemon._sandbox_op('forge_item', tref, b64)
@@ -561,9 +590,10 @@ class VendorManager:
 
     _PAUSED_MSG = '[BAZAAR] Vendor updates paused. Check market storage and retry.'
 
-    def __init__(self, server_dir, *, lock=None, cluster_store=None):
+    def __init__(self, server_dir, *, lock=None, cluster_store=None, daemon=None):
         self.server_dir = Path(server_dir)
         self.lock = lock if lock is not None else threading.RLock()
+        self._daemon = weakref.ref(daemon) if daemon is not None else None
         self.cluster_store = (
             cluster_store
             if cluster_store is not None
@@ -749,21 +779,22 @@ class VendorManager:
     def _store_item_in_player_vault_unlocked(self, daemon, owner: str, resref: str, name: str, metadata: dict | None = None) -> bool:
         """Store an unsold item inside owner's persistent Vault (`bank_items`) if space remains."""
         prec = daemon._ensure_player(owner)
+        clean_meta = strip_forged_metadata_attuned(metadata) if metadata else None
         if ('bank_pending' in prec or not bank_state.readable(prec)
-                or not bank_state.valid_item(dict(resref=resref, metadata={} if metadata is None else metadata))):
+                or not bank_state.valid_item(dict(resref=resref, metadata={} if clean_meta is None else clean_meta))):
             return False
         bitems = prec.setdefault('bank_items', [])
         rr = str(resref or '').strip().lower()
         existing = next(
-            (b for b in bitems if str(b.get('resref') or '').lower() == rr and not (metadata or {}) and not b.get('metadata')),
+            (b for b in bitems if str(b.get('resref') or '').lower() == rr and not (clean_meta or {}) and not b.get('metadata')),
             None,
         )
         if existing is not None:
             existing['count'] = _clean_int(existing.get('count'), 1, low=1) + 1
         elif len(bitems) < econ.max_bank_slots_for(prec):
             entry = {'resref': rr, 'name': name or rr, 'count': 1}
-            if metadata:
-                entry['metadata'] = dict(metadata)
+            if clean_meta:
+                entry['metadata'] = clean_meta
             bitems.append(entry)
         else:
             return False
@@ -886,7 +917,9 @@ class VendorManager:
                 return False, f'{speaker}: all {max_slots} shelf slots at {spec.name} are occupied.'
 
             tref = econ._target_ref(guest_entry, speaker)
-            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(daemon, guest_entry, speaker, tref, query)
+            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(
+                daemon, guest_entry, speaker, tref, query, held_lock=self.lock
+            )
             if not ok_take:
                 return False, f'{speaker}: {disp_name}.'
 
@@ -924,7 +957,7 @@ class VendorManager:
                     self._pause()
                 if not self._paused and self._same_listing(self.data['listings'].get(lid), new_listing):
                     return False, f'{speaker}: check listing {lid} before retrying.'
-                returned, _ = _deliver_listing_item(daemon, speaker, tref, resref, meta)
+                returned, _ = _deliver_listing_item(daemon, speaker, tref, resref, meta, held_lock=self.lock)
                 if not returned:
                     return False, f'{speaker}: listing failed. Item return needs review.'
                 return False, f'{speaker}: failed saving consignment — item returned; retry.'
@@ -1043,9 +1076,13 @@ class VendorManager:
                 return False, f'{buyer}: invalid listing price.'
             tref = econ._target_ref(guest_entry, buyer)
             fee = commission_for(price, comm_pct)
+
+            def _deliver_under_lock(dm, recipient, target_ref, rr, md):
+                return _deliver_listing_item(dm, recipient, target_ref, rr, md, held_lock=self.lock)
+
             return vendor_purchase.purchase(
                 self, daemon, rec, buyer, tref, price, fee, comm_pct, ts,
-                DEFAULT_SHELF_SLOTS, _deliver_listing_item,
+                DEFAULT_SHELF_SLOTS, _deliver_under_lock,
             )
 
     def reclaim_unsold(
@@ -1094,7 +1131,9 @@ class VendorManager:
                 rec.pop('reclaimed_at', None)
                 return False, self._PAUSED_MSG
 
-            ok_rec, rerr = _deliver_listing_item(daemon, speaker, tref, resref, rec.get('metadata'))
+            ok_rec, rerr = _deliver_listing_item(
+                daemon, speaker, tref, resref, rec.get('metadata'), held_lock=self.lock
+            )
             if not ok_rec:
                 rec['status'] = prev_status
                 rec.pop('reclaimed_at', None)
@@ -1313,6 +1352,7 @@ class VendorManager:
         if tk == 'stall':
             tk = 'bazaar_stall'
 
+        result_msg: str | None = None
         with self.lock:
             try:
                 self._load_unlocked()
@@ -1392,13 +1432,11 @@ class VendorManager:
                             pass
                     return False, f'{speaker}: failed saving stall assignment; retry.'
 
-                sync_zone_vendors(daemon)
-                return True, (
+                result_msg = (
                     f"[BAZAAR] {speaker} deployed '{pven['name']}' ({vid}) onto {spec.zone_id} "
                     f"Bazaar Pad #{pad_i} (7d lease)."
                 )
-
-            if tk in ('stronghold', 'ship'):
+            elif tk in ('stronghold', 'ship'):
                 try:
                     h_idx = int(hook_index)
                 except (TypeError, ValueError):
@@ -1419,10 +1457,12 @@ class VendorManager:
                     self._pause()
                     self.data['player_vendors'][vid] = prev_pven
                     return False, self._PAUSED_MSG
-                sync_zone_vendors(daemon)
-                return True, f"[BAZAAR] {speaker} deployed '{pven['name']}' ({vid}) to {tk} Shop Hook #{h_idx} (phase {pid})."
+                result_msg = f"[BAZAAR] {speaker} deployed '{pven['name']}' ({vid}) to {tk} Shop Hook #{h_idx} (phase {pid})."
+            else:
+                return False, f"{speaker}: invalid deploy target '{target_kind}'. Use 'stall <1..6>', 'stronghold <hook>', or 'ship <hook>'."
 
-            return False, f"{speaker}: invalid deploy target '{target_kind}'. Use 'stall <1..6>', 'stronghold <hook>', or 'ship <hook>'."
+        sync_zone_vendors(daemon)
+        return True, str(result_msg)
 
     def renew_bazaar_stall(
         self,
@@ -1555,7 +1595,9 @@ class VendorManager:
                 return False, f"{speaker}: '{pven['name']}' already holds max {max_slots} active items."
 
             tref = econ._target_ref(guest_entry, speaker)
-            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(daemon, guest_entry, speaker, tref, query)
+            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(
+                daemon, guest_entry, speaker, tref, query, held_lock=self.lock
+            )
             if not ok_take:
                 return False, f'{speaker}: {disp_name}.'
 
@@ -1593,7 +1635,7 @@ class VendorManager:
                     self._pause()
                 if not self._paused and self._same_listing(self.data['listings'].get(lid), new_listing):
                     return False, f'{speaker}: check listing {lid} before retrying.'
-                returned, _ = _deliver_listing_item(daemon, speaker, tref, resref, meta)
+                returned, _ = _deliver_listing_item(daemon, speaker, tref, resref, meta, held_lock=self.lock)
                 if not returned:
                     return False, f'{speaker}: listing failed. Item return needs review.'
                 return False, f'{speaker}: failed saving stocked item — returned item; retry.'
@@ -1621,6 +1663,7 @@ class VendorManager:
                 self._pause()
                 return []
             changed = False
+            npc_forged_cids: list[str] = []
             listings = sorted(
                 (r for r in self.data['listings'].values() if isinstance(r, dict) and r.get('status') == 'listed'),
                 key=lambda r: (_clean_float(r.get('listed_at'), 0.0), str(r.get('listing_id') or '')),
@@ -1685,6 +1728,10 @@ class VendorManager:
 
                 recent_q.append({'ts': ts, 'credits': net, 'listing_id': rec['listing_id']})
                 self.data['npc_quota'][owner_l] = recent_q
+                if meta.get('craft_kind') == 'forged':
+                    fcid = str(meta.get('craft_id') or '').strip()
+                    if fcid:
+                        npc_forged_cids.append(fcid)
                 changed = True
                 purchases.append({
                     'listing_id': rec['listing_id'],
@@ -1705,6 +1752,17 @@ class VendorManager:
                 except Exception:
                     self._pause()
                     return []
+
+        if npc_forged_cids:
+            cmgr = _craft_mgr_for(daemon)
+            if cmgr is not None:
+                log = getattr(daemon, '_log_admin', None)
+                for fcid in npc_forged_cids:
+                    try:
+                        cmgr.transfer_forged_ownership(fcid, '')
+                    except (OSError, sqlite3.Error, CraftingConflict) as err:
+                        if log:
+                            log(f'[VENDOR] npc sale forged owner clear {fcid} failed ({type(err).__name__})')
 
         return purchases
 

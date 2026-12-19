@@ -573,7 +573,10 @@ void Item::setCraftMetadata(
         durability = 100;
     }
     _durability = durability;
-    _craftFlags = craftFlags & (kCraftFlagCorrupted | kCraftFlagMasterwork | kCraftFlagAttenuated | kCraftFlagUnarmouredOnly);
+    _craftFlags = craftFlags & kCraftFlagKnownMask;
+    if ((_craftFlags & kCraftFlagRequiresAttunement) == 0) {
+        _craftFlags &= static_cast<uint8_t>(~kCraftFlagAttuned);
+    }
     if (!isUnarmouredOnly()) {
         _unarmouredSuppressed = false;
     }
@@ -597,6 +600,20 @@ void Item::setCraftDurability(uint8_t durability) {
     } else {
         _craftFlags &= static_cast<uint8_t>(~kCraftFlagAttenuated);
     }
+    rebuildActiveProperties();
+}
+
+void Item::setCraftAttuned(bool attuned) {
+    if (attuned && !requiresAttunement()) {
+        return;
+    }
+    const uint8_t nextFlags = attuned
+        ? static_cast<uint8_t>(_craftFlags | kCraftFlagAttuned)
+        : static_cast<uint8_t>(_craftFlags & ~kCraftFlagAttuned);
+    if (nextFlags == _craftFlags) {
+        return;
+    }
+    _craftFlags = nextFlags;
     rebuildActiveProperties();
 }
 

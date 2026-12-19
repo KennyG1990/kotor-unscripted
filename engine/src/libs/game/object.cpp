@@ -1123,6 +1123,9 @@ bool Object::moveDropableItemTo(uint32_t itemId, Object &other) {
     } else {
         std::string tag = item->tag();
         item->setOwner(0);
+        if (this != &other && item->isAttuned()) {
+            item->setCraftAttuned(false);
+        }
         other.addItem(item);
         raisePartyItemEvents(_game, tag, item, this, &other);
     }
@@ -1147,6 +1150,9 @@ void Object::moveDropableItemsTo(Object &other) {
             } else {
                 std::string tag = item->tag();
                 item->setOwner(0);
+                if (this != &other && item->isAttuned()) {
+                    item->setCraftAttuned(false);
+                }
                 other.addItem(item);
                 raisePartyItemEvents(_game, tag, item, this, &other);
             }

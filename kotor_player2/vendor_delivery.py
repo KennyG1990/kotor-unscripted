@@ -3,6 +3,7 @@ import base64
 import json
 
 from . import vendor_credits
+from .crafting.rules_attunement import strip_forge_spec_attuned
 
 
 def confirmed_debit(result, receipt):
@@ -19,7 +20,7 @@ def deliver(daemon, target, row):
     kind, payload = 'grant', row['resref']
     if meta.get('craft_kind') == 'forged':
         kind = 'forge_item'
-        blob = json.dumps(meta['forge_spec'], separators=(',', ':'), allow_nan=False)
+        blob = json.dumps(strip_forge_spec_attuned(meta['forge_spec']), separators=(',', ':'), allow_nan=False)
         payload = base64.b64encode(blob.encode('utf-8')).decode('ascii')
     try:
         reply = daemon._sandbox_op('vendor_item', target, name, receipt['id'], kind, payload)

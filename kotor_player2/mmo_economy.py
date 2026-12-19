@@ -17,6 +17,7 @@ from . import (
     origins as origins_mod,
 )
 from .cluster_store import transaction_held
+from .crafting.rules_attunement import sync_forged_live_flags
 from .mmo_server import admission, bank_credits, bank_items, bank_locker, bank_reservation, bank_state, travel_profiles, vaults
 
 
@@ -777,9 +778,7 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                         or type(fspec_bank.get('flags', 0)) is not int or type(match.get('craftFlags', 0)) is not int):
                     return False, f"{speaker}: cannot verify forged properties. Keep this item in your backpack."
                 # The recipe may predate wear. Preserve ledger-only flags and live engine state.
-                saved = int(fspec_bank.get('flags') or 0)
-                live = int(match.get('craftFlags', saved))
-                fspec_bank['flags'] = ((saved & ~7) | (live & 7)) & ~CRAFT_FLAG_ATTUNED
+                fspec_bank['flags'] = sync_forged_live_flags(fspec_bank, match.get('craftFlags'))
                 fspec_bank['durability'] = match.get('durability')
                 fspec_bank['equip'] = False
                 meta['forge_spec'] = fspec_bank
@@ -1100,10 +1099,25 @@ class TradeManager:
                 if cur_it is None:
                     self._reset_confirms(sess)
                     return False, f"[TRADE ABORTED] {pname} no longer has unequipped {frec.get('name') or cid_f}."
-                ok_meta, ferr, _ = _resolve_forged_item_metadata(daemon, cur_it, frec.get('name') or cid_f)
+                ok_meta, ferr, fresh_meta = _resolve_forged_item_metadata(daemon, cur_it, frec.get('name') or cid_f)
                 if not ok_meta:
                     self._reset_confirms(sess)
                     return False, f"[TRADE ABORTED] {ferr}."
+                if isinstance(fresh_meta.get('forge_spec'), dict):
+                    fspec_live = dict(fresh_meta['forge_spec'])
+                    fspec_live['flags'] = sync_forged_live_flags(fspec_live, cur_it.get('craftFlags'))
+                    if cur_it.get('durability') is not None:
+                        fspec_live['durability'] = cur_it.get('durability')
+                    fspec_live['equip'] = False
+                    fresh_meta['forge_spec'] = fspec_live
+                    rollback_spec = dict(fspec_live)
+                    live_cf = cur_it.get('craftFlags')
+                    if (type(live_cf) is int and (live_cf & CRAFT_FLAG_ATTUNED)) or cur_it.get('attuned'):
+                        rollback_spec['flags'] = int(rollback_spec.get('flags') or 0) | CRAFT_FLAG_ATTUNED
+                    frec['_rollback_forge_spec'] = rollback_spec
+                else:
+                    frec.pop('_rollback_forge_spec', None)
+                frec['metadata'] = fresh_meta
 
         # Execute debits & item removals first, recording inverse ops for atomic rollback.
         undo_ops: list[tuple] = []
@@ -1125,7 +1139,8 @@ class TradeManager:
                 for cid_f, frec in (offer.get('forged') or {}).items():
                     rr_f = str(frec.get('resref') or '').lower()
                     fspec = dict((frec.get('metadata') or {}).get('forge_spec') or {'resref': rr_f, 'craft_id': cid_f})
-                    f_b64 = base64.b64encode(json.dumps(fspec, separators=(',', ':')).encode('utf-8')).decode('ascii')
+                    undo_spec = dict(frec.get('_rollback_forge_spec') or fspec)
+                    f_b64 = base64.b64encode(json.dumps(undo_spec, separators=(',', ':')).encode('utf-8')).decode('ascii')
                     tres = daemon._sandbox_op('take_item', tref, rr_f, 1, cid_f)
                     removed = int((tres or {}).get('removed') or 0)
                     if removed != 1:

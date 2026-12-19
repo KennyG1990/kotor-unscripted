@@ -3450,6 +3450,9 @@ bool Creature::replaceEquipment(
     item->setEquipped(true);
     item->setOwner(_id);
     syncUnarmouredImplantProperties();
+    if (&displacedReceiver != this && previous->isAttuned()) {
+        previous->setCraftAttuned(false);
+    }
     displacedReceiver.addItem(previous);
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
@@ -3488,6 +3491,9 @@ bool Creature::moveEquippedItemTo(
     }
     auto taken = takeEquippedItem(item);
     if (!taken) return false;
+    if (&receiver != this && taken->isAttuned()) {
+        taken->setCraftAttuned(false);
+    }
     receiver.addItem(taken);
     return true;
 }
@@ -10534,9 +10540,27 @@ void Creature::updateTacticalAbilityTimers(float dt) {
             _steadyAimRootSeconds = std::max(0.0f, _steadyAimRootSeconds - step);
         }
     }
-    // COMBAT-2 short rest: only creatures with a pool keep the count, and the
-    // hostile scan runs once a second.
-    if (!_chargePools.empty() && !isDead()) {
+    // COMBAT-2 / GEAR-3 short rest: track creatures with a charge pool or any
+    // unattuned crafted item; the hostile scan runs once a second.
+    bool trackShortRest = !_chargePools.empty();
+    if (!trackShortRest) {
+        for (const auto &[slot, eq] : _equipment) {
+            (void)slot;
+            if (eq && eq->isUnattuned()) {
+                trackShortRest = true;
+                break;
+            }
+        }
+        if (!trackShortRest) {
+            for (const auto &it : _items) {
+                if (it && it->isUnattuned()) {
+                    trackShortRest = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (trackShortRest && !isDead()) {
         _shortRestScan -= step;
         if (_shortRestScan <= 0.0f) {
             _shortRestScan = 1.0f;
@@ -10545,6 +10569,8 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         if (sw5e::advanceShortRest(_shortRestSeconds, step, _shortRestQuiet && !isInCombat())) {
             onRested(sw5e::RestKind::Short);
         }
+    } else if (!trackShortRest && _shortRestSeconds > 0.0f) {
+        _shortRestSeconds = 0.0f;
     }
     for (auto it = _abilityCooldowns.begin(); it != _abilityCooldowns.end();) {
         it->second -= step;

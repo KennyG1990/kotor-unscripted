@@ -5,6 +5,7 @@ import math
 from uuid import uuid4
 
 from .cluster_store import profile_payload, profile_version, transaction_held
+from .crafting.rules_attunement import strip_forged_metadata_attuned
 from .mmo_server import admission, bank_state, vaults
 
 STALL_GRACE_SEC = 48 * 3600
@@ -113,7 +114,10 @@ def _pack(stall, stock, player, now):
     claims = 0
     for row in stock:
         ref = row['resref'].strip().lower()
-        meta = row.get('metadata', {})
+        raw_meta = row.get('metadata')
+        meta = strip_forged_metadata_attuned(raw_meta) if raw_meta else {}
+        if raw_meta:
+            row['metadata'] = deepcopy(meta)
         existing = next((b for b in items if not meta and not b.get('metadata')
                          and b['resref'].lower() == ref), None)
         row.update(status='reclaimed_to_vault', reclaimed_at=now)

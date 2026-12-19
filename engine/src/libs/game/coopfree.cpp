@@ -493,6 +493,9 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
         hostRetireGuest(lookupName, true);
     }
     GuestCharacter accepted = _authoritativeVault ? sanitizeNewDedicatedGuest(_game, guest) : guest;
+    for (auto &item : accepted.items) {
+        item.craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+    }
     auto why = hostCheckGuest(accepted);
     if (!why.empty()) {
         warn("Co-op: refused " + client.name + "'s character: " + why);
@@ -1156,6 +1159,7 @@ CommandReject CoopSession::hostStoreCommand(HostClient &client, const Command &c
         bought->setStackSize(1);
         bought->setInfinite(false);
         bought->setOwner(0);
+        bought->setCraftAttuned(false);
         inventoryOwner->addItem(bought);
         if (!item->isInfinite()) {
             bool last = false;
@@ -1179,6 +1183,7 @@ CommandReject CoopSession::hostStoreCommand(HostClient &client, const Command &c
         sold->setStackSize(1);
         sold->setInfinite(false);
         sold->setOwner(0);
+        sold->setCraftAttuned(false);
         store->addItem(sold);
         bool last = false;
         inventoryOwner->removeItem(item, last);
@@ -1741,6 +1746,7 @@ bool handOverOne(Game &game, const std::shared_ptr<Item> &item, Object &receiver
         return false;
     }
     cloned->setStackSize(1);
+    cloned->setCraftAttuned(false);
     receiver.addItem(cloned);
     item->setStackSize(item->stackSize() - 1);
     return true;
@@ -2963,6 +2969,15 @@ bool buildAllowlistedCraftProperty(
     return false;
 }
 
+bool isCraftMetaAttenuated(const net::ItemCraftMeta &craft) {
+    if ((craft.durability != Item::kNoDurability && craft.durability < 20) ||
+        (craft.flags & Item::kCraftFlagAttenuated) != 0) {
+        return true;
+    }
+    return (craft.flags & Item::kCraftFlagRequiresAttunement) != 0 &&
+           (craft.flags & Item::kCraftFlagAttuned) == 0;
+}
+
 void attachCraftFieldsToInventoryJson(boost::json::object &entry, const net::ItemCraftMeta &craft, bool attenuated) {
     if (craft.empty()) {
         return;
@@ -2971,6 +2986,8 @@ void attachCraftFieldsToInventoryJson(boost::json::object &entry, const net::Ite
     entry["makerMark"] = craft.makerMark;
     entry["durability"] = static_cast<int>(craft.durability);
     entry["craftFlags"] = static_cast<int>(craft.flags);
+    entry["requiresAttunement"] = (craft.flags & Item::kCraftFlagRequiresAttunement) != 0;
+    entry["attuned"] = (craft.flags & Item::kCraftFlagAttuned) != 0;
     entry["attenuated"] = attenuated;
     boost::json::array parr;
     for (const auto &p : craft.customProps) {
@@ -4204,7 +4221,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     if (op == "reaction" || op == "charge_pool" || op == "rest") {
         if (args.size() < 2) {
             return "Usage: coopsandbox reaction <obj_id|player> [use [chain]] | charge_pool <obj_id|player> "
-                   "[set <pool> <max> <short|long> [refill] | spend <pool> [n] | clear <pool>] | rest <obj_id|player>";
+                   "[set <pool> <max> <short|long> [refill] | spend <pool> [n] | clear <pool>] | rest <obj_id|player> [short|long]";
         }
         std::shared_ptr<Creature> creature;
         std::string err;
@@ -4243,6 +4260,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "";
         }
         if (op == "rest") {
+            sw5e::RestKind restKind = sw5e::RestKind::Long;
+            if (args.size() >= 3) {
+                if (args.size() > 3 || !sw5e::parseRestKind(args[2], restKind)) {
+                    return "Usage: coopsandbox rest <obj_id|player> [short|long]";
+                }
+            }
             // The game's own rest (finishRest, the long-rest signal); refused as RestAction refuses it.
             if (creature->isDead()) {
                 return "coopsandbox rest: the creature is dead";
@@ -4253,7 +4276,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 restState();
                 return "";
             }
-            creature->finishRest();
+            if (restKind == sw5e::RestKind::Short) {
+                creature->onRested(sw5e::RestKind::Short);
+            } else {
+                creature->finishRest();
+            }
             out["ok"] = true;
             out["rested"] = true;
             restState();
@@ -8550,9 +8577,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 entry["equipped"] = (stored.slot != kGuestInventory);
                 entry["slot"] = static_cast<int>(stored.slot);
                 if (!stored.craft.empty()) {
-                    bool att = (stored.craft.durability != Item::kNoDurability && stored.craft.durability < 20) ||
-                               (stored.craft.flags & Item::kCraftFlagAttenuated) != 0;
-                    attachCraftFieldsToInventoryJson(entry, stored.craft, att);
+                    attachCraftFieldsToInventoryJson(entry, stored.craft, isCraftMetaAttenuated(stored.craft));
                 }
                 itemsOut.push_back(std::move(entry));
             }
@@ -8622,6 +8647,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         };
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
         int removed = 0;
+        bool clearedAttuned = false;
         if (creature && creature->isRuntimeLive()) {
             int backpackTotal = 0;
             for (const auto &it : creature->items()) {
@@ -8649,6 +8675,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
                 if (!found) {
                     break;
+                }
+                if (found->isAttuned()) {
+                    found->setCraftAttuned(false);
+                    clearedAttuned = true;
                 }
                 bool last = false;
                 if (!creature->removeItem(found, last)) {
@@ -8682,6 +8712,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             int remaining = count;
             for (auto it = record->second.items.begin(); it != record->second.items.end() && remaining > 0;) {
                 if (it->slot == kGuestInventory && matchesStoredItem(*it)) {
+                    if ((it->craft.flags & Item::kCraftFlagAttuned) != 0) {
+                        it->craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+                        clearedAttuned = true;
+                    }
                     int stack = std::max(1, static_cast<int>(it->stack));
                     int take = std::min(stack, remaining);
                     remaining -= take;
@@ -8706,6 +8740,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["resref"] = targetResref;
         if (!targetCraftId.empty()) {
             out["craftId"] = targetCraftId;
+        }
+        if (clearedAttuned) {
+            out["attunedCleared"] = true;
         }
         out["removed"] = removed;
         return "";
@@ -8791,8 +8828,18 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (spec.contains("flags") && (spec.at("flags").is_int64() || spec.at("flags").is_uint64())) {
             flags = static_cast<int>(spec.at("flags").to_number<int64_t>());
         }
-        flags &= (Item::kCraftFlagCorrupted | Item::kCraftFlagMasterwork | Item::kCraftFlagAttenuated |
-                  Item::kCraftFlagUnarmouredOnly);
+        const bool rawAttunedFlag = (flags & Item::kCraftFlagAttuned) != 0;
+        if (spec.contains("requires_attunement") && spec.at("requires_attunement").is_bool() &&
+            spec.at("requires_attunement").as_bool()) {
+            flags |= Item::kCraftFlagRequiresAttunement;
+        }
+        flags &= Item::kCraftFlagKnownMask;
+        if ((flags & Item::kCraftFlagRequiresAttunement) == 0) {
+            flags &= ~static_cast<int>(Item::kCraftFlagAttuned);
+        }
+        if ((bank && !bankDeposit) || (args.size() == 4 && args[3] == "vendor")) {
+            flags &= ~static_cast<int>(Item::kCraftFlagAttuned);
+        }
         int modelVar = -1;
         if (spec.contains("model_var") && (spec.at("model_var").is_int64() || spec.at("model_var").is_uint64())) {
             modelVar = static_cast<int>(spec.at("model_var").to_number<int64_t>());
@@ -8854,13 +8901,20 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (bankDeposit) {
             // The recipe is interpreted by the withdrawal parser above. Compare
             // the actual saved properties, including proc chances, before removal.
+            // Bank deposits strip kCraftFlagAttuned on transfer, so normalize that
+            // bit on the stored copy and reject recipes attempting to keep it set.
             const auto &items = record->second.items;
             auto sameId = [&](const GuestItem &item) { return boost::iequals(item.craft.craftId, craftId); };
             const auto it = std::find_if(items.begin(), items.end(), sameId);
+            net::ItemCraftMeta storedNorm;
+            if (it != items.end()) {
+                storedNorm = it->craft;
+                storedNorm.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+            }
             if (args[2] != resref || args[3] != "1" || args[4] != craftId ||
                 it == items.end() || std::count_if(items.begin(), items.end(), sameId) != 1 ||
                 it->slot != kGuestInventory || it->stack != 1 || !boost::iequals(it->resref, resref) ||
-                !(it->craft == meta)) {
+                rawAttunedFlag || (meta.flags & Item::kCraftFlagAttuned) != 0 || !(storedNorm == meta)) {
                 out["ok"] = true;
                 out["guest"] = client->name;
                 out["resref"] = resref;
@@ -8886,6 +8940,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         uint32_t itemId = 0;
         bool equippedNow = false;
         bool attenuatedNow = false;
+        uint8_t finalFlags = meta.flags;
         std::string finalName = !customName.empty() ? customName : resref;
         if (creature && creature->isRuntimeLive()) {
             auto item = _game.newItemFromBlueprint(resref);
@@ -8898,6 +8953,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             applyItemCraftMeta(*item, meta);
             itemId = item->id();
             finalName = item->localizedName();
+            finalFlags = item->craftFlags();
             attenuatedNow = item->isAttenuated();
             if (wantEquip) {
                 if (item->isEquippable(InventorySlots::body) &&
@@ -8917,6 +8973,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             creature->refreshEquippedItems();
         } else if (record->second.items.size() < kMaxGuestItems) {
+            attenuatedNow = isCraftMetaAttenuated(meta);
             record->second.items.push_back({
                 resref,
                 1,
@@ -8942,6 +8999,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["name"] = finalName;
         out["propCount"] = static_cast<int>(customProps.size());
         out["equipped"] = equippedNow;
+        out["flags"] = static_cast<int>(finalFlags);
+        out["requiresAttunement"] = (finalFlags & Item::kCraftFlagRequiresAttunement) != 0;
+        out["attuned"] = (finalFlags & Item::kCraftFlagAttuned) != 0;
         out["durability"] = durability;
         out["attenuated"] = attenuatedNow;
         return "";
@@ -9030,7 +9090,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 row["craftId"] = stored.craft.craftId;
                 row["name"] = !stored.craft.customName.empty() ? stored.craft.customName : stored.resref;
                 row["durability"] = static_cast<int>(next);
-                row["attenuated"] = next < 20;
+                row["attenuated"] = isCraftMetaAttenuated(stored.craft);
                 updated.push_back(std::move(row));
             }
         }
@@ -9045,6 +9105,99 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["guest"] = client->name;
         out["updated"] = std::move(updated);
+        return "";
+    }
+
+    if (op == "item_attune") {
+        if (args.size() != 4) {
+            return "Usage: coopsandbox item_attune <who> <craft_id> <on|off>";
+        }
+        auto *client = findClient(args[1]);
+        if (!client) {
+            return "no such player";
+        }
+        auto record = _guests.find(client->name);
+        if (record == _guests.end()) {
+            return "guest record not found";
+        }
+        std::string targetCraftId = boost::trim_copy(args[2]);
+        std::string mode = boost::to_lower_copy(boost::trim_copy(args[3]));
+        if (targetCraftId.empty() || targetCraftId == "-" || targetCraftId.size() > kMaxCraftIdBytes) {
+            return "coopsandbox item_attune: invalid craft_id";
+        }
+        if (mode != "on" && mode != "off") {
+            return "coopsandbox item_attune: expected on or off";
+        }
+        const bool wantAttuned = (mode == "on");
+        auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        std::string itemName;
+        uint8_t resultFlags = 0;
+        bool resultAttenuated = false;
+        if (creature && creature->isRuntimeLive()) {
+            std::shared_ptr<Item> matched;
+            for (const auto &[slot, eq] : creature->equipment()) {
+                (void)slot;
+                if (eq && eq->hasCraftMetadata() && boost::iequals(eq->craftId(), targetCraftId)) {
+                    matched = eq;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (const auto &it : creature->items()) {
+                    if (it && it->hasCraftMetadata() && boost::iequals(it->craftId(), targetCraftId)) {
+                        matched = it;
+                        break;
+                    }
+                }
+            }
+            if (!matched) {
+                return "coopsandbox item_attune: forged item '" + targetCraftId + "' not found on " + client->name;
+            }
+            if (wantAttuned && !matched->requiresAttunement()) {
+                return "coopsandbox item_attune: item '" + targetCraftId + "' does not require attunement";
+            }
+            matched->setCraftAttuned(wantAttuned);
+            creature->refreshEquippedItems();
+            itemName = matched->localizedName();
+            resultFlags = matched->craftFlags();
+            resultAttenuated = matched->isAttenuated();
+        } else {
+            GuestItem *matched = nullptr;
+            for (auto &stored : record->second.items) {
+                if (!stored.craft.empty() && boost::iequals(stored.craft.craftId, targetCraftId)) {
+                    matched = &stored;
+                    break;
+                }
+            }
+            if (!matched) {
+                return "coopsandbox item_attune: forged item '" + targetCraftId + "' not found on " + client->name;
+            }
+            if (wantAttuned && (matched->craft.flags & Item::kCraftFlagRequiresAttunement) == 0) {
+                return "coopsandbox item_attune: item '" + targetCraftId + "' does not require attunement";
+            }
+            if (wantAttuned) {
+                matched->craft.flags |= Item::kCraftFlagAttuned;
+            } else {
+                matched->craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+            }
+            itemName = !matched->craft.customName.empty() ? matched->craft.customName : matched->resref;
+            resultFlags = matched->craft.flags;
+            resultAttenuated = isCraftMetaAttenuated(matched->craft);
+        }
+        client->sheetSent.clear();
+        client->inventorySent.clear();
+        client->guestSent.clear();
+        hostSyncGuest(*client, true);
+        hostSendGuestInventory(*client);
+        hostSendSheets();
+        out["ok"] = true;
+        out["guest"] = client->name;
+        out["craftId"] = targetCraftId;
+        out["name"] = itemName;
+        out["craftFlags"] = static_cast<int>(resultFlags);
+        out["requiresAttunement"] = (resultFlags & Item::kCraftFlagRequiresAttunement) != 0;
+        out["attuned"] = (resultFlags & Item::kCraftFlagAttuned) != 0;
+        out["attenuated"] = resultAttenuated;
         return "";
     }
 

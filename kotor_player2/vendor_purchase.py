@@ -9,13 +9,15 @@ import sqlite3
 from uuid import uuid4
 
 from . import vendor_credits, vendor_delivery, vendor_recovery
+from .cluster_store import transaction_held
+from .crafting_storage import CraftingConflict
 from .mmo_server import admission
 
 # Native grant clamps to kMaxGuestCredits in coopfree.cpp.
 MAX_GUEST_CREDITS = 10_000_000
 
 
-def _observe(daemon, buyer, target, listing):
+def _observe(daemon, buyer, target, listing, *, held_lock=None):
     view = vendor_credits.inventory(daemon, target, buyer)
     if view.get('vendorItem') is not True or not isinstance(view.get('items'), list):
         raise ValueError('No vendor delivery support')
@@ -23,7 +25,7 @@ def _observe(daemon, buyer, target, listing):
     kind = meta.get('craft_kind')
     if kind in ('subcomponent', 'essence', 'schematic'):
         mgr = daemon.craft_mgr
-        with mgr.lock:
+        with (nullcontext() if held_lock is mgr.lock else mgr.lock):
             mgr._load_unlocked()
             player = mgr._ensure_crafter_unlocked(buyer)
             if kind == 'subcomponent':
@@ -110,7 +112,7 @@ def _record(manager, daemon, row, status, snapshot):
         _notify_vault_persisted(daemon, buyer)
 
 
-def settle_deliveries(manager):
+def settle_deliveries(manager, daemon=None):
     """The sale and accrued balance are a single SQLite commit. Never repeat a sold row."""
     if not any(isinstance(r, dict) and r.get('status') == 'delivered'
                for r in manager.data['listings'].values()):
@@ -118,14 +120,31 @@ def settle_deliveries(manager):
     try:
         with _transaction(manager):
             manager._load_unlocked(recover=False)
-            _credit_sellers(manager)
+            settled_forged = _credit_sellers(manager)
     except Exception:
         manager._load_unlocked(recover=False)
         raise
+    if settled_forged and not transaction_held(manager.cluster_store.lock):
+        dm = daemon
+        if dm is None:
+            ref = getattr(manager, '_daemon', None)
+            dm = ref() if callable(ref) else ref
+        cmgr = getattr(dm, 'craft_mgr', None)
+        if cmgr is not None:
+            log = getattr(dm, '_log_admin', None)
+            for lid_f, craft_id, buyer_f in settled_forged:
+                try:
+                    cmgr.transfer_forged_ownership(
+                        craft_id, buyer_f, lock_held=(manager.lock is cmgr.lock)
+                    )
+                except (OSError, sqlite3.Error, CraftingConflict) as err:
+                    if log:
+                        log(f'[VENDOR] {lid_f} forged owner transfer {craft_id}->{buyer_f} failed ({type(err).__name__})')
 
 
 def _credit_sellers(manager):
     changed = False
+    settled_forged: list[tuple[str, str, str]] = []
     for row in manager.data['listings'].values():
         if not isinstance(row, dict) or row.get('status') != 'delivered':
             continue
@@ -144,9 +163,15 @@ def _credit_sellers(manager):
         holder['accrued_credits'] = int(holder.get('accrued_credits') or 0) + net
         row.update(status='sold_player', buyer_label=receipt['buyer'] + ' (Player)',
                    commission_paid=receipt['fee'], net_payout=net, sold_at=receipt['at'])
+        meta = row.get('metadata') or {}
+        if meta.get('craft_kind') == 'forged':
+            fcid = str(meta.get('craft_id') or '').strip()
+            if fcid:
+                settled_forged.append((str(row.get('listing_id') or ''), fcid, str(receipt['buyer'])))
         changed = True
     if changed:
         manager._save_unlocked()
+    return settled_forged
 
 
 def _relist(manager, daemon, row, before, outcome):
@@ -236,7 +261,7 @@ def _deliver_once(manager, daemon, row, buyer, target, before, count, deliver):
         else:
             item = vendor_delivery.deliver(daemon, target, row)
             applied = item['applied']
-        _, observed, debit = _observe(daemon, buyer, target, row)
+        _, observed, debit = _observe(daemon, buyer, target, row, held_lock=manager.lock)
         vendor_delivery.confirmed_debit(debit, row['purchase'])
         if not locker and debit.get('item') != item:
             raise ValueError('Item receipt changed during settlement')
@@ -265,7 +290,7 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         if getattr(getattr(daemon, 'craft_mgr', None), 'cluster_store', None) is not manager.cluster_store:
             return False, f'{buyer}: crafting storage unavailable. No payment attempted.'
     try:
-        wallet, count, previous = _observe(daemon, buyer, target, row)
+        wallet, count, previous = _observe(daemon, buyer, target, row, held_lock=manager.lock)
         if wallet < price:
             return False, f"{buyer}: need {price} cr for {row['name']} (you have {wallet} cr)."
         before = _export(daemon, buyer)
@@ -286,7 +311,7 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
         if not vendor_credits.apply(daemon, target, buyer, previous, receipt['id'], wallet, -price):
             _relist(manager, daemon, row, before, 'declined')
             return False, f'{buyer}: payment failed. No credits deducted.'
-        if _observe(daemon, buyer, target, row)[1] != count:
+        if _observe(daemon, buyer, target, row, held_lock=manager.lock)[1] != count:
             return False, pending
 
         try:
@@ -301,7 +326,7 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
                 raise
             delivered = False
         if not delivered:
-            current, observed, debit = _observe(daemon, buyer, target, row)
+            current, observed, debit = _observe(daemon, buyer, target, row, held_lock=manager.lock)
             vendor_delivery.confirmed_debit(debit, receipt)
             if observed != count:
                 return False, pending
@@ -313,7 +338,7 @@ def purchase(manager, daemon, row, buyer, target, price, fee, pct, ts, slots, de
                 return False, pending
             _relist(manager, daemon, row, before, 'refunded')
             return False, f'{buyer}: delivery failed — refunded {price} cr.'
-        settle_deliveries(manager)
+        settle_deliveries(manager, daemon=daemon)
     except Exception as err:
         manager._load_unlocked(recover=False)
         log = getattr(daemon, '_log_admin', None)

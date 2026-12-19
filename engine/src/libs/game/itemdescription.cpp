@@ -850,9 +850,18 @@ static void addBaseFacts(ServicesView &services, const Item &item, DerivedProper
             }
             crafted.lines.push_back(std::move(subLine));
         }
+        if (item.requiresAttunement()) {
+            if (!item.isAttuned()) {
+                crafted.lines.push_back("Keyed Gear: Unkeyed (Craft Bonuses Suppressed)");
+            } else if (item.isDurabilityAttenuated()) {
+                crafted.lines.push_back("Keyed Gear: Keyed (Craft Bonuses Attenuated - Repair Required)");
+            } else {
+                crafted.lines.push_back("Keyed Gear: Keyed (Full Power)");
+            }
+        }
         if (item.durability() != Item::kNoDurability) {
             std::string cond = "Condition: " + std::to_string(static_cast<int>(item.durability())) + "/100";
-            if (item.isAttenuated()) {
+            if (item.isDurabilityAttenuated()) {
                 cond += " (Worn - Craft Bonuses Attenuated)";
             }
             crafted.lines.push_back(cond);
