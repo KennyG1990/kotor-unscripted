@@ -422,6 +422,39 @@ static bool equippedItemAppliesToAttack(
     }
 }
 
+static bool isCreatureNaturalSlot(int slot) {
+    return slot == InventorySlots::cWeaponL ||
+           slot == InventorySlots::cWeaponR ||
+           slot == InventorySlots::cWeaponB ||
+           slot == InventorySlots::cArmour;
+}
+
+static bool isCreatureNaturalItem(const Creature &creature, const Item *item) {
+    if (!item) {
+        return false;
+    }
+    if (creature.game().party().isMember(creature)) {
+        return false;
+    }
+    if (auto *coop = creature.game().coop()) {
+        if (coop->isPlayerControlled(creature.id()) || coop->isStandIn(creature.id())) {
+            return false;
+        }
+    }
+    if (item->craftId() == "foe1_hide" || item->craftId() == "foe1_claw") {
+        return true;
+    }
+    for (int slot : {InventorySlots::cWeaponL,
+                     InventorySlots::cWeaponR,
+                     InventorySlots::cWeaponB,
+                     InventorySlots::cArmour}) {
+        if (creature.getEquippedItem(slot).get() == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool isHandSpecificAttackModifierSlot(int slot) {
     switch (slot) {
     case InventorySlots::rightWeapon:
@@ -2931,6 +2964,10 @@ void Creature::damage(
     }
 
     if (amount < 0) {
+        if (isHealBlocked()) {
+            _game.floatingText().addMessage(*this, "HEAL BLOCKED");
+            return;
+        }
         // Heal instead of damage.
         int previousHitPoints = _currentHitPoints;
         // Healing restores real hit points only: up to the maximum plus the
@@ -4824,7 +4861,7 @@ bool Creature::hasEffectImmunity(
             // of the two crafted kinds that are active.
             if (applied.durationType() == DurationType::Equipped) {
                 auto item = std::dynamic_pointer_cast<Item>(applied.boundCreator());
-                if (item && item->hasCraftMetadata()) {
+                if (item && item->hasCraftMetadata() && !isCreatureNaturalItem(*this, item.get())) {
                     if (!craftedCounts) {
                         auto active = craftedImmunities();
                         craftedCounts = std::find(active.begin(), active.end(), immunityType) != active.end();
@@ -4915,7 +4952,8 @@ std::vector<ImmunityType> Creature::craftedImmunities(std::vector<ImmunityType> 
     std::vector<std::vector<int>> perItem;
     std::set<const Item *> seen;
     for (const auto &[slot, item] : _equipment) {
-        if (!item || !seen.insert(item.get()).second || !item->hasCraftMetadata() ||
+        if (!item || isCreatureNaturalSlot(slot) || isCreatureNaturalItem(*this, item.get()) ||
+            !seen.insert(item.get()).second || !item->hasCraftMetadata() ||
             !equippedItemPropertiesAreActive(slot)) {
             continue;
         }
@@ -5878,6 +5916,14 @@ static bool resolveSaveRoll(
 
     const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus);
     auto sources = creature.edgeSourcesFor(sw5e::RollKind::Save, versus, savingThrow, savingThrowType);
+    if (savingThrowType != SavingThrowType::ForcePower &&
+        castSpellId >= 0 &&
+        tactical_abilities::isForcePowerSpell(creature.game(), static_cast<uint32_t>(castSpellId))) {
+        auto forceSources = creature.edgeSourcesFor(
+            sw5e::RollKind::Save, versus, savingThrow, SavingThrowType::ForcePower);
+        sources.advantage = sources.advantage || forceSources.advantage;
+        sources.disadvantage = sources.disadvantage || forceSources.disadvantage;
+    }
     if (versus && castSerial != 0 &&
         versus->tryConsumeHeightenedDisadvantage(castSerial, castSpellId, creature.id())) {
         sources.disadvantage = true;
@@ -9096,6 +9142,45 @@ Creature::EdgeSources Creature::edgeSourcesFor(
         }
     }
     if (kind == sw5e::RollKind::Attack && opponent) {
+        if (_packTactics) {
+            const auto &reputes = _game.services().game.reputes;
+            if (!reputes.phasesConflict(id(), opponent->id())) {
+                if (auto module = _game.module(); module && module->area()) {
+                    for (const auto &obj : module->area()->getObjectsByType(ObjectType::Creature)) {
+                        auto ally = std::static_pointer_cast<const Creature>(obj);
+                        if (!ally || ally.get() == this || ally.get() == opponent ||
+                            !ally->isRuntimeLive() ||
+                            ally->faction() != _faction || ally->isDead() ||
+                            ally->isTemporarilyDead() ||
+                            reputes.phasesConflict(id(), ally->id()) ||
+                            ally->isDebilitated() ||
+                            ally->isKnockedDown() ||
+                            ally->isChoked() ||
+                            ally->hasEffect(EffectType::Stunned) ||
+                            ally->hasEffect(EffectType::CutSceneStunned) ||
+                            ally->hasEffect(EffectType::Paralyze) ||
+                            ally->hasEffect(EffectType::CutSceneParalyze) ||
+                            ally->hasEffect(EffectType::DroidStun) ||
+                            ally->hasEffect(EffectType::Sleep) ||
+                            ally->hasEffect(EffectType::Horrified) ||
+                            ally->hasEffect(EffectType::CutSceneHorrified) ||
+                            ally->hasEffect(EffectType::WhirlWind) ||
+                            ally->hasEffect(EffectType::Crush) ||
+                            ally->hasEffect(EffectType::Dazed) ||
+                            ally->hasEffect(EffectType::Confused) ||
+                            ally->hasEffect(EffectType::DroidConfused) ||
+                            ally->hasEffect(EffectType::Charmed) ||
+                            ally->hasEffect(EffectType::Dominated)) {
+                            continue;
+                        }
+                        if (ally->getSquareDistanceTo(*opponent) <= 2.5f * 2.5f) {
+                            sources.advantage = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if (isSingleWeaponWield() && duelistFeintActiveFor(opponent)) {
             sources.advantage = true;
         }
@@ -10364,6 +10449,9 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     }
     if (_recentMoveBlockSeconds > 0.0f) {
         _recentMoveBlockSeconds = std::max(0.0f, _recentMoveBlockSeconds - step);
+    }
+    if (_healBlockSeconds > 0.0f) {
+        _healBlockSeconds = std::max(0.0f, _healBlockSeconds - step);
     }
     if (isDead()) {
         _commanderAttackForfeit = false;

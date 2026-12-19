@@ -271,3 +271,5 @@ SABER_DETONATOR_SPELLS = frozenset({4, 49})
 LIGHTNING_DETONATOR_SPELLS = frozenset({11, 25, 35, 43})
 
 RELIC_CRYSTAL_LOOT = ('g_w_sbrcrstl18', 'Mantle of the Force')
+
+from .creature_traits import CREATURE_TRAITS  # noqa: E402,F401

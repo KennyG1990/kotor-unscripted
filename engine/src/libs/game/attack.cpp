@@ -1385,10 +1385,34 @@ void AttackBuffer::signalAttack(
     // Weapon on-hit properties (design note c11_data, "Item properties").
     if (isAttackSuccessful(attack.result) && targetCreature && !targetCreature->isDead() &&
         !attack.fromReaction && !attack.fromGwmRepeat) {
+        auto isCreatureWeaponItem = [](const Item &it) {
+            return it.isEquippable(InventorySlots::cWeaponL) ||
+                   it.isEquippable(InventorySlots::cWeaponR) ||
+                   it.isEquippable(InventorySlots::cWeaponB);
+        };
         auto weapon = attacker.getEquippedItem(
             attack.source == Source::Offhand ? InventorySlots::leftWeapon : InventorySlots::rightWeapon);
         if (weapon) {
-            applyOnHitProperties(game, services, attacker, *weapon, *targetCreature);
+            const bool naturalInHand = isCreatureWeaponItem(*weapon);
+            if (!naturalInHand || !weapon->customProperties().empty()) {
+                applyOnHitProperties(game, services, attacker, *weapon, *targetCreature, /*customOnly=*/naturalInHand);
+            }
+        } else if (!attacker.getEquippedItem(InventorySlots::rightWeapon) &&
+                   !attacker.getEquippedItem(InventorySlots::leftWeapon)) {
+            std::shared_ptr<Item> natural;
+            const std::array<int, 3> slots = (attack.source == Source::Offhand)
+                                                 ? std::array<int, 3> {InventorySlots::cWeaponL, InventorySlots::cWeaponR, InventorySlots::cWeaponB}
+                                                 : std::array<int, 3> {InventorySlots::cWeaponR, InventorySlots::cWeaponL, InventorySlots::cWeaponB};
+            for (int slot : slots) {
+                auto candidate = attacker.getEquippedItem(slot);
+                if (candidate) {
+                    natural = std::move(candidate);
+                    break;
+                }
+            }
+            if (natural && !natural->customProperties().empty()) {
+                applyOnHitProperties(game, services, attacker, *natural, *targetCreature, /*customOnly=*/true);
+            }
         }
     }
     if (!attack.fromReaction && !attack.fromGwmRepeat) {

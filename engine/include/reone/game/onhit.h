@@ -73,14 +73,26 @@ struct OnHitRoll {
     int saveDC {20};
 };
 
-/** Chance and duration (iprp_onhitdur by Param1Value) and save DC (iprp_onhitdc by CostValue, default 20). */
-OnHitRoll resolveOnHitRoll(resource::ITwoDAs &twoDas, int subtype, int param1Value, int costValue, const OnHitRule &rule);
+/** Chance and duration (iprp_onhitdur by Param1Value) and save DC (iprp_onhitdc by CostValue, default 20; direct DC when costTable == Item::kDirectOnHitDCCostTable). */
+OnHitRoll resolveOnHitRoll(
+    resource::ITwoDAs &twoDas,
+    int subtype,
+    int param1Value,
+    int costValue,
+    const OnHitRule &rule,
+    uint8_t costTable = 25);
 
 /**
  * After a hit: every active on-hit property of the weapon rolls its chance,
  * lets the target save, and applies its effect. Tick only (gameplay RNG).
  */
-void applyOnHitProperties(Game &game, ServicesView &services, Creature &attacker, const Item &weapon, Creature &target);
+void applyOnHitProperties(
+    Game &game,
+    ServicesView &services,
+    Creature &attacker,
+    const Item &weapon,
+    Creature &target,
+    bool customOnly = false);
 
 } // namespace game
 

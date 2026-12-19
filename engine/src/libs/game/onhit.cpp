@@ -18,9 +18,11 @@
 #include "reone/game/onhit.h"
 #include "reone/game/coopsession.h"
 
+#include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
 
 #include "reone/game/di/services.h"
+#include "reone/game/effect.h"
 #include "reone/game/effect/abilitydecrease.h"
 #include "reone/game/effect/confused.h"
 #include "reone/game/effect/death.h"
@@ -50,6 +52,7 @@ static constexpr int kDefaultOnHitDC = 20;
 static constexpr int kOnHitDurationParamTable = 1;
 static constexpr float kRoundSeconds = 3.0f;
 static constexpr float kAbilityDrainSeconds = 30.0f;
+static constexpr uint32_t kOnHitAbilityDrainSpellId = 0x464F4501u;
 /** Slow: the movement rate is halved (reone choice; the K2 effect's scale is not known). */
 // COND-1: on-hit Slow is one slowed level (-50% at base speed); see Creature::applySlowedLevels.
 
@@ -81,7 +84,13 @@ std::optional<OnHitRule> onHitRule(int subtype) {
     }
 }
 
-OnHitRoll resolveOnHitRoll(resource::ITwoDAs &twoDas, int subtype, int param1Value, int costValue, const OnHitRule &rule) {
+OnHitRoll resolveOnHitRoll(
+    resource::ITwoDAs &twoDas,
+    int subtype,
+    int param1Value,
+    int costValue,
+    const OnHitRule &rule,
+    uint8_t costTable) {
     OnHitRoll roll;
     roll.chance = rule.chance;
     if (rule.timed) {
@@ -93,6 +102,10 @@ OnHitRoll resolveOnHitRoll(resource::ITwoDAs &twoDas, int subtype, int param1Val
             roll.chance = durations->getInt(param1Value, "effectchance", 0);
             roll.durationRounds = durations->getInt(param1Value, "durationrounds", 0);
         }
+    }
+    if (costTable == Item::kDirectOnHitDCCostTable) {
+        roll.saveDC = std::clamp(costValue, 10, 40);
+        return roll;
     }
     std::string dcTableName = "iprp_onhitdc";
     if (auto costTables = twoDas.get("iprp_costtable")) {
@@ -107,9 +120,16 @@ OnHitRoll resolveOnHitRoll(resource::ITwoDAs &twoDas, int subtype, int param1Val
     return roll;
 }
 
-void applyOnHitProperties(Game &game, ServicesView &services, Creature &attacker, const Item &weapon, Creature &target) {
+void applyOnHitProperties(
+    Game &game,
+    ServicesView &services,
+    Creature &attacker,
+    const Item &weapon,
+    Creature &target,
+    bool customOnly) {
     auto &twoDas = services.resource.twoDas;
-    for (const auto &property : weapon.properties()) {
+    const auto &propList = customOnly ? weapon.customProperties() : weapon.properties();
+    for (const auto &property : propList) {
         if (property.propertyName != static_cast<uint16_t>(ItemProperty::OnHitProperties) ||
             !weapon.isPropertyActive(property)) {
             continue;
@@ -118,15 +138,26 @@ void applyOnHitProperties(Game &game, ServicesView &services, Creature &attacker
         if (!rule) {
             continue;
         }
-        OnHitRoll roll = resolveOnHitRoll(twoDas, property.subtype, property.paramValue, property.costValue, *rule);
-        if (rule->timed && (roll.chance <= 0 || roll.durationRounds <= 0)) {
+        OnHitRule effRule = *rule;
+        if (static_cast<OnHitKind>(property.subtype) == OnHitKind::AbilityDrain &&
+            static_cast<Ability>(property.paramValue) == Ability::Constitution) {
+            effRule.save = kFortitude;
+        }
+        OnHitRoll roll = resolveOnHitRoll(
+            twoDas,
+            property.subtype,
+            property.paramValue,
+            property.costValue,
+            effRule,
+            property.costTable);
+        if (effRule.timed && (roll.chance <= 0 || roll.durationRounds <= 0)) {
             continue;
         }
         if (roll.chance < 100 && randomInt(0, 99) >= roll.chance) {
             continue;
         }
         // Versus the attacker, so a tuned boss's Legendary Resistance (RAID-3) can answer it.
-        if (rule->save != 0 && target.rollSavingThrowVersus(rule->save, roll.saveDC, rule->saveType, &attacker)) {
+        if (effRule.save != 0 && target.rollSavingThrowVersus(effRule.save, roll.saveDC, effRule.saveType, &attacker)) {
             continue;
         }
         float duration = static_cast<float>(roll.durationRounds) * kRoundSeconds;
@@ -159,19 +190,42 @@ void applyOnHitProperties(Game &game, ServicesView &services, Creature &attacker
             // to other sources' levels.
             target.applySlowedLevels(1, duration, source);
             break;
-        case OnHitKind::AbilityDrain:
-            target.applyEffect(
-                game.newEffect<AbilityDecreaseEffect>(static_cast<Ability>(property.paramValue), 1),
-                DurationType::Temporary, kAbilityDrainSeconds);
+        case OnHitKind::AbilityDrain: {
+            const int abilityIdx = static_cast<int>(property.paramValue);
+            std::vector<EffectId> toRemove;
+            for (const EffectInstance *applied : target.flatEffects()) {
+                if (applied &&
+                    applied->type() == EffectType::AbilityDecrease &&
+                    applied->spellId == kOnHitAbilityDrainSpellId &&
+                    applied->integerParameter(0, -1) == abilityIdx &&
+                    applied->id != kUnassignedEffectId) {
+                    toRemove.push_back(applied->id);
+                }
+            }
+            for (EffectId id : toRemove) {
+                target.removeEffectsById(id);
+            }
+            auto drain = game.newEffect<AbilityDecreaseEffect>(static_cast<Ability>(property.paramValue), 1);
+            drain->setSaveFacingCreator(source);
+            drain->setSaveFacingSpellId(static_cast<int32_t>(kOnHitAbilityDrainSpellId));
+            target.applyEffect(std::move(drain), DurationType::Temporary, kAbilityDrainSeconds);
             break;
+        }
         case OnHitKind::ItemPoison: {
             std::optional<PoisonProfile> profile;
-            if (auto poison = twoDas.get("poison")) {
-                profile = loadPoisonProfile(*poison, property.paramValue);
+            if (auto poison = twoDas.get("poison"); poison && poison->getRowCount() > 0) {
+                int rowIdx = static_cast<int>(property.paramValue);
+                if (rowIdx < 0 || rowIdx >= poison->getRowCount()) {
+                    rowIdx = 0;
+                }
+                profile = loadPoisonProfile(*poison, rowIdx);
             }
-            target.applyEffect(
-                game.newEffect<PoisonEffect>(static_cast<Poison>(property.paramValue), std::move(profile)),
-                DurationType::Permanent);
+            if (profile && property.costTable == Item::kDirectOnHitDCCostTable) {
+                profile->saveDC = roll.saveDC;
+            }
+            auto eff = game.newEffect<PoisonEffect>(static_cast<Poison>(property.paramValue), std::move(profile));
+            eff->setSaveFacingCreator(source);
+            target.applyEffect(std::move(eff), DurationType::Permanent);
             break;
         }
         case OnHitKind::InstantDeath:

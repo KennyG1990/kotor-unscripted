@@ -218,7 +218,8 @@ void Regeneration::updateCreature(Creature &creature, float dt, bool partyMember
         return;
     }
     const bool disabled = _game.party().persistedState().regenerationDisabled;
-    const int itemHitPoints = disabled ? 0 : creature.getItemRegeneration(false);
+    const bool healBlocked = creature.isHealBlocked();
+    const int itemHitPoints = (disabled || healBlocked) ? 0 : creature.getItemRegeneration(false);
     const int itemForcePoints = creature.getItemRegeneration(true);
     if (!partyMember && itemHitPoints == 0 && itemForcePoints == 0) {
         _states.erase(creature.id());
@@ -247,7 +248,7 @@ void Regeneration::updateCreature(Creature &creature, float dt, bool partyMember
         subject.vitalityModifierEffects = creature.getVitalityRegenModifierCount();
         subject.forceModifierPercent = creature.getForcePointRegenPercent();
         subject.maxForcePoints = creature.maxForcePoints();
-        if (!disabled) {
+        if (!disabled && !healBlocked) {
             hitPointsPerSecond += natural * naturalHitPointsPerSecond(rules, subject);
         }
         forcePointsPerSecond += natural * naturalForcePointsPerSecond(rules, subject);
@@ -255,11 +256,15 @@ void Regeneration::updateCreature(Creature &creature, float dt, bool partyMember
 
     auto &state = _states[creature.id()];
 
-    // Current values include the temporary pools; the maxima do not.
-    const int hitPointCap = creature.maxHitPoints() + creature.temporaryHitPoints();
-    int hitPoints = regenerateTowards(state.hitPoints, hitPointsPerSecond, dt, creature.currentHitPoints(), hitPointCap);
-    if (hitPoints > creature.currentHitPoints()) {
-        creature.setCurrentHitPoints(hitPoints);
+    if (!healBlocked) {
+        // Current values include the temporary pools; the maxima do not.
+        const int hitPointCap = creature.maxHitPoints() + creature.temporaryHitPoints();
+        int hitPoints = regenerateTowards(state.hitPoints, hitPointsPerSecond, dt, creature.currentHitPoints(), hitPointCap);
+        if (hitPoints > creature.currentHitPoints()) {
+            creature.setCurrentHitPoints(hitPoints);
+        }
+    } else {
+        state.hitPoints.reset();
     }
     const int forceCap = creature.maxForcePoints() + creature.temporaryForcePoints();
     int force = regenerateTowards(state.forcePoints, forcePointsPerSecond, dt, creature.currentForce(), forceCap);

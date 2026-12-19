@@ -112,11 +112,47 @@ class CombatLoopMixin:
                         self.broadcast_world_event(cres['message'])
                     break
 
+    def _tick_bloodied_traits(self, by_id):
+        tracked = getattr(self, '_bloodied_tracked', None)
+        if not tracked or not by_id:
+            return
+        for cid, entry in list(tracked.items()):
+            obj = by_id.get(cid)
+            if obj is None:
+                misses = int(entry.get('missing_polls', 0)) + 1
+                entry['missing_polls'] = misses
+                if misses < 30:
+                    continue
+                try:
+                    obj = self._sandbox_op('npc_status', int(cid))
+                except RuntimeError:
+                    tracked.pop(cid, None)
+                    continue
+                if not isinstance(obj, dict) or obj.get('dead') or (obj.get('hp') is not None and int(obj.get('hp')) <= 0):
+                    tracked.pop(cid, None)
+                    continue
+            entry['missing_polls'] = 0
+            if obj.get('dead') or (obj.get('hp') is not None and int(obj.get('hp')) <= 0):
+                tracked.pop(cid, None)
+                continue
+            if entry.get('bloodied'):
+                continue
+            hp = obj.get('hp')
+            maxhp = obj.get('maxhp')
+            if hp is not None and maxhp is not None and int(maxhp) > 0 and int(hp) * 2 < int(maxhp):
+                halved = max(0.25, round(float(entry.get('base_dmg_mult', 1.0)) * 0.5, 3))
+                try:
+                    self._sandbox_op('tune_npc', int(cid), '-', '-', '-', '-', '-', '-', f'{halved:.3f}')
+                except RuntimeError:
+                    continue
+                entry['bloodied'] = True
+
     def _update_combat_and_spawns(self, net, dump, now, *, guest_actions=None):
         by_id = {x.get('id'): x for x in (dump.get('nearby') or []) if isinstance(x, dict) and x.get('id')}
         clients = net.get('clients') or []
         self._sync_guest_party_and_pvp(clients, now)
         self._poll_hostile_combat_barks(by_id, clients, now)
+        self._tick_bloodied_traits(by_id)
         living_guests = [
             c for c in clients
             if (c.get('guest') or {}).get('hp', 0) > 0

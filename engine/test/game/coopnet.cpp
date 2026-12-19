@@ -16823,4 +16823,129 @@ TEST_F(CoopDedicatedSessionTest, combat6_rifle_crit_log_and_class_improvements_s
     EXPECT_TRUE(sawRifleLog);
 }
 
+TEST_F(CoopDedicatedSessionTest, foe1_npc_trait_and_forge_policy_sync) {
+    auto makeTwoDa = [](const std::vector<std::string> &cols, const std::vector<std::vector<std::string>> &rows) {
+        TwoDA::Builder b;
+        b.columns(cols);
+        for (const auto &r : rows) b.row(r);
+        return std::shared_ptr<TwoDA>(b.build());
+    };
+    constexpr int kFoe1ClawBase = 22;
+    constexpr int kFoe1HideBase = 23;
+    std::vector<std::vector<std::string>> biRows(kFoe1HideBase + 1, std::vector<std::string>(15, "-1"));
+    biRows[kCombat3SaberBase] = {"1.5", "2", "2", "2", "8", "48", "w_lghtsbr", "1", "1", "2", "-1", "", "3", "-1", "-1"};
+    biRows[kFoe1ClawBase] = {"1.5", "2", "2", "4", "6", "0x1C000", "w_claw", "1", "1", "1", "-1", "", "1", "-1", "-1"};
+    biRows[kFoe1HideBase] = {"0", "0", "0", "0", "0", "0x20000", "a_crhide", "0", "0", "0", "-1", "", "1", "-1", "-1"};
+    auto bi2da = makeTwoDa(
+        {"maxattackrange", "crithitmult", "critthreat", "damageflags", "dietoroll",
+         "equipableslots", "itemclass", "numdice", "weapontype", "weaponwield",
+         "ammunitiontype", "bodyvar", "weaponsize", "reqfeat0", "focfeat"},
+        biRows);
+    std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
+    costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
+    costTables[5] = {"iprp_immuncost", "ImmunCost", "0"};
+    costTables[12] = {"iprp_neg5cost", "Neg5", "0"};
+    costTables[25] = {"iprp_onhitdc", "OnHitDC", "0"};
+    auto ct2da = makeTwoDa({"name", "label", "clientload"}, costTables);
+    auto immCost2da = makeTwoDa({"name", "label", "cost", "value"},
+                                {{"0", "5", "5", "5"}, {"1", "10", "10", "10"}, {"2", "15", "15", "15"},
+                                 {"3", "25", "25", "25"}, {"4", "50", "50", "50"}});
+    auto dmgType2da = makeTwoDa({"label"},
+                                {{"Bludgeoning"}, {"Piercing"}, {"Slashing"}, {"Universal"},
+                                 {"Acid"}, {"Cold"}, {"LightSide"}, {"Electrical"},
+                                 {"Fire"}, {"DarkSide"}, {"Sonic"}, {"Ion"}, {"Energy"}});
+    auto ohDc2da = makeTwoDa({"name", "label", "value"}, {{"0", "10", "10"}, {"1", "14", "14"}, {"2", "18", "18"}});
+    auto poison2da = makeTwoDa(
+        {"name", "label", "dc_save", "duration", "period", "dam_hp", "dam_fp",
+         "dam_str", "dam_dex", "dam_con", "dam_int", "dam_wis", "dam_chr", "abil_dur"},
+        {{"0", "POISON_0", "10", "30", "3", "2", "0", "0", "0", "0", "0", "0", "0", "0"},
+         {"1", "POISON_1", "12", "30", "3", "2", "0", "0", "0", "0", "0", "0", "0", "0"},
+         {"2", "POISON_2", "14", "30", "3", "2", "0", "0", "0", "0", "0", "0", "0", "0"},
+         {"3", "POISON_MILD", "15", "30", "3", "3", "0", "0", "0", "0", "0", "0", "0", "0"}});
+
+    ON_CALL(_engine.resourceModule().twoDas(), get("baseitems")).WillByDefault(Return(bi2da));
+    ON_CALL(_engine.resourceModule().twoDas(), get("iprp_costtable")).WillByDefault(Return(ct2da));
+    ON_CALL(_engine.resourceModule().twoDas(), get("iprp_immuncost")).WillByDefault(Return(immCost2da));
+    ON_CALL(_engine.resourceModule().twoDas(), get("iprp_damagetype")).WillByDefault(Return(dmgType2da));
+    ON_CALL(_engine.resourceModule().twoDas(), get("iprp_onhitdc")).WillByDefault(Return(ohDc2da));
+    ON_CALL(_engine.resourceModule().twoDas(), get("poison")).WillByDefault(Return(poison2da));
+
+    auto stunSpell = std::make_shared<Spell>();
+    stunSpell->type = static_cast<SpellType>(46);
+    stunSpell->userType = 1;
+    stunSpell->label = "FORCE_POWER_STUN";
+    ON_CALL(_engine.gameModule().spells(), get(static_cast<SpellType>(46))).WillByDefault(Return(stunSpell));
+
+    auto saberUti = Gff::Builder()
+                        .field(Gff::Field::newCExoString("Tag", "mock_saber"))
+                        .field(Gff::Field::newResRef("TemplateResRef", "mock_saber"))
+                        .field(Gff::Field::newInt("BaseItem", kCombat3SaberBase))
+                        .field(Gff::Field::newWord("StackSize", 1))
+                        .build();
+    ON_CALL(_engine.resourceModule().gffs(), get("mock_saber", ResType::Uti)).WillByDefault(Return(saberUti));
+
+    _password = "tableword";
+    join(sampleGuest());
+    tick();
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+
+    // Forge policy rejections for player characters.
+    boost::json::object out;
+    EXPECT_NE("", _session->hostSandboxOp(
+                      {"forge_item", "Alice",
+                       encodeBase64(R"({"resref":"mock_saber","craft_id":"foe1_p_imm","name":"BadImm","props":[{"kind":"damage_immunity_pct","subtype":"energy","value":50}]})")},
+                      out));
+    EXPECT_NE("", _session->hostSandboxOp(
+                      {"forge_item", "Alice",
+                       encodeBase64(R"({"resref":"mock_saber","craft_id":"foe1_p_dc","name":"BadDC","props":[{"kind":"on_hit","subtype":"poison","value":25}]})")},
+                      out));
+
+    // Target rejections on guest / humanoid.
+    EXPECT_NE("", _session->hostSandboxOp({"npc_trait", std::to_string(alice->id()), encodeBase64(R"({"pack_tactics":true})")}, out));
+    auto humanoid = addCreature("humanoid_foe", {4.0f, 0.0f, 0.0f}, Faction::Hostile1);
+    EXPECT_NE("", _session->hostSandboxOp({"npc_trait", std::to_string(humanoid->id()), encodeBase64(R"({"pack_tactics":true})")}, out));
+
+    // Apply Gizka Swarm trait package and verify npc_status + heal blocking.
+    auto gizka = addCreature("c_gizka", {5.0f, 0.0f, 0.0f}, Faction::Hostile1);
+    gizka->setMaxHitPoints(100);
+    gizka->setCurrentHitPoints(40);
+    ASSERT_TRUE(gizka->equip(InventorySlots::cWeaponR, makeCombat3Weapon(*_game, "gizka_claw", kFoe1ClawBase)));
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"npc_trait", std::to_string(gizka->id()),
+                       encodeBase64(R"({"hide":[{"kind":"immunity","subtype":"stun"}],"pack_tactics":true,"no_heal":true,"half_damage_when_bloodied":true})")},
+                      out));
+    boost::json::object stOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"npc_status", std::to_string(gizka->id())}, stOut));
+    EXPECT_TRUE(stOut.at("pack_tactics").as_bool());
+    EXPECT_TRUE(stOut.at("heal_blocked").as_bool());
+    EXPECT_TRUE(stOut.at("half_damage_when_bloodied").as_bool());
+
+    // Apply Terentatek save_edge & verify Force Stun (46) logs Advantage (" (adv ") to guest chat.
+    auto teren = addCreature("kor34_teren", {6.0f, 0.0f, 0.0f}, Faction::Hostile1);
+    teren->setMaxHitPoints(300);
+    teren->setCurrentHitPoints(300);
+    ASSERT_TRUE(teren->equip(InventorySlots::cWeaponR, makeCombat3Weapon(*_game, "teren_claw", kFoe1ClawBase)));
+    ASSERT_EQ("", _session->hostSandboxOp(
+                      {"npc_trait", std::to_string(teren->id()),
+                       encodeBase64(R"({"hide":[{"kind":"save_edge","subtype":"vs_force_power","value":"adv"}]})")},
+                      out));
+    _client.inbox.clear();
+    teren->setForcedNextD20(16);
+    EXPECT_TRUE(teren->rollSavingThrowVersus(
+        1 /* Fortitude */, 15, SavingThrowType::MindAffecting, alice.get(),
+        tactical_abilities::CcCategory::Stun, false, 0, 46));
+    exchange();
+
+    bool sawAdv = false;
+    for (const auto &lg : _client.take<net::ChatMessage>(net::MessageType::ChatMessage)) {
+        if (lg.name == "Combat" && lg.text.find("Fortitude save") != std::string::npos && lg.text.find(" (adv ") != std::string::npos) {
+            sawAdv = true;
+        }
+    }
+    EXPECT_TRUE(sawAdv);
+}
+
+
 

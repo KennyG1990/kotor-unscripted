@@ -2494,7 +2494,8 @@ bool buildAllowlistedCraftProperty(
     const boost::json::object &obj,
     Item::PropertyEntry &entry,
     std::string &err,
-    bool k2Available = false) {
+    bool k2Available = false,
+    bool npc = false) {
 
     entry = Item::PropertyEntry();
     entry.chanceAppear = 100;
@@ -2756,6 +2757,29 @@ bool buildAllowlistedCraftProperty(
         return true;
     }
 
+    if (kind == "damage_immunity_pct") {
+        if (!npc) {
+            err = "damage_immunity_pct is restricted to NPC traits";
+            return false;
+        }
+        int v = intVal(0);
+        if (v != 25 && v != 50) {
+            err = "damage_immunity_pct value must be 25 or 50";
+            return false;
+        }
+        entry.propertyName = static_cast<uint16_t>(ItemProperty::ImmunityDamageType);
+        if (!findDamageTypeSubtype(twoDas, subtypeStr, entry.subtype)) {
+            err = "invalid damage_immunity_pct subtype '" + subtypeStr + "'";
+            return false;
+        }
+        entry.costTable = findCostTableIndex(twoDas, "iprp_immuncost", 5);
+        if (!findCostRowByInt(twoDas, "iprp_immuncost", {"value", "cost"}, v, entry.costValue)) {
+            err = "iprp_immuncost missing row for " + std::to_string(v);
+            return false;
+        }
+        return true;
+    }
+
     if (kind == "on_hit") {
         int rawDc = intVal(14);
         OnHitKind ohKind = OnHitKind::Slow;
@@ -2775,19 +2799,26 @@ bool buildAllowlistedCraftProperty(
         }
         bool isHardCc = (ohKind == OnHitKind::Stun || ohKind == OnHitKind::Paralyze ||
                          ohKind == OnHitKind::Confusion || ohKind == OnHitKind::Fear);
-        int maxDc = isHardCc ? 14 : 18;
+        int maxDc = npc ? 40 : (isHardCc ? 14 : 18);
         if (rawDc < 10 || rawDc > maxDc) {
-            err = isHardCc
-                      ? "on_hit hard-CC DC must be 10..14 (boss stunlock cap)"
-                      : "on_hit DC must be 10..18";
+            err = npc
+                      ? "on_hit NPC DC must be 10..40"
+                      : (isHardCc
+                             ? "on_hit hard-CC DC must be 10..14 (boss stunlock cap)"
+                             : "on_hit DC must be 10..18");
             return false;
         }
         entry.propertyName = static_cast<uint16_t>(ItemProperty::OnHitProperties);
         entry.subtype = static_cast<uint16_t>(ohKind);
-        entry.costTable = findCostTableIndex(twoDas, "iprp_onhitdc", 25);
-        if (!findClosestRowByInt(twoDas, "iprp_onhitdc", {"value", "cost"}, rawDc, 10, maxDc, entry.costValue)) {
-            err = "iprp_onhitdc missing DC row";
-            return false;
+        if (npc) {
+            entry.costTable = Item::kDirectOnHitDCCostTable;
+            entry.costValue = static_cast<uint16_t>(rawDc);
+        } else {
+            entry.costTable = findCostTableIndex(twoDas, "iprp_onhitdc", 25);
+            if (!findClosestRowByInt(twoDas, "iprp_onhitdc", {"value", "cost"}, rawDc, 10, maxDc, entry.costValue)) {
+                err = "iprp_onhitdc missing DC row";
+                return false;
+            }
         }
         if (timed) {
             entry.paramTable = 1;
@@ -2806,12 +2837,12 @@ bool buildAllowlistedCraftProperty(
             entry.paramTable = 0;
             entry.paramValue = static_cast<uint8_t>(std::clamp(ab, 0, 5));
         } else {
-            int p = 0;
+            int p = npc ? 3 : 0;
             if (obj.contains("param") && (obj.at("param").is_int64() || obj.at("param").is_uint64())) {
                 p = static_cast<int>(obj.at("param").to_number<int64_t>());
             }
             entry.paramTable = 0;
-            entry.paramValue = static_cast<uint8_t>(std::clamp(p, 0, 5));
+            entry.paramValue = static_cast<uint8_t>(std::clamp(p, 0, npc ? 255 : 5));
         }
         return true;
     }
@@ -3876,16 +3907,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         std::string hpSpec = boost::trim_copy(args[2]);
         int desiredMaxHp = creature->maxHitPoints();
+        bool healBlocked = false;
         if (!hpSpec.empty() && hpSpec != "-") {
             if (hpSpec.front() == '+') {
                 int healDelta = 0;
                 if (!parseInt(hpSpec.substr(1), healDelta) || healDelta <= 0) {
                     return "coopsandbox tune_npc: invalid heal delta";
                 }
-                healDelta = std::clamp(healDelta, 1, 50000);
-                int actualCap = std::max(1, creature->maxHitPoints()) + creature->temporaryHitPoints();
-                int curHp = std::max(0, creature->currentHitPoints());
-                creature->setCurrentHitPoints(std::min(actualCap, curHp + healDelta));
+                if (creature->isHealBlocked()) {
+                    _game.floatingText().addMessage(*creature, "HEAL BLOCKED");
+                    healBlocked = true;
+                } else {
+                    healDelta = std::clamp(healDelta, 1, 50000);
+                    int actualCap = std::max(1, creature->maxHitPoints()) + creature->temporaryHitPoints();
+                    int curHp = std::max(0, creature->currentHitPoints());
+                    creature->setCurrentHitPoints(std::min(actualCap, curHp + healDelta));
+                }
             } else {
                 bool isMult = false;
                 std::string numStr = hpSpec;
@@ -4090,6 +4127,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ai_profile"] = tactical::tacticalAIProfileName(creature->tacticalAIProfile());
         out["spells_added"] = std::move(spellsAdded);
         out["feats_added"] = std::move(featsAdded);
+        if (healBlocked) {
+            out["healBlocked"] = true;
+        }
         return "";
     }
 
@@ -5621,6 +5661,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["downed"] = creature->isDead();
         out["being_revived"] = _reviveManager.isTargetBeingRevived(creature->id());
         out["revive_grace_active"] = creature->isReviveGraceActive();
+        out["pack_tactics"] = creature->hasPackTactics();
+        out["heal_blocked"] = creature->isHealBlocked();
+        out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
         return "";
     }
 
@@ -8703,9 +8746,24 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         std::string craftId = boost::trim_copy(reqStr("craft_id"));
         std::string customName = boost::trim_copy(reqStr("name"));
         std::string makerMark = boost::trim_copy(reqStr("maker_mark"));
-        if (resref.empty() || resref.size() > 16 ||
-            !_game.services().resource.gffs.get(resref, resource::ResType::Uti)) {
+        auto utiGff = (resref.empty() || resref.size() > 16)
+                          ? nullptr
+                          : _game.services().resource.gffs.get(resref, resource::ResType::Uti);
+        if (!utiGff) {
             return "coopsandbox forge_item: invalid or unknown item blueprint '" + resref + "'";
+        }
+        constexpr int kCreatureNaturalSlotMask =
+            (1 << InventorySlots::cWeaponL) |
+            (1 << InventorySlots::cWeaponR) |
+            (1 << InventorySlots::cWeaponB) |
+            (1 << InventorySlots::cArmour);
+        const int baseItem = utiGff->getInt("BaseItem", -1);
+        if (baseItem >= 0) {
+            if (auto baseItems = _game.services().resource.twoDas.get("baseitems")) {
+                if ((baseItems->getInt(baseItem, "equipableslots", 0) & kCreatureNaturalSlotMask) != 0) {
+                    return "coopsandbox forge_item: creature natural item blueprint '" + resref + "' is forbidden";
+                }
+            }
         }
         if (craftId.empty() || craftId.size() > kMaxCraftIdBytes ||
             customName.size() > kMaxCraftNameBytes || makerMark.size() > kMaxMakerMarkBytes) {
@@ -9188,6 +9246,221 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->resetCombatStats();
             out["reset"] = true;
         }
+        return "";
+    }
+
+    if (op == "npc_trait") {
+        if (args.size() < 3) {
+            return "Usage: coopsandbox npc_trait <obj_id> <base64_json>";
+        }
+        int objIdInt = 0;
+        if (!parseInt(args[1], objIdInt) || objIdInt <= 0) {
+            return "coopsandbox npc_trait: invalid object id";
+        }
+        auto creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
+        if (!creature || !creature->isRuntimeLive()) {
+            return "coopsandbox npc_trait: no such creature";
+        }
+        if (isPlayerControlled(creature->id()) || isStandIn(creature->id()) || _game.party().isMember(*creature)) {
+            return "coopsandbox npc_trait: cannot apply traits to a player or party member";
+        }
+        const auto mercIt = _sandboxInteractables.find(creature->id());
+        if ((mercIt != _sandboxInteractables.end() && boost::istarts_with(mercIt->second, "merc_")) ||
+            boost::istarts_with(creature->tag(), "merc_")) {
+            return "coopsandbox npc_trait: cannot apply traits to a mercenary";
+        }
+        if (creature->faction() == Faction::Player ||
+            creature->faction() == Faction::Friendly1 ||
+            creature->faction() == Faction::Friendly2) {
+            return "coopsandbox npc_trait: cannot apply traits to a friendly or player-faction creature";
+        }
+        if (creature->isDead()) {
+            return "coopsandbox npc_trait: creature is dead";
+        }
+
+        auto isCreatureWeaponItem = [](const Item &it) {
+            return it.isEquippable(InventorySlots::cWeaponL) ||
+                   it.isEquippable(InventorySlots::cWeaponR) ||
+                   it.isEquippable(InventorySlots::cWeaponB);
+        };
+        auto existingHide = creature->getEquippedItem(InventorySlots::cArmour);
+        std::vector<std::shared_ptr<Item>> claws;
+        for (int slot : {InventorySlots::cWeaponL, InventorySlots::cWeaponR, InventorySlots::cWeaponB}) {
+            auto claw = creature->getEquippedItem(slot);
+            if (claw && std::find(claws.begin(), claws.end(), claw) == claws.end()) {
+                claws.push_back(std::move(claw));
+            }
+        }
+        // Retail creature UTC claws (baseitems rows 81-83, equipableslots 0x1C030) are loaded by
+        // Creature::deserializeEquipment into rightWeapon/leftWeapon; accept only creature-slottable weapons here.
+        for (int slot : {InventorySlots::rightWeapon, InventorySlots::leftWeapon}) {
+            auto w = creature->getEquippedItem(slot);
+            if (w && isCreatureWeaponItem(*w) && std::find(claws.begin(), claws.end(), w) == claws.end()) {
+                claws.push_back(std::move(w));
+            }
+        }
+        if (!existingHide && claws.empty()) {
+            return "coopsandbox npc_trait: creature has no hide and no claws";
+        }
+
+        if (args[2].size() > 8192) {
+            return "coopsandbox npc_trait: payload too large";
+        }
+        boost::json::value parsed;
+        try {
+            parsed = boost::json::parse(decodeBase64(args[2]));
+        } catch (const std::exception &e) {
+            return std::string("coopsandbox npc_trait: ") + e.what();
+        }
+        if (!parsed.is_object()) {
+            return "coopsandbox npc_trait: expected json object";
+        }
+        const auto &spec = parsed.as_object();
+        for (const auto &kv : spec) {
+            const auto k = kv.key();
+            if (k != "hide" && k != "claws" && k != "pack_tactics" &&
+                k != "no_heal" && k != "half_damage_when_bloodied") {
+                return "coopsandbox npc_trait: unknown key '" + std::string(k) + "'";
+            }
+        }
+
+        const bool k2Available = _game.isTSL() || _game.services().resource.k2Merge != nullptr;
+        auto parsePropArray = [&](const char *fieldName, std::vector<Item::PropertyEntry> &dst) -> std::string {
+            if (!spec.contains(fieldName)) {
+                return "";
+            }
+            const auto &val = spec.at(fieldName);
+            if (!val.is_array()) {
+                return std::string("coopsandbox npc_trait: ") + fieldName + " must be array";
+            }
+            const auto &arr = val.as_array();
+            if (arr.size() > Item::kMaxCustomProperties) {
+                return std::string("coopsandbox npc_trait: ") + fieldName +
+                       " exceeds max " + std::to_string(Item::kMaxCustomProperties);
+            }
+            for (const auto &pv : arr) {
+                if (!pv.is_object()) {
+                    return std::string("coopsandbox npc_trait: each ") + fieldName + " prop must be object";
+                }
+                Item::PropertyEntry entry;
+                std::string perr;
+                if (!buildAllowlistedCraftProperty(_game.services(), pv.as_object(), entry, perr, k2Available, /*npc=*/true)) {
+                    return std::string("coopsandbox npc_trait: ") + perr;
+                }
+                dst.push_back(entry);
+            }
+            return "";
+        };
+
+        std::vector<Item::PropertyEntry> hideProps;
+        if (std::string perr = parsePropArray("hide", hideProps); !perr.empty()) {
+            return perr;
+        }
+        std::vector<Item::PropertyEntry> clawProps;
+        if (std::string perr = parsePropArray("claws", clawProps); !perr.empty()) {
+            return perr;
+        }
+        if (!clawProps.empty() && claws.empty()) {
+            return "coopsandbox npc_trait: creature has no claws for claw properties";
+        }
+
+        auto parseBoolOpt = [&](const char *fieldName, bool &hasVal, bool &valOut) -> std::string {
+            if (!spec.contains(fieldName)) {
+                return "";
+            }
+            if (!spec.at(fieldName).is_bool()) {
+                return std::string("coopsandbox npc_trait: ") + fieldName + " must be boolean";
+            }
+            hasVal = true;
+            valOut = spec.at(fieldName).as_bool();
+            return "";
+        };
+        bool hasPackTactics = false, packTactics = false;
+        bool hasNoHeal = false, noHeal = false;
+        bool hasHalfDamageBloodied = false, halfDamageBloodied = false;
+        if (std::string perr = parseBoolOpt("pack_tactics", hasPackTactics, packTactics); !perr.empty()) {
+            return perr;
+        }
+        if (std::string perr = parseBoolOpt("no_heal", hasNoHeal, noHeal); !perr.empty()) {
+            return perr;
+        }
+        if (std::string perr = parseBoolOpt("half_damage_when_bloodied", hasHalfDamageBloodied, halfDamageBloodied); !perr.empty()) {
+            return perr;
+        }
+
+        if (!hideProps.empty() && (!existingHide || existingHide->craftId() != "foe1_hide")) {
+            // Always synthesize a clean zero-base-property hide from baseitems.2da so retail g_i_crhide001
+            // built-in DR/immunities never contaminate FOE-1 creature trait packages.
+            std::shared_ptr<Item> hide;
+            if (auto baseItems = _game.services().resource.twoDas.get("baseitems")) {
+                int hideBaseRow = -1;
+                const int wantSlotMask = 1 << InventorySlots::cArmour;
+                for (int row = 0; row < baseItems->getRowCount(); ++row) {
+                    if ((baseItems->getInt(row, "equipableslots", 0) & wantSlotMask) != 0) {
+                        hideBaseRow = row;
+                        break;
+                    }
+                }
+                if (hideBaseRow >= 0) {
+                    auto gff = resource::Gff::Builder()
+                                   .field(resource::Gff::Field::newInt("BaseItem", hideBaseRow))
+                                   .field(resource::Gff::Field::newCExoString("Tag", "foe1_hide"))
+                                   .build();
+                    hide = _game.newItem(*gff, SerializedIdentityContext::templateResource("foe1_hide"));
+                }
+            }
+            if (!hide || !hide->isEquippable(InventorySlots::cArmour)) {
+                if (hide && hide->isRuntimeLive()) {
+                    _game.destroyRuntimeObjectGraph(hide);
+                }
+                return "coopsandbox npc_trait: failed to equip creature hide";
+            }
+            std::shared_ptr<Item> retiredHide;
+            if (existingHide) {
+                retiredHide = creature->takeEquippedItem(existingHide);
+            }
+            if (!creature->equip(InventorySlots::cArmour, hide)) {
+                if (hide->isRuntimeLive()) {
+                    _game.destroyRuntimeObjectGraph(hide);
+                }
+                if (retiredHide) {
+                    creature->equip(InventorySlots::cArmour, retiredHide);
+                }
+                return "coopsandbox npc_trait: failed to equip creature hide";
+            }
+            if (retiredHide && retiredHide->isRuntimeLive()) {
+                _game.destroyRuntimeObjectGraph(retiredHide);
+            }
+            existingHide = std::move(hide);
+        }
+
+        if (!hideProps.empty() && existingHide) {
+            existingHide->setCraftMetadata("foe1_hide", "", "", 0, Item::kNoDurability, hideProps);
+        }
+        if (!clawProps.empty()) {
+            for (const auto &claw : claws) {
+                claw->setCraftMetadata("foe1_claw", "", "", 0, Item::kNoDurability, clawProps);
+            }
+        }
+        if (hasPackTactics) {
+            creature->setPackTactics(packTactics);
+        }
+        if (hasNoHeal) {
+            creature->setPermanentHealBlock(noHeal);
+        }
+        if (hasHalfDamageBloodied) {
+            creature->setHalfDamageWhenBloodied(halfDamageBloodied);
+        }
+        creature->refreshEquippedItems();
+
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["hide_props"] = static_cast<int>(hideProps.size());
+        out["claw_props"] = static_cast<int>(clawProps.size());
+        out["claw_slots"] = static_cast<int>(claws.size());
+        out["pack_tactics"] = creature->hasPackTactics();
+        out["no_heal"] = creature->permanentHealBlock();
+        out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
         return "";
     }
 

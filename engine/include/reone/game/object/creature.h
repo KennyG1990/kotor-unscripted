@@ -1026,6 +1026,18 @@ public:
     bool isSteadyAimRooted() const { return !isDead() && _steadyAimRootSeconds > 0.0f; }
     float steadyAimRootSeconds() const { return _steadyAimRootSeconds; }
 
+    /** FOE-1: Creature trait package flags and healing-block timer. */
+    void setPackTactics(bool value) { _packTactics = value; }
+    bool hasPackTactics() const { return _packTactics; }
+    void setPermanentHealBlock(bool value) { _permanentHealBlock = value; }
+    bool permanentHealBlock() const { return _permanentHealBlock; }
+    void applyHealBlock(float seconds) {
+        _healBlockSeconds = std::max(_healBlockSeconds, std::max(0.0f, seconds));
+    }
+    bool isHealBlocked() const { return _permanentHealBlock || _healBlockSeconds > 0.0f; }
+    void setHalfDamageWhenBloodied(bool value) { _halfDamageWhenBloodied = value; }
+    bool halfDamageWhenBloodied() const { return _halfDamageWhenBloodied; }
+
     /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
     struct ShatterpointTarget {
         uint32_t id {0};
@@ -1733,6 +1745,10 @@ private:
     mutable float _steadyAimAdvSeconds {0.0f};
     float _steadyAimRootSeconds {0.0f};
     float _recentMoveBlockSeconds {0.0f};
+    bool _packTactics {false};
+    bool _permanentHealBlock {false};
+    float _healBlockSeconds {0.0f};
+    bool _halfDamageWhenBloodied {false};
     mutable ShatterpointState _shatterpoint;
     uint32_t _guardianGuardTargetId {0};
     float _guardianAuraTimer {0.0f};
