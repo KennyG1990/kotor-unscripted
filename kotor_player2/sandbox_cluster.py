@@ -1186,6 +1186,7 @@ class SandboxClusterCoordinator:
             self._close_shard(spawned, shutdown_sent=False)
             raise RuntimeError(f"Cluster shutting down during shard {zid} spawn.")
         host = spawned['host']
+        daemon = None
         try:
             zspec = sandbox_mod.ZONE_BY_ID.get(base_zid)
             shard_game_dir = self.k2_game_dir if (zspec is not None and zspec.game_id == 'k2') else self.game_dir
@@ -1227,10 +1228,10 @@ class SandboxClusterCoordinator:
                 daemon.market_gateway = zid == self.gateway_zone and not self.shards
             boot = daemon.initialize_world()
         except Exception:
-            self._close_shard(spawned, shutdown_sent=False)
+            self._close_shard(dict(spawned, daemon=daemon), shutdown_sent=False)
             raise
         if self._closing:
-            self._close_shard(spawned, shutdown_sent=False)
+            self._close_shard(dict(spawned, daemon=daemon), shutdown_sent=False)
             raise RuntimeError(f"Cluster shutting down during shard {zid} world init.")
         now = time.monotonic()
         return dict(
@@ -1651,6 +1652,14 @@ class SandboxClusterCoordinator:
         host = shard.get('host')
         proc = shard.get('proc')
         log_handle = shard.get('log_handle')
+        daemon = shard.get('daemon')
+        sim = getattr(daemon, 'society_sim', None) if daemon is not None else None
+        if sim is not None:
+            daemon.society_sim = None
+            try:
+                sim.close()
+            except Exception:
+                pass
         if host is not None:
             if not shutdown_sent:
                 try:

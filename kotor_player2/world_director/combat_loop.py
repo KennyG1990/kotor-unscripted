@@ -436,6 +436,13 @@ class CombatLoopMixin:
                     if math.dist(((c.get('guest') or {}).get('position') or slot_pos)[:2], slot_pos[:2]) <= 45.0
                 ]
                 self._on_mob_killed(camp, minfo, near, living_guests)
+                if getattr(self, 'society_sim', None) is not None:
+                    death_pos = (by_id.get(mid) or {}).get('pos') or slot_pos
+                    try:
+                        self.society_sim.on_mob_killed(self, mid, pos=death_pos, now=now)
+                    except Exception as err:
+                        if hasattr(self, '_log_admin'):
+                            self._log_admin(f'[SOCIETY-SIM] Kill hook error ignored: {err}')
                 if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None:
                     for nc in (near or living_guests):
                         nname = (nc.get('guest') or {}).get('name') or nc.get('name')
@@ -467,6 +474,12 @@ class CombatLoopMixin:
                     near,
                     living_guests,
                 )
+                if getattr(self, 'society_sim', None) is not None:
+                    try:
+                        self.society_sim.on_mob_killed(self, pmid, pos=ref_pos, now=now)
+                    except Exception as err:
+                        if hasattr(self, '_log_admin'):
+                            self._log_admin(f'[SOCIETY-SIM] Kill hook error ignored: {err}')
         self._respawn_due_patrols(now, living_guests=living_guests)
         self._tick_patrols(now, by_id)
         self._maintain_ambient_and_hq_npcs(now, by_id)

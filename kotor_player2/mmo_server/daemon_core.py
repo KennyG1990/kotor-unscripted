@@ -217,6 +217,7 @@ class DaemonCoreMixin:
         self.krayt_mgr = krayt_mod.KraytHuntManager()
         self.holodeck_mgr = raids_mod.HolodeckPracticeManager()
         self.bounty_mgr = bounties_mod.WeeklyBountyManager()
+        self.society_sim = None
         self.conquest_mgr = (
             conquest_mgr
             if conquest_mgr is not None
@@ -590,6 +591,12 @@ class DaemonCoreMixin:
             self.krayt_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.step(self, clients, by_id, now, polled_events=polled_events)
+        if getattr(self, 'society_sim', None) is not None:
+            try:
+                self.society_sim.step(self, by_id, clients, now)
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Step error ignored: {err}')
         active_guests = self._active_guest_rows(clients)
         self._step_short_rest_attunement(active_guests)
         self._publish_mmo_hud(active_guests, by_id, now, roster=raw.get("clients") or [])
@@ -696,6 +703,12 @@ class DaemonCoreMixin:
                 self.holodeck_mgr.cleanup(self)
             except Exception:
                 pass
+        if getattr(self, 'society_sim', None) is not None:
+            try:
+                self.society_sim.close()
+            except Exception:
+                pass
+            self.society_sim = None
         if hasattr(self.ai_router, 'shutdown'):
             self.ai_router.shutdown(wait=False)
         if getattr(self, '_owns_cluster_store', False) and getattr(self, 'cluster_store', None) is not None:

@@ -10,6 +10,7 @@ from .. import flashpoint as flashpoint_mod
 from .. import mmo_crafting as craft_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
+from .. import society_sim as sim_mod
 from .. import vendor_recovery
 from ..mmo_server import vaults
 
@@ -535,6 +536,24 @@ class WorldInitMixin:
                 ward_vulnerable_until=0.0,
             )
             self._spawn_world_boss()
+        prev_sim = getattr(self, 'society_sim', None)
+        if prev_sim is not None:
+            try:
+                prev_sim.close()
+            except Exception:
+                pass
+            self.society_sim = None
+        if (
+            not suppress_wild_spawns
+            and getattr(self.config, 'society_sim_enabled', False)
+            and self.zone.zone_id in sim_mod.PILOT_WILDERNESS_ZONES
+        ):
+            try:
+                self.society_sim = sim_mod.WildernessEcologyAdapter(self)
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Disabled on {self.zone.zone_id}: {err}')
+                self.society_sim = None
         self.broadcast_world_clock(self.world_hour, enabled=True)
         if self.transfer_callback is None:
             self.write_status()
