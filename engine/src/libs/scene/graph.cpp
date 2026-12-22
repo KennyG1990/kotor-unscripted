@@ -611,9 +611,27 @@ std::string resolveAtmosphereProfile(const graphics::GraphicsOptions &opt) {
     return profile;
 }
 
-bool sceneHasSkyboxMesh(const std::vector<MeshSceneNode *> &opaqueMeshes) {
-    for (const auto *meshNode : opaqueMeshes) {
-        if (meshNode && meshNode->isSkybox()) {
+bool nodeHasSkyboxMesh(const SceneNode &node) {
+    if (!node.isEnabled()) {
+        return false;
+    }
+    if (node.type() == SceneNodeType::Mesh) {
+        const auto &meshNode = static_cast<const MeshSceneNode &>(node);
+        if (meshNode.shouldRender() && !meshNode.isTransparent() && meshNode.isSkybox()) {
+            return true;
+        }
+    }
+    for (const auto &child : node.children()) {
+        if (child && nodeHasSkyboxMesh(*child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sceneRootsHaveSkyboxMesh(const std::list<std::shared_ptr<ModelSceneNode>> &roots) {
+    for (const auto &root : roots) {
+        if (root && nodeHasSkyboxMesh(*root)) {
             return true;
         }
     }
@@ -697,7 +715,7 @@ void SceneGraph::updatePresentation(float dt) {
     std::string atmosProfile = resolveAtmosphereProfile(_graphicsOpt);
     const AtmospherePalette *palette = atmospherePalette(atmosProfile);
     bool outdoorAtmos = _graphicsOpt.atmosphere && !guiScene && palette != nullptr &&
-                        sceneHasSkyboxMesh(_opaqueMeshes) && !_areaWeather.interior;
+                        sceneRootsHaveSkyboxMesh(_modelRoots) && !_areaWeather.interior;
     WeatherState ws;
     if (outdoorAtmos) {
         ws = evaluateDeterministicWeather(_graphicsOpt.weatherOverride, atmosProfile, _areaWeather, _windPower, _atmosTime, _weatherClock);
@@ -1652,7 +1670,7 @@ Texture &SceneGraph::render(const glm::ivec2 &dim) {
         auto camera = cameraNode->get().camera();
         std::string atmosProfile = resolveAtmosphereProfile(_graphicsOpt);
         const AtmospherePalette *palette = atmospherePalette(atmosProfile);
-        bool hasSkyMesh = (palette && _graphicsOpt.atmosphere && !guiScene) ? sceneHasSkyboxMesh(_opaqueMeshes) : false;
+        bool hasSkyMesh = (palette && _graphicsOpt.atmosphere && !guiScene) ? sceneRootsHaveSkyboxMesh(_modelRoots) : false;
         bool outdoorAtmos = _graphicsOpt.atmosphere && !guiScene && palette != nullptr && hasSkyMesh;
         bool indoorAtmos = _graphicsOpt.atmosphere && !guiScene && !outdoorAtmos;
 
@@ -1878,7 +1896,8 @@ Texture &SceneGraph::render(const glm::ivec2 &dim) {
                 globals.atmosZenithColor = glm::vec4(effZenith, effCov);
                 globals.atmosHorizonColor = glm::vec4(effHorizon, effDens);
                 globals.atmosShadowTint = glm::vec4(effShadowTint, palette->skyBlend);
-                globals.atmosParams = glm::vec4(1.0f, effHaze, effGodray, 0.0f);
+                float skyDayFactor = _graphicsOpt.dayNightCycle ? glm::clamp(1.0f - nightFactor, 0.0f, 1.0f) : 1.0f;
+                globals.atmosParams = glm::vec4(1.0f, effHaze, effGodray, skyDayFactor);
                 globals.weatherParams = glm::vec4(ws.precipIntensity, ws.wetness, ws.windScale, ws.lightningFlash);
                 globals.weatherConfig = glm::vec4(ws.precipType, ws.overcast, ws.windDir.x, ws.windDir.y);
             } else {

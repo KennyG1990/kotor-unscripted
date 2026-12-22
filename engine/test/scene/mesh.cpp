@@ -16,6 +16,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <glm/gtc/matrix_transform.hpp>
 
 #include "reone/graphics/animation.h"
 #include "reone/graphics/material.h"
@@ -25,10 +26,12 @@
 #include "reone/graphics/options.h"
 #include "reone/graphics/texture.h"
 #include "reone/graphics/types.h"
+#include "reone/graphics/uniforms.h"
 #include "reone/scene/graph.h"
 #include "reone/scene/node/mesh.h"
 #include "reone/scene/node/model.h"
 #include "reone/scene/render/pass.h"
+#include "reone/system/threadutil.h"
 
 #include "../fixtures/audio.h"
 #include "../fixtures/graphics.h"
@@ -684,4 +687,116 @@ TEST(MeshSceneNode, enhanced_diffuse_override_swaps_main_tex_preserves_features_
     fakeTextures.state = {2, false, 1.0f};
     meshAt("head").render(pass);
     EXPECT_EQ(headBase.get(), pass.lastMainTex);
+}
+
+namespace {
+
+class StubSkyRenderPipeline : public IRenderPipeline {
+public:
+    explicit StubSkyRenderPipeline(Texture &tex) :
+        _tex(tex) {}
+
+    void init() override {}
+    void reset() override {}
+    void inRenderPass(RenderPassName, std::function<void(IRenderPass &)>) override {}
+    Texture &render() override { return _tex; }
+
+private:
+    Texture &_tex;
+};
+
+} // namespace
+
+TEST(SceneGraph, outdoor_skybox_persists_in_render_when_containing_room_is_culled) {
+    reone::markMainThread();
+    GraphicsOptions graphicsOpt;
+    graphicsOpt.atmosphere = true;
+    graphicsOpt.shadows = true;
+    graphicsOpt.gradingProfile = "manaan";
+
+    MockRenderPipelineFactory pipelineFactory;
+    TestGraphicsModule graphicsModule;
+    TestAudioModule audioModule;
+    TestResourceModule resourceModule;
+    graphicsModule.init();
+    audioModule.init();
+    resourceModule.init();
+
+    Texture stubTex("stub_sky", TextureType::TwoDim, Texture::Properties {});
+    EXPECT_CALL(pipelineFactory, create(_, _))
+        .WillRepeatedly(testing::Invoke([&](RendererType, glm::ivec2) {
+            return std::make_unique<StubSkyRenderPipeline>(stubTex);
+        }));
+    GlobalUniforms capturedGlobals;
+    EXPECT_CALL(graphicsModule.uniforms(), setGlobals(_))
+        .WillRepeatedly(testing::Invoke([&](const std::function<void(GlobalUniforms &)> &fn) {
+            fn(capturedGlobals);
+        }));
+    EXPECT_CALL(graphicsModule.uniforms(), setScreenEffect(_))
+        .WillRepeatedly(Return());
+
+    auto skyTex = makeNamedTexture("lda_sky0001");
+    ON_CALL(resourceModule.textures(), get(_, _)).WillByDefault(Return(skyTex));
+    EXPECT_CALL(resourceModule.textures(), get(_, _)).WillRepeatedly(Return(skyTex));
+
+    auto scene = std::make_unique<SceneGraph>(
+        "test", pipelineFactory, graphicsOpt,
+        graphicsModule.services(), audioModule.services(), resourceModule.services());
+
+    auto camera = scene->newCamera();
+    camera->setPerspectiveProjection(glm::radians(55.0f), 1.0f, 0.1f, 250.0f);
+    camera->setLocalTransform(glm::mat4(1.0f));
+    scene->setActiveCamera(camera.get());
+
+    // Without any skybox root, outdoorAtmos / sun shadow remains inactive.
+    scene->updatePresentation(0.016f);
+    scene->render({64, 64});
+    EXPECT_FALSE(scene->isShadowLightDirectional());
+
+    // Add a Room model containing a skybox mesh, positioned beyond its draw distance so culling hides it.
+    auto root = std::make_shared<ModelNode>(0, "room_root", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, nullptr);
+    auto skyNode = std::make_shared<ModelNode>(1, "sky_g", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, root.get());
+    auto skyTm = std::make_shared<ModelNode::TriangleMesh>();
+    skyTm->render = true;
+    skyTm->diffuseMap = "lda_sky0001";
+    skyTm->mesh = makeBoxMesh(100.0f);
+    skyNode->setMesh(skyTm);
+    root->addChild(skyNode);
+
+    Model roomModel("room_sky", 0, root, {}, "", 1.0f);
+    auto roomSceneNode = scene->newModel(roomModel, ModelUsage::Room);
+    roomSceneNode->setLocalTransform(glm::translate(glm::mat4(1.0f), glm::vec3(-500.0f, 0.0f, 0.0f)));
+    roomSceneNode->setDrawDistance(10.0f);
+    scene->addRoot(roomSceneNode);
+
+    scene->updatePresentation(0.016f);
+    ASSERT_TRUE(roomSceneNode->isCulled()) << "room beyond draw distance must be culled before render";
+
+    scene->render({64, 64});
+    EXPECT_TRUE(scene->isShadowLightDirectional())
+        << "outdoor skybox detection across _modelRoots must keep outdoorAtmos active even when the skybox room is culled";
+    EXPECT_FLOAT_EQ(0.0f, capturedGlobals.shadowLightPosition.w);
+
+    // Explicit skyDayFactor in atmosParams.w must remain 1.0 at noon or with dayNightCycle=false even under storms,
+    // and drop cleanly to 0.0 at midnight.
+    graphicsOpt.gradingProfile = "kashyyyk";
+    graphicsOpt.weatherOverride = "storm";
+    graphicsOpt.dayNightCycle = true;
+    graphicsOpt.dayNightHour = 12.0f;
+    scene->render({64, 64});
+    EXPECT_FLOAT_EQ(1.0f, capturedGlobals.atmosParams.x);
+    EXPECT_FLOAT_EQ(1.0f, capturedGlobals.atmosParams.w);
+
+    graphicsOpt.dayNightCycle = false;
+    scene->render({64, 64});
+    EXPECT_FLOAT_EQ(1.0f, capturedGlobals.atmosParams.w);
+
+    graphicsOpt.dayNightCycle = true;
+    graphicsOpt.dayNightHour = 1.0f;
+    graphicsOpt.gradingProfile = "manaan";
+    scene->render({64, 64});
+    EXPECT_FLOAT_EQ(0.0f, capturedGlobals.atmosParams.w);
+
+    scene->clear();
+    scene.reset();
 }

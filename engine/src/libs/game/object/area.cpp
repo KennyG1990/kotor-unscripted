@@ -745,7 +745,7 @@ void Area::loadDoors(const resource::Gff &gff, const SerializedIdentityContext &
         if (identityContext.isSerializedState()) {
             door->captureSaveRecord(*doorGff, identityContext, {SaveRecordOriginKind::ActiveGitObject, _name});
         }
-        if (noStory && !door->isStatic() && door->linkedToModule().empty() &&
+        if (noStory && !door->isStatic() &&
             door->isLocked() && (door->plotFlag() || door->isKeyRequired())) {
             door->unsealPlotLockForSandbox();
             ++_sandboxUnsealedDoors;
@@ -880,7 +880,7 @@ void Area::purgeSandboxStoryObjects() {
                 continue;
             }
             auto &door = static_cast<Door &>(*obj);
-            if (!door.isStatic() && door.linkedToModule().empty() &&
+            if (!door.isStatic() &&
                 door.isLocked() && (door.plotFlag() || door.isKeyRequired())) {
                 door.unsealPlotLockForSandbox();
                 ++_sandboxUnsealedDoors;

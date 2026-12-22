@@ -12,6 +12,7 @@
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/di/services.h"
 #include "reone/game/game.h"
 #include "reone/game/gui/actionslot.h"
 #include "reone/game/object/area.h"
@@ -30,6 +31,8 @@
 #include "reone/graphics/texture.h"
 #include "reone/graphics/uniforms.h"
 #include "reone/resource/provider/fonts.h"
+#include "reone/scene/collision.h"
+#include "reone/scene/graphs.h"
 #include "reone/scene/node/camera.h"
 
 #include <algorithm>
@@ -124,6 +127,32 @@ std::vector<std::string> wrapHudText(const Font &font, const std::string &text, 
         lines.push_back(std::move(cur));
     }
     return lines;
+}
+
+bool isNameTagOccludedByWall(
+    const scene::ISceneGraph *sceneGraph,
+    const glm::vec3 &cameraPos,
+    const Object &obj,
+    float headHeight = 1.75f) {
+    if (!sceneGraph) {
+        return false;
+    }
+    glm::vec3 chest = obj.position() + glm::vec3(0.0f, 0.0f, 1.15f);
+    if (glm::distance(cameraPos, chest) <= 0.20f) {
+        return false;
+    }
+    scene::Collision chestCol;
+    glm::vec3 chestOrigin = advanceCoopNameTagLosOrigin(cameraPos, chest, 0.15f);
+    if (!sceneGraph->testLineOfSight(chestOrigin, chest, chestCol) || chestCol.user == &obj) {
+        return false;
+    }
+    glm::vec3 head = obj.position() + glm::vec3(0.0f, 0.0f, headHeight);
+    if (glm::distance(cameraPos, head) <= 0.20f) {
+        return false;
+    }
+    scene::Collision headCol;
+    glm::vec3 headOrigin = advanceCoopNameTagLosOrigin(cameraPos, head, 0.15f);
+    return sceneGraph->testLineOfSight(headOrigin, head, headCol) && headCol.user != &obj;
 }
 
 } // namespace
@@ -254,8 +283,31 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             pvpLocalIds.insert(coop->resolveLocalEntityId(hid));
         }
 
+        auto module = _game.module();
+        auto area = module ? module->area() : nullptr;
+        const scene::ISceneGraph *sceneGraph = area ? &_services.scene.graphs.get(kSceneMain) : nullptr;
+        std::shared_ptr<Object> selectedObj = area ? area->selectedObject() : nullptr;
+        std::shared_ptr<Object> hoveredObj = area ? area->hilightedObject() : nullptr;
+
         auto leader = _game.party().getLeader();
         const auto &reviveChannels = coop->activeReviveChannels();
+
+        struct PendingNameTag {
+            const CoopSession::Presence *presence {nullptr};
+            uint32_t cid {0};
+            bool isPvp {false};
+            bool isRevivable {false};
+            bool isParty {false};
+            bool isCarrier {false};
+            std::string displayName;
+            glm::vec3 nameColor {1.0f};
+            float width {0.0f};
+        };
+        std::vector<PendingNameTag> pending;
+        std::vector<CoopNameTagLayoutItem> layoutItems;
+        pending.reserve(presences.size());
+        layoutItems.reserve(presences.size());
+
         for (const auto &presence : presences) {
             if (!presence.object) {
                 continue;
@@ -270,6 +322,9 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
                 continue;
             }
             bool isLeader = (leader && leader.get() == &obj);
+            if (!isLeader && !isRevivable && isNameTagOccludedByWall(sceneGraph, graphicsCamera->position(), obj)) {
+                continue;
+            }
             auto proj = projectCoopNameTag(
                 obj.position(),
                 isRevivable ? 1.35f : 1.9f,
@@ -285,8 +340,6 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             if (!proj.visible) {
                 continue;
             }
-            float x = proj.screenX;
-            float y = proj.screenY;
             bool isParty = partyLocalIds.count(cid) > 0;
             bool isCarrier = (carrierLocalId != 0 && cid == carrierLocalId);
             std::string displayName = presence.name;
@@ -301,6 +354,35 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
                 displayName = "[PARTY] " + displayName;
             }
             float width = font.measure(displayName, scale);
+            bool isSelected = (selectedObj && selectedObj.get() == &obj);
+            bool isHovered = (hoveredObj && hoveredObj.get() == &obj);
+            int priority = (isSelected || isHovered) ? 4 : ((isRevivable || isLeader) ? 3 : (isPvp ? 2 : (isParty ? 1 : 0)));
+            size_t itemIdx = pending.size();
+            pending.push_back({&presence, cid, isPvp, isRevivable, isParty, isCarrier, std::move(displayName), nameColor, width});
+            layoutItems.push_back({itemIdx, proj.screenX, proj.screenY, width + 2.0f * pad, lineHeight, proj.distance, priority, false});
+        }
+
+        resolveCoopNameTagOverlaps(
+            layoutItems,
+            static_cast<float>(options.width),
+            static_cast<float>(options.height));
+
+        for (size_t i = 0; i < pending.size(); ++i) {
+            if (layoutItems[i].suppressed) {
+                continue;
+            }
+            const auto &tagItem = pending[i];
+            const auto &presence = *tagItem.presence;
+            const auto &obj = *presence.object;
+            uint32_t cid = tagItem.cid;
+            bool isPvp = tagItem.isPvp;
+            bool isRevivable = tagItem.isRevivable;
+            bool isCarrier = tagItem.isCarrier;
+            float x = layoutItems[i].screenX;
+            float y = layoutItems[i].screenY;
+            float width = tagItem.width;
+            const std::string &displayName = tagItem.displayName;
+            glm::vec3 nameColor = tagItem.nameColor;
             reserve(x, y, width + 2.0f * pad, lineHeight);
             glm::vec4 bg = (isRevivable || isPvp) ? glm::vec4(0.32f, 0.04f, 0.06f, 0.86f) : glm::vec4(0.0f, 0.0f, 0.0f, 0.55f);
             fillRect(_services, {x - width * 0.5f - pad, y - lineHeight * 0.5f}, {width + 2.0f * pad, lineHeight}, bg);
@@ -372,6 +454,9 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             if (!creature || !creature->visible() || creature->isDead()) {
                 continue;
             }
+            if (isNameTagOccludedByWall(sceneGraph, graphicsCamera->position(), *creature, 2.38f)) {
+                continue;
+            }
             auto proj = projectCoopNameTag(
                 creature->position(),
                 2.38f,
@@ -387,12 +472,17 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             if (!proj.visible) {
                 continue;
             }
-            float x = proj.screenX;
-            float y = proj.screenY;
             std::string tag = "[PRIMER: " + primer.label + " - DETONATE!]";
             float pw = std::max(150.0f * scale, font.measure(tag, scale * 0.88f) + 2.0f * pad);
             float barH = 4.0f * scale;
-            reserve(x, y + barH * 0.5f, pw, lineHeight + barH + 6.0f * scale);
+            float totalH = lineHeight + barH + 6.0f * scale;
+            float minX = pw * 0.5f + 8.0f;
+            float maxX = static_cast<float>(options.width) - pw * 0.5f - 8.0f;
+            float minY = totalH * 0.5f + 24.0f;
+            float maxY = static_cast<float>(options.height) - totalH * 0.5f - 48.0f;
+            float x = (minX <= maxX) ? std::clamp(proj.screenX, minX, maxX) : (static_cast<float>(options.width) * 0.5f);
+            float y = (minY <= maxY) ? std::clamp(proj.screenY, minY, maxY) : (static_cast<float>(options.height) * 0.5f);
+            reserve(x, y + barH * 0.5f, pw, totalH);
             fillRect(_services, {x - pw * 0.5f, y - lineHeight * 0.52f}, {pw, lineHeight + barH + 2.0f * scale},
                      glm::vec4(0.04f, 0.12f, 0.20f, 0.88f));
             font.render(tag, glm::vec3(x, y - 2.0f * scale, 0.0f), glm::vec4(0.38f, 0.94f, 1.0f, 1.0f),
