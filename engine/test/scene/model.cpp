@@ -15,12 +15,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <cmath>
+#include <limits>
+
 #include <gtest/gtest.h>
 
 #include "reone/game/types.h"
 #include "reone/graphics/animation.h"
 #include "reone/graphics/camera/orthographic.h"
 #include "reone/graphics/camera/perspective.h"
+#include "reone/graphics/context.h"
 #include "reone/graphics/lipanimation.h"
 #include "reone/graphics/mesh.h"
 #include "reone/graphics/options.h"
@@ -29,6 +33,8 @@
 #include "reone/scene/graphs.h"
 #include "reone/scene/node/model.h"
 #include "reone/scene/node/modelnode.h"
+#include "reone/scene/proceduralbody.h"
+#include "reone/system/threadutil.h"
 
 #include "../fixtures/audio.h"
 #include "../fixtures/graphics.h"
@@ -1457,4 +1463,293 @@ TEST(SceneGraph, force_sight_is_a_video_effect_and_its_glow_pulses_between_half_
     EXPECT_FALSE(f.scene->isSpeedBlurEnabled());
     f.scene->setSpeedBlur(true);
     EXPECT_TRUE(f.scene->isSpeedBlurEnabled());
+}
+
+namespace {
+
+bool allFiniteMat4(const glm::mat4 &m) {
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            if (!std::isfinite(m[col][row])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+float yawDegFromTransform(const glm::mat4 &m) {
+    const glm::vec3 fwd(m * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
+    return glm::degrees(std::atan2(-fwd.x, fwd.y));
+}
+
+float pitchDegFromTransform(const glm::mat4 &m) {
+    const glm::vec3 fwd = glm::normalize(glm::vec3(m * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f)));
+    return glm::degrees(std::asin(glm::clamp(fwd.z, -1.0f, 1.0f)));
+}
+
+struct ScopedNoGpuMode {
+    bool prev;
+    explicit ScopedNoGpuMode(bool enabled) :
+        prev(graphics::isNoGpuMode()) {
+        graphics::setNoGpuMode(enabled);
+    }
+    ~ScopedNoGpuMode() {
+        graphics::setNoGpuMode(prev);
+    }
+};
+
+struct ProceduralHumanoidFixture {
+    GraphicsOptions graphicsOpt;
+    MockRenderPipelineFactory pipelineFactory;
+    TestGraphicsModule graphicsModule;
+    TestAudioModule audioModule;
+    TestResourceModule resourceModule;
+    std::unique_ptr<SceneGraph> scene;
+    std::shared_ptr<ModelNode> bodyRoot;
+    std::unique_ptr<Model> bodyModel;
+    std::shared_ptr<ModelNode> headRoot;
+    std::unique_ptr<Model> headModel;
+    std::shared_ptr<ModelSceneNode> bodyNode;
+    std::shared_ptr<ModelSceneNode> headNode;
+
+    ProceduralHumanoidFixture(bool splitHeadAttachment, bool includeTorso = true, bool includeHead = true) {
+        markMainThread();
+        graphicsModule.init();
+        audioModule.init();
+        resourceModule.init();
+        scene = std::make_unique<SceneGraph>("test", pipelineFactory, graphicsOpt, graphicsModule.services(), audioModule.services(), resourceModule.services());
+
+        bodyRoot = std::make_shared<ModelNode>(0, "rootdummy", glm::vec3(0.0f, 0.0f, 1.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, nullptr);
+        ModelNode *upperParent = bodyRoot.get();
+        if (includeTorso) {
+            auto torso = std::make_shared<ModelNode>(1, "torso_g", glm::vec3(0.0f, 0.0f, 0.1f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, bodyRoot.get());
+            auto torsoUpr = std::make_shared<ModelNode>(2, "torsoUpr_g", glm::vec3(0.0f, 0.0f, 0.2f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, torso.get());
+            torso->addChild(torsoUpr);
+            bodyRoot->addChild(torso);
+            upperParent = torsoUpr.get();
+        }
+        if (splitHeadAttachment) {
+            auto hook = std::make_shared<ModelNode>(3, "headhook", glm::vec3(0.0f, 0.0f, 0.3f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, upperParent);
+            upperParent->addChild(hook);
+        } else if (includeHead) {
+            auto head = std::make_shared<ModelNode>(4, "head_g", glm::vec3(0.0f, 0.0f, 0.3f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, upperParent);
+            upperParent->addChild(head);
+        }
+
+        std::vector<std::shared_ptr<Animation>> bodyAnims {
+            std::make_shared<Animation>("pause1", 1.0f, 0.0f, "rootdummy", nullptr, std::vector<Animation::Event>())};
+        bodyModel = std::make_unique<Model>("proc_body", 0, bodyRoot, bodyAnims, "", 1.0f);
+        bodyModel->init();
+        bodyNode = scene->newModel(*bodyModel, ModelUsage::Creature);
+        bodyNode->init();
+        bodyNode->playAnimation("pause1", nullptr, AnimationProperties::fromFlags(AnimationFlags::loop));
+
+        if (splitHeadAttachment) {
+            // Retail KotOR heads carry their own dummy "torso_g" above "head_g";
+            // procedural torso offsets must never double-rotate this child dummy.
+            headRoot = std::make_shared<ModelNode>(0, "head_root", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, nullptr);
+            auto headDummyTorso = std::make_shared<ModelNode>(1, "torso_g", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, headRoot.get());
+            headRoot->addChild(headDummyTorso);
+            if (includeHead) {
+                auto headBone = std::make_shared<ModelNode>(2, "head_g", glm::vec3(0.0f, 0.0f, 0.1f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, headDummyTorso.get());
+                headDummyTorso->addChild(headBone);
+            }
+            std::vector<std::shared_ptr<Animation>> headAnims {
+                std::make_shared<Animation>("pause1", 1.0f, 0.0f, "head_root", nullptr, std::vector<Animation::Event>())};
+            headModel = std::make_unique<Model>("proc_head", 0, headRoot, headAnims, "", 1.0f);
+            headModel->init();
+            headNode = scene->newModel(*headModel, ModelUsage::Creature);
+            headNode->init();
+            headNode->playAnimation("pause1", nullptr, AnimationProperties::fromFlags(AnimationFlags::loop));
+            bodyNode->attach("headhook", *headNode);
+        }
+    }
+};
+
+} // namespace
+
+TEST(ModelSceneNode, ProceduralBodySplitsGaze30Torso70HeadAndRespectsHardClamps) {
+    // 1. Monolithic rig (head_g owned directly by body)
+    ProceduralHumanoidFixture mono(false);
+    ProceduralBodyPose gaze40;
+    gaze40.torsoYawRad = glm::radians(12.0f);  // 30% of 40 deg
+    gaze40.headYawRad = glm::radians(28.0f);   // 70% of 40 deg
+    gaze40.torsoPitchRad = glm::radians(6.0f); // 30% of 20 deg
+    gaze40.headPitchRad = glm::radians(14.0f); // 70% of 20 deg
+    gaze40.weight = 1.0f;
+    mono.bodyNode->setProceduralBodyPose(gaze40);
+    mono.bodyNode->update(0.05f);
+
+    auto *monoTorso = mono.bodyNode->getNodeByName("torso_g");
+    auto *monoHead = mono.bodyNode->getNodeByName("head_g");
+    ASSERT_NE(nullptr, monoTorso);
+    ASSERT_NE(nullptr, monoHead);
+    EXPECT_NEAR(12.0f, yawDegFromTransform(monoTorso->absoluteTransform()), 0.2f);
+    EXPECT_NEAR(40.0f, yawDegFromTransform(monoHead->absoluteTransform()), 0.3f);
+    EXPECT_NEAR(20.0f, pitchDegFromTransform(monoHead->absoluteTransform()), 0.3f);
+
+    // 2. Split-head rig (headhook attaches separate head ModelSceneNode)
+    ProceduralHumanoidFixture split(true);
+    split.bodyNode->setProceduralBodyPose(gaze40);
+    split.bodyNode->update(0.05f);
+
+    auto *bodyTorso = split.bodyNode->getNodeByName("torso_g");
+    auto *headDummyTorso = split.headNode->getNodeByName("torso_g");
+    auto *splitHeadBone = split.headNode->getNodeByName("head_g");
+    ASSERT_NE(nullptr, bodyTorso);
+    ASSERT_NE(nullptr, headDummyTorso);
+    ASSERT_NE(nullptr, splitHeadBone);
+    EXPECT_NEAR(12.0f, yawDegFromTransform(bodyTorso->localTransform()), 0.2f);
+    EXPECT_NEAR(0.0f, yawDegFromTransform(headDummyTorso->localTransform()), 1e-4f)
+        << "attached head model dummy torso_g must not double-rotate";
+    EXPECT_NEAR(40.0f, yawDegFromTransform(splitHeadBone->absoluteTransform()), 0.3f);
+    EXPECT_NEAR(20.0f, pitchDegFromTransform(splitHeadBone->absoluteTransform()), 0.3f);
+
+    // 3. Hard angular clamps and NaN/Inf safety
+    ProceduralBodyPose extreme;
+    extreme.torsoYawRad = glm::radians(120.0f);
+    extreme.headYawRad = glm::radians(120.0f);
+    extreme.torsoPitchRad = glm::radians(90.0f);
+    extreme.headPitchRad = glm::radians(90.0f);
+    extreme.torsoRollRad = glm::radians(60.0f);
+    extreme.headRollRad = glm::radians(-60.0f);
+    extreme.weight = 5.0f;
+    ProceduralBodyPose clamped = clampProceduralBodyPose(extreme);
+    EXPECT_FLOAT_EQ(1.0f, clamped.weight);
+    EXPECT_LE(std::abs(glm::degrees(clamped.torsoYawRad + clamped.headYawRad)), kProceduralMaxGazeYawDeg + 1e-3f);
+    EXPECT_LE(std::abs(glm::degrees(clamped.torsoPitchRad + clamped.headPitchRad)), kProceduralMaxGazePitchDeg + 1e-3f);
+    EXPECT_LE(std::abs(glm::degrees(clamped.torsoRollRad)), kProceduralMaxTorsoRollDeg + 1e-3f);
+    EXPECT_LE(std::abs(glm::degrees(clamped.headRollRad)), kProceduralMaxHeadRollDeg + 1e-3f);
+
+    ProceduralBodyPose nanPose;
+    nanPose.torsoYawRad = std::numeric_limits<float>::quiet_NaN();
+    nanPose.headPitchRad = std::numeric_limits<float>::infinity();
+    nanPose.weight = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(clampProceduralBodyPose(nanPose).isActive());
+    split.bodyNode->setProceduralBodyPose(nanPose);
+    split.bodyNode->update(0.05f);
+    EXPECT_TRUE(allFiniteMat4(splitHeadBone->absoluteTransform()));
+}
+
+TEST(ModelSceneNode, ProceduralBodyMissingBonesNonHumanoidSafety) {
+    ProceduralHumanoidFixture noTorsoNoHead(false, false, false);
+    ProceduralBodyPose pose;
+    pose.torsoYawRad = glm::radians(15.0f);
+    pose.headYawRad = glm::radians(30.0f);
+    pose.weight = 1.0f;
+    noTorsoNoHead.bodyNode->setProceduralBodyPose(pose);
+    noTorsoNoHead.bodyNode->update(0.05f);
+    EXPECT_TRUE(allFiniteMat4(noTorsoNoHead.bodyNode->absoluteTransform()));
+
+    ProceduralHumanoidFixture torsoOnly(false, true, false);
+    torsoOnly.bodyNode->setProceduralBodyPose(pose);
+    torsoOnly.bodyNode->update(0.05f);
+    auto *torso = torsoOnly.bodyNode->getNodeByName("torso_g");
+    ASSERT_NE(nullptr, torso);
+    EXPECT_TRUE(allFiniteMat4(torso->absoluteTransform()));
+    EXPECT_NEAR(15.0f, yawDegFromTransform(torso->localTransform()), 0.2f);
+}
+
+TEST(ModelSceneNode, ProceduralBodyZeroWeightAndNoDriftOnUnkeyedBones) {
+    ProceduralHumanoidFixture f(true);
+    auto *torso = f.bodyNode->getNodeByName("torso_g");
+    auto *head = f.headNode->getNodeByName("head_g");
+    ASSERT_NE(nullptr, torso);
+    ASSERT_NE(nullptr, head);
+    const glm::mat4 restTorsoLocal = torso->localTransform();
+    const glm::mat4 restHeadLocal = head->localTransform();
+
+    ProceduralBodyPose active;
+    active.torsoYawRad = glm::radians(10.0f);
+    active.headYawRad = glm::radians(25.0f);
+    active.torsoRollRad = glm::radians(5.0f);
+    active.weight = 1.0f;
+    f.bodyNode->setProceduralBodyPose(active);
+
+    // 120 updates on an unkeyed clip must hold a constant pose with zero cumulative drift.
+    for (int i = 0; i < 120; ++i) {
+        f.bodyNode->update(0.016f);
+    }
+    EXPECT_NEAR(10.0f, yawDegFromTransform(torso->localTransform()), 0.25f);
+    EXPECT_NEAR(35.0f, yawDegFromTransform(head->absoluteTransform()), 0.35f);
+
+    // Setting weight=0 restores the exact unkeyed base transforms.
+    ProceduralBodyPose zeroWeight = active;
+    zeroWeight.weight = 0.0f;
+    f.bodyNode->setProceduralBodyPose(zeroWeight);
+    EXPECT_NEAR(0.0f, yawDegFromTransform(torso->localTransform()), 1e-4f);
+    EXPECT_NEAR(0.0f, yawDegFromTransform(head->localTransform()), 1e-4f);
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            EXPECT_NEAR(restTorsoLocal[c][r], torso->localTransform()[c][r], 1e-5f);
+            EXPECT_NEAR(restHeadLocal[c][r], head->localTransform()[c][r], 1e-5f);
+        }
+    }
+
+    // Active LookAt on head_g takes ownership cleanly without fighting procedural head rotation.
+    f.bodyNode->setProceduralBodyPose(active);
+    ASSERT_TRUE(f.headNode->beginLookAt("head_g", 60.0f, 30.0f));
+    f.headNode->setLookAtPoint(glm::vec3(100.0f, 0.0f, 1.5f));
+    for (int i = 0; i < 40; ++i) {
+        f.bodyNode->update(0.05f);
+    }
+    EXPECT_LT(yawDegFromTransform(head->localTransform()), -10.0f);
+    f.headNode->endLookAt();
+    for (int i = 0; i < 10; ++i) {
+        f.bodyNode->update(0.05f);
+    }
+
+    // NoGpuMode skips procedural transforms.
+    {
+        ScopedNoGpuMode noGpu(true);
+        f.bodyNode->clearProceduralBodyPose();
+        f.bodyNode->setProceduralBodyPose(active);
+        f.bodyNode->update(0.05f);
+        EXPECT_NEAR(0.0f, yawDegFromTransform(torso->localTransform()), 1e-4f);
+    }
+
+    // Detaching headhook and calling setModel() must restore & reset safely.
+    f.bodyNode->update(0.05f);
+    EXPECT_GT(yawDegFromTransform(head->localTransform()), 15.0f);
+    f.bodyNode->detach("headhook");
+    EXPECT_NEAR(0.0f, yawDegFromTransform(head->localTransform()), 1e-4f);
+
+    // Re-attaching headhook then replacing body model restores headhook bones cleanly too.
+    f.bodyNode->attach("headhook", *f.headNode);
+    f.bodyNode->update(0.05f);
+    EXPECT_GT(yawDegFromTransform(head->localTransform()), 15.0f);
+    f.bodyNode->setModel(*f.bodyModel);
+    EXPECT_FALSE(f.bodyNode->hasProceduralBodyPose());
+    EXPECT_NEAR(0.0f, yawDegFromTransform(head->localTransform()), 1e-4f);
+}
+
+TEST(ModelSceneNode, ProceduralBodyHitstopRetainsHeadOffsetWhileFreezingTorso) {
+    ProceduralHumanoidFixture f(true);
+    auto *torso = f.bodyNode->getNodeByName("torso_g");
+    auto *head = f.headNode->getNodeByName("head_g");
+    ASSERT_NE(nullptr, torso);
+    ASSERT_NE(nullptr, head);
+
+    ProceduralBodyPose initial;
+    initial.torsoYawRad = glm::radians(10.0f);
+    initial.headYawRad = glm::radians(25.0f);
+    initial.weight = 1.0f;
+    f.bodyNode->setProceduralBodyPose(initial);
+    f.bodyNode->update(0.05f);
+    const float torsoFrozenYaw = yawDegFromTransform(torso->localTransform());
+    EXPECT_NEAR(10.0f, torsoFrozenYaw, 0.25f);
+    EXPECT_NEAR(35.0f, yawDegFromTransform(head->absoluteTransform()), 0.35f);
+
+    // While hitstop is active, body torso_g stays frozen even when pose updates,
+    // while attached headModel re-updates and retains its procedural head delta.
+    f.bodyNode->triggerHitstop(0.10f);
+    ProceduralBodyPose changed = initial;
+    changed.torsoYawRad = glm::radians(18.0f);
+    f.bodyNode->setProceduralBodyPose(changed);
+    f.bodyNode->update(0.03f);
+
+    EXPECT_TRUE(f.bodyNode->isHitstopActive());
+    EXPECT_NEAR(torsoFrozenYaw, yawDegFromTransform(torso->localTransform()), 0.1f);
+    EXPECT_NEAR(10.0f + 25.0f, yawDegFromTransform(head->absoluteTransform()), 0.5f);
 }

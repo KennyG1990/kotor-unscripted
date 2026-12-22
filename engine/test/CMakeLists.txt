@@ -168,6 +168,7 @@ set(TESTS_SOURCES
     ${TESTS_SOURCE_DIR}/game/tacticalbrain.cpp
     ${TESTS_SOURCE_DIR}/game/coopcontrol_policy.cpp
     ${TESTS_SOURCE_DIR}/game/pathfinder.cpp
+    ${TESTS_SOURCE_DIR}/game/proceduralbody.cpp
     ${TESTS_SOURCE_DIR}/game/regeneration.cpp
     ${TESTS_SOURCE_DIR}/game/routines1.cpp
     ${TESTS_SOURCE_DIR}/game/routines2.cpp
