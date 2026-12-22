@@ -24,8 +24,10 @@
 #include "reone/game/di/services.h"
 #include "reone/game/visualeffectpresenter.h"
 #include "reone/game/visualeffects.h"
+#include "reone/graphics/context.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/provider/2das.h"
+#include "reone/scene/bodymarks.h"
 #include "reone/scene/node/model.h"
 
 namespace reone {
@@ -135,6 +137,11 @@ void presentAttack(Game &game, ServicesView &services, const Object &target,
     bool creature = dyn_cast<Creature>(&target) != nullptr;
     if (creature) {
         presentOn(game, services, kSparksMelee, target);
+        if (!graphics::isNoGpuMode()) {
+            if (auto targetModel = std::dynamic_pointer_cast<scene::ModelSceneNode>(target.sceneNode())) {
+                targetModel->addBodyHitMark(scene::BodyHitMarkKind::Slash, 1.0f);
+            }
+        }
     } else {
         glm::vec3 point(lookAtPoint(target));
         presentAt(game, services, kSparksLarge, point, target.getFacing());

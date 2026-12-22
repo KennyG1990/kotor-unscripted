@@ -104,6 +104,17 @@ public:
     float lightProbeWeight {0.0f};
     std::array<glm::vec3, 6> lightProbeFaces {};
 
+    /** Bone-anchored body hit scorch marks (KJK-T2-3B). */
+    static constexpr int kMaxBodyMarks = 4;
+    struct BodyMarkData {
+        glm::vec4 posRadius {0.0f};
+        glm::vec4 normalLen {0.0f};
+        glm::vec4 tangentGlow {0.0f};
+        glm::vec4 glowColorChar {0.0f};
+    };
+    int numBodyMarks {0};
+    std::array<BodyMarkData, kMaxBodyMarks> bodyMarks {};
+
     std::optional<BlendMode> blending;
     std::optional<FaceCullMode> faceCulling;
     std::optional<PolygonMode> polygonMode;

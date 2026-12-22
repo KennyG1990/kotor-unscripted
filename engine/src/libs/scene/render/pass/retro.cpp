@@ -157,6 +157,9 @@ int RetroRenderPass::materialFeatureMask(const Material &material) const {
     if (material.hasLightProbe && material.lightProbeWeight > 0.001f) {
         mask |= UniformsFeatureFlags::lightprobes;
     }
+    if (material.type == MaterialType::OpaqueModel && !material.shell && material.numBodyMarks > 0) {
+        mask |= UniformsFeatureFlags::bodymarks;
+    }
     if (material.surfaceDetail) {
         mask |= UniformsFeatureFlags::surfacedetail;
         if (textures.count(TextureUnits::materialMap) > 0) {
@@ -388,6 +391,16 @@ void RetroRenderPass::applyMaterialToLocals(const Material &material,
     if (material.hasLightProbe && material.lightProbeWeight > 0.001f) {
         for (int i = 0; i < 6; ++i) {
             locals.lightProbe[i] = glm::vec4(material.lightProbeFaces[i], (i == 0) ? material.lightProbeWeight : 0.0f);
+        }
+    }
+    if (material.type == MaterialType::OpaqueModel && !material.shell && material.numBodyMarks > 0) {
+        const int numMarks = std::min(material.numBodyMarks, graphics::kMaxBodyMarks);
+        locals.numBodyMarks = numMarks;
+        for (int i = 0; i < numMarks; ++i) {
+            locals.bodyMarks[i].posRadius = material.bodyMarks[i].posRadius;
+            locals.bodyMarks[i].normalLen = material.bodyMarks[i].normalLen;
+            locals.bodyMarks[i].tangentGlow = material.bodyMarks[i].tangentGlow;
+            locals.bodyMarks[i].glowColorChar = material.bodyMarks[i].glowColorChar;
         }
     }
     if (material.textures.count(TextureUnits::mainTex) > 0) {

@@ -19,9 +19,12 @@
 
 #include "reone/audio/mixer.h"
 #include "reone/audio/source.h"
+#include "reone/game/hitvisuals.h"
 #include "reone/game/visualeffects.h"
 #include "reone/graphics/animation.h"
+#include "reone/graphics/context.h"
 #include "reone/graphics/model.h"
+#include "reone/scene/bodymarks.h"
 #include "reone/scene/collision.h"
 #include "reone/scene/graph.h"
 #include "reone/scene/node/model.h"
@@ -384,6 +387,15 @@ void VisualEffectPresenter::start(const std::shared_ptr<Request> &request, const
     place(presented, ctx);
     for (auto &part : presented.parts) {
         ctx.graph->addRoot(part.node);
+    }
+    if (desc.id == hitvisuals::kBlasterImpact &&
+        request->targetId != 0 &&
+        ctx.modelOf &&
+        !graphics::isNoGpuMode()) {
+        if (auto *targetModel = ctx.modelOf(request->targetId);
+            targetModel && targetModel->usage() == ModelUsage::Creature) {
+            targetModel->addBodyHitMark(BodyHitMarkKind::Blaster, 1.0f);
+        }
     }
 
     glm::vec3 position(presented.lastRoot[3]);

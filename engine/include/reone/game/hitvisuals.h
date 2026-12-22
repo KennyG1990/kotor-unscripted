@@ -47,6 +47,7 @@ constexpr int kSparksLarge = 4003;      // VFX_COM_SPARKS_LARGE
 constexpr int kSparksMelee = 4004;      // VFX_COM_SPARKS_LIGHTSABER
 constexpr int kSparksParry = 4011;      // VFX_COM_SPARKS_PARRY_METAL
 constexpr int kBlasterDeflection = 4023; // VFX_COM_BLASTER_DEFLECTION
+constexpr int kBlasterImpact = 4024;     // VFX_COM_BLASTER_IMPACT
 constexpr int kBlasterImpactGround = 4032; // VFX_COM_BLASTER_IMPACT_GROUND
 
 /**

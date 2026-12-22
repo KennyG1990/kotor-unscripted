@@ -8,6 +8,7 @@
 #include "i_normalmap.glsl"
 
 #include "i_envmap.glsl"
+#include "i_bodymarks.glsl"
 
 uniform sampler2D sMainTex;
 uniform sampler2D sLightmap;
@@ -61,6 +62,13 @@ void main() {
         diffuseColor *= uWaterAlpha;
     }
 
+    vec3 bodyMarkGlow = vec3(0.0);
+    if (isFeatureEnabled(FEATURE_BODYMARKS) && uNumBodyMarks > 0 && uForceSight.x <= 0.5 && !isFeatureEnabled(FEATURE_WATER)) {
+        float bodyMarkChar = 0.0;
+        evalBodyMarks(fragPosWorld.xyz, normalize(fragNormalWorld), bodyMarkChar, bodyMarkGlow);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.08, 0.06, 0.055) + vec3(0.020, 0.017, 0.015), bodyMarkChar);
+    }
+
     float features = packGeometryFeatures(isFeatureEnabled(FEATURE_ENVMAPCUBE),
                                           isFeatureEnabled(FEATURE_SHADOWS),
                                           isFeatureEnabled(FEATURE_FOG));
@@ -72,6 +80,6 @@ void main() {
     fragLightmapColor = isFeatureEnabled(FEATURE_LIGHTMAP)
                             ? vec4(texture(sLightmap, fragUV2).rgb, features)
                             : vec4(vec3(1.0), features);
-    fragSelfIllumColor = vec4(uSelfIllumColor.rgb, uEnvMapDerivedLayer / 255.0);
+    fragSelfIllumColor = vec4(uSelfIllumColor.rgb + bodyMarkGlow, uEnvMapDerivedLayer / 255.0);
     fragEyeNormal = vec4(eyeNormal, 0.0);
 }

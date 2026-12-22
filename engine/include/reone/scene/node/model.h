@@ -28,6 +28,7 @@
 
 #include "../animeventlistener.h"
 #include "../animproperties.h"
+#include "../bodymarks.h"
 #include "../node.h"
 #include "../objectlights.h"
 #include "../types.h"
@@ -380,6 +381,24 @@ public:
 
     // END Programmed body effects
 
+    // Body hit scorch marks (KJK-T2-3B)
+
+    BodyHitMarkBuffer &bodyHitMarks() { return _bodyHitMarks; }
+    const BodyHitMarkBuffer &bodyHitMarks() const { return _bodyHitMarks; }
+    bool addBodyHitMark(BodyHitMarkKind kind, float intensity = 1.0f, const glm::vec3 *incomingDirWorld = nullptr);
+    bool addBodyHitMarkWorld(
+        const glm::vec3 &worldPos,
+        const glm::vec3 &worldNormal,
+        const glm::vec3 &worldTangent,
+        BodyHitMarkKind kind,
+        float intensity = 1.0f,
+        const std::string &preferredBone = "");
+    void clearBodyHitMarks() { _bodyHitMarks.clear(); }
+    uint32_t nextBodyMarkSequence() { return _bodyMarkSeq++; }
+    std::vector<EvaluatedBodyHitMark> evaluateBodyHitMarks() const;
+
+    // END Body hit scorch marks
+
 private:
     /** A bone turned toward a world point, or returning to rest from one. */
     struct LookAt {
@@ -461,6 +480,8 @@ public:
 private:
     std::vector<ObjectLightSlot> _objectLightSlots;
     std::vector<std::shared_ptr<graphics::ModelNode>> _syntheticLightModelNodes;
+    BodyHitMarkBuffer _bodyHitMarks;
+    uint32_t _bodyMarkSeq {0};
 
     void buildNodeTree(graphics::ModelNode &node, SceneNode &parent);
     void spawnEmissiveFittingLights();

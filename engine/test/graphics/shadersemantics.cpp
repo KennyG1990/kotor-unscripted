@@ -315,3 +315,35 @@ TEST(StepF7GraphicsPolishAndPerf, adaptive_cloud_steps_horizon_shoulder_and_face
     EXPECT_NE(std::string::npos, opaq.find("facetCrease"));
     EXPECT_NE(std::string::npos, opaq.find("worldSlopeSoft"));
 }
+
+TEST(KjkT23BBodyMarksShader, body_marks_include_locals_and_stealth_oit_isolation) {
+    auto bodyInc = readShader("i_bodymarks.glsl");
+    auto locals = readShader("u_locals.glsl");
+    auto opaq = readShader("f_rtr_opaqmodel.glsl");
+    auto pbr = readShader("f_pbr_opaqmodel.glsl");
+    auto oit = readShader("f_oit_model.glsl");
+    ASSERT_FALSE(bodyInc.empty());
+    ASSERT_FALSE(locals.empty());
+    ASSERT_FALSE(opaq.empty());
+    ASSERT_FALSE(pbr.empty());
+    ASSERT_FALSE(oit.empty());
+
+    EXPECT_EQ(std::string::npos, bodyInc.find("#include"));
+    EXPECT_NE(std::string::npos, bodyInc.find("evalBodyMarks("));
+
+    EXPECT_NE(std::string::npos, locals.find("FEATURE_BODYMARKS"));
+    EXPECT_NE(std::string::npos, locals.find("MAX_BODY_MARKS"));
+    EXPECT_NE(std::string::npos, locals.find("uBodyMarks"));
+    EXPECT_NE(std::string::npos, locals.find("uNumBodyMarks"));
+
+    EXPECT_NE(std::string::npos, opaq.find("#include \"i_bodymarks.glsl\""));
+    EXPECT_NE(std::string::npos, opaq.find("FEATURE_BODYMARKS"));
+    EXPECT_NE(std::string::npos, opaq.find("evalBodyMarks("));
+
+    EXPECT_NE(std::string::npos, pbr.find("#include \"i_bodymarks.glsl\""));
+    EXPECT_NE(std::string::npos, pbr.find("FEATURE_BODYMARKS"));
+    EXPECT_NE(std::string::npos, pbr.find("evalBodyMarks("));
+
+    EXPECT_EQ(std::string::npos, oit.find("FEATURE_BODYMARKS"));
+    EXPECT_EQ(std::string::npos, oit.find("evalBodyMarks"));
+}

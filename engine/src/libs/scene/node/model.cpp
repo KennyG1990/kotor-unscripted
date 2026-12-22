@@ -332,6 +332,7 @@ void ModelSceneNode::update(float dt) {
     if (!_enabled) {
         return;
     }
+    _bodyHitMarks.update(dt);
     if (graphics::isNoGpuMode()) {
         for (auto &attachment : _attachments) {
             if (attachment.second && attachment.second->type() == SceneNodeType::Model) {
@@ -1547,9 +1548,29 @@ void ModelSceneNode::setModel(Model &model) {
     _hitstopTimer = 0.0f;
     _recoilTimer = 0.0f;
     _recoilDirWorld = glm::vec3(0.0f);
+    _bodyHitMarks.clear();
+    _bodyMarkSeq = 0;
 
     buildNodeTree(*_model->rootNode(), *this);
     computeAABB();
+}
+
+bool ModelSceneNode::addBodyHitMark(BodyHitMarkKind kind, float intensity, const glm::vec3 *incomingDirWorld) {
+    return addProceduralBodyHitMark(*this, kind, intensity, incomingDirWorld);
+}
+
+bool ModelSceneNode::addBodyHitMarkWorld(
+    const glm::vec3 &worldPos,
+    const glm::vec3 &worldNormal,
+    const glm::vec3 &worldTangent,
+    BodyHitMarkKind kind,
+    float intensity,
+    const std::string &preferredBone) {
+    return addWorldBodyHitMark(*this, worldPos, worldNormal, worldTangent, kind, intensity, preferredBone);
+}
+
+std::vector<EvaluatedBodyHitMark> ModelSceneNode::evaluateBodyHitMarks() const {
+    return evaluateModelBodyHitMarks(*this);
 }
 
 } // namespace scene
