@@ -269,6 +269,41 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
         syncSlot(game, creature, InventorySlots::leftWeapon, state.leftWeapon);
         syncSlot(game, creature, InventorySlots::head, state.headgear);
     }
+    if ((fields & (kFieldWeapons | kFieldLook)) && object.type() == ObjectType::Creature) {
+        auto &creature = static_cast<Creature &>(object);
+        auto syncWeaponVar = [&](int slot, int16_t wantVar) -> bool {
+            auto item = creature.getEquippedItem(slot);
+            if (!item) {
+                return false;
+            }
+            if (wantVar >= 0) {
+                if (item->craftModelVar() == wantVar && item->modelVariation() == wantVar) {
+                    return false;
+                }
+                item->setCraftModelVar(wantVar);
+                return true;
+            }
+            if (item->craftModelVar() >= 0) {
+                auto resref = itemRef(item);
+                if (auto taken = creature.takeEquippedItem(item)) {
+                    game.destroyRuntimeObjectGraph(taken);
+                }
+                if (!resref.empty()) {
+                    auto fresh = game.newItemFromBlueprint(boost::to_lower_copy(resref));
+                    if (fresh && !creature.equip(slot, fresh)) {
+                        game.destroyRuntimeObjectGraph(fresh);
+                    }
+                }
+                return true;
+            }
+            return false;
+        };
+        bool weaponVarChanged = syncWeaponVar(InventorySlots::rightWeapon, state.look.rightWeaponVar);
+        weaponVarChanged = syncWeaponVar(InventorySlots::leftWeapon, state.look.leftWeaponVar) || weaponVarChanged;
+        if (weaponVarChanged) {
+            creature.refreshEquippedItems();
+        }
+    }
     if ((fields & (kFieldProgress | kFieldFlags | kFieldWeapons)) && object.type() == ObjectType::Creature) {
         auto &creature = static_cast<Creature &>(object);
         bool wantPowered = ((state.progress & kProgressSaberPowered) != 0 ||

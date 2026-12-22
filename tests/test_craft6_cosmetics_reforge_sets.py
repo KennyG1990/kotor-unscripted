@@ -257,6 +257,32 @@ class Craft6CosmeticsReforgeAndSetsTests(unittest.TestCase):
                 ('blaster', 'g_w_lghtsbr05', 5),
             ):
                 self.assertFalse(craft_mod.validate_cosmetic_pair(*args)[0])
+            self.assertTrue(
+                craft_mod.validate_cosmetic_pair('armor', 'g_a_class6001', -1, texture_var=3)[0]
+            )
+            self.assertFalse(
+                craft_mod.validate_cosmetic_pair('armor', 'g_a_class6001', -1, texture_var=99)[0]
+            )
+            self.assertFalse(
+                craft_mod.validate_cosmetic_pair('armor', 'g_a_class6001', -1, texture_var='bad')[0]
+            )
+
+            # Armor cosmetic variant propagates texture_var & set_planet into forge_spec and preserves them on reforge
+            cmgr.grant_salvage_core('Vex', 'salvage_core_t1', 1)
+            cmgr.grant_essence('Vex', 'beskar_weave', 1)
+            for k in ('underlay_weave', 'overlay_plating', 'utility_harness'):
+                self.assertTrue(cmgr.craft_subcomponent(daemon, vex, 'Vex', k)[0])
+            ok_arm, err_arm, _ = cmgr.start_synthesis_session('Vex', 'armor', cosmetic_id='sith_obsidian', seed=17)
+            self.assertTrue(ok_arm, err_arm)
+            arm_led = _complete_synthesis(daemon, vex, 'Vex', cmgr, corrupt=False)
+            self.assertEqual(arm_led['forge_spec'].get('texture_var'), 3)
+            self.assertEqual(arm_led['forge_spec'].get('set_planet'), 'Korriban')
+            ok_arf, err_arf, arf_led = cmgr.reforge_crafted_item(
+                daemon, vex, 'Vex', arm_led['craft_id'], mode='essence', new_essence_id='beskar_weave',
+            )
+            self.assertTrue(ok_arf, err_arf)
+            self.assertEqual(arf_led['forge_spec'].get('texture_var'), 3)
+            self.assertEqual(arf_led['forge_spec'].get('set_planet'), 'Korriban')
 
             # Forge Guardian Blue Blade vs Master Violet Blade with identical seed/inputs -> IDENTICAL stats!
             forged = {}
@@ -531,6 +557,18 @@ class Craft6CosmeticsReforgeAndSetsTests(unittest.TestCase):
         saves = [b for b in res_multi['active_bonuses'] if b.get('kind') == 'save_bonus']
         self.assertEqual(len(saves), 1)
         self.assertEqual(saves[0]['value'], 1)
+
+        # camelCase setPlanet from live engine inventory JSON works alongside ledger lookup
+        live_cam = [
+            {'craftId': 'cam1', 'equipped': True, 'setPlanet': 'Manaan', 'durability': 100},
+            {'craftId': 'cam2', 'equipped': True, 'setPlanet': 'Manaan', 'durability': 100},
+            {'craftId': 'cam3', 'equipped': True, 'setPlanet': 'Manaan', 'durability': 100},
+            {'craftId': 'cam4', 'equipped': True, 'setPlanet': 'Manaan', 'durability': 100},
+        ]
+        cam_led = {f'cam{i}': {'craft_id': f'cam{i}', 'durability': 100} for i in range(1, 5)}
+        res_cam = craft_mod.evaluate_crafted_set_bonuses(live_cam, cam_led, gear_attunement_enabled=False)
+        self.assertEqual(res_cam['piece_counts']['Manaan'], 4)
+        self.assertTrue(any(b.get('kind') == 'regen_hp' and b.get('value') == 1 for b in res_cam['active_bonuses']))
 
     def test_workbench_cosmetic_reforge_menus_and_chat_commands(self):
         with tempfile.TemporaryDirectory() as td:

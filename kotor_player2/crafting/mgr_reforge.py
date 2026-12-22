@@ -21,6 +21,7 @@ from .rules_attunement import (
     item_requires_gear_attune,
 )
 from .rules_cosmetics import (
+    _canonical_set_planet,
     _infer_frame_key_from_ledger,
     evaluate_crafted_set_bonuses,
     reforge_cost_for,
@@ -266,7 +267,16 @@ class ReforgeMixin:
             })
             new_resref = str(old_spec.get('resref') or led.get('resref') or '').strip().lower()
             new_model_var = int(old_spec.get('model_var') if old_spec.get('model_var') is not None else CHASSIS_FRAMES[fkey].get('model_var', -1))
-            ok_pair, err_pair = validate_cosmetic_pair(fkey, new_resref, new_model_var, game_id=gid)
+            raw_tv = old_spec.get('texture_var') if old_spec.get('texture_var') is not None else led.get('texture_var')
+            new_tex_var = int(raw_tv) if raw_tv is not None else -1
+            set_planet = _canonical_set_planet(str(old_spec.get('set_planet') or led.get('set_planet') or ''))
+            ok_pair, err_pair = validate_cosmetic_pair(
+                fkey,
+                new_resref,
+                new_model_var,
+                texture_var=(new_tex_var if new_tex_var >= 1 else None),
+                game_id=gid,
+            )
             if not ok_pair:
                 return False, f'{pname}: {err_pair}', None
 
@@ -395,6 +405,10 @@ class ReforgeMixin:
                 'equip': False,
                 'props': new_props,
             }
+            if new_tex_var >= 1:
+                new_spec['texture_var'] = new_tex_var
+            if set_planet:
+                new_spec['set_planet'] = set_planet
 
             if daemon is not None and guest_entry is not None:
                 try:
@@ -462,6 +476,8 @@ class ReforgeMixin:
             led['pending_attune_by'] = ''
             led['durability'] = dur
             led['props'] = new_props
+            led['texture_var'] = new_tex_var
+            led['set_planet'] = set_planet
             led['forge_spec'] = new_spec
             self._save_unlocked()
 

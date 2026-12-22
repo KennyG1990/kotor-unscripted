@@ -774,6 +774,9 @@ net::ItemCraftMeta itemCraftMetaFromItem(const Item &item) {
     meta.makerMark = item.makerMark();
     meta.flags = item.craftFlags();
     meta.durability = item.durability();
+    meta.modelVar = static_cast<int16_t>(item.craftModelVar());
+    meta.textureVar = static_cast<int16_t>(item.craftTextureVar());
+    meta.setId = item.craftSetId();
     for (const auto &p : item.customProperties()) {
         if (meta.customProps.size() >= net::kMaxItemCustomProps) {
             break;
@@ -815,7 +818,10 @@ void applyItemCraftMeta(Item &item, const net::ItemCraftMeta &meta) {
         meta.makerMark,
         meta.flags,
         meta.durability,
-        std::move(entries));
+        std::move(entries),
+        meta.modelVar,
+        meta.textureVar,
+        meta.setId);
 }
 
 CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed) {

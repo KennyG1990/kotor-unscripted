@@ -26,6 +26,7 @@
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damage.h"
 #include "reone/resource/k2merge.h"
+#include "reone/resource/resources.h"
 #include "reone/game/hitvisuals.h"
 #include "reone/game/saberclash.h"
 #include "reone/system/randomutil.h"
@@ -1319,6 +1320,9 @@ int Creature::getItemRegeneration(bool forcePoints) const {
             }
             result += std::max(0, getItemPropertyValue(_services, property, "value", property.costValue));
         }
+    }
+    if (!forcePoints) {
+        result += _craftedSetRegenBonus;
     }
     return result;
 }
@@ -3581,6 +3585,7 @@ bool Creature::equip(int slot, const std::shared_ptr<Item> &item) {
     item->setEquipped(true);
     item->setOwner(_id);
     syncUnarmouredImplantProperties();
+    recomputeCraftedSetBonuses();
     replaceEffectState(std::move(replacementEffects));
     if (auto module = _game.module()) {
         module->setLastItemEquipped(item->id());
@@ -3650,6 +3655,7 @@ bool Creature::replaceEquipment(
     item->setEquipped(true);
     item->setOwner(_id);
     syncUnarmouredImplantProperties();
+    recomputeCraftedSetBonuses();
     if (&displacedReceiver != this && previous->isAttuned()) {
         previous->setCraftAttuned(false);
     }
@@ -3675,6 +3681,7 @@ std::shared_ptr<Item> Creature::takeEquippedItem(
     result->setUnarmouredSuppressed(false);
     _equipment.erase(equipped);
     syncUnarmouredImplantProperties();
+    recomputeCraftedSetBonuses();
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
     validateStyleStateForEquipment();
@@ -3766,6 +3773,7 @@ bool Creature::swapWeaponSets() {
         }
     }
     _equipment = std::move(replacementEquipment);
+    recomputeCraftedSetBonuses();
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
     if (_sceneNode && _combatState.active) {
@@ -5437,8 +5445,63 @@ void Creature::syncUnarmouredImplantProperties() {
     }
 }
 
+void Creature::recomputeCraftedSetBonuses() {
+    _craftedSetSaveBonus = 0;
+    _craftedSetDefenseBonus = 0;
+    _craftedSetRegenBonus = 0;
+    _craftedSet2pcId = 0;
+    _craftedSet4pcId = 0;
+
+    std::array<int, Item::kMaxCraftedSetId + 1> counts {};
+    std::set<const Item *> seenPtrs;
+    std::set<std::string> seenCraftIds;
+
+    for (const auto &[slot, item] : _equipment) {
+        if (!item || !equippedItemPropertiesAreActive(slot)) {
+            continue;
+        }
+        if (!seenPtrs.insert(item.get()).second) {
+            continue;
+        }
+        const uint8_t setId = item->craftSetId();
+        if (setId == 0 || setId > Item::kMaxCraftedSetId) {
+            continue;
+        }
+        if (item->isAttenuated()) {
+            continue;
+        }
+        std::string cid = boost::to_lower_copy(boost::trim_copy(item->craftId()));
+        if (!cid.empty() && !seenCraftIds.insert(std::move(cid)).second) {
+            continue;
+        }
+        ++counts[setId];
+    }
+
+    for (uint8_t setId = 1; setId <= Item::kMaxCraftedSetId; ++setId) {
+        const int cnt = counts[setId];
+        if (cnt >= 2) {
+            _craftedSetSaveBonus = std::max(_craftedSetSaveBonus, 1);
+            if (_craftedSet2pcId == 0) {
+                _craftedSet2pcId = setId;
+            }
+        }
+        if (cnt >= 4) {
+            if (_craftedSet4pcId == 0) {
+                _craftedSet4pcId = setId;
+            }
+            if (Item::craftedSetGrantsDefense4pc(setId)) {
+                _craftedSetDefenseBonus = std::max(_craftedSetDefenseBonus, 2);
+            }
+            if (Item::craftedSetGrantsRegen4pc(setId)) {
+                _craftedSetRegenBonus = std::max(_craftedSetRegenBonus, 1);
+            }
+        }
+    }
+}
+
 void Creature::refreshEquippedItems() {
     syncUnarmouredImplantProperties();
+    recomputeCraftedSetBonuses();
     replaceEffectState(rebuildEquippedItemEffects(_equipment));
     updateEquipmentPresentation();
 }
@@ -5877,6 +5940,7 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
                   defenseModifier +
                   getDuelingBonus() +
                   _mmoDefenseBonus +
+                  _craftedSetDefenseBonus +
                   equilibriumMarkBonus(attacker);
 
     // K2 lightsaber forms: the "current target" is the creature this one is
@@ -6064,6 +6128,7 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
     }
     k2Bonus += tactical_abilities::abilityCapstoneSaveBonus(*this, savingThrow);
     k2Bonus += _destinyAllSavesBonus;
+    k2Bonus += _craftedSetSaveBonus;
     return save + conditioningBonus + modifier + k2Bonus;
 }
 
@@ -8114,7 +8179,9 @@ std::string Creature::getBodyTextureName() const {
                                                            : bodyItem->textureVariation();
             std::string tmp(str(boost::format("%s%02d") % texName % variation));
             std::shared_ptr<Texture> texture(_services.resource.textures.get(tmp, TextureUsage::MainTex));
-            if (texture) {
+            if (texture ||
+                _services.resource.resources.find(ResourceId(tmp, ResType::Tpc)).has_value() ||
+                _services.resource.resources.find(ResourceId(tmp, ResType::Tga)).has_value()) {
                 texName = std::move(tmp);
                 texFound = true;
             }

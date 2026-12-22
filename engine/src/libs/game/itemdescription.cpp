@@ -866,6 +866,19 @@ static void addBaseFacts(ServicesView &services, const Item &item, DerivedProper
             }
             crafted.lines.push_back(cond);
         }
+        if (item.craftSetId() != 0) {
+            const char *planet = Item::craftedSetPlanetName(item.craftSetId());
+            const char *setName = Item::craftedSetDisplayName(item.craftSetId());
+            if (setName && setName[0] != '\0') {
+                crafted.lines.push_back(std::string("Crafted Set: ") + setName + " (" + planet + ")");
+                crafted.lines.push_back("Set Bonus (2pc): +1 All Saves");
+                if (Item::craftedSetGrantsDefense4pc(item.craftSetId())) {
+                    crafted.lines.push_back("Set Bonus (4pc): +2 Defense");
+                } else if (Item::craftedSetGrantsRegen4pc(item.craftSetId())) {
+                    crafted.lines.push_back("Set Bonus (4pc): +1 Regeneration");
+                }
+            }
+        }
         if (!crafted.lines.empty()) {
             sections.push_back(std::move(crafted));
         }

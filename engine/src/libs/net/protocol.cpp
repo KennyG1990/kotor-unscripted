@@ -165,16 +165,25 @@ void writeEntity(ByteWriter &w, const EntityRecord &record) {
     }
     if (f & kFieldLook) {
         constexpr uint8_t kLookHasSpeciesFlag = 0x80;
+        constexpr uint8_t kLookHasWeaponVarsFlag = 0x40;
         const auto &look = s.look;
         bool hasSpecies = !look.speciesId.empty() || !look.headResRef.empty() || look.skinVariant != 0 ||
                           look.accentVariant != 0 || look.goodEvil != 50;
+        bool hasWeaponVars = look.rightWeaponVar >= 0 || look.leftWeaponVar >= 0;
         w.str(look.playerName);
         w.u8(look.colour);
         w.i16(look.headRow);
         w.i16(look.bodyVariation);
         w.i16(look.textureVariation);
         uint8_t count = static_cast<uint8_t>(std::min(look.slots.size(), kMaxLookSlots));
-        w.u8(hasSpecies ? static_cast<uint8_t>(count | kLookHasSpeciesFlag) : count);
+        uint8_t packedCount = count;
+        if (hasSpecies) {
+            packedCount |= kLookHasSpeciesFlag;
+        }
+        if (hasWeaponVars) {
+            packedCount |= kLookHasWeaponVarsFlag;
+        }
+        w.u8(packedCount);
         for (size_t i = 0; i < look.slots.size() && i < kMaxLookSlots; ++i) {
             w.u8(look.slots[i].slot);
             w.str(look.slots[i].item);
@@ -185,6 +194,10 @@ void writeEntity(ByteWriter &w, const EntityRecord &record) {
             w.u8(look.skinVariant);
             w.u8(look.accentVariant);
             w.u8(look.goodEvil);
+        }
+        if (hasWeaponVars) {
+            w.i16(look.rightWeaponVar);
+            w.i16(look.leftWeaponVar);
         }
     }
     if (f & kFieldProgress) {
@@ -271,6 +284,7 @@ bool readEntity(ByteReader &r, EntityRecord &record) {
     }
     if (f & kFieldLook) {
         constexpr uint8_t kLookHasSpeciesFlag = 0x80;
+        constexpr uint8_t kLookHasWeaponVarsFlag = 0x40;
         auto &look = s.look;
         look = EntityLook();
         look.playerName = r.str();
@@ -280,7 +294,8 @@ bool readEntity(ByteReader &r, EntityRecord &record) {
         look.textureVariation = r.i16();
         uint8_t rawCount = r.u8();
         bool hasSpecies = (rawCount & kLookHasSpeciesFlag) != 0;
-        uint8_t count = rawCount & static_cast<uint8_t>(~kLookHasSpeciesFlag);
+        bool hasWeaponVars = (rawCount & kLookHasWeaponVarsFlag) != 0;
+        uint8_t count = rawCount & static_cast<uint8_t>(~(kLookHasSpeciesFlag | kLookHasWeaponVarsFlag));
         if (count > kMaxLookSlots) {
             r.fail();
             return false;
@@ -312,6 +327,15 @@ bool readEntity(ByteReader &r, EntityRecord &record) {
                 return true;
             };
             if (!validSpeciesToken(look.speciesId, true) || !validSpeciesToken(look.headResRef, true) || look.goodEvil > 100) {
+                r.fail();
+            }
+        }
+        if (hasWeaponVars && r.ok()) {
+            look.rightWeaponVar = r.i16();
+            look.leftWeaponVar = r.i16();
+            if (look.rightWeaponVar < -1 || look.rightWeaponVar > 255 ||
+                look.leftWeaponVar < -1 || look.leftWeaponVar > 255 ||
+                (look.rightWeaponVar < 0 && look.leftWeaponVar < 0)) {
                 r.fail();
             }
         }
@@ -541,6 +565,41 @@ bool readCraftMeta(ByteReader &r, ItemCraftMeta &craft) {
         craft.customProps.push_back(p);
     }
     return true;
+}
+
+bool validCraftMetaPhase2(int16_t modelVar, int16_t textureVar, uint8_t setId) {
+    if (modelVar < -1 || modelVar > 255) {
+        return false;
+    }
+    if (textureVar != -1 && (textureVar < 1 || textureVar > 99)) {
+        return false;
+    }
+    if (setId > 9) {
+        return false;
+    }
+    return modelVar >= 0 || textureVar >= 0 || setId != 0;
+}
+
+void copyCraftBaseMeta(ItemCraftMeta &dst, const ItemCraftMeta &src) {
+    dst.craftId = src.craftId;
+    dst.customName = src.customName;
+    dst.makerMark = src.makerMark;
+    dst.flags = src.flags;
+    dst.durability = src.durability;
+    dst.customProps = src.customProps;
+}
+
+void writeCraftMetaExt(ByteWriter &w, const ItemCraftMeta &craft) {
+    w.i16(craft.modelVar);
+    w.i16(craft.textureVar);
+    w.u8(craft.setId);
+}
+
+bool readCraftMetaExt(ByteReader &r, ItemCraftMeta &craft) {
+    craft.modelVar = r.i16();
+    craft.textureVar = r.i16();
+    craft.setId = r.u8();
+    return r.ok() && validCraftMetaPhase2(craft.modelVar, craft.textureVar, craft.setId);
 }
 
 } // namespace
@@ -1756,22 +1815,36 @@ std::vector<uint8_t> encode(const SharedInventory &m) {
     w.i32(m.credits);
     w.u16(static_cast<uint16_t>(m.items.size()));
     uint16_t craftCount = 0;
+    uint16_t craftExtCount = 0;
     for (const auto &item : m.items) {
         w.u32(item.id);
         w.str(item.resref);
         w.u16(item.stack);
         w.u8(item.flags);
-        if (!item.craft.empty()) {
+        if (item.craft.hasBaseMeta()) {
             ++craftCount;
+        }
+        if (item.craft.hasPhase2Meta()) {
+            ++craftExtCount;
         }
     }
     if (craftCount > 0) {
         w.u8(1);
         w.u16(craftCount);
         for (size_t i = 0; i < m.items.size(); ++i) {
-            if (!m.items[i].craft.empty()) {
+            if (m.items[i].craft.hasBaseMeta()) {
                 w.u16(static_cast<uint16_t>(i));
                 writeCraftMeta(w, m.items[i].craft);
+            }
+        }
+    }
+    if (craftExtCount > 0) {
+        w.u8(2);
+        w.u16(craftExtCount);
+        for (size_t i = 0; i < m.items.size(); ++i) {
+            if (m.items[i].craft.hasPhase2Meta()) {
+                w.u16(static_cast<uint16_t>(i));
+                writeCraftMetaExt(w, m.items[i].craft);
             }
         }
     }
@@ -1801,22 +1874,48 @@ bool decode(const std::vector<uint8_t> &bytes, SharedInventory &out) {
         }
         out.items.push_back(std::move(item));
     }
-    if (r.ok() && r.remaining() > 0) {
-        if (r.u8() != 1) {
-            return false;
-        }
-        uint16_t craftCount = r.u16();
-        if (!r.ok() || craftCount == 0 || craftCount > out.items.size()) {
-            return false;
-        }
-        for (uint16_t i = 0; i < craftCount; ++i) {
-            uint16_t idx = r.u16();
-            if (!r.ok() || idx >= out.items.size() || !out.items[idx].craft.empty()) {
+    bool sawCraft = false;
+    bool sawCraftExt = false;
+    std::vector<bool> seenBase(out.items.size(), false);
+    std::vector<bool> seenExt(out.items.size(), false);
+    while (r.ok() && r.remaining() > 0) {
+        uint8_t tag = r.u8();
+        if (tag == 1 && !sawCraft) {
+            sawCraft = true;
+            uint16_t craftCount = r.u16();
+            if (!r.ok() || craftCount == 0 || craftCount > out.items.size()) {
                 return false;
             }
-            if (!readCraftMeta(r, out.items[idx].craft) || out.items[idx].craft.empty()) {
+            for (uint16_t i = 0; i < craftCount; ++i) {
+                uint16_t idx = r.u16();
+                if (!r.ok() || idx >= out.items.size() || seenBase[idx]) {
+                    return false;
+                }
+                seenBase[idx] = true;
+                ItemCraftMeta tmp;
+                if (!readCraftMeta(r, tmp) || !tmp.hasBaseMeta()) {
+                    return false;
+                }
+                copyCraftBaseMeta(out.items[idx].craft, tmp);
+            }
+        } else if (tag == 2 && !sawCraftExt) {
+            sawCraftExt = true;
+            uint16_t craftExtCount = r.u16();
+            if (!r.ok() || craftExtCount == 0 || craftExtCount > out.items.size()) {
                 return false;
             }
+            for (uint16_t i = 0; i < craftExtCount; ++i) {
+                uint16_t idx = r.u16();
+                if (!r.ok() || idx >= out.items.size() || seenExt[idx]) {
+                    return false;
+                }
+                seenExt[idx] = true;
+                if (!readCraftMetaExt(r, out.items[idx].craft)) {
+                    return false;
+                }
+            }
+        } else {
+            return false;
         }
     }
     return finish(r);
@@ -1851,19 +1950,23 @@ std::vector<uint8_t> encode(const CharacterSheet &m) {
     w.u16(m.activeForm);
     w.u8(static_cast<uint8_t>(m.equipment.size()));
     uint8_t craftCount = 0;
+    uint8_t craftExtCount = 0;
     for (const auto &entry : m.equipment) {
         w.u8(entry.slot);
         w.u32(entry.id);
         w.str(entry.resref);
-        if (!entry.craft.empty()) {
+        if (entry.craft.hasBaseMeta()) {
             ++craftCount;
+        }
+        if (entry.craft.hasPhase2Meta()) {
+            ++craftExtCount;
         }
     }
     if (craftCount > 0) {
         w.u8(1);
         w.u8(craftCount);
         for (size_t i = 0; i < m.equipment.size(); ++i) {
-            if (!m.equipment[i].craft.empty()) {
+            if (m.equipment[i].craft.hasBaseMeta()) {
                 w.u8(static_cast<uint8_t>(i));
                 writeCraftMeta(w, m.equipment[i].craft);
             }
@@ -1884,6 +1987,16 @@ std::vector<uint8_t> encode(const CharacterSheet &m) {
         w.u8(4);
         w.u8(m.alignBoonFlags);
         w.u16(m.alignMasterySpell);
+    }
+    if (craftExtCount > 0) {
+        w.u8(5);
+        w.u8(craftExtCount);
+        for (size_t i = 0; i < m.equipment.size(); ++i) {
+            if (m.equipment[i].craft.hasPhase2Meta()) {
+                w.u8(static_cast<uint8_t>(i));
+                writeCraftMetaExt(w, m.equipment[i].craft);
+            }
+        }
     }
     return w.take();
 }
@@ -1948,9 +2061,12 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
         out.equipment.push_back(std::move(entry));
     }
     bool sawCraft = false;
+    bool sawCraftExt = false;
     bool sawOrigin = false;
     bool sawDestiny = false;
     bool sawAlignBoon = false;
+    std::vector<bool> seenBase(out.equipment.size(), false);
+    std::vector<bool> seenExt(out.equipment.size(), false);
     while (r.ok() && r.remaining() > 0) {
         uint8_t tag = r.u8();
         if (tag == 1 && !sawCraft) {
@@ -1961,12 +2077,15 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
             }
             for (uint8_t i = 0; i < craftCount; ++i) {
                 uint8_t idx = r.u8();
-                if (!r.ok() || idx >= out.equipment.size() || !out.equipment[idx].craft.empty()) {
+                if (!r.ok() || idx >= out.equipment.size() || seenBase[idx]) {
                     return false;
                 }
-                if (!readCraftMeta(r, out.equipment[idx].craft) || out.equipment[idx].craft.empty()) {
+                seenBase[idx] = true;
+                ItemCraftMeta tmp;
+                if (!readCraftMeta(r, tmp) || !tmp.hasBaseMeta()) {
                     return false;
                 }
+                copyCraftBaseMeta(out.equipment[idx].craft, tmp);
             }
         } else if (tag == 2 && !sawOrigin) {
             sawOrigin = true;
@@ -1998,6 +2117,22 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
                 (out.alignBoonFlags == 0 && out.alignMasterySpell == 0) ||
                 (out.alignMasterySpell != 0 && darkBoon != 5u)) {
                 return false;
+            }
+        } else if (tag == 5 && !sawCraftExt) {
+            sawCraftExt = true;
+            uint8_t craftExtCount = r.u8();
+            if (!r.ok() || craftExtCount == 0 || craftExtCount > out.equipment.size()) {
+                return false;
+            }
+            for (uint8_t i = 0; i < craftExtCount; ++i) {
+                uint8_t idx = r.u8();
+                if (!r.ok() || idx >= out.equipment.size() || seenExt[idx]) {
+                    return false;
+                }
+                seenExt[idx] = true;
+                if (!readCraftMetaExt(r, out.equipment[idx].craft)) {
+                    return false;
+                }
             }
         } else {
             return false;
@@ -2071,18 +2206,22 @@ std::vector<uint8_t> encode(const GuestCharacter &m) {
     w.i32(m.components);
     w.i32(m.chemicals);
     uint16_t craftCount = 0;
+    uint16_t craftExtCount = 0;
     for (const auto &item : m.items) {
         w.u32(item.upgrades);
         w.i16(item.modelVariation);
-        if (!item.craft.empty()) {
+        if (item.craft.hasBaseMeta()) {
             ++craftCount;
+        }
+        if (item.craft.hasPhase2Meta()) {
+            ++craftExtCount;
         }
     }
     if (craftCount > 0) {
         w.u8(2);
         w.u16(craftCount);
         for (size_t i = 0; i < m.items.size(); ++i) {
-            if (!m.items[i].craft.empty()) {
+            if (m.items[i].craft.hasBaseMeta()) {
                 w.u16(static_cast<uint16_t>(i));
                 writeCraftMeta(w, m.items[i].craft);
             }
@@ -2120,6 +2259,16 @@ std::vector<uint8_t> encode(const GuestCharacter &m) {
         w.u8(6);
         w.str(m.originId);
         w.u8(m.originSkillMask);
+    }
+    if (craftExtCount > 0) {
+        w.u8(7);
+        w.u16(craftExtCount);
+        for (size_t i = 0; i < m.items.size(); ++i) {
+            if (m.items[i].craft.hasPhase2Meta()) {
+                w.u16(static_cast<uint16_t>(i));
+                writeCraftMetaExt(w, m.items[i].craft);
+            }
+        }
     }
     return w.take();
 }
@@ -2209,10 +2358,13 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
             return false;
         }
         bool sawCraft = false;
+        bool sawCraftExt = false;
         bool sawSpecies = false;
         bool sawPools = false;
         bool sawExhaustion = false;
         bool sawOrigin = false;
+        std::vector<bool> seenBase(out.items.size(), false);
+        std::vector<bool> seenExt(out.items.size(), false);
         while (r.ok() && r.remaining() > 0) {
             uint8_t tag = r.u8();
             if (tag == 2 && !sawCraft) {
@@ -2223,12 +2375,15 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
                 }
                 for (uint16_t i = 0; i < craftCount; ++i) {
                     uint16_t idx = r.u16();
-                    if (!r.ok() || idx >= out.items.size() || !out.items[idx].craft.empty()) {
+                    if (!r.ok() || idx >= out.items.size() || seenBase[idx]) {
                         return false;
                     }
-                    if (!readCraftMeta(r, out.items[idx].craft) || out.items[idx].craft.empty()) {
+                    seenBase[idx] = true;
+                    ItemCraftMeta tmp;
+                    if (!readCraftMeta(r, tmp) || !tmp.hasBaseMeta()) {
                         return false;
                     }
+                    copyCraftBaseMeta(out.items[idx].craft, tmp);
                 }
             } else if (tag == 3 && !sawSpecies) {
                 sawSpecies = true;
@@ -2273,6 +2428,22 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
                 const int bits = countU8Bits(out.originSkillMask);
                 if (!r.ok() || !validTokenId(out.originId, false) || bits < 1 || bits > 2) {
                     return false;
+                }
+            } else if (tag == 7 && !sawCraftExt) {
+                sawCraftExt = true;
+                uint16_t craftExtCount = r.u16();
+                if (!r.ok() || craftExtCount == 0 || craftExtCount > out.items.size()) {
+                    return false;
+                }
+                for (uint16_t i = 0; i < craftExtCount; ++i) {
+                    uint16_t idx = r.u16();
+                    if (!r.ok() || idx >= out.items.size() || seenExt[idx]) {
+                        return false;
+                    }
+                    seenExt[idx] = true;
+                    if (!readCraftMetaExt(r, out.items[idx].craft)) {
+                        return false;
+                    }
                 }
             } else {
                 return false;

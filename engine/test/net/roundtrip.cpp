@@ -1868,3 +1868,157 @@ TEST(NetRoundTrip, character_sheet_align_boon_tag4_roundtrip_and_compat) {
         EXPECT_FALSE(decode(zeroTag4, back));
     }
 }
+
+TEST(NetRoundTrip, craft_phase2_metadata_roundtrips_with_legacy_compatibility) {
+    // 1. Legacy byte-for-byte identity when phase2 fields are default (-1 / -1 / 0)
+    auto makeBaseMeta = []() {
+        ItemCraftMeta m;
+        m.craftId = "cr_p2";
+        m.customName = "Viper Armor";
+        m.makerMark = "Forged by Vex";
+        m.flags = 0x02;
+        m.durability = 95;
+        m.customProps.push_back(ItemCustomProp {36, 5, 1, 4, 0, 0, 100});
+        return m;
+    };
+
+    SharedInventory invLegacy;
+    invLegacy.owner = 7;
+    invLegacy.credits = 200;
+    invLegacy.items.push_back({10, "g_a_class6001", 1, 0, makeBaseMeta()});
+    const auto invLegacyBytes = encode(invLegacy);
+
+    ItemCraftMeta phase2Meta = makeBaseMeta();
+    phase2Meta.modelVar = -1;
+    phase2Meta.textureVar = 4;
+    phase2Meta.setId = 1;
+
+    SharedInventory invExt = invLegacy;
+    invExt.items[0].craft = phase2Meta;
+    const auto invExtBytes = encode(invExt);
+    EXPECT_GT(invExtBytes.size(), invLegacyBytes.size());
+    EXPECT_TRUE(decode(invLegacyBytes, invLegacy));
+    SharedInventory invBack;
+    ASSERT_TRUE(decode(invExtBytes, invBack));
+    ASSERT_EQ(1u, invBack.items.size());
+    EXPECT_EQ(phase2Meta, invBack.items[0].craft);
+    EXPECT_EQ(invExtBytes, encode(invBack));
+
+    // Phase2-only metadata (empty base craft fields, only modelVar/setId) in CharacterSheet & GuestCharacter
+    ItemCraftMeta extOnly;
+    extOnly.modelVar = 5;
+    extOnly.textureVar = -1;
+    extOnly.setId = 6;
+
+    CharacterSheet sheet;
+    sheet.creature = 99;
+    sheet.xp = 1500;
+    sheet.classes = {{1, 4}};
+    sheet.baseHp = 50;
+    sheet.baseFp = 20;
+    sheet.equipment.push_back({4, 12, "g_w_lghtsbr01", extOnly});
+    sheet.equipment.push_back({1, 13, "g_a_class6001", phase2Meta});
+    const auto sheetBytes = encode(sheet);
+    CharacterSheet sheetBack;
+    ASSERT_TRUE(decode(sheetBytes, sheetBack));
+    EXPECT_EQ(sheetBytes, encode(sheetBack));
+    EXPECT_EQ(extOnly, sheetBack.equipment[0].craft);
+    EXPECT_EQ(phase2Meta, sheetBack.equipment[1].craft);
+    auto sheetTrunc = sheetBytes;
+    sheetTrunc.pop_back();
+    EXPECT_FALSE(decode(sheetTrunc, sheetBack));
+
+    GuestCharacter g;
+    g.name = "PaletteHero";
+    g.appearance = 90;
+    g.portrait = 5;
+    g.classes = {{1, 4}};
+    g.baseHp = 50;
+    g.currentHp = 50;
+    g.baseFp = 20;
+    g.items.push_back({"g_a_class6001", 1, 1, 0, -1, phase2Meta});
+    g.items.push_back({"g_w_lghtsbr01", 1, kGuestInventory, 0, 5, extOnly});
+    const auto gBytes = encode(g);
+    GuestCharacter gBack;
+    ASSERT_TRUE(decode(gBytes, gBack));
+    EXPECT_EQ(gBytes, encode(gBack));
+    EXPECT_EQ(phase2Meta, gBack.items[0].craft);
+    EXPECT_EQ(extOnly, gBack.items[1].craft);
+    auto gTrunc = gBytes;
+    gTrunc.pop_back();
+    EXPECT_FALSE(decode(gTrunc, gBack));
+
+    // Malformed rejections across SharedInventory tag 2, CharacterSheet tag 5, GuestCharacter tag 7
+    auto badTex = invExt;
+    badTex.items[0].craft.textureVar = 0; // must be -1 or 1..99
+    EXPECT_FALSE(decode(encode(badTex), invBack));
+
+    auto badSet = invExt;
+    badSet.items[0].craft.setId = 10; // > 9
+    EXPECT_FALSE(decode(encode(badSet), invBack));
+
+    auto badModel = invExt;
+    badModel.items[0].craft.modelVar = 256; // > 255
+    EXPECT_FALSE(decode(encode(badModel), invBack));
+
+    auto dupInvTag2 = invExtBytes;
+    dupInvTag2.insert(dupInvTag2.end(), invExtBytes.begin() + static_cast<ptrdiff_t>(invLegacyBytes.size()), invExtBytes.end());
+    EXPECT_FALSE(decode(dupInvTag2, invBack));
+
+    // Order-independent tag 5 before tag 1 on CharacterSheet & tag 7 empty ext rejection
+    auto badSheetSet = sheet;
+    badSheetSet.equipment[1].craft.setId = 99;
+    EXPECT_FALSE(decode(encode(badSheetSet), sheetBack));
+
+    auto zeroExtTag5 = encode(CharacterSheet {99, 100, false, {{1, 1}}, {}, {}, {}, {}, 10, 0, 0, {{1, 13, "g_a_class6001", {}}}});
+    zeroExtTag5.push_back(5);
+    zeroExtTag5.push_back(1);
+    zeroExtTag5.push_back(0);
+    zeroExtTag5.push_back(0xff);
+    zeroExtTag5.push_back(0xff); // -1
+    zeroExtTag5.push_back(0xff);
+    zeroExtTag5.push_back(0xff); // -1
+    zeroExtTag5.push_back(0);    // all defaults -> invalid ext entry
+    EXPECT_FALSE(decode(zeroExtTag5, sheetBack));
+
+    auto badGuestSet = g;
+    badGuestSet.items[0].craft.setId = 12;
+    EXPECT_FALSE(decode(encode(badGuestSet), gBack));
+}
+
+TEST(NetRoundTrip, entity_look_weapon_variations_roundtrip_and_validate) {
+    Snapshot base;
+    base.tick = 10;
+    base.generation = 1;
+    base.baseTick = 0;
+    EntityRecord rec;
+    rec.fields = kFieldLook;
+    rec.state.id = 42;
+    rec.state.look.playerName = "KaelC6";
+    rec.state.look.colour = 2;
+    rec.state.look.bodyVariation = 7;
+    rec.state.look.textureVariation = 4;
+    rec.state.look.slots.push_back({10, "g_i_belt01"});
+    base.entities.push_back(rec);
+
+    const auto plainBytes = encode(base);
+    Snapshot ext = base;
+    ext.entities[0].state.look.rightWeaponVar = 5;
+    ext.entities[0].state.look.leftWeaponVar = 2;
+    ext.entities[0].state.look.speciesId = "twilek";
+    ext.entities[0].state.look.goodEvil = 65;
+
+    expectRoundTrip(base, "EntityLook baseline (-1 weapon vars)");
+    expectRoundTrip(ext, "EntityLook with species + weapon model vars");
+    EXPECT_GT(encode(ext).size(), encode(base).size());
+
+    Snapshot extOnlyWeapons = base;
+    extOnlyWeapons.entities[0].state.look.rightWeaponVar = 5;
+    expectRoundTrip(extOnlyWeapons, "EntityLook with weapon model var only");
+    EXPECT_GT(encode(extOnlyWeapons).size(), plainBytes.size());
+
+    Snapshot bad = extOnlyWeapons;
+    bad.entities[0].state.look.rightWeaponVar = 256;
+    Snapshot back;
+    EXPECT_FALSE(decode(encode(bad), back));
+}

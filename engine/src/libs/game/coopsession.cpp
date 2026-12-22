@@ -1985,6 +1985,12 @@ void CoopSession::hostFillLook(const Creature &creature, EntityLook &look) const
     if (!look.playerName.empty() || !sp.empty()) {
         look.goodEvil = static_cast<uint8_t>(std::clamp(creature.goodEvil(), 0, 100));
     }
+    if (auto rw = creature.getEquippedItem(InventorySlots::rightWeapon); rw && rw->craftModelVar() >= 0) {
+        look.rightWeaponVar = static_cast<int16_t>(rw->craftModelVar());
+    }
+    if (auto lw = creature.getEquippedItem(InventorySlots::leftWeapon); lw && lw->craftModelVar() >= 0) {
+        look.leftWeaponVar = static_cast<int16_t>(lw->craftModelVar());
+    }
     if (!isStandIn(creature.id())) {
         return;
     }

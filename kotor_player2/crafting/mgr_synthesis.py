@@ -404,7 +404,13 @@ class SynthesisMixin:
         resref = str(cos_meta['resref'])
         model_var = int(cos_meta['model_var'])
         tex_var = int(cos_meta.get('texture_var', -1))
-        ok_pair, err_pair = validate_cosmetic_pair(fkey, resref, model_var, game_id=gid)
+        ok_pair, err_pair = validate_cosmetic_pair(
+            fkey,
+            resref,
+            model_var,
+            texture_var=(tex_var if tex_var >= 1 else None),
+            game_id=gid,
+        )
         if not ok_pair:
             self.sessions.pop(pname.lower(), None)
             return False, f'{pname}: {err_pair}', None
@@ -502,6 +508,10 @@ class SynthesisMixin:
                 'equip': False,
                 'props': props,
             }
+            if tex_var >= 1:
+                spec['texture_var'] = tex_var
+            if set_planet:
+                spec['set_planet'] = set_planet
 
             if wo_id:
                 delivered_live, _ = self._deliver_forge_spec(daemon, recipient, spec)
