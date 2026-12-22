@@ -19,7 +19,9 @@
 
 #include <boost/json.hpp>
 
+#include "reone/graphics/window.h"
 #include "reone/system/loadtelemetry.h"
+#include "reone/system/threadutil.h"
 
 #include <filesystem>
 #include <fstream>
@@ -175,4 +177,38 @@ TEST_F(LoadTelemetryTest, UnwritablePathDoesNotCrashAndStaysTrackable) {
     loadtelemetry::emitFatal("load_module", "badmod", "missing are");
     EXPECT_TRUE(loadtelemetry::hasError());
     EXPECT_NE(loadtelemetry::statusLine().find("bad"), std::string::npos);
+}
+
+TEST_F(LoadTelemetryTest, DedicatedWindowStartsHiddenRevealIsSafeNoOpAndStartupStagesStream) {
+    reone::markMainThread();
+    graphics::GraphicsOptions gopt;
+    gopt.dedicatedNoGpu = true;
+    gopt.headless = true;
+    graphics::Window window(gopt);
+    window.init();
+    EXPECT_FALSE(window.isRevealed());
+    window.reveal();
+    EXPECT_FALSE(window.isRevealed());
+    window.deinit();
+    EXPECT_FALSE(window.isRevealed());
+
+    auto outPath = _tempDir / "startup_stages.ndjson";
+    ASSERT_TRUE(loadtelemetry::init(outPath));
+    loadtelemetry::emitStage("init", "shaders", "compiling graphics pipeline");
+    loadtelemetry::emitStage("mount_k1", "test-install", "indexing game archives");
+    loadtelemetry::emitStage("mount_k1", "", "initializing menus and interface");
+    loadtelemetry::emitNetStage("net_connect", "127.0.0.1:27016");
+    loadtelemetry::emitStage("ready", "manm26ad", "module loaded");
+    loadtelemetry::shutdown();
+
+    auto rows = readNdjson(outPath);
+    ASSERT_EQ(rows.size(), 5u);
+    EXPECT_EQ(rows[0].at("stage").as_string(), "init");
+    EXPECT_EQ(rows[0].at("resource").as_string(), "shaders");
+    EXPECT_EQ(rows[1].at("stage").as_string(), "mount_k1");
+    EXPECT_EQ(rows[1].at("detail").as_string(), "indexing game archives");
+    EXPECT_EQ(rows[2].at("stage").as_string(), "mount_k1");
+    EXPECT_EQ(rows[2].at("detail").as_string(), "initializing menus and interface");
+    EXPECT_EQ(rows[3].at("stage").as_string(), "net_connect");
+    EXPECT_EQ(rows[4].at("stage").as_string(), "ready");
 }

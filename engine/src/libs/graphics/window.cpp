@@ -62,10 +62,7 @@ void Window::init() {
     // A 24-bit window depth buffer (SDL asks for 16), so ReShade-friendly
     // mode can hand the scene depth over at full precision.
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    int flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (_options.headless) {
-        flags |= SDL_WINDOW_HIDDEN;
-    }
+    int flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     _window = SDL_CreateWindow(
         "reone",
         std::max(1, _options.width * _options.winScale / 100),
@@ -80,6 +77,7 @@ void Window::init() {
         throw std::runtime_error("SDL_GL_CreateContext failed: " + std::string(SDL_GetError()));
     }
     _inited = true;
+    _revealed = false;
     applyDisplayMode(_options);
 }
 
@@ -213,7 +211,7 @@ void Window::applyDisplayMode(const GraphicsOptions &opts) {
     int targetHz = opts.refreshRate > 0 ? opts.refreshRate : maxMonitorRefreshRate(opts.width, opts.height);
     _activeRefreshRate = std::max(30, targetHz);
 
-    if (!opts.headless) {
+    if (!opts.headless && _revealed) {
         bool fullscreen = opts.fullscreen || opts.borderless;
         if (fullscreen) {
             SDL_DisplayMode mode;
@@ -267,10 +265,24 @@ std::string Window::displayModesJson() const {
     return ss.str();
 }
 
+void Window::reveal() {
+    if (!_window || _options.headless || _options.dedicatedNoGpu || _revealed) {
+        return;
+    }
+    checkMainThread();
+    _revealed = true;
+    applyDisplayMode(_options);
+    SDL_ShowWindow(_window);
+    SDL_RaiseWindow(_window);
+    SDL_SyncWindow(_window);
+    _inFocus = true;
+}
+
 void Window::deinit() {
     if (!_inited) {
         return;
     }
+    _revealed = false;
     if (_context) {
         SDL_GL_DestroyContext(_context);
         _context = nullptr;

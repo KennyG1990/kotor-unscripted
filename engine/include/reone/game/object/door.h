@@ -165,6 +165,7 @@ public:
 
     void setLocked(bool locked);
     void unsealPlotLockForSandbox();
+    void stripStoryScriptsForSandbox();
     void setOnClosed(std::string script) { _onClosed = std::move(script); }
     void setOnClick(std::string script) { _onClick = std::move(script); }
     void setOnFailToOpen(std::string script) { _onFailToOpen = std::move(script); }
