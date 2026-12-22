@@ -146,6 +146,10 @@ CAMP_BLUEPRINTS_BY_ZONE = {
         dict(name='Shadowlands Kinrath Brood', xp=290, credits=110, templates=('g_kinrath01', 'g_kinrath02')),
         dict(name='Czerka Slaver Patrol', xp=350, credits=150, templates=('g_mandalor01', 'g_assaultdroid01')),
     ),
+    'kas_m22ab': (
+        dict(name='Great Walkway Kinrath', xp=270, credits=100, templates=('g_kinrath01', 'g_kinrath02')),
+        dict(name='Mandalorian Canopy Raiders', xp=330, credits=140, templates=('g_mandalor01', 'g_assaultdroid01')),
+    ),
     '303nar': (
         dict(name='Exchange Enforcer Squad', xp=340, credits=140, templates=('g_sithcomm01', 'g_assaultdroid01')),
         dict(name='Serocco Street Gang', xp=380, credits=165, templates=('g_sithass01', 'g_darkjedi01')),
@@ -158,7 +162,7 @@ CAMP_BLUEPRINTS_BY_ZONE = {
         dict(name='Rakata Temple Guards', xp=380, credits=160, templates=('g_mandalor01', 'g_darkjedi01')),
         dict(name='Lehon Assault Droids', xp=360, credits=150, templates=('g_wardroid01', 'g_assaultdroid01')),
     ),
-    '501ond': (
+    '502ond': (
         dict(name='Vaklu Shock Patrol', xp=390, credits=165, templates=('g_sithtroop01', 'g_sithcomm01')),
         dict(name='Iziz Sith Infiltrators', xp=450, credits=195, templates=('g_sithass01', 'g_darkjedi01')),
     ),
@@ -186,10 +190,11 @@ BOSS_BY_ZONE = {
     'tar_m05aa': ('Sewer Alpha Rancor', 'g_rancor01', 'c_rakghoul', 1700, 950),
     'manm27aa': ('Sith Base Commander', 'g_sithcomm01', 'g_darkjedi01', 1850, 1050),
     'kas_m24aa': ('Shadowlands Rancor', 'g_rancor01', 'g_kinrath02', 1900, 1100),
+    'kas_m22ab': ('Walkway Alpha Kinrath', 'g_kinrath02', 'g_mandalor01', 1750, 950),
     '303nar': ("Visquis's Exchange Enforcer", 'g_darkjedi01', 'g_assaultdroid01', 1950, 1150),
     '401dxn': ('Elder Dxun Zakkeg', 'c_boma01', 'c_cannok01', 2200, 1350),
     '402dxn': ('Mandalorian Arena Champion', 'c_boma01', 'c_cannok01', 2400, 1450),
-    '501ond': ('Iziz Royal Sith Inquisitor', 'g_darkjedi005', 'g_sithtroop01', 2350, 1400),
+    '502ond': ('Iziz Royal Sith Inquisitor', 'g_darkjedi005', 'g_sithtroop01', 2350, 1400),
     '701kor': ('Tomb Lord of Ruined Dreshdae', 'g_darkjedi005', 'g_sithass01', 2350, 1400),
     '901mal': ('Shattered Storm Sovereign', 'g_darkjedi005', 'g_sithass01', 2500, 1500),
 }

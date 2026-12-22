@@ -18,8 +18,11 @@ HOW_FAR = ((5.0, 'a few steps away'), (12.0, 'close by'), (25.0, 'a short walk')
 GREETERS = {
     'tar_m02aa': dict(name='Sergeant Orlen Vasce', title='Upper City patrol sergeant'),
     'tar_m02ae': dict(name='Jassa Renn', title='cantina fixer'),
+    'manm26ad': dict(name='Portmaster Tavvik', title='Ahto docking bay liaison'),
+    'tat_m17ab': dict(name='Dockrunner Pell', title="Czerka bay quartermaster"),
     'manm26aa': dict(name='Harbor Liaison Tavvik', title='Ahto port liaison'),
     'tat_m17aa': dict(name='Pell Dorrin', title="Czerka quartermaster's runner"),
+    '501ond': dict(name='Warden Darell Korr', title='Iziz spaceport customs officer'),
     'danm13': dict(name='Ilsa Varn', title='Enclave landing pad steward'),
     'korr_m33aa': dict(name='Vessk Morra', title='Dreshdae customs clerk'),
     'korr_m35aa': dict(name='Acolyte Draven Mox', title='Academy gate acolyte'),

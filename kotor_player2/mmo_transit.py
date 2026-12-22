@@ -179,12 +179,16 @@ class TransitAndHudMixin:
             owner_prec = self._ensure_player(owner)
         hull = self._ship_hull_for_profile(owner_prec)
         ship_planet = str(owner_prec.get('ship_planet') or '').strip().lower()
+        if ship_planet == 'manm26aa':
+            ship_planet = 'manm26ad'
+        elif ship_planet == 'tat_m17aa':
+            ship_planet = 'tat_m17ab'
         sp_spec = sandbox_mod.ZONE_BY_ID.get(ship_planet)
         if sp_spec is None or (
             ship_planet not in sandbox_mod.PLANET_SPACEPORT.values()
             and sp_spec.kind not in ('flashpoint', 'raid')
         ):
-            ship_planet = 'manm26aa'
+            ship_planet = sandbox_mod.DEFAULT_HUB_ZONE_ID
         return dict(
             mode=mode,
             owner=owner,
@@ -352,10 +356,10 @@ class TransitAndHudMixin:
         self._say(msg)
         return True, msg
 
-    def _eject_guest_from_ship(self, target_name: str, guest_entry: dict | None, *, fallback_planet: str = 'manm26aa') -> None:
-        dest_z = str(fallback_planet or 'manm26aa').strip().lower()
+    def _eject_guest_from_ship(self, target_name: str, guest_entry: dict | None, *, fallback_planet: str = sandbox_mod.DEFAULT_HUB_ZONE_ID) -> None:
+        dest_z = str(fallback_planet or sandbox_mod.DEFAULT_HUB_ZONE_ID).strip().lower()
         if dest_z not in sandbox_mod.PLANET_SPACEPORT.values():
-            dest_z = 'manm26aa'
+            dest_z = sandbox_mod.DEFAULT_HUB_ZONE_ID
         if self.transfer_callback is not None and guest_entry is not None:
             self._travel_to_zone(target_name, dest_z, guest_entry=guest_entry)
             return
@@ -1072,8 +1076,8 @@ class TransitAndHudMixin:
                 'title': 'EBON HAWK - GALAXY MAP',
                 'text': f'{ship_hdr}\nPlotted Course: {cur_lbl}\n\nPlot hyperspace coordinates, then walk down the Boarding Ramp to land:',
                 'rows': [
-                    '1. Fly to Manaan (Ahto Spaceport)',
-                    '2. Fly to Tatooine (Anchorhead)',
+                    '1. Fly to Manaan (Docking Bay)',
+                    '2. Fly to Tatooine (Docking Bay)',
                     '3. Fly to Dantooine (Enclave Pad)',
                     '4. Fly to Mandalore Sector (War-Station)',
                     '5. Outer Rim & Raids >>',
@@ -1081,8 +1085,8 @@ class TransitAndHudMixin:
                 'back': 'Close',
             }
             callbacks = [
-                lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'manm26aa', cl),
-                lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'tat_m17aa', cl),
+                lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'manm26ad', cl),
+                lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'tat_m17ab', cl),
                 lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'danm13', cl),
                 lambda p=pname, cl=clients: self._chart_ebon_hawk_course(p, 'liv_m99aa', cl),
                 lambda c=int(cid), p=pname, g=guest, cl=clients: self._open_galaxy_map_menu(c, p, g, cl, page=2),
@@ -1121,7 +1125,7 @@ class TransitAndHudMixin:
         ok_route, route_reason = (True, 'inter_epoch_ferry') if (bypass_cross_planet_check or inter_epoch_ferry) else sandbox_mod.validate_travel_route(self.zone.zone_id, zid)
         if not ok_route:
             if route_reason == 'need_spaceport':
-                sp_id = sandbox_mod.PLANET_SPACEPORT.get(self.zone.planet, 'manm26aa')
+                sp_id = sandbox_mod.PLANET_SPACEPORT.get(self.zone.planet, sandbox_mod.DEFAULT_HUB_ZONE_ID)
                 self._say(
                     f"[EBON HAWK REQUIRED] {speaker}: return to your planet's Spaceport "
                     "(by Local Transit) before boarding the Ebon Hawk."

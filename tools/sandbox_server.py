@@ -38,7 +38,7 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=0, help='Override gateway UDP host port.')
     parser.add_argument('--galaxy-mode', choices=('k1', 'k2', 'combined'), default='',
                         help='Universe ruleset: k1 (default), combined (K1+K2 PokeMMO unified K2 rules), or k2 (TSL only).')
-    parser.add_argument('--zone', default='', help='Override gateway starting module ID (default: manm26aa).')
+    parser.add_argument('--zone', default='', help='Override gateway starting module ID (default: manm26ad).')
     parser.add_argument('--max-players', type=int, default=0, help='Override max players per planet shard (1-32).')
     parser.add_argument('--max-galaxy-players', type=int, default=0, help='Override total Persistent Galaxy player cap (1-128).')
     parser.add_argument('--password', default=None, help='Override server password.')
