@@ -1,5 +1,6 @@
 """MMO Galaxy Transit, Phased Ebon Hawk, HUD Publishing, and Raid Gates (`V080-3`)."""
 import math
+import re
 import time
 
 from . import (
@@ -600,11 +601,14 @@ class TransitAndHudMixin:
                 od = 'Clear Sentinels & click Holocron!'
         else:
             ot = self.zone.label[:32]
-            od = (
-                'Safe hub: use the terminals'
-                if (self.zone.is_hub and hud_sanctuary)
-                else 'HOSTILE ZONE - PvP & Bosses active!'
-            )
+            if hud_sanctuary:
+                od = (
+                    'Safe hub: use the terminals'
+                    if self.zone.is_hub
+                    else 'Safe city sector - PvP disabled'
+                )
+            else:
+                od = 'HOSTILE ZONE - PvP & Bosses active!'
 
         boss_active = False
         boss_name = ''
@@ -1094,7 +1098,15 @@ class TransitAndHudMixin:
         self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
 
     @travel_profiles.guarded
-    def _travel_to_zone(self, speaker, target_zone, *, guest_entry=None, bypass_cross_planet_check=False):
+    def _travel_to_zone(
+        self,
+        speaker,
+        target_zone,
+        *,
+        guest_entry=None,
+        bypass_cross_planet_check=False,
+        entry_waypoint='',
+    ):
         if not self._may_prepare_travel(speaker, guest_entry):
             return False
         spec_z = sandbox_mod.resolve_zone(target_zone)
@@ -1200,9 +1212,17 @@ class TransitAndHudMixin:
         else:
             prec = self._ensure_player(speaker)
             action_msg = f"taking local transit to {sandbox_mod.ZONE_BY_ID[zid].label}"
+        clean_entry_wp = re.sub(r'[^a-z0-9_.-]', '', str(entry_waypoint or '').strip().lower())[:64]
+        prec = self._ensure_player(speaker, mark_dirty=True)
+        if clean_entry_wp and not sandbox_mod.is_ship_zone(zid):
+            prec['pending_entry_zone'] = zid
+            prec['pending_entry_waypoint'] = clean_entry_wp
+        else:
+            prec['pending_entry_zone'] = ''
+            prec['pending_entry_waypoint'] = ''
+        self._dirty_players.add(speaker)
         if self.transfer_callback is not None and guest_entry is not None:
             # Only redirect_guest and successful eviction may retire source encounters.
-            self._dirty_players.add(speaker)
             travel_profiles.save(self, participants)
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 self._say_to_player(speaker, guest_entry, f"[TRAVEL] {speaker} {action_msg}...")
@@ -1255,5 +1275,16 @@ class TransitAndHudMixin:
             prec['district'] = ''
         self.travels_completed += 1
         self.initialize_world()
+        if clean_entry_wp and guest_entry is not None:
+            wp_pos = (getattr(self, '_entry_waypoints', None) or {}).get(clean_entry_wp)
+            cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
+            tref = str(int(cid)) if cid is not None else speaker
+            if wp_pos is not None:
+                safe_wp = self._resolve_walkmesh_entry_point(wp_pos, clearance=0.75)
+                if safe_wp is not None:
+                    self._move_guest(tref, safe_wp)
+        prec = self._ensure_player(speaker)
+        prec['pending_entry_zone'] = ''
+        prec['pending_entry_waypoint'] = ''
         self._say(f"[SHUTTLE ARRIVED] Welcome to {self.zone.label}!")
         return True

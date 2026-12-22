@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from kotor_player2 import mmo_directory as dir_mod  # noqa: E402
+from kotor_player2 import mmo_vendors as vendors_mod  # noqa: E402
 from kotor_player2 import sandbox as sandbox_mod  # noqa: E402
 from kotor_player2 import sandbox_server as server_mod  # noqa: E402
 from kotor_player2.society_sim import caravans as caravans_mod  # noqa: E402
@@ -349,4 +350,272 @@ def test_manm26ad_strips_cutscene_sith_and_stays_safe_zone():
         bad_d.initialize_world()
         assert bad_d._zone_has_default_hostiles is True
         assert bad_d._zone_is_safe() is False
+
+
+def test_slice2b2_kolto_medstation_full_hp_injured_and_combat_feedback():
+    import base64
+    import json
+
+    with tempfile.TemporaryDirectory() as td:
+        mod_root = _make_fake_mod_root(Path(td) / 'mod')
+        host = FakeDedicatedHost(module='manm26ad')
+        host.clients = [dict(
+            id=7,
+            name='Aria',
+            guest=dict(id=200, name='Aria', level=5, xp=10000, credits=200, hp=100, maxHp=100, fp=40, maxFp=40, position=[10.0, 10.0, 0.0]),
+        )]
+        orig_cmd = host.cmd
+
+        def _cmd_with_status(command):
+            parts = str(command).split()
+            if len(parts) >= 3 and parts[0] == 'coopsandbox' and parts[1].lower() == 'npc_status':
+                host.commands.append(command)
+                g = host.clients[0]['guest']
+                return dict(ok=True, output=[json.dumps(dict(ok=True, id=int(g['id']), hp=int(g['hp']), maxhp=int(g['maxHp']), dead=False))])
+            if len(parts) >= 2 and parts[0] == 'coopsandbox' and parts[1].lower() == 'vfx':
+                host.commands.append(command)
+                return dict(ok=True, output=[json.dumps(dict(ok=True))])
+            return orig_cmd(command)
+
+        host.cmd = _cmd_with_status
+        cfg = server_mod.SandboxServerConfig(zone_id='manm26ad', port=29320, bot_count=0).clean()
+        d = server_mod.SandboxServerDaemon(mod_root, host, Path(td) / 'srv_med', cfg, seed=1)
+        d.initialize_world()
+
+        # 1. Full HP click gives explicit scan confirmation, VFX, and private [MED-STATION] chat line.
+        host.interactions.append(dict(clientId=7, player='Aria', actorId=200, targetId=501, tag='mmo_kolto_tank', role='kolto_tank'))
+        d.step()
+        full_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+        assert 'full health (100/100 HP)' in ' '.join(full_spec['text'].split())
+        assert any('[MED-STATION] Aria: already at full health (100/100 HP)' in ln for ln in d.events)
+        assert any(c == 'coopsandbox vfx 1011 200' for c in host.commands)
+
+        # 2. Injured click reports exact +HP restored.
+        host.clients[0]['guest']['hp'] = 45
+        host.menus_sent.clear()
+        d.events.clear()
+        host.interactions.append(dict(clientId=7, player='Aria', actorId=200, targetId=501, tag='mmo_kolto_tank', role='kolto_tank'))
+        d.step()
+        heal_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+        assert '+55 HP to 100/100 HP' in ' '.join(heal_spec['text'].split())
+        assert any('[MED-STATION] Aria: Kolto bath restored +55 HP (100/100 HP)' in ln for ln in d.events)
+
+        # 3. Combat refusal omits VFX and surfaces combat guidance.
+        def _combat_cmd(command):
+            if str(command).startswith('coopsandbox rest '):
+                host.commands.append(command)
+                return dict(ok=True, output=[json.dumps(dict(ok=True, rested=False))])
+            return _cmd_with_status(command)
+
+        host.cmd = _combat_cmd
+        host.commands.clear()
+        host.menus_sent.clear()
+        d.events.clear()
+        host.interactions.append(dict(clientId=7, player='Aria', actorId=200, targetId=501, tag='mmo_kolto_tank', role='kolto_tank'))
+        d.step()
+        cbt_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+        assert 'active combat - full rest unavailable' in ' '.join(cbt_spec['text'].split())
+        assert any('[MED-STATION] Aria: active combat detected' in ln for ln in d.events)
+        assert not any(str(c).startswith('coopsandbox vfx ') for c in host.commands)
+
+
+def test_slice2b2_doorway_entry_waypoint_arrival_and_edge_cases():
+    import math
+
+    with tempfile.TemporaryDirectory() as td:
+        mod_root = _make_fake_mod_root(Path(td) / 'mod')
+        srv_dir = Path(td) / 'cluster_srv'
+        src_host = FakeDedicatedHost(module='manm26aa')
+        src_host.clients = [dict(
+            id=7,
+            name='Aria',
+            guest=dict(id=200, name='Aria', level=5, xp=10000, credits=200, hp=100, position=[1.0, 2.0, 0.0]),
+        )]
+        transferred = []
+        cfg_src = server_mod.SandboxServerConfig(zone_id='manm26aa', port=29321, bot_count=0).clean()
+        d_src = server_mod.SandboxServerDaemon(
+            mod_root, src_host, srv_dir, cfg_src, seed=1,
+            transfer_callback=lambda _d, ge, zid: (transferred.append((ge.get('name'), zid)), True)[1],
+        )
+        d_src.initialize_world()
+
+        # Doorway transition carries LinkedTo action='from26a' into pending_entry_* before redirect.
+        src_host.interactions.append(dict(
+            clientId=7, player='Aria', actorId=200, targetId=910,
+            tag='manm26ac', role='module_transition', action='from26a',
+        ))
+        d_src.step()
+        assert transferred == [('Aria', 'manm26ac')]
+        saved_aria = d_src._ensure_player('Aria', refresh_from_disk=True)
+        assert saved_aria['pending_entry_zone'] == 'manm26ac'
+        assert saved_aria['pending_entry_waypoint'] == 'from26a'
+
+        # Destination manm26ac caches waypoints (waypoint beats door of same tag) and lands guest there.
+        dst_host = FakeDedicatedHost(module='manm26ac')
+        dst_host.clients = [dict(
+            id=9,
+            name='Aria',
+            guest=dict(id=201, name='Aria', level=5, xp=10000, credits=200, hp=100, position=[0.0, 0.0, 0.0]),
+        )]
+        dst_host.containers.extend([
+            dict(id=9201, type='door', tag='from26a', pos=[99.0, 99.0, 0.0]),
+            dict(id=9202, type='waypoint', tag='from26a', pos=[42.5, 18.0, 1.5]),
+        ])
+        cfg_dst = server_mod.SandboxServerConfig(zone_id='manm26ac', port=29322, bot_count=0).clean()
+        d_dst = server_mod.SandboxServerDaemon(mod_root, dst_host, srv_dir, cfg_dst, seed=1)
+        d_dst.initialize_world()
+        assert d_dst._entry_waypoints['from26a'] == (42.5, 18.0, 1.5)
+
+        d_dst.step()
+        moved_pos = dst_host.positions.get('9') or dst_host.clients[0]['guest']['position']
+        assert math.hypot(moved_pos[0] - 42.5, moved_pos[1] - 18.0) <= 4.5
+        cleared = d_dst._ensure_player('Aria', refresh_from_disk=True)
+        assert cleared['pending_entry_zone'] == ''
+        assert cleared['pending_entry_waypoint'] == ''
+
+        # Negative 1: non-doorway travel (entry_waypoint='') clears stale pending_entry_*.
+        d_src.players['Aria']['pending_entry_zone'] = 'manm26ac'
+        d_src.players['Aria']['pending_entry_waypoint'] = 'from26a'
+        assert d_src._travel_to_zone('Aria', 'manm26ad', guest_entry=src_host.clients[0]) is True
+        assert d_src._ensure_player('Aria')['pending_entry_zone'] == ''
+        assert d_src._ensure_player('Aria')['pending_entry_waypoint'] == ''
+
+        # Negative 2: mismatching pending_entry_zone clears cleanly without moving guest.
+        dst_host.positions.clear()
+        dst_host.clients[0]['guest']['position'] = [5.0, 6.0, 0.0]
+        d_dst.players['Aria']['pending_entry_zone'] = 'manm26ae'
+        d_dst.players['Aria']['pending_entry_waypoint'] = 'from26c'
+        gp = {'Aria': (5.0, 6.0, 0.0)}
+        d_dst._place_arrived_guest(dst_host.clients[0], 'Aria', '9', idx=0, guest_positions=gp, prec=d_dst.players['Aria'])
+        assert '9' not in dst_host.positions
+        assert d_dst.players['Aria']['pending_entry_zone'] == ''
+        assert d_dst.players['Aria']['pending_entry_waypoint'] == ''
+
+        # Negative 3: unknown waypoint tag clears pending_entry_* safely without raising.
+        d_dst.players['Aria']['pending_entry_zone'] = 'manm26ac'
+        d_dst.players['Aria']['pending_entry_waypoint'] = 'missing_wp_tag'
+        d_dst._place_arrived_guest(dst_host.clients[0], 'Aria', '9', idx=0, guest_positions=gp, prec=d_dst.players['Aria'])
+        assert '9' not in dst_host.positions
+        assert d_dst.players['Aria']['pending_entry_zone'] == ''
+        assert d_dst.players['Aria']['pending_entry_waypoint'] == ''
+
+
+def test_slice2b2_defaults_curated_vendors_and_safe_city_hud_subtitle():
+    with tempfile.TemporaryDirectory() as td:
+        mod_root = _make_fake_mod_root(Path(td) / 'mod')
+        host = FakeDedicatedHost(module='manm26ac')
+        host.clients = [dict(
+            id=7,
+            name='Aria',
+            guest=dict(id=200, name='Aria', level=5, xp=10000, credits=200, hp=100, position=[10.0, 10.0, 0.0]),
+        )]
+        cfg = server_mod.SandboxServerConfig(zone_id='manm26ac', port=29323, bot_count=0).clean()
+        d = server_mod.SandboxServerDaemon(mod_root, host, Path(td) / 'srv_hud', cfg, seed=1)
+
+        rec = d._ensure_player('NewGuest')
+        assert rec['ship_planet'] == sandbox_mod.DEFAULT_HUB_ZONE_ID == 'manm26ad'
+        assert rec['pending_entry_zone'] == ''
+        assert rec['pending_entry_waypoint'] == ''
+        legacy = {'name': 'Legacy'}
+        server_mod.SandboxServerDaemon._apply_defaults(legacy)
+        assert legacy['ship_planet'] == 'manm26ad'
+        assert legacy['pending_entry_zone'] == ''
+        assert legacy['pending_entry_waypoint'] == ''
+
+        for sp_id in ('manm26ad', 'tat_m17ab', '501ond', 'manm26aa', 'tat_m17aa'):
+            assert sp_id in vendors_mod.CURATED_HUB_VENDORS, sp_id
+            assert vendors_mod.CURATED_HUB_VENDORS[sp_id].vendor_id == f'hub_{sp_id}'
+
+        import base64
+        import json
+
+        # Safe non-hub city connector (manm26ac) displays safe city subtitle instead of HOSTILE ZONE.
+        d.zone = sandbox_mod.ZONE_BY_ID['manm26ac']
+        d.initialize_world()
+        d._publish_mmo_hud(host.clients, {}, 1.0)
+        hud_ac = json.loads(base64.b64decode(host.hud_updates[-1]).decode('utf-8'))
+        assert hud_ac['sn'] is True
+        assert hud_ac['od'] == 'Safe city sector - PvP disabled'
+        assert 'HOSTILE' not in hud_ac['od']
+
+        # Safe hub (manm26ad) keeps terminal prompt.
+        d.zone = sandbox_mod.ZONE_BY_ID['manm26ad']
+        d._publish_mmo_hud(host.clients, {}, 10.0)
+        hud_ad = json.loads(base64.b64decode(host.hud_updates[-1]).decode('utf-8'))
+        assert hud_ad['sn'] is True
+        assert hud_ad['od'] == 'Safe hub: use the terminals'
+
+        # Hostile wilds (tat_m18aa) keeps HOSTILE ZONE subtitle.
+        d.zone = sandbox_mod.ZONE_BY_ID['tat_m18aa']
+        d._publish_mmo_hud(host.clients, {}, 20.0)
+        hud_wild = json.loads(base64.b64decode(host.hud_updates[-1]).decode('utf-8'))
+        assert hud_wild['sn'] is False
+        assert hud_wild['od'] == 'HOSTILE ZONE - PvP & Bosses active!'
+
+
+def test_entry_waypoint_elevated_walkmesh_recovery_and_void_guard():
+    import json
+
+    with tempfile.TemporaryDirectory() as td:
+        mod_root = _make_fake_mod_root(Path(td) / 'mod')
+        host = FakeDedicatedHost(module='manm26ac')
+        host.clients = [dict(
+            id=9,
+            name='Aria',
+            guest=dict(id=201, name='Aria', level=5, xp=10000, credits=200, hp=100, position=[-105.88, 25.30, 57.50]),
+        )]
+        orig_cmd = host.cmd
+        z_probes = []
+        mode = {'kind': 'elevated_floor'}
+
+        def _probe_cmd(command):
+            parts = str(command).split()
+            if len(parts) >= 5 and parts[0] == 'coopsandbox' and parts[1].lower() == 'safe_point':
+                px, py, pz = float(parts[2]), float(parts[3]), float(parts[4])
+                z_probes.append(pz)
+                if mode['kind'] == 'elevated_floor':
+                    on_mesh = pz >= 50.0
+                    rz = 57.50 if on_mesh else pz
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, x=px, y=py, z=rz, clearance=1.2, on_walkmesh=on_mesh))])
+                if mode['kind'] == 'always_off':
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, x=px, y=py, z=pz, clearance=0.0, on_walkmesh=False))])
+                if mode['kind'] == 'drift_far':
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, x=px + 13.0, y=py, z=57.50, clearance=1.2, on_walkmesh=True))])
+            return orig_cmd(command)
+
+        host.cmd = _probe_cmd
+        cfg = server_mod.SandboxServerConfig(zone_id='manm26ac', port=29324, bot_count=0).clean()
+        d = server_mod.SandboxServerDaemon(mod_root, host, Path(td) / 'srv_z', cfg, seed=1)
+        d.initialize_world()
+        d._vanilla_entry_pos = (-100.0, 20.0, 57.50)
+        d._entry_waypoints = {'from26a': (-103.58, 23.90, 7.50)}
+
+        # 1. Retail manm26ac from26a stored at z=7.50 probes elevated floor (z=57.50) and recovers cleanly.
+        d._ensure_player('Aria')
+        d.players['Aria']['pending_entry_zone'] = 'manm26ac'
+        d.players['Aria']['pending_entry_waypoint'] = 'from26a'
+        gp = {'Aria': (-105.88, 25.30, 57.50)}
+        d._place_arrived_guest(host.clients[0], 'Aria', '9', idx=0, guest_positions=gp, prec=d.players['Aria'])
+        assert host.positions['9'][2] == 57.50
+        assert any(z < 50.0 for z in z_probes) and any(z >= 50.0 for z in z_probes)
+        assert d.players['Aria']['pending_entry_zone'] == ''
+        assert d.players['Aria']['pending_entry_waypoint'] == ''
+
+        # 2. If every candidate Z is off walkmesh, never drop the player into black void.
+        host.positions.clear()
+        mode['kind'] = 'always_off'
+        d.players['Aria']['pending_entry_zone'] = 'manm26ac'
+        d.players['Aria']['pending_entry_waypoint'] = 'from26a'
+        d._place_arrived_guest(host.clients[0], 'Aria', '9', idx=0, guest_positions=gp, prec=d.players['Aria'])
+        assert '9' not in host.positions
+        assert d.players['Aria']['pending_entry_zone'] == ''
+        assert d.players['Aria']['pending_entry_waypoint'] == ''
+
+        # 3. Excessive XY drift (> 10.0m) rejects teleport into another room.
+        mode['kind'] = 'drift_far'
+        assert d._resolve_walkmesh_entry_point((-103.58, 23.90, 7.50)) is None
+        d.players['Aria']['pending_entry_zone'] = 'manm26ac'
+        d.players['Aria']['pending_entry_waypoint'] = 'from26a'
+        d._place_arrived_guest(host.clients[0], 'Aria', '9', idx=0, guest_positions=gp, prec=d.players['Aria'])
+        assert '9' not in host.positions
 

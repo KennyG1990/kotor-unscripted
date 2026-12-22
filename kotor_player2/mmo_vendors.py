@@ -94,6 +94,14 @@ CURATED_HUB_VENDORS: dict[str, CuratedVendorSpec] = {
         vanilla_hints=('kebla', 'yurt', 'equipment', 'merchant'),
         pad_count=6,
     ),
+    'manm26ad': CuratedVendorSpec(
+        zone_id='manm26ad',
+        vendor_id='hub_manm26ad',
+        role='vc_manm26ad',
+        name='Ahto Docking Quartermaster',
+        vanilla_hints=('customs', 'docking', 'quartermaster', 'merchant', 'vendor'),
+        pad_count=6,
+    ),
     'manm26aa': CuratedVendorSpec(
         zone_id='manm26aa',
         vendor_id='hub_manm26aa',
@@ -102,12 +110,28 @@ CURATED_HUB_VENDORS: dict[str, CuratedVendorSpec] = {
         vanilla_hints=('tyvark', 'yortal', 'merchant', 'vendor', 'equip'),
         pad_count=6,
     ),
+    'tat_m17ab': CuratedVendorSpec(
+        zone_id='tat_m17ab',
+        vendor_id='hub_tat_m17ab',
+        role='vc_tat_m17ab',
+        name='Anchorhead Port Factor',
+        vanilla_hints=('docking', 'customs', 'czerka', 'merchant', 'vendor'),
+        pad_count=6,
+    ),
     'tat_m17aa': CuratedVendorSpec(
         zone_id='tat_m17aa',
         vendor_id='hub_tat_m17aa',
         role='vc_tat_m17aa',
         name='Anchorhead Equipment Factor',
         vanilla_hints=('cz-2', 'czerka', 'merchant', 'adum', 'vendor'),
+        pad_count=6,
+    ),
+    '501ond': CuratedVendorSpec(
+        zone_id='501ond',
+        vendor_id='hub_501ond',
+        role='vc_501ond',
+        name='Iziz Spaceport Broker',
+        vanilla_hints=('spaceport', 'broker', 'merchant', 'vendor', 'quartermaster'),
         pad_count=6,
     ),
     'danm13': CuratedVendorSpec(

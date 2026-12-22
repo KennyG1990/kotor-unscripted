@@ -518,6 +518,57 @@ def main() -> int:
                  mean_rgb=shot1['mean_rgb']),
         )
 
+        # 3B. Full-HP Sanctuary Med-Station click gives explicit feedback & ModMenu confirmation
+        kolto_obj = eng_mod.wait_for(
+            lambda: (cluster.step_all(), mmo_h._find_client_object(c1, 'mmo_kolto_tank'))[1],
+            lambda o: o is not None,
+            timeout=15,
+        )
+        kolto_pos = kolto_obj.get('pos') or [0.0, 0.0, 0.0]
+        c1.cmd(f"coopmove {float(kolto_pos[0]):.2f} {float(kolto_pos[1]):.2f} 1")
+        kolto_deadline = time.monotonic() + 10.0
+        while time.monotonic() < kolto_deadline:
+            cluster.step_all()
+            ds_k = c1.state('dumpstate') or {}
+            pos_k = ((ds_k.get('party') or [{}])[0].get('pos')) or [0.0, 0.0, 0.0]
+            if _dist2(pos_k, kolto_pos) <= 3.5:
+                break
+            time.sleep(0.20)
+        events_before_med = len(gw['daemon'].events)
+        med_screen = mmo_h._open_terminal_menu(cluster, c1, int(kolto_obj['id']), timeout=18.0)
+        assert med_screen == 'in_game_menu', f'Expected in_game_menu on mmo_kolto_tank click, got {med_screen!r}'
+        mmo_h._pump_cluster(cluster, seconds=0.4, step_sleep=0.15)
+        med_gui = eng_mod.gui_values(c1, ['LBL_TITLE', 'BTN_BACK'])
+        title_ctrl = med_gui.get('LBL_TITLE') or {}
+        back_ctrl = med_gui.get('BTN_BACK') or {}
+        shot_med = mmo_h._capture_png(
+            c1, run_base / 'c1', 'playtest623_e2e_kolto_medstation',
+            artifact_dir / 'playtest623_e2e_kolto_medstation.png',
+        )
+        med_events = list(gw['daemon'].events[events_before_med:])
+        has_med_msg = any('[MED-STATION]' in str(e) and 'full health' in str(e).lower() for e in med_events)
+        has_med_gui = (
+            bool(title_ctrl.get('visible'))
+            and 'kolto' in str(title_ctrl.get('text') or '').lower()
+            and bool(back_ctrl.get('visible'))
+        )
+        check(
+            'Full-HP Sanctuary Med-Station displays explicit feedback and emits [MED-STATION] message',
+            has_med_gui and has_med_msg and max(shot_med['mean_rgb']) > 12.0,
+            dict(
+                title=title_ctrl.get('text'),
+                back_visible=back_ctrl.get('visible'),
+                mean_rgb=shot_med['mean_rgb'],
+                med_events=med_events,
+            ),
+        )
+        c1.cmd('guiclick BTN_BACK')
+        eng_mod.wait_for(
+            lambda: (cluster.step_all(), c1.state('dumpstate') or {})[1],
+            lambda s: s.get('screen') == 'in_game',
+            timeout=10,
+        )
+
         # 4. Real doorway area transfer: ManaanOne travels via mmo_ebon_board -> manm26aa and clicks man26aa_door05 -> manm26ac
         events_before_transfer = len(cluster.cluster_events)
         board_obj = eng_mod.wait_for(
@@ -620,14 +671,31 @@ def main() -> int:
         mmo_h._pump_cluster(cluster, seconds=2.0, step_sleep=0.20)
         ok_26ac, _, ds_26ac = _client_ready(c1, 'manm26ac')
         _, _, ds2_still = _client_ready(c2, 'manm26ad')
+        ac_daemon = cluster.shards['manm26ac']['daemon']
+        ac_wps = getattr(ac_daemon, '_entry_waypoints', {}) or {}
+        wp_from26a = ac_wps.get('from26a')
+        c1_pos_26ac = ((ds_26ac.get('party') or [{}])[0].get('pos')) or [0.0, 0.0, 0.0]
+        c1_z_26ac = round(float(c1_pos_26ac[2]), 2)
+        wp_raw_z = round(float(wp_from26a[2]), 2) if wp_from26a is not None else None
+        entry_wp_dist = round(_dist2(c1_pos_26ac, wp_from26a), 2) if wp_from26a is not None else None
+        p_rec_26ac = ac_daemon._ensure_player('ManaanOne')
+        pending_cleared = (
+            str(p_rec_26ac.get('pending_entry_zone') or '') == ''
+            and str(p_rec_26ac.get('pending_entry_waypoint') or '') == ''
+        )
         transfer_events = list(cluster.cluster_events[events_before_transfer:])
         sealed_events = [ev for ev in transfer_events if 'is sealed' in str(ev).lower()]
         shot2 = mmo_h._capture_png(c1, run_base / 'c1', 'playtest623_e2e_manm26ac', artifact_dir / 'playtest623_e2e_manm26ac_transferred.png')
         check(
-            'Doorway transfer manm26aa (man26aa_door05) -> manm26ac completes cleanly without bounce while ManaanTwo stays on manm26ad',
-            ok_26ac and str(ds_26ac.get('module') or '').lower() == 'manm26ac' and not sealed_events and ds2_still.get('module') == 'manm26ad' and 'manm26ac' in cluster.shards and max(shot2['mean_rgb']) > 12.0,
+            'Doorway transfer manm26aa (man26aa_door05) -> manm26ac lands at from26a waypoint cleanly while ManaanTwo stays on manm26ad',
+            ok_26ac and str(ds_26ac.get('module') or '').lower() == 'manm26ac' and not sealed_events
+            and ds2_still.get('module') == 'manm26ad' and 'manm26ac' in cluster.shards
+            and bool(ac_wps) and wp_from26a is not None and entry_wp_dist is not None and entry_wp_dist <= 5.0
+            and c1_z_26ac >= 50.0 and pending_cleared and max(shot2['mean_rgb']) > 12.0,
             dict(c1_module=ds_26ac.get('module'), c2_module=ds2_still.get('module'),
-                 sealed_events=sealed_events, shards=sorted(cluster.shards.keys()), mean_rgb=shot2['mean_rgb']),
+                 sealed_events=sealed_events, shards=sorted(cluster.shards.keys()),
+                 entry_wp_dist=entry_wp_dist, c1_z_26ac=c1_z_26ac, wp_raw_z=wp_raw_z,
+                 pending_cleared=pending_cleared, wp_count=len(ac_wps), mean_rgb=shot2['mean_rgb']),
         )
     finally:
         for ch in channels:
@@ -664,7 +732,7 @@ def main() -> int:
         shutil.rmtree(run_base, ignore_errors=True)
 
     orphans = _count_engine_processes()
-    all_passed = bool(len(checks) == 4 and all(c['passed'] for c in checks) and orphans == 0)
+    all_passed = bool(len(checks) == 5 and all(c['passed'] for c in checks) and orphans == 0)
     summary = dict(
         timestamp_utc=datetime.now(timezone.utc).isoformat(),
         binary_source='engine/build/bin' if use_built else 'default_engine_set',

@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-22",
+  "spec": "PLAYTEST-623 (#623)",
+  "status": "VERIFIED",
+  "slices": {
+    "slice_1": {
+      "commit": "22a487a",
+      "pytest_passed": 222,
+      "pytest_skipped": 7,
+      "launcher_ui_verified": true,
+      "challenger": "PASS / CLEAN (R3)"
+    },
+    "slice_2a": {
+      "commit": "d8af14e",
+      "gtest_passed": 57,
+      "gtest_failed": 0,
+      "opengl_captures": 4,
+      "challenger": "PASS / CLEAN (R2)"
+    },
+    "slice_2b_1": {
+      "commit": "d0d0c70",
+      "gtest_passed": 62,
+      "gtest_failed": 0,
+      "e2e_baseline": "4/4 PASS",
+      "challenger": "PASS / CLEAN (R2)"
+    },
+    "slice_2b_2": {
+      "challenger": "PASS / CLEAN (independent research review, 265 passed / 2 skipped, mmo_vendors disjoint from codex/galaxy-market)",
+      "scope": [
+        "kotor_player2/mmo_server/daemon_players.py: default ship_planet -> DEFAULT_HUB_ZONE_ID (manm26ad) plus pending_entry_zone/pending_entry_waypoint profile fields",
+        "kotor_player2/world_director/world_init.py: populate _entry_waypoints preferring waypoint tags over door tags",
+        "kotor_player2/mmo_transit.py: safe non-hub city HUD subtitle ('Safe city sector - PvP disabled') plus entry_waypoint persistence and walkmesh-validated single-shard placement",
+        "kotor_player2/mmo_server/daemon_arrivals.py: _resolve_walkmesh_entry_point Z-elevation walkmesh probing (recovering retail manm26ac from26a z=7.50 onto concourse z=57.50 while rejecting off-walkmesh/high-drift drops) and pending entry arrival placement",
+        "kotor_player2/mmo_chat/interactions.py: pre-rest npc_status HP check, vfx 1011 on success, explicit full-HP / +X HP / combat Med-Station feedback, and LinkedTo entry_waypoint forwarding",
+        "kotor_player2/mmo_vendors.py: curated hub vendors for manm26ad, tat_m17ab, and 501ond while retaining manm26aa and tat_m17aa",
+        "tests/test_playtest_623_landing_zones_and_transfers.py & tools/playtest_623_e2e_harness.py: unit coverage for Med-Station, entry waypoints, curated vendors, safe-city HUD, retail Z recovery & void guard, plus 5-check 2-client Manaan E2E"
+      ]
+    }
+  },
+  "automated_tests": {
+    "pytest_command": "python -m pytest tests/test_playtest_623_landing_zones_and_transfers.py tests/test_mmo_vendors.py tests/test_vendor_storage.py tests/test_sandbox_server.py tests/test_diegetic.py tests/test_travel_handoff.py tests/test_travel_profiles.py tests/test_transit_capacity.py tests/test_mmo_economy_and_comlink.py tests/test_mmo_bugfixes.py tests/test_mmo_social_and_combat_depth.py tests/test_hub_guides.py tests/test_hub_polish_and_auto_equip.py tests/test_ship_hulls.py tests/test_ship_fleet_and_crew.py tests/test_all_39_zones_integrity.py tests/test_spec_sheets.py -q",
+    "pytest_passed": 265,
+    "pytest_failed": 0,
+    "pytest_skipped": 2,
+    "pytest_duration_sec": 118.04
+  },
+  "live_e2e_verification": {
+    "command": "python tools/playtest_623_e2e_harness.py",
+    "exit_code": 0,
+    "passed": 5,
+    "total": 5,
+    "orphans": 0,
+    "all_passed": true,
+    "checks": [
+      {
+        "name": "LOAD-1 startup telemetry",
+        "passed": true,
+        "loaded_count": 1625,
+        "error_count": 0,
+        "has_shaders": true,
+        "has_archive_idx": true,
+        "has_menu_init": true
+      },
+      {
+        "name": "Landing zone safety & Med-Station clearance",
+        "passed": true,
+        "zone": "manm26ad",
+        "alive_sith": [],
+        "med_tag": "mmo_kolto_tank",
+        "min_med_door_dist_m": 9.7
+      },
+      {
+        "name": "2-client movement sync & OpenGL frame",
+        "passed": true,
+        "moved_m": 1.8,
+        "drift_m": 0.0,
+        "anim": "run",
+        "frames1": 26,
+        "avg1_ms": 20.69,
+        "p95_1_ms": 48.0,
+        "frames2": 21,
+        "avg2_ms": 26.84,
+        "p95_2_ms": 48.63,
+        "mean_rgb": [51.4, 66.0, 81.1]
+      },
+      {
+        "name": "Full-HP Sanctuary Med-Station UI & chat feedback",
+        "passed": true,
+        "title": "KOLTO BACTA STATION",
+        "back_visible": true,
+        "mean_rgb": [13.4, 17.8, 31.1],
+        "med_event": "[MED-STATION] ManaanOne: already at full health (12/12 HP) - Force & rested abilities refreshed."
+      },
+      {
+        "name": "Doorway transfer man26aa_door05 -> manm26ac",
+        "passed": true,
+        "c1_module": "manm26ac",
+        "c2_module": "manm26ad",
+        "sealed_events": [],
+        "shards": ["manm26aa", "manm26ac", "manm26ad"],
+        "entry_wp_dist_m": 0.01,
+        "wp_raw_z": 7.5,
+        "c1_z_26ac": 57.5,
+        "pending_cleared": true,
+        "wp_count": 47,
+        "mean_rgb": [79.8, 100.0, 119.0]
+      }
+    ],
+    "visual_inspection": "PASS - inspected playtest623_e2e_manm26ad_two_clients.png, playtest623_e2e_kolto_medstation.png, and playtest623_e2e_manm26ac_transferred.png: Kolto scan confirms full health without clipping and ManaanOne stands cleanly on the Ahto West Central concourse floor at z=57.5 with Safe city sector HUD"
+  }
+}
