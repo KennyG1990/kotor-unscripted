@@ -1,4 +1,4 @@
-"""Unit & integration tests for CRAFT-8 Phase 1 (SW5e Forge Affixes & Crystal Grades)."""
+"""Unit & integration tests for CRAFT-8 (SW5e Forge Affixes, Crystal Grades, Phase 2 Soft Riders & Reactive Armor)."""
 from __future__ import annotations
 
 import base64
@@ -183,7 +183,7 @@ class Craft8CrystalGradesTests(unittest.TestCase):
             daemon._say = lambda msg: None
             mgr = daemon.craft_mgr
 
-            # Live RE must never drop requires_engine_riders=True essences on today's engine
+            # Phase 2 unlocked crystal essences; live RE must still never drop boss-check wards.
             for idx in range(25):
                 host.bags['Revan'] = [{'resref': 'g_w_lghtsbr01', 'name': f'Saber {idx}', 'stack': 1, 'equipped': False}]
                 ok_re, msg_re = mgr.reverse_engineer_item(daemon, host.clients[0], 'Revan', 'g_w_lghtsbr01', skill_bonus=20)
@@ -192,7 +192,7 @@ class Craft8CrystalGradesTests(unittest.TestCase):
                 mgr._load_unlocked()
                 ess_bag = mgr._ensure_crafter_unlocked('Revan')['essences']
             for k, v in craft_mod.AUGMENT_ESSENCES.items():
-                if v.get('requires_engine_riders'):
+                if v.get('ward'):
                     self.assertEqual(int(ess_bag.get(k) or 0), 0)
 
             # End-to-end _finalize_forged_item with Bright Crystal Essence produces graded saber + ledger metadata
@@ -224,6 +224,42 @@ class Craft8CrystalGradesTests(unittest.TestCase):
             self.assertEqual(led['crystal_grade'], 'Adept')
             self.assertEqual(led['crystal_dc'], 16)
             self.assertEqual(led['essence_id'], 'bright_crystal')
+
+    def test_phase2_essences_unlocked_reactive_plating_and_rider_bounds(self) -> None:
+        from kotor_player2.crafting.catalog import ALLOWLISTED_PROP_LIMITS, AUGMENT_ESSENCES
+
+        unlocked = ('biting_crystal', 'bright_crystal', 'corruption_crystal', 'shocking_essence', 'reactive_plating')
+        for eid in unlocked:
+            self.assertIn(eid, AUGMENT_ESSENCES)
+            self.assertFalse(AUGMENT_ESSENCES[eid].get('requires_engine_riders'))
+
+        rp = AUGMENT_ESSENCES['reactive_plating']
+        self.assertEqual(rp['families'], ('armor', 'robe'))
+        self.assertEqual(rp['prop'], {'kind': 'reactive_armor', 'value': 2})
+        self.assertEqual(ALLOWLISTED_PROP_LIMITS['reactive_armor'], (1, 3))
+
+        subs = [{'stats': {'conductivity': 650, 'density': 700, 'resonance': 650, 'stability': 700}} for _ in range(3)]
+        for fam in ('armor', 'robe'):
+            props, _, tier = craft_mod.derive_forged_properties(
+                frame_key=fam, quality=860, stability=40, subcomponents=subs, essence_id='reactive_plating',
+            )
+            self.assertEqual(tier, 'Masterwork')
+            self.assertIn({'kind': 'reactive_armor', 'value': 2}, props)
+
+        ok_saber, err_saber, _ = craft_mod.check_essence_fit_cap([], 'reactive_plating', frame_key='lightsaber')
+        self.assertFalse(ok_saber)
+        self.assertIn('lightsaber', err_saber)
+
+        for sub in ('attack_disadvantage', 'burn', 'heal_block', 'shocked'):
+            self.assertTrue(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': sub, 'value': 10, 'chance': 1})[0])
+            self.assertTrue(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': sub, 'value': 18, 'chance': 50})[0])
+            self.assertFalse(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': sub, 'value': 9, 'chance': 50})[0])
+            self.assertFalse(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': sub, 'value': 19, 'chance': 50})[0])
+            self.assertFalse(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': sub, 'value': 16, 'chance': 0})[0])
+            self.assertFalse(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': sub, 'value': 16, 'chance': 51})[0])
+
+        self.assertFalse(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': 'stun', 'value': 15, 'chance': 25})[0])
+        self.assertFalse(craft_mod.validate_on_hit_rider({'kind': 'on_hit', 'subtype': 'stun', 'value': 14, 'chance': 26})[0])
 
 
 if __name__ == '__main__':

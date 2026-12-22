@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-22",
+  "spec": "CRAFT-8 (#191) Phase 2",
+  "status": "VERIFIED",
+  "engine_sha256": "ffdd2c1d186532acb2c86a592c948d9420b1f5cde4ed000fa84e22cf973e256c",
+  "phase_2_scope": [
+    "engine/include/reone/game/types.h & engine/include/reone/game/object/item.h: ItemProperty::ReactiveArmor = 201 and Item::kDirectOnHitChanceParamTable = 254",
+    "engine/include/reone/game/onhit.h & engine/src/libs/game/onhit.cpp: OnHitKind 100..103 (AttackDisadvantage, Burn, HealBlock, Shocked), direct DC/chance tables, attenuation skip, Str vs Weapon Finesse Dex Bright burn scaling, Heal Block 3s window, Shocked 6s COND-1 delegation",
+    "engine/include/reone/game/object/creature.h & engine/src/libs/game/object/creature.cpp & engine/src/libs/game/attack.cpp: Creature::usesFinesseForWeapon, applyBrightBurn/delayed non-reaction Fire damage & death/rest cleanup, equippedReactiveArmorBonus/tryTriggerReactiveArmor/reactiveArmorBonus (+1..+3 Def vs attacker spending COMBAT-2 reaction), getDefense(..., attacker) integration",
+    "engine/src/libs/game/itemdescription.cpp & engine/src/libs/game/coopfree.cpp: Reactive Armor & soft crystal On-Hit tooltip formatting; buildAllowlistedCraftProperty support for attack_disadvantage/burn/heal_block/shocked (DC 10..18, chance 1..50) and reactive_armor (1..3); condition & npc_status/defense_versus telemetry",
+    "kotor_player2/crafting/catalog.py, engine/test/game/craftforge.cpp, & tests/test_craft8_crystal_grades.py: Phase 2 unlock of biting_crystal, bright_crystal, corruption_crystal, shocking_essence, and reactive_plating; C++ & Python unit and round-trip suites"
+  ],
+  "automated_tests": {
+    "cmake_release_targets_built": 244,
+    "gtest_shuffle_command": "tests.exe --gtest_filter=\"*CraftForge*:*Craft8*:*OnHit*:*Foe1*:*Combat6*:*Cond1*\" --gtest_shuffle --gtest_repeat=3",
+    "gtest_shuffle_passed": 126,
+    "gtest_shuffle_failed": 0,
+    "gtest_full_command": "tests.exe",
+    "gtest_full_ran": 4423,
+    "gtest_full_passed": 4410,
+    "gtest_full_skipped": 13,
+    "gtest_full_failed": 0,
+    "pytest_command": "python -m pytest tests/test_craft8_crystal_grades.py tests/test_craft6_cosmetics_reforge_sets.py tests/test_gear_attunement.py tests/test_mmo_crafting.py -v",
+    "pytest_passed": 26,
+    "pytest_failed": 0,
+    "pytest_skipped": 0,
+    "balance_audit_command": "python tools/crafting_balance_audit.py",
+    "balance_audit_exit_code": 0,
+    "balance_audit_findings": 0
+  },
+  "friend_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "exit_code": 0
+    }
+  },
+  "live_hidden_game_verification": {
+    "module": "tar_m02aa (coopduel)",
+    "summary": "8/8 passed",
+    "orphan_engines": 0,
+    "checks": [
+      "1. coopsandbox forge_item rejects DC 19, chance 51, unknown rider, and reactive_armor 4: PASS",
+      "2. Masterwork Reactive Plating equips cleanly in tar_m02aa (eq_bonus=3): PASS",
+      "3. Bright Crystal Burn procs live and deals delayed Fire damage after ~3 s (dmg=5, hp 19890->19885, log 'TargetC8 takes Bright burn (5 fire)'): PASS",
+      "4. Corruption Crystal Heal Block blocks +50 healing for 3 s then restores HP after expiry (19857->19857 blocked, 19889 healed): PASS",
+      "5. Biting Crystal Attack Disadvantage procs live (5.93 s): PASS",
+      "6. Shocking Composite Essence inflicts Shocked live (5.93 s): PASS",
+      "7. Reactive Armor triggers on landed hit (+3 Def vs attacker: 18->21, reaction_ready_during=false, log 'KaelC8 raises reactive barrier (+3 Def)', expires after ~3 s): PASS",
+      "8. Live tar_m02aa 1920x1080 OpenGL combat frame captured & visually inspected (2801481 bytes, mean_rgb=[49.6, 65.9, 62.4]): PASS"
+    ],
+    "render_captures": [
+      {
+        "screen": "Taris Upper City South coopduel live combat (Shocked floating text + Reactive barrier + Combat log)",
+        "resolution": [1920, 1080],
+        "non_black": true,
+        "visual_inspection": "PASS - crisp 3D corridor, KaelC8 in Masterwork Reactive Plate facing TargetC8, overhead Shocked condition text, Combat chat showing 'TargetC8 is shocked' and 'KaelC8 raises reactive barrier (+3 Def)'"
+      }
+    ]
+  },
+  "challenger_review": {
+    "round": 1,
+    "verdict": "PASS",
+    "blocking_findings": 0,
+    "independent_gtest_targeted_passed": 25,
+    "independent_gtest_shuffle_passed": 126,
+    "independent_gtest_full_passed": 4410,
+    "independent_pytest_passed": 31,
+    "balance_audit_findings": 0,
+    "non_blocking_notes": [
+      "LOW: Bright burn combat log emits 'takes Bright burn (<n> fire)' when queuing the delayed DamageEffect before Fire resistance/immunity reduction is evaluated inside DamageEffect (creature.cpp:10992-10994).",
+      "LOW: Same-tick resurrect before updateTacticalAbilityTimers (creature.cpp:2172-2209) does not explicitly clear _brightBurn* or _reactiveArmor* fields.",
+      "LOW: Multi-swing AttackObjectAction precomputes all swings in AttackBuffer::addPhysicalAttacks before signalAttack fires (attackobject.cpp:87, attack.cpp:1449-1463), so Reactive Armor shields subsequent actions and follow-up attacks rather than mid-volley hits from the triggering action.",
+      "LOW: tools/crafting_balance_audit.py does not directly simulate Phase 2 crystal riders or Reactive Armor (bounded independently by DC 10..18, chance <= 50%, non-stacking duration refresh, and reaction consumption)."
+    ]
+  }
+}

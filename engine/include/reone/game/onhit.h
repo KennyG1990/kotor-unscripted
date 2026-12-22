@@ -50,7 +50,12 @@ enum class OnHitKind {
     ItemPoison = 7,
     SlayRacialGroup = 8,
     SlayAlignmentGroup = 9,
-    InstantDeath = 10
+    InstantDeath = 10,
+    // Mod-owned CRAFT-8 crystal / essence riders (direct DC in costTable 254, chance in paramTable 254)
+    AttackDisadvantage = 100,
+    Burn = 101,
+    HealBlock = 102,
+    Shocked = 103
 };
 
 /** The fixed per-subtype rule: which save resists it and whether it lasts. */
@@ -73,14 +78,15 @@ struct OnHitRoll {
     int saveDC {20};
 };
 
-/** Chance and duration (iprp_onhitdur by Param1Value) and save DC (iprp_onhitdc by CostValue, default 20; direct DC when costTable == Item::kDirectOnHitDCCostTable). */
+/** Chance and duration (iprp_onhitdur by Param1Value, or direct chance when paramTable == Item::kDirectOnHitChanceParamTable) and save DC (iprp_onhitdc by CostValue, default 20; direct DC when costTable == Item::kDirectOnHitDCCostTable). */
 OnHitRoll resolveOnHitRoll(
     resource::ITwoDAs &twoDas,
     int subtype,
     int param1Value,
     int costValue,
     const OnHitRule &rule,
-    uint8_t costTable = 25);
+    uint8_t costTable = 25,
+    uint8_t paramTable = 0);
 
 /**
  * After a hit: every active on-hit property of the weapon rolls its chance,

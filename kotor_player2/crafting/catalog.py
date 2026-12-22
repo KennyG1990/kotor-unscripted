@@ -844,7 +844,6 @@ AUGMENT_ESSENCES: dict[str, dict] = {
         'prop': {'kind': 'on_hit', 'subtype': 'attack_disadvantage', 'value': 15, 'chance': 50},
         'grade_dc': True,
         'crystal_label': 'Biting',
-        'requires_engine_riders': True,
         'npc_value_cap': 95,
     },
     'bright_crystal': {
@@ -854,7 +853,6 @@ AUGMENT_ESSENCES: dict[str, dict] = {
         'prop': {'kind': 'on_hit', 'subtype': 'burn', 'value': 15, 'chance': 50},
         'grade_dc': True,
         'crystal_label': 'Bright',
-        'requires_engine_riders': True,
         'npc_value_cap': 95,
     },
     'corruption_crystal': {
@@ -864,7 +862,6 @@ AUGMENT_ESSENCES: dict[str, dict] = {
         'prop': {'kind': 'on_hit', 'subtype': 'heal_block', 'value': 15, 'chance': 50},
         'grade_dc': True,
         'crystal_label': 'Corruption',
-        'requires_engine_riders': True,
         'npc_value_cap': 95,
     },
     'shocking_essence': {
@@ -876,7 +873,12 @@ AUGMENT_ESSENCES: dict[str, dict] = {
         ],
         'grade_dc': True,
         'crystal_label': 'Shocking',
-        'requires_engine_riders': True,
+        'npc_value_cap': 95,
+    },
+    'reactive_plating': {
+        'name': 'Reactive Plating Essence',
+        'families': ('armor', 'robe'),
+        'prop': {'kind': 'reactive_armor', 'value': 2},
         'npc_value_cap': 95,
     },
 }
@@ -931,6 +933,7 @@ ALLOWLISTED_PROP_LIMITS = {
     'decreased_save': (1, 4),
     'decreased_ability': (1, 4),
     'decreased_skill': (1, 6),
+    'reactive_armor': (1, 3),
 }
 ALLOWLISTED_HARD_CC_RIDERS: frozenset[str] = frozenset({'stun', 'paralyze', 'confusion', 'fear'})
 ALLOWLISTED_SOFT_RIDERS: frozenset[str] = frozenset({
