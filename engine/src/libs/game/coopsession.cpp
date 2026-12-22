@@ -319,6 +319,7 @@ CoopSession::~CoopSession() {
     if (_game.hasScriptRunner()) {
         _game.scriptRunner().setNoStoryMode(false);
     }
+    _game.setAlignmentBoonsEnabled(false);
     if (_joinQueue.prompted() && _game._confirmPopup && _game._confirmPopup->isVisible() &&
         _game._confirmPopup->serial() == _joinQueue.promptSerial()) {
         _game._confirmPopup->hide();
@@ -4761,6 +4762,11 @@ json::object CoopSession::statusJson() const {
                     guest["maxFp"] = creature->maxForcePoints();
                     guest["forceUser"] = tactical_abilities::isForceCapable(creature->attributes()) || creature->maxForcePoints() > 0;
                     guest["alignment"] = creature->goodEvil(); // 0 dark to 100 light, as the host's game holds it
+                    guest["darkStage"] = creature->darkSideStage();
+                    guest["lightStage"] = creature->lightSideStage();
+                    guest["lightBoon"] = static_cast<int>(creature->lightTier5Boon());
+                    guest["darkBoon"] = static_cast<int>(creature->darkTier5Boon());
+                    guest["masterySpell"] = static_cast<int>(creature->alignMasterySpell());
                     guest["inParty"] = _game.party().isMember(*creature);
                     guest["puppet"] = creature->isPuppet();
                     guest["downed"] = creature->isDead();

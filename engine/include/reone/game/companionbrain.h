@@ -118,6 +118,7 @@ struct Talent {
     float radius {0.0f};      // effect radius (area powers, grenades, party heals)
     bool onCaster {false};    // the area is centred on the caster
     bool selfOnly {false};    // personal: the caster is the only target
+    bool allyOnly {false};    // allies only: never targets the caster
     bool rangedFeat {false};  // AttackFeat: for ranged weapons (else melee)
     uint32_t exclusion {0};   // 2DA exclusion bits: 0x01 droids only, 0x02 organics only
     int rank {0};             // maxcr; higher is stronger

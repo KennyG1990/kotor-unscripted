@@ -785,6 +785,8 @@ struct CharacterSheet {
     uint8_t destinyFlags {0};       // tag 3 (PROG-2): bit0=configured, bit1=point, bit2=enemy_point, bit3=final
     uint8_t destinySkillMask {0};   // tag 3 (PROG-2): Education proficiency bitmask over SkillType 0..7
     uint8_t destinyAllSavesBonus {0}; // tag 3 (PROG-2): all-saves permanent bonus (0..5)
+    uint8_t alignBoonFlags {0};       // tag 4 (ALIGN-1): bits 0..2 LightTier5Boon (0..3), bits 3..5 DarkTier5Boon (0..5)
+    uint16_t alignMasterySpell {0};   // tag 4 (ALIGN-1): PowerMastery spell id (valid when DarkTier5Boon == 5)
 };
 
 /** A guest's item: slot is an equipment slot, or kGuestInventory for the bag. */

@@ -136,7 +136,79 @@ TEST(SpeciesDarkSide, alien_meshes_without_authored_dark_base_leave_skin_clean_a
     auto d4 = d0;
     transformSpeciesAndDarkSideRgba(d0, 8, 8, *devaronian, 0, 0, 0, CorruptionRegion::Skin, false);
     transformSpeciesAndDarkSideRgba(d4, 8, 8, *devaronian, 0, 0, 4, CorruptionRegion::Skin, false);
-    EXPECT_EQ(d0, d4);
+    EXPECT_EQ(std::vector<uint8_t>(d0), std::vector<uint8_t>(d4));
+}
+
+TEST(SpeciesLightSide, good_evil_thresholds_and_visual_transforms_leave_alien_skin_untouched) {
+    EXPECT_EQ(5, lightSideStageFromGoodEvil(100));
+    EXPECT_EQ(4, lightSideStageFromGoodEvil(99));
+    EXPECT_EQ(4, lightSideStageFromGoodEvil(90));
+    EXPECT_EQ(3, lightSideStageFromGoodEvil(89));
+    EXPECT_EQ(3, lightSideStageFromGoodEvil(80));
+    EXPECT_EQ(2, lightSideStageFromGoodEvil(79));
+    EXPECT_EQ(2, lightSideStageFromGoodEvil(70));
+    EXPECT_EQ(1, lightSideStageFromGoodEvil(69));
+    EXPECT_EQ(1, lightSideStageFromGoodEvil(60));
+    EXPECT_EQ(0, lightSideStageFromGoodEvil(59));
+    EXPECT_EQ(0, lightSideStageFromGoodEvil(50));
+    EXPECT_EQ(0, lightSideStageFromGoodEvil(0));
+
+    for (int ge = 0; ge <= 100; ++ge) {
+        EXPECT_TRUE(darkSideStageFromGoodEvil(ge) == 0 || lightSideStageFromGoodEvil(ge) == 0) << "ge=" << ge;
+    }
+
+    const SpeciesSpec *human = findPlayableSpecies("human");
+    const SpeciesSpec *twilek = findPlayableSpecies("twilek");
+    const SpeciesSpec *chiss = findPlayableSpecies("chiss");
+    const SpeciesSpec *zabrak = findPlayableSpecies("zabrak");
+    ASSERT_NE(nullptr, human);
+    ASSERT_NE(nullptr, twilek);
+    ASSERT_NE(nullptr, chiss);
+    ASSERT_NE(nullptr, zabrak);
+
+    // Light eye stages: green iris -> brighter (1), vivid (2), complementary cerulean (3..5);
+    // blue iris -> complementary warm gold (3..5); Chiss neutral red -> bright red (1..2), cerulean (3..5).
+    auto greenBase = solidPatch(4, 4, 72, 162, 72);
+    auto g1 = greenBase, g2 = greenBase, g3 = greenBase, g5 = greenBase;
+    transformSpeciesAndDarkSideRgba(g1, 4, 4, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 1);
+    transformSpeciesAndDarkSideRgba(g2, 4, 4, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 2);
+    transformSpeciesAndDarkSideRgba(g3, 4, 4, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 3);
+    transformSpeciesAndDarkSideRgba(g5, 4, 4, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 5);
+    EXPECT_GT(pixelLum(g1[0], g1[1], g1[2]), pixelLum(greenBase[0], greenBase[1], greenBase[2]));
+    EXPECT_GT(pixelSat(g2[0], g2[1], g2[2]), pixelSat(greenBase[0], greenBase[1], greenBase[2]) - 0.01f);
+    EXPECT_GT(g3[2], g3[0] + 50); // cerulean B > R
+    EXPECT_GT(pixelLum(g5[0], g5[1], g5[2]), pixelLum(g3[0], g3[1], g3[2]));
+
+    auto blueBase = solidPatch(4, 4, 42, 122, 212);
+    auto b3 = blueBase;
+    transformSpeciesAndDarkSideRgba(b3, 4, 4, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 3);
+    EXPECT_GT(b3[0], b3[2] + 40); // warm gold R > B
+    EXPECT_GT(b3[1], b3[2] + 30);
+
+    auto chissEyeBase = solidPatch(4, 4, 155, 130, 130);
+    auto c2 = chissEyeBase, c4 = chissEyeBase;
+    transformSpeciesAndDarkSideRgba(c2, 4, 4, *chiss, 0, 0, 0, CorruptionRegion::Eyeball, false, 2);
+    transformSpeciesAndDarkSideRgba(c4, 4, 4, *chiss, 0, 0, 0, CorruptionRegion::Eyeball, false, 4);
+    EXPECT_GT(c2[0], c2[2] + 40); // crimson iris at stage 2
+    EXPECT_GT(c4[2], c4[0] + 40); // complementary cerulean at stage 4
+
+    // Human skin gains subtle luminance radiance at stage 5; alien skin is unchanged (eyes-only per RACE-3).
+    auto humanSkin0 = solidPatch(4, 4, 175, 135, 110);
+    auto humanSkin5 = humanSkin0;
+    transformSpeciesAndDarkSideRgba(humanSkin5, 4, 4, *human, 0, 0, 0, CorruptionRegion::Skin, false, 5);
+    EXPECT_GT(pixelLum(humanSkin5[0], humanSkin5[1], humanSkin5[2]),
+              pixelLum(humanSkin0[0], humanSkin0[1], humanSkin0[2]));
+
+    auto twi0 = solidPatch(4, 4, 80, 160, 145);
+    auto twi5 = twi0;
+    transformSpeciesAndDarkSideRgba(twi0, 4, 4, *twilek, 1, 0, 0, CorruptionRegion::Skin, false, 0);
+    transformSpeciesAndDarkSideRgba(twi5, 4, 4, *twilek, 1, 0, 0, CorruptionRegion::Skin, false, 5);
+    EXPECT_EQ(twi0, twi5);
+
+    auto zab0 = solidPatch(4, 4, 175, 80, 50);
+    auto zab5 = zab0;
+    transformSpeciesAndDarkSideRgba(zab5, 4, 4, *zabrak, 0, 0, 0, CorruptionRegion::Skin, false, 5);
+    EXPECT_EQ(zab0, zab5);
 }
 
 TEST(SpeciesDarkSide, eyeball_shifts_to_sith_glow_and_eyelid_matches_species_palette) {
@@ -394,4 +466,55 @@ TEST(SpeciesPortraitCompositor, composites_alpha_and_opaque_black_floodfill_clea
     EXPECT_EQ(graphics::PixelFormat::RGB8, portTex->pixelFormat());
     EXPECT_EQ(8, portTex->width());
     EXPECT_EQ(8, portTex->height());
+}
+
+TEST(SpeciesLightSide, real_dark_brown_and_olive_irises_recolor_without_tinting_shaded_sclera) {
+    const SpeciesSpec *human = findPlayableSpecies("human");
+    const SpeciesSpec *twilek = findPlayableSpecies("twilek");
+    ASSERT_NE(nullptr, human);
+    ASSERT_NE(nullptr, twilek);
+
+    auto makeEyePatch = [](uint8_t ir, uint8_t ig, uint8_t ib, uint8_t sr, uint8_t sg, uint8_t sb) {
+        std::vector<uint8_t> buf(3u * 4u, 255);
+        // Pixel 0: pitch-black pupil
+        buf[0] = 0; buf[1] = 0; buf[2] = 0;
+        // Pixel 1: iris
+        buf[4] = ir; buf[5] = ig; buf[6] = ib;
+        // Pixel 2: shaded sclera
+        buf[8] = sr; buf[9] = sg; buf[10] = sb;
+        return buf;
+    };
+
+    // Human pmhb01-like dark brown iris + warm-shaded sclera across Light 1, 2, 3, 5
+    const auto hBase = makeEyePatch(24, 8, 8, 125, 92, 82);
+    auto h1 = hBase, h2 = hBase, h3 = hBase, h5 = hBase;
+    transformSpeciesAndDarkSideRgba(h1, 3, 1, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 1);
+    transformSpeciesAndDarkSideRgba(h2, 3, 1, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 2);
+    transformSpeciesAndDarkSideRgba(h3, 3, 1, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 3);
+    transformSpeciesAndDarkSideRgba(h5, 3, 1, *human, 0, 0, 0, CorruptionRegion::Eyeball, false, 5);
+
+    EXPECT_EQ(0, h1[0]);
+    EXPECT_EQ(0, h3[0]);
+    EXPECT_EQ(0, h5[0]);
+    EXPECT_GT(pixelLum(h1[4], h1[5], h1[6]), pixelLum(hBase[4], hBase[5], hBase[6]));
+    EXPECT_GT(pixelLum(h2[4], h2[5], h2[6]), pixelLum(h1[4], h1[5], h1[6]));
+    EXPECT_GT(h3[6], h3[4] + 50); // Cerulean iris at Light III
+    EXPECT_GT(pixelLum(h5[4], h5[5], h5[6]), pixelLum(h3[4], h3[5], h3[6]));
+    EXPECT_GT(h5[6], h5[4] + 50);
+    // Shaded sclera never picks up a blue/cyan shift
+    EXPECT_LE(h3[10], h3[8]);
+    EXPECT_LE(h5[10], h5[8]);
+
+    // Twi'lek twilek_f01-like dark olive iris + shaded sclera across Light 5 and Dark 4
+    const auto tBase = makeEyePatch(29, 39, 2, 140, 109, 90);
+    auto tL5 = tBase, tD4 = tBase;
+    transformSpeciesAndDarkSideRgba(tL5, 3, 1, *twilek, 1, 0, 0, CorruptionRegion::Eyeball, false, 5);
+    transformSpeciesAndDarkSideRgba(tD4, 3, 1, *twilek, 1, 0, 4, CorruptionRegion::Eyeball, false, 0);
+
+    EXPECT_EQ(0, tL5[0]);
+    EXPECT_EQ(0, tD4[0]);
+    EXPECT_GT(tL5[6], tL5[4] + 60); // Cerulean iris
+    EXPECT_LE(tL5[10], tL5[8]);     // Clean sclera
+    EXPECT_GT(tD4[4], tD4[6] + 60); // Amber iris
+    EXPECT_LT(static_cast<int>(tD4[8]) - static_cast<int>(tD4[10]), 55); // Sclera not turned orange
 }

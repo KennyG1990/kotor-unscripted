@@ -2428,6 +2428,11 @@ class SandboxClusterCoordinator:
                 if d is not None and getattr(d, 'config', None) is not None:
                     setattr(d.config, key, new_val)
                     d.config.clean()
+                    if key == 'alignment_boons':
+                        if isinstance(getattr(d, '_synced_align_boons', None), dict):
+                            d._synced_align_boons.clear()
+                        if hasattr(d, '_sync_alignment_boons_config'):
+                            d._sync_alignment_boons_config()
             output_lines = [f'Updated {key} = {new_val!r} across {len(self.shards)} active shard(s).']
             data = dict(key=key, value=new_val, config=self.safe_config_snapshot(self.config))
         elif verb == 'errors':

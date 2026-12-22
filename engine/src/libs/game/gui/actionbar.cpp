@@ -180,7 +180,8 @@ void ActionBar::handleMouseButtonDown(ActionSlot &slot) {
         return;
     }
     if (ctxAction.type == ActionType::CastSpellAtObject && ctxAction.spell &&
-        tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type))) {
+        (tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type)) ||
+         static_cast<int>(ctxAction.spell->type) == tactical_abilities::kAlignRecovery)) {
         tactical_abilities::executeCustomAbility(_game, *leader, leader, *ctxAction.spell, false);
         return;
     }
@@ -233,6 +234,16 @@ static std::string getDescription(const ContextAction &action, const Creature &c
     if (action.spell && tactical_abilities::isDestinyAbility(static_cast<int>(action.spell->type)) &&
         (creature.hasDestinyPoint() || creature.destinyFinal())) {
         return action.spell->name + " *";
+    }
+    if (action.spell && static_cast<int>(action.spell->type) == tactical_abilities::kAlignLayOnHands) {
+        if (const auto *pool = creature.chargePool(sw5e::kAlignLayOnHandsPoolId); pool && pool->current >= 1) {
+            return action.spell->name + " *";
+        }
+    }
+    if (action.spell && static_cast<int>(action.spell->type) == tactical_abilities::kAlignRecovery) {
+        if (const auto *pool = creature.chargePool(sw5e::kAlignRecoveryPoolId); pool && pool->current >= 1) {
+            return action.spell->name + " *";
+        }
     }
     return action.spell->name;
 }

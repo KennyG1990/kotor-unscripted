@@ -479,6 +479,48 @@ net::CommandReject validateCoopCommand(
         if (!actor->attributes().hasSpell(static_cast<SpellType>(command.param))) {
             return CommandReject::PowerUnavailable;
         }
+        if (tactical_abilities::isAlignmentBoonAbility(command.param)) {
+            if (actor->isDead() || actor->isDebilitated()) {
+                return CommandReject::PowerUnavailable;
+            }
+            if (command.param == tactical_abilities::kAlignRecovery) {
+                const auto *pool = actor->chargePool(sw5e::kAlignRecoveryPoolId);
+                if (!actor->hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery) ||
+                    !pool || pool->current < 1) {
+                    return CommandReject::PowerUnavailable;
+                }
+                targets.target = actor;
+                return CommandReject::None;
+            }
+            const auto *pool = actor->chargePool(sw5e::kAlignLayOnHandsPoolId);
+            if (!actor->hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands) ||
+                !pool || pool->current < 1) {
+                return CommandReject::PowerUnavailable;
+            }
+            auto reason = resolveTarget(false);
+            if (reason != CommandReject::None) {
+                return reason;
+            }
+            if (targets.target == actor) {
+                auto best = tactical_abilities::selectAutoLayOnHandsTarget(game, *actor);
+                if (!best) {
+                    game.floatingText().addMessage(*actor, "No Ally in Range");
+                    return CommandReject::TargetInvalid;
+                }
+                targets.target = std::move(best);
+                return CommandReject::None;
+            }
+            auto creature = std::dynamic_pointer_cast<Creature>(targets.target);
+            if (!creature || creature == actor || !creature->isRuntimeLive() ||
+                creature->plotFlag() || creature->isDead() || creature->isReplicaDowned() ||
+                !tactical_abilities::isCoopAllyOf(game, *actor, *creature)) {
+                return CommandReject::TargetInvalid;
+            }
+            if (glm::distance(actor->position(), creature->position()) > sw5e::kAlignBoonRangeMeters) {
+                return CommandReject::TargetInvalid;
+            }
+            return CommandReject::None;
+        }
         if (tactical_abilities::isDestinyAbility(command.param)) {
             if (actor->isDead() || actor->isDebilitated() || !actor->destinyConfigured() ||
                 actor->destinyWindowRemaining() > 0.0f) {
@@ -769,6 +811,14 @@ void executeCoopCommand(Game &game, const net::Command &command, const CoopComma
             if (auto opt = empower::optionForSpell(command.param)) {
                 actor->toggleEmpowerOption(*opt);
             }
+            break;
+        }
+        if (tactical_abilities::isAlignmentBoonAbility(command.param)) {
+            std::shared_ptr<Object> target =
+                (command.param == tactical_abilities::kAlignRecovery || !targets.target)
+                    ? std::static_pointer_cast<Object>(actor)
+                    : targets.target;
+            tactical_abilities::executeCustomAbility(game, *actor, target, *spell, false);
             break;
         }
         if (tactical_abilities::isDestinyAbility(command.param)) {

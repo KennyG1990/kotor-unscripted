@@ -1324,6 +1324,12 @@ private:
     };
     std::map<std::string, HostDestinyState> _destinyState; // lowercase player name -> Destiny state across reconnects
     double _destinyClockSec {0.0};
+    struct HostAlignBoonState {
+        sw5e::LightTier5Boon light {sw5e::LightTier5Boon::None};
+        sw5e::DarkTier5Boon dark {sw5e::DarkTier5Boon::None};
+        uint16_t masterySpell {0};
+    };
+    std::map<std::string, HostAlignBoonState> _alignBoonState; // lowercase player name -> lifetime Tier V boons
     std::map<uint32_t, std::string> _sandboxInteractables;
     std::deque<SandboxInteraction> _sandboxInteractions;
     std::map<uint32_t, double> _lastFreeRoamTransitionTime;
@@ -1413,6 +1419,7 @@ private:
     // Free Mode (coopfree.cpp)
     std::string hostCheckGuest(const net::GuestCharacter &guest, bool trustedVault = false) const;
     void hostApplyDestinyToGuest(const std::string &playerKey, Creature *creature, net::GuestCharacter *guest);
+    void hostApplyAlignBoonsToGuest(const std::string &playerKey, Creature *creature, net::GuestCharacter *guest);
     void hostHandleGuest(HostClient &client, const net::GuestCharacter &guest);
     void hostUpdateGuests();
     std::shared_ptr<Creature> hostSpawnGuest(HostClient &client, const Creature &leader, int index);

@@ -434,6 +434,9 @@ class PlayerRecordsMixin:
             starter_feats_granted=False,
             ship_planet='manm26aa',
             last_zone='',
+            align_light_boon=0,
+            align_dark_boon=0,
+            align_mastery_spell=0,
             unlocked_ships=['ship_ebon_hawk'],
             active_ship_hull='ship_ebon_hawk',
             ship_guest_invites=[],
@@ -483,6 +486,9 @@ class PlayerRecordsMixin:
         rec.setdefault('hidden_completed', [])
         rec.setdefault('active_faction_quest', None)
         rec.setdefault('alignment', 50)
+        rec.setdefault('align_light_boon', 0)
+        rec.setdefault('align_dark_boon', 0)
+        rec.setdefault('align_mastery_spell', 0)
         rec.setdefault('pvp_ffa', False)
         rec.setdefault('pvp_align', False)
         rec.setdefault('pvp_kills', 0)

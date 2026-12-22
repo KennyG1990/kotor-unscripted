@@ -120,6 +120,7 @@ public:
     virtual EffectInstance saveFacingInstance() const;
     void setSaveFacingCreator(const std::shared_ptr<Object> &creator);
     void setSaveFacingSpellId(int32_t spellId);
+    uint32_t saveFacingSpellId() const { return _saveFacingSpellId; }
     void setSaveFacingCastSerial(uint32_t castSerial) { _saveFacingCastSerial = castSerial; }
     uint32_t saveFacingCastSerial() const { return _saveFacingCastSerial; }
     bool setVersusAlignment(int lawChaos, int goodEvil);

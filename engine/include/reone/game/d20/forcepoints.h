@@ -60,6 +60,8 @@ struct ForcePowerPayer {
     float formMultiplier {1.0f};
     /// FORCE-4: flat Force-Empowered Casting surcharge added after multipliers.
     int empowerSurcharge {0};
+    /// ALIGN-1: Power Mastery sets one known first-tier dark power's base FP cost to 0.
+    bool zeroBaseCost {false};
 };
 
 /**

@@ -166,7 +166,8 @@ void writeAttributes(const CreatureAttributes &attributes, GuestCharacter &guest
     }
     guest.spells.clear();
     for (auto spell : attributes.spells()) {
-        if (tactical_abilities::isDestinyAbility(static_cast<int>(spell))) {
+        if (tactical_abilities::isDestinyAbility(static_cast<int>(spell)) ||
+            tactical_abilities::isAlignmentBoonAbility(static_cast<int>(spell))) {
             continue;
         }
         if (static_cast<int>(spell) >= 0 && guest.spells.size() < kMaxSheetEntries) {
@@ -530,10 +531,11 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
     // ORIGIN-1: hosts/servers assign backgrounds; clients cannot self-grant one on join.
     accepted.originId.clear();
     accepted.originSkillMask = 0;
-    // PROG-2: hosts/servers own Destiny action-bar rows; strip client-forged Destiny rows on join.
+    // PROG-2 / ALIGN-1: hosts/servers own Destiny & Tier V alignment action-bar rows; strip client-forged rows on join.
     accepted.spells.erase(
         std::remove_if(accepted.spells.begin(), accepted.spells.end(), [](uint16_t sid) {
-            return tactical_abilities::isDestinyAbility(static_cast<int>(sid));
+            return tactical_abilities::isDestinyAbility(static_cast<int>(sid)) ||
+                   tactical_abilities::isAlignmentBoonAbility(static_cast<int>(sid));
         }),
         accepted.spells.end());
     auto why = hostCheckGuest(accepted);
@@ -676,7 +678,7 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         }
         creature->setFaction(Faction::Player);
         creature->attributes() = guestAttributes(_game, guest);
-        creature->setGoodEvil(guest.goodEvil);
+        creature->setGoodEvilQuiet(guest.goodEvil);
         if (!guest.species.empty()) {
             if (const auto *spec = findPlayableSpecies(guest.species.speciesId)) {
                 SpeciesLook look;
@@ -708,6 +710,7 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         creature->setCurrentForcePoints(creature->maxForcePoints());
         creature->setXP(guest.xp);
         hostApplyDestinyToGuest(client.name, creature.get(), &record->second);
+        hostApplyAlignBoonsToGuest(client.name, creature.get(), &record->second);
         auto &unloaded = _unloadedGuestItems[client.name];
         unloaded.clear();
         for (const auto &entry : guest.items) {
@@ -968,6 +971,23 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
                                                 : 0.0;
                 dit->second.skillMask = creature->destinySkillMask();
                 dit->second.allSavesBonus = creature->destinyAllSavesBonus();
+            }
+        }
+        if (creature->lightTier5Boon() != sw5e::LightTier5Boon::None ||
+            creature->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+            auto &ab = _alignBoonState[boost::to_lower_copy(client.name)];
+            if (ab.light == sw5e::LightTier5Boon::None &&
+                creature->lightTier5Boon() != sw5e::LightTier5Boon::None) {
+                ab.light = creature->lightTier5Boon();
+            }
+            if (ab.dark == sw5e::DarkTier5Boon::None &&
+                creature->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+                ab.dark = creature->darkTier5Boon();
+            }
+            if (ab.dark == sw5e::DarkTier5Boon::PowerMastery &&
+                ab.masterySpell == 0 &&
+                creature->alignMasterySpell() != 0) {
+                ab.masterySpell = creature->alignMasterySpell();
             }
         }
         guest.items.clear();
@@ -2160,6 +2180,7 @@ std::string CoopSession::hostAwakenGuest(const std::string &who, int spellId, in
         }
         creature->attributes().addFeat(FeatType::ForceSensitive);
         creature->attributes().addSpell(static_cast<SpellType>(spellId));
+        creature->syncAlignmentBoonAbilities();
         if (creature->forcePoints() < baseFp) {
             creature->addBaseForcePoints(baseFp - creature->forcePoints());
         } else {
@@ -3247,6 +3268,24 @@ bool parseSandboxInt(const std::string &s, int &val) {
 }
 
 } // namespace
+
+void CoopSession::hostApplyAlignBoonsToGuest(
+    const std::string &playerKey,
+    Creature *creature,
+    GuestCharacter *guest) {
+    (void)guest;
+    if (!creature) {
+        return;
+    }
+    const std::string key = boost::to_lower_copy(boost::trim_copy(playerKey));
+    auto it = _alignBoonState.find(key);
+    if (it != _alignBoonState.end()) {
+        creature->setAlignmentTier5Boons(it->second.light, it->second.dark, it->second.masterySpell);
+    } else {
+        creature->syncAlignmentBoonAbilities();
+        creature->recalculateForcePoints();
+    }
+}
 
 void CoopSession::hostApplyDestinyToGuest(const std::string &playerKey, Creature *creature, GuestCharacter *guest) {
     (void)guest;
@@ -5949,6 +5988,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->setGoodEvil(val);
         }
         hostSyncGuest(*client, true);
+        client->sheetSent.clear();
+        hostSendSheets();
         out["ok"] = true;
         out["player"] = client->name;
         out["good_evil"] = val;
@@ -7828,6 +7869,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         creature->setGoodEvil(value);
         hostSyncGuest(*client, true);
+        client->sheetSent.clear();
+        hostSendSheets();
         const int observed = creature->goodEvil();
         if (observed != value || record->second.goodEvil != observed) {
             return "coopsandbox set_alignment_id: character update unconfirmed";
@@ -9844,6 +9887,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         guest.originId.clear();
         guest.originSkillMask = 0;
         hostApplyDestinyToGuest(client->name, creature.get(), &guest);
+        hostApplyAlignBoonsToGuest(client->name, creature.get(), &guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
                               ? static_cast<int16_t>(std::min(32767, std::max(1, creature->currentHitPoints() - creature->temporaryHitPoints())))
                               : guest.baseHp;
@@ -10159,6 +10203,115 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["pack_tactics"] = creature->hasPackTactics();
         out["no_heal"] = creature->permanentHealBlock();
         out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
+        return "";
+    }
+
+    if (op == "align_boons") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox align_boons <0|1|status|set_boon> ...";
+        }
+        std::string sub = boost::to_lower_copy(args[1]);
+        if (sub == "status") {
+            out["ok"] = true;
+            out["enabled"] = _game.alignmentBoonsEnabled();
+            return "";
+        }
+        if (sub == "set_boon") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox align_boons set_boon <who> <light 0..3> <dark 0..5> [masterySpell]";
+            }
+            int lightVal = 0;
+            int darkVal = 0;
+            int masteryVal = 0;
+            if (!parseInt(args[3], lightVal) || lightVal < 0 || lightVal > 3 ||
+                !parseInt(args[4], darkVal) || darkVal < 0 || darkVal > 5) {
+                return "coopsandbox align_boons set_boon: invalid boon index (light 0..3, dark 0..5)";
+            }
+            if (args.size() >= 6 &&
+                (!parseInt(args[5], masteryVal) || masteryVal < 0 || masteryVal > 65535)) {
+                return "coopsandbox align_boons set_boon: invalid masterySpell";
+            }
+            if (masteryVal != 0 && darkVal != static_cast<int>(sw5e::DarkTier5Boon::PowerMastery)) {
+                return "coopsandbox align_boons set_boon: masterySpell requires dark boon 5 (PowerMastery)";
+            }
+            auto *client = findClient(args[2]);
+            int cidParsed = 0;
+            if (!client || (parseInt(args[2], cidParsed) && cidParsed > 0 &&
+                            (client->loadedGeneration != _generation || client->moduleGeneration != _generation))) {
+                return "no such player";
+            }
+            auto &ab = _alignBoonState[boost::to_lower_copy(client->name)];
+            ab.light = static_cast<sw5e::LightTier5Boon>(lightVal);
+            ab.dark = static_cast<sw5e::DarkTier5Boon>(darkVal);
+            ab.masterySpell = static_cast<uint16_t>(masteryVal);
+            if (auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr) {
+                creature->setAlignmentTier5Boons(ab.light, ab.dark, ab.masterySpell);
+            }
+            hostSyncGuest(*client, true);
+            client->sheetSent.clear();
+            hostSendSheets();
+            out["ok"] = true;
+            out["player"] = client->name;
+            out["lightBoon"] = lightVal;
+            out["darkBoon"] = darkVal;
+            out["masterySpell"] = masteryVal;
+            return "";
+        }
+
+        bool enabled = false;
+        if (sub == "1" || sub == "true" || sub == "on" || sub == "yes") {
+            enabled = true;
+        } else if (sub == "0" || sub == "false" || sub == "off" || sub == "no") {
+            enabled = false;
+        } else {
+            return "Usage: coopsandbox align_boons <0|1|status|set_boon> ...";
+        }
+        _game.setAlignmentBoonsEnabled(enabled);
+        for (auto &[conn, cl] : _clients) {
+            if (cl.guestId) {
+                if (auto cr = _game.getObjectById<Creature>(cl.guestId)) {
+                    if (enabled) {
+                        cr->ensureTier5AlignmentBoonRolled();
+                    }
+                    cr->syncAlignmentBoonAbilities();
+                    cr->recalculateForcePoints();
+                    if (cr->lightTier5Boon() != sw5e::LightTier5Boon::None ||
+                        cr->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+                        auto &ab = _alignBoonState[boost::to_lower_copy(cl.name)];
+                        if (ab.light == sw5e::LightTier5Boon::None &&
+                            cr->lightTier5Boon() != sw5e::LightTier5Boon::None) {
+                            ab.light = cr->lightTier5Boon();
+                        }
+                        if (ab.dark == sw5e::DarkTier5Boon::None &&
+                            cr->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+                            ab.dark = cr->darkTier5Boon();
+                        }
+                        if (ab.dark == sw5e::DarkTier5Boon::PowerMastery &&
+                            ab.masterySpell == 0 &&
+                            cr->alignMasterySpell() != 0) {
+                            ab.masterySpell = cr->alignMasterySpell();
+                        }
+                    }
+                }
+                hostSyncGuest(cl, true);
+            }
+            cl.sheetSent.clear();
+            if (cl.welcomed) {
+                hostNotice(cl, NoticeKind::SessionFlags, hostSessionFlagsPayload());
+            }
+        }
+        for (auto &member : _game.party().members()) {
+            if (member.creature) {
+                if (enabled) {
+                    member.creature->ensureTier5AlignmentBoonRolled();
+                }
+                member.creature->syncAlignmentBoonAbilities();
+                member.creature->recalculateForcePoints();
+            }
+        }
+        hostSendSheets();
+        out["ok"] = true;
+        out["enabled"] = enabled;
         return "";
     }
 

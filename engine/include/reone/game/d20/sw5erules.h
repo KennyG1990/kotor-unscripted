@@ -126,6 +126,8 @@ struct RollHookContext {
     int rerollCount {0};
     bool criticalThreat {false};
     bool hostileRoll {true};
+    int savingThrowType {0};
+    bool isFearSave {false};
 };
 
 struct RollHookDecision {
@@ -451,6 +453,36 @@ constexpr float kDestinySpendWindowSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
 constexpr float kDestinyFinalCooldownSeconds = kRoundSeconds;            // 3.0f
 constexpr float kDestinyAllyReachMeters = kMetersPerFiveFeet;            // 1.5f
 constexpr int kDestinyChannelSw5eForcePoints = 2;                        // pointsToForcePoints(2) = 10 FP
+
+/**
+ * ALIGN-1: SW5e Force Alignment Benevolence & Corruption Boons (gated on host option).
+ */
+enum class LightTier5Boon : uint8_t {
+    None = 0,
+    Lightbringer = 1, // +50 max FP (10 SW5e force points)
+    Protection = 2,   // Big hit (>=25% max HP) against ally within 9 m becomes 0 (short rest)
+    LayOnHands = 3,   // Action-bar row: ally within 9 m heals half its max HP (long rest)
+};
+
+enum class DarkTier5Boon : uint8_t {
+    None = 0,
+    Deathbringer = 1,        // +50 max FP (10 SW5e force points)
+    Invincibility = 2,       // Big hit (>=25% max HP) against self becomes 0 (short rest)
+    IrresistibleOffense = 3, // Your attacks ignore damage resistance effects
+    Recovery = 4,            // Action-bar row: self heals half max HP (long rest)
+    PowerMastery = 5,        // One known first-tier dark power costs 0 FP
+};
+
+constexpr float kAlignBoonRangeMeters = 9.0f;
+constexpr int kAlignRerollForcePoints = 1 * kForcePointsPerPoint; // 5 FP
+constexpr int kAlignBenevolence1PersuadeBonus = 2;
+constexpr int kAlignTier5BonusForcePoints = 10 * kForcePointsPerPoint; // 50 FP
+constexpr int kAlignBigHitNumerator = 1;
+constexpr int kAlignBigHitDenominator = 4; // >= 25% of target max HP
+constexpr char kAlignProtectionPoolId[] = "align_protection";
+constexpr char kAlignInvincibilityPoolId[] = "align_invincibility";
+constexpr char kAlignLayOnHandsPoolId[] = "align_lay_on_hands";
+constexpr char kAlignRecoveryPoolId[] = "align_recovery";
 
 } // namespace sw5e
 

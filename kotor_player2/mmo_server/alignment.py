@@ -17,6 +17,9 @@ def forget(daemon, name):
     daemon._alignment_bindings.pop(name, None)
     daemon._alignment_unsaved.pop(name, None)
     daemon._alignment_unconfirmed.discard(name)
+    synced_boons = getattr(daemon, '_synced_align_boons', None)
+    if isinstance(synced_boons, dict):
+        synced_boons.pop(name, None)
 
 
 def _binding(daemon, row):
@@ -87,18 +90,42 @@ def _observe(daemon, name, row, profile, key, saved):
         daemon._synced_align[name] = saved
     if not key or daemon._alignment_bindings.get(name) != key or daemon._synced_align.get(name) != saved:
         return
-    observed = row['guest'].get('alignment')
-    if type(observed) is not int or not 0 <= observed <= 100 or observed == saved:
+    guest = row['guest']
+    observed = guest.get('alignment')
+    align_dirty = type(observed) is int and 0 <= observed <= 100 and observed != saved
+    boon_updates = {}
+    if bool(getattr(getattr(daemon, 'config', None), 'alignment_boons', False)):
+        obs_lb = guest.get('lightBoon')
+        if type(obs_lb) is int and obs_lb in (1, 2, 3) and not int(profile.get('align_light_boon', 0) or 0):
+            boon_updates['align_light_boon'] = obs_lb
+        obs_db = guest.get('darkBoon')
+        if type(obs_db) is int and obs_db in (1, 2, 3, 4, 5) and not int(profile.get('align_dark_boon', 0) or 0):
+            boon_updates['align_dark_boon'] = obs_db
+        eff_db = boon_updates.get('align_dark_boon', int(profile.get('align_dark_boon', 0) or 0))
+        obs_ms = guest.get('masterySpell')
+        if (
+            eff_db == 5
+            and type(obs_ms) is int
+            and obs_ms > 0
+            and not int(profile.get('align_mastery_spell', 0) or 0)
+        ):
+            boon_updates['align_mastery_spell'] = obs_ms
+    if not align_dirty and not boon_updates:
         return
-    profile['alignment'] = observed
+    if align_dirty:
+        profile['alignment'] = observed
+    if boon_updates:
+        profile.update(boon_updates)
     daemon._dirty_players.add(name)
     try:
         daemon._save_players(names=[name])
     except (ValueError, TypeError, RuntimeError, OSError, sqlite3.Error):
-        daemon._alignment_unsaved[name] = key, observed
+        if align_dirty:
+            daemon._alignment_unsaved[name] = key, observed
         _pause(daemon, name, row)
         return
-    daemon._synced_align[name] = observed
+    if align_dirty:
+        daemon._synced_align[name] = observed
 
 
 def observe_poll(daemon, clients):
@@ -110,6 +137,41 @@ def observe_poll(daemon, clients):
             profile = daemon.players[name]
             _observe(daemon, name, row, profile, _binding(daemon, row), profile.get('alignment', 50))
     return [row for row in clients if not admission.held(daemon, admission.character(row))]
+
+
+def sync_tier5_boons(daemon, name, row, profile, *, key=None, force=False, pre_enable=False):
+    if not pre_enable and not bool(getattr(getattr(daemon, 'config', None), 'alignment_boons', False)):
+        return False
+    if daemon is None or not hasattr(daemon, '_sandbox_op') or not row or admission.character(row) != name:
+        return False
+    lb = int(profile.get('align_light_boon', 0) or 0)
+    db = int(profile.get('align_dark_boon', 0) or 0)
+    ms = int(profile.get('align_mastery_spell', 0) or 0) if db == 5 else 0
+    if lb not in (0, 1, 2, 3) or db not in (0, 1, 2, 3, 4, 5):
+        return False
+    if lb == 0 and db == 0:
+        return False
+    if key is None:
+        key = _binding(daemon, row)
+    if not key:
+        return False
+    state = (lb, db, ms)
+    synced = getattr(daemon, '_synced_align_boons', None)
+    if not isinstance(synced, dict):
+        synced = {}
+        daemon._synced_align_boons = synced
+    if not force and synced.get(name) == (key, state):
+        return True
+    cid = row.get('id')
+    tref = str(int(cid)) if isinstance(cid, int) and cid > 0 else name
+    try:
+        res = daemon._sandbox_op('align_boons', 'set_boon', tref, lb, db, ms)
+    except RuntimeError:
+        return False
+    if isinstance(res, dict) and res.get('ok') is True:
+        synced[name] = (key, state)
+        return True
+    return False
 
 
 def sync(daemon, name, row, profile, *, force=False):
@@ -124,8 +186,19 @@ def sync(daemon, name, row, profile, *, force=False):
         saved = max(0, min(100, int(profile.get('alignment', 50))))
     if (not force and key and daemon._alignment_bindings.get(name) == key
             and daemon._synced_align.get(name) == saved):
+        sync_tier5_boons(daemon, name, row, profile, key=key, force=False)
         return
 
+    has_saved_boon = (
+        int(profile.get('align_light_boon', 0) or 0) > 0
+        or int(profile.get('align_dark_boon', 0) or 0) > 0
+    )
+    if (bool(getattr(getattr(daemon, 'config', None), 'alignment_boons', False))
+            and has_saved_boon
+            and not sync_tier5_boons(daemon, name, row, profile, key=key, force=force)):
+        daemon._alignment_bindings.pop(name, None)
+        daemon._synced_align.pop(name, None)
+        return
     daemon._alignment_bindings.pop(name, None)
     daemon._synced_align.pop(name, None)
     if key and _send(daemon, row, saved):

@@ -1880,6 +1880,11 @@ std::vector<uint8_t> encode(const CharacterSheet &m) {
         w.u8(m.destinySkillMask);
         w.u8(m.destinyAllSavesBonus);
     }
+    if (m.alignBoonFlags != 0 || m.alignMasterySpell != 0) {
+        w.u8(4);
+        w.u8(m.alignBoonFlags);
+        w.u16(m.alignMasterySpell);
+    }
     return w.take();
 }
 
@@ -1945,6 +1950,7 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
     bool sawCraft = false;
     bool sawOrigin = false;
     bool sawDestiny = false;
+    bool sawAlignBoon = false;
     while (r.ok() && r.remaining() > 0) {
         uint8_t tag = r.u8();
         if (tag == 1 && !sawCraft) {
@@ -1979,6 +1985,18 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
             if (!r.ok() || (out.destinyFlags & ~0x0Fu) != 0 ||
                 out.destinyAllSavesBonus > 5 ||
                 (out.destinyFlags == 0 && out.destinySkillMask == 0 && out.destinyAllSavesBonus == 0)) {
+                return false;
+            }
+        } else if (tag == 4 && !sawAlignBoon) {
+            sawAlignBoon = true;
+            out.alignBoonFlags = r.u8();
+            out.alignMasterySpell = r.u16();
+            const uint8_t lightBoon = out.alignBoonFlags & 0x07u;
+            const uint8_t darkBoon = (out.alignBoonFlags >> 3) & 0x07u;
+            if (!r.ok() || (out.alignBoonFlags & ~0x3Fu) != 0 ||
+                lightBoon > 3u || darkBoon > 5u ||
+                (out.alignBoonFlags == 0 && out.alignMasterySpell == 0) ||
+                (out.alignMasterySpell != 0 && darkBoon != 5u)) {
                 return false;
             }
         } else {

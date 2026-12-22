@@ -281,9 +281,17 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
         auto &creature = static_cast<Creature &>(object);
         const auto &look = state.look;
         if (!look.playerName.empty() || !look.speciesId.empty()) {
-            int wantStage = darkSideStageFromGoodEvil(look.goodEvil);
-            if (creature.goodEvil() != look.goodEvil || creature.darkSideStage() != wantStage) {
-                creature.setGoodEvil(look.goodEvil);
+            const bool geChanged = creature.goodEvil() != look.goodEvil;
+            int wantDark = darkSideStageFromGoodEvil(look.goodEvil);
+            int wantLight = lightSideStageFromGoodEvil(look.goodEvil);
+            if (geChanged ||
+                creature.darkSideStage() != wantDark ||
+                creature.lightSideStage() != wantLight) {
+                creature.setGoodEvilQuiet(look.goodEvil);
+                if (geChanged && game.alignmentBoonsEnabled()) {
+                    creature.syncAlignmentBoonAbilities();
+                    creature.recalculateForcePoints();
+                }
             }
         }
         if (!look.speciesId.empty()) {

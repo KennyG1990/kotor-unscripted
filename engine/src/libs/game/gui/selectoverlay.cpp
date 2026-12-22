@@ -256,7 +256,8 @@ bool SelectionOverlay::activateActionSlot(int index) {
         break;
     case ActionType::CastSpellAtObject: {
         if (!ctxAction.item && ctxAction.spell &&
-            tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type))) {
+            (tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type)) ||
+             tactical_abilities::isAlignmentBoonAbility(static_cast<int>(ctxAction.spell->type)))) {
             tactical_abilities::executeCustomAbility(_game, *leader, selectedObject, *ctxAction.spell, false);
             return true;
         }

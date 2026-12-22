@@ -11533,6 +11533,9 @@ Combat3Env installCombat3Environment(
     for (int sid = tactical_abilities::kFirstDestinyAbility; sid <= tactical_abilities::kLastDestinyAbility; ++sid) {
         registerCustomSpell(sid);
     }
+    for (int sid = tactical_abilities::kFirstAlignAbility; sid <= tactical_abilities::kLastAlignAbility; ++sid) {
+        registerCustomSpell(sid);
+    }
 
     auto isHostileFaction = [](Faction f) {
         return f == Faction::Hostile1 || f == Faction::Hostile2;
@@ -17794,6 +17797,493 @@ TEST_F(CoopDedicatedSessionTest, prog2_destiny_op_all_spend_modes_window_reconne
     ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
     const std::string b64AfterClear = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
     EXPECT_EQ(b64Str, b64AfterClear);
+}
+
+TEST_F(CoopDedicatedSessionTest, align1_visual_stages_boons_tier5_and_vault_isolation) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(soldierCls);
+
+    auto makeSkill = [](Ability ab, bool untrained, bool npcCanUse) {
+        auto s = std::make_shared<Skill>();
+        s->keyAbility = ab;
+        s->untrained = untrained;
+        s->npcCanUse = npcCanUse;
+        return s;
+    };
+    auto *mockSkills = dynamic_cast<MockSkills *>(&_engine.gameModule().services().skills);
+    ASSERT_NE(nullptr, mockSkills);
+    ON_CALL(*mockSkills, get(SkillType::Persuade)).WillByDefault(Return(makeSkill(Ability::Charisma, true, true)));
+
+    std::vector<std::shared_ptr<Spell>> extraSpells;
+    auto regSpell = [&](int sid, int userType, char goodEvil, int fp, bool hostile, std::vector<SpellType> prereqs = {}) {
+        auto sp = std::make_shared<Spell>();
+        sp->type = static_cast<SpellType>(sid);
+        sp->name = "SPELL_" + std::to_string(sid);
+        sp->userType = userType;
+        sp->goodEvil = goodEvil;
+        sp->forcePoints = fp;
+        sp->hostile = hostile;
+        sp->range = hostile ? 18.0f : 12.0f;
+        sp->prerequisites = std::move(prereqs);
+        extraSpells.push_back(sp);
+        ON_CALL(_engine.gameModule().spells(), get(static_cast<SpellType>(sid))).WillByDefault(Return(sp));
+        return sp;
+    };
+    regSpell(20, 1, 'G', 15, false); // Light-side Force Cure ('G')
+    auto shockSp = regSpell(21, 1, 'E', 15, true); // First-tier dark power ('E', no prerequisites)
+    auto stormSp = regSpell(23, 1, 'E', 25, true, {static_cast<SpellType>(21)}); // Tier-2 dark power
+
+    auto laySpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+    auto recSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+    ASSERT_TRUE(laySpell && recSpell);
+
+    _password = "tableword";
+    _client.autoAck = false;
+    net::GuestCharacter guest = sampleGuest();
+    guest.abilities[static_cast<int>(Ability::Charisma)] = 10;
+    guest.abilities[static_cast<int>(Ability::Wisdom)] = 10;
+    guest.goodEvil = 50;
+    guest.baseFp = 40;
+    // Forged 346/347 on join must be stripped by host.
+    guest.spells.push_back(static_cast<uint16_t>(tactical_abilities::kAlignLayOnHands));
+    guest.spells.push_back(static_cast<uint16_t>(tactical_abilities::kAlignRecovery));
+    guest.spells.push_back(20);
+    guest.spells.push_back(21);
+    guest.spells.push_back(23);
+    join(guest);
+    tick();
+
+    ASSERT_NE(0u, guestId());
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery)));
+
+    auto ally = addCreature("align_ally", alice->position() + glm::vec3(3.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("align_foe", alice->position() + glm::vec3(4.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(ally && foe);
+    ally->attributes() = CreatureAttributes();
+    ally->attributes().addClassLevels(soldierCls.get(), 4);
+    ally->attributes().addFeat(FeatType::ForceSensitive);
+    ally->setMaxHitPoints(200);
+    ally->setCurrentHitPoints(200);
+    ally->addBaseForcePoints(30);
+    ASSERT_GE(ally->maxForcePoints(), 20);
+    _game->party().addAvailableMember(1, ally);
+    ASSERT_TRUE(_game->party().addMember(1, ally));
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 4);
+    foe->setMaxHitPoints(400);
+    foe->setCurrentHitPoints(400);
+
+    // 1. Visual light stages work cosmetically even with align_boons OFF, while boons stay inert.
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "status"}, out));
+    EXPECT_FALSE(out.at("enabled").as_bool());
+    const int basePersuade = alice->getSkillValue(SkillType::Persuade);
+    const int baseMaxFp = alice->maxForcePoints();
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "100"}, out));
+    EXPECT_EQ(5, alice->lightSideStage());
+    EXPECT_EQ(0, alice->darkSideStage());
+    EXPECT_EQ(basePersuade, alice->getSkillValue(SkillType::Persuade));
+    EXPECT_EQ(baseMaxFp, alice->maxForcePoints());
+    EXPECT_EQ(sw5e::LightTier5Boon::None, alice->lightTier5Boon());
+
+    // Corruption III heal halving must NOT apply while align_boons is OFF.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "20"}, out));
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(100);
+    auto goodHealOff = std::make_shared<HealEffect>(20);
+    goodHealOff->setSaveFacingSpellId(20);
+    alice->applyEffect(std::move(goodHealOff), DurationType::Instant);
+    EXPECT_EQ(120, alice->currentHitPoints());
+
+    // 2. Enable align_boons: client receives SessionFlags alignBoons=1, telemetry exposes stages & boons.
+    _client.take<net::Notice>(net::MessageType::Notice);
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "1"}, out));
+    EXPECT_TRUE(out.at("enabled").as_bool());
+    exchange();
+    {
+        auto notices = _client.take<net::Notice>(net::MessageType::Notice);
+        EXPECT_TRUE(std::any_of(notices.begin(), notices.end(), [](const net::Notice &n) {
+            return n.kind == net::NoticeKind::SessionFlags &&
+                   n.text.find("alignBoons=1") != std::string::npos;
+        }));
+    }
+
+    // 3. Benevolence I (+2 Persuade at >= 60, drops at 59, resumes at 60).
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "60"}, out));
+    EXPECT_EQ(1, alice->lightSideStage());
+    EXPECT_EQ(basePersuade + 2, alice->getSkillValue(SkillType::Persuade));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "59"}, out));
+    EXPECT_EQ(0, alice->lightSideStage());
+    EXPECT_EQ(basePersuade, alice->getSkillValue(SkillType::Persuade));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "80"}, out));
+    EXPECT_EQ(3, alice->lightSideStage());
+    EXPECT_EQ(basePersuade + 2, alice->getSkillValue(SkillType::Persuade));
+
+    // Check statusJson exposes lightStage & darkStage.
+    {
+        auto st = _session->statusJson();
+        bool found = false;
+        for (const auto &cv : st.at("clients").as_array()) {
+            const auto &co = cv.as_object();
+            if (co.contains("name") && std::string(co.at("name").as_string().c_str()) == "Alice" && co.contains("guest")) {
+                const auto &go = co.at("guest").as_object();
+                EXPECT_EQ(3, static_cast<int>(go.at("lightStage").as_int64()));
+                EXPECT_EQ(0, static_cast<int>(go.at("darkStage").as_int64()));
+                found = true;
+            }
+        }
+        EXPECT_TRUE(found);
+    }
+
+    // 4. Corruption II (Fear Advantage, non-Fear MindAffecting Disadvantage, Fear+MindAffecting -> Fear Advantage only)
+    // and Corruption III (DarkSide & 'E' spell Advantage + halved 'G' Force healing).
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "30"}, out));
+    EXPECT_EQ(0, alice->lightSideStage());
+    EXPECT_EQ(2, alice->darkSideStage());
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Save, foe.get(), 3, SavingThrowType::Fear, true));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, alice->edgeFor(sw5e::RollKind::Save, foe.get(), 3, SavingThrowType::MindAffecting, false));
+    // Crucial: spell flagged MindAffecting + CcCategory::Fear must receive Fear Advantage, NOT MindAffecting Disadvantage.
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Save, foe.get(), 3, SavingThrowType::MindAffecting, true));
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "20"}, out));
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Save, foe.get(), 3, SavingThrowType::DarkSide, false));
+    {
+        auto sources = alice->edgeSourcesFor(sw5e::RollKind::Save, foe.get(), 3, SavingThrowType::Acid, false);
+        EXPECT_FALSE(sources.advantage);
+        // Casting dark power (spell 21 'E') forces save roll to gain Advantage in resolveSaveRoll.
+        alice->setForcedNextD20(12);
+        const int highDc = alice->getSavingThrow(3, SavingThrowType::Acid) + 18;
+        // Not a crash/hang check; verify heal halving explicitly at goodEvil == 20:
+        (void)highDc;
+    }
+    alice->setCurrentHitPoints(100);
+    {
+        auto goodHeal = std::make_shared<HealEffect>(20);
+        goodHeal->setSaveFacingSpellId(20); // 'G' Force heal -> halved to 10
+        alice->applyEffect(std::move(goodHeal), DurationType::Instant);
+        EXPECT_EQ(110, alice->currentHitPoints());
+
+        auto plainHeal = std::make_shared<HealEffect>(20); // non-'G' heal (medpac) -> full 20
+        alice->applyEffect(std::move(plainHeal), DurationType::Instant);
+        EXPECT_EQ(130, alice->currentHitPoints());
+
+        auto tinyGoodHeal = std::make_shared<HealEffect>(1);
+        tinyGoodHeal->setSaveFacingSpellId(20); // 1 HP 'G' Force heal floors at 1 (never truncates to 0)
+        alice->applyEffect(std::move(tinyGoodHeal), DurationType::Instant);
+        EXPECT_EQ(131, alice->currentHitPoints());
+    }
+
+    // 5. Benevolence II (failed Fear save, ally >= 70 within 9m spends 5 FP) &
+    // Benevolence III (nat 1 save, ally >= 80 within 9m spends 5 FP; single-reroll-per-die with Bountiful Luck).
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "50"}, out));
+    ally->setPosition(alice->position() + glm::vec3(12.0f, 0.0f, 0.0f)); // > 9m: out of range
+    ally->setGoodEvilQuiet(75);
+    ally->setCurrentForcePoints(20);
+    alice->setForcedNextD20(2);
+    alice->rollSavingThrowVersus(3, 99, SavingThrowType::Fear, foe.get(), tactical_abilities::CcCategory::Fear);
+    EXPECT_EQ(20, ally->currentForce());
+
+    ally->setPosition(alice->position() + glm::vec3(3.0f, 0.0f, 0.0f)); // <= 9m
+    ally->setCurrentForcePoints(4); // < 5 FP
+    alice->setForcedNextD20(2);
+    alice->rollSavingThrowVersus(3, 99, SavingThrowType::Fear, foe.get(), tactical_abilities::CcCategory::Fear);
+    EXPECT_EQ(4, ally->currentForce());
+
+    ally->setCurrentForcePoints(20);
+    alice->setForcedNextD20(2);
+    alice->rollSavingThrowVersus(3, 99, SavingThrowType::Fear, foe.get(), tactical_abilities::CcCategory::Fear);
+    EXPECT_EQ(15, ally->currentForce()); // Benevolence II spent 5 FP
+
+    // Non-Fear nat-1 requires >= 80 (75 does NOT spend).
+    alice->setForcedNextD20(1);
+    alice->rollSavingThrowVersus(2, 99, SavingThrowType::Acid, foe.get(), tactical_abilities::CcCategory::None);
+    EXPECT_EQ(15, ally->currentForce());
+
+    ally->setGoodEvilQuiet(80);
+    alice->setForcedNextD20(1);
+    alice->rollSavingThrowVersus(2, 99, SavingThrowType::Acid, foe.get(), tactical_abilities::CcCategory::None);
+    EXPECT_EQ(10, ally->currentForce()); // Benevolence III spent 5 FP
+
+    // Bountiful Luck runs first and consumes the single reroll per die, leaving ally FP untouched.
+    ally->attributes().addFeat(static_cast<FeatType>(tactical_abilities::kFeatBountifulLuck));
+    ally->setChargePool(sw5e::kLuckPoolId, 1, sw5e::RestKind::Short, 1);
+    alice->setForcedNextD20(1);
+    alice->rollSavingThrowVersus(2, 99, SavingThrowType::Acid, foe.get(), tactical_abilities::CcCategory::None);
+    EXPECT_EQ(0, ally->chargePool(sw5e::kLuckPoolId)->current);
+    EXPECT_EQ(10, ally->currentForce());
+
+    // 6. All 3 Light Tier V Boons (Lightbringer, Protection, Lay On Hands).
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "100"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "1", "0", "0"}, out)); // Lightbringer
+    EXPECT_EQ(baseMaxFp + 50, alice->maxForcePoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "99"}, out));
+    EXPECT_EQ(baseMaxFp, alice->maxForcePoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "100"}, out));
+    EXPECT_EQ(baseMaxFp + 50, alice->maxForcePoints());
+
+    // Protection: ally within 9m takes >= 25% max HP (60 vs 200) -> 0 damage, consumes short-rest pool; <25% passes through.
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "2", "0", "0"}, out));
+    ally->setMaxHitPoints(200);
+    ally->setCurrentHitPoints(200);
+    {
+        auto smallHit = std::make_shared<DamageEffect>(30, DamageType::Blaster, DamagePower::Normal);
+        smallHit->setSaveFacingCreator(foe);
+        ally->applyEffect(std::move(smallHit), DurationType::Instant);
+        EXPECT_LT(ally->currentHitPoints(), 200);
+        ASSERT_NE(nullptr, alice->chargePool(sw5e::kAlignProtectionPoolId));
+        EXPECT_EQ(1, alice->chargePool(sw5e::kAlignProtectionPoolId)->current);
+
+        const int hpBeforeBig = ally->currentHitPoints();
+        auto bigHit = std::make_shared<DamageEffect>(80, DamageType::Blaster, DamagePower::Normal);
+        bigHit->setSaveFacingCreator(foe);
+        ally->applyEffect(std::move(bigHit), DurationType::Instant);
+        EXPECT_EQ(hpBeforeBig, ally->currentHitPoints());
+        EXPECT_EQ(0, alice->chargePool(sw5e::kAlignProtectionPoolId)->current);
+
+        alice->onRested(sw5e::RestKind::Short);
+        EXPECT_EQ(1, alice->chargePool(sw5e::kAlignProtectionPoolId)->current);
+    }
+
+    // Lay On Hands (row 346): enemy refused; self/Action Bar slot 0 auto-selects lowest-HP living ally within 9m;
+    // long rest pool; inactive at 99.
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "0", "0"}, out));
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+    EXPECT_EQ("invalid_target", tactical_abilities::executeCustomAbility(*_game, *alice, foe, *laySpell, false).reason);
+    ally->setPosition(alice->position() + glm::vec3(12.0f, 0.0f, 0.0f)); // > 9m: out of range
+    EXPECT_EQ("no_ally", tactical_abilities::executeCustomAbility(*_game, *alice, alice, *laySpell, false).reason);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kAlignLayOnHandsPoolId)->current);
+
+    ally->setPosition(alice->position() + glm::vec3(3.0f, 0.0f, 0.0f)); // <= 9m
+    ally->setCurrentHitPoints(50);
+    {
+        // Action Bar slot 0 click sends CommandType::UsePower with target == actor->id() -> auto-targets ally!
+        net::Command cmd;
+        cmd.seq = 1;
+        cmd.type = net::CommandType::UsePower;
+        cmd.actor = alice->id();
+        cmd.param = tactical_abilities::kAlignLayOnHands;
+        cmd.target = alice->id();
+        _client.send(cmd);
+        tick();
+        exchange();
+    }
+    EXPECT_EQ(50 + ally->maxHitPoints() / 2, ally->currentHitPoints());
+    EXPECT_EQ(0, alice->chargePool(sw5e::kAlignLayOnHandsPoolId)->current);
+    EXPECT_EQ("rest_req", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *laySpell, false).reason);
+    alice->onRested(sw5e::RestKind::Long);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kAlignLayOnHandsPoolId)->current);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, ally, *laySpell, false).ok);
+    EXPECT_EQ(ally->maxHitPoints(), ally->currentHitPoints());
+    alice->onRested(sw5e::RestKind::Long);
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "99"}, out));
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+
+    // 7. All 5 Dark Tier V Boons (Deathbringer, Invincibility, Irresistible Offense, Recovery, Power Mastery).
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "0"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "1", "0"}, out)); // Deathbringer
+    EXPECT_EQ(baseMaxFp + 50, alice->maxForcePoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "1"}, out));
+    EXPECT_EQ(baseMaxFp, alice->maxForcePoints());
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "0"}, out));
+
+    // Invincibility: self >= 25% hit -> 0 damage (short rest).
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "2", "0"}, out));
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(200);
+    {
+        auto bigSelf = std::make_shared<DamageEffect>(80, DamageType::Blaster, DamagePower::Normal);
+        bigSelf->setSaveFacingCreator(foe);
+        alice->applyEffect(std::move(bigSelf), DurationType::Instant);
+        EXPECT_EQ(200, alice->currentHitPoints());
+        EXPECT_EQ(0, alice->chargePool(sw5e::kAlignInvincibilityPoolId)->current);
+        alice->onRested(sw5e::RestKind::Short);
+        EXPECT_EQ(1, alice->chargePool(sw5e::kAlignInvincibilityPoolId)->current);
+    }
+
+    // Irresistible Offense: bypasses EffectType::DamageResistance on target.
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "3", "0"}, out));
+    foe->applyEffect(std::make_shared<DamageResistanceEffect>(DamageType::Blaster, 50, 0), DurationType::Temporary, 30.0f);
+    foe->setCurrentHitPoints(400);
+    {
+        auto atkDmg = std::make_shared<DamageEffect>(30, DamageType::Blaster, DamagePower::Normal);
+        atkDmg->setSaveFacingCreator(alice);
+        foe->applyEffect(std::move(atkDmg), DurationType::Instant);
+        EXPECT_LT(foe->currentHitPoints(), 400);
+    }
+
+    // Recovery (row 347): self heals maxHp / 2 via CommandType::UsePower (long rest).
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "4", "0"}, out));
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery)));
+    alice->setCurrentHitPoints(60);
+    {
+        net::Command cmd;
+        cmd.seq = 2;
+        cmd.type = net::CommandType::UsePower;
+        cmd.actor = alice->id();
+        cmd.param = tactical_abilities::kAlignRecovery;
+        cmd.target = alice->id();
+        _client.send(cmd);
+        tick();
+        exchange();
+    }
+    EXPECT_EQ(60 + alice->maxHitPoints() / 2, alice->currentHitPoints());
+    EXPECT_EQ(0, alice->chargePool(sw5e::kAlignRecoveryPoolId)->current);
+    alice->onRested(sw5e::RestKind::Long);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kAlignRecoveryPoolId)->current);
+
+    // Power Mastery: rolled tier-1 dark power (spell 21) costs 0 base FP at goodEvil == 0, non-zero for spell 23 & at goodEvil == 1; Tag 4 reaches replica.
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "5", "21"}, out));
+    EXPECT_EQ(0, alice->forcePowerCost(*shockSp));
+    EXPECT_GT(alice->forcePowerCost(*stormSp), 0);
+    exchange();
+    {
+        auto sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+        ASSERT_FALSE(sheets.empty());
+        EXPECT_EQ(static_cast<uint8_t>(3u | (5u << 3)), sheets.back().alignBoonFlags);
+        EXPECT_EQ(21u, sheets.back().alignMasterySpell);
+
+        auto replica = addCreature("alice_replica", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+        applyCoopCharacterSheet(*_game, *replica, sheets.back());
+        EXPECT_EQ(sw5e::LightTier5Boon::LayOnHands, replica->lightTier5Boon());
+        EXPECT_EQ(sw5e::DarkTier5Boon::PowerMastery, replica->darkTier5Boon());
+        EXPECT_EQ(21u, replica->alignMasterySpell());
+        EXPECT_EQ(0, replica->forcePowerCost(*shockSp));
+
+        // Out-of-order CharacterSheet before Snapshot(goodEvil) converges once kFieldLook arrives.
+        net::CharacterSheet lbSheet = sheets.back();
+        lbSheet.alignBoonFlags = static_cast<uint8_t>(sw5e::LightTier5Boon::Lightbringer);
+        lbSheet.alignMasterySpell = 0;
+        replica->setGoodEvilQuiet(99);
+        applyCoopCharacterSheet(*_game, *replica, lbSheet);
+        const int repBaseFp = replica->maxForcePoints();
+        net::EntityState lookState;
+        lookState.look.playerName = "Alice";
+        lookState.look.goodEvil = 100;
+        CoopReplication::apply(*_game, *replica, lookState, net::kFieldLook);
+        EXPECT_EQ(repBaseFp + 50, replica->maxForcePoints());
+        lookState.look.goodEvil = 99;
+        CoopReplication::apply(*_game, *replica, lookState, net::kFieldLook);
+        EXPECT_EQ(repBaseFp, replica->maxForcePoints());
+
+        applyCoopCharacterSheet(*_game, *replica, sheets.back());
+        EXPECT_FALSE(replica->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+        lookState.look.goodEvil = 100;
+        CoopReplication::apply(*_game, *replica, lookState, net::kFieldLook);
+        EXPECT_TRUE(replica->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+        lookState.look.goodEvil = 99;
+        CoopReplication::apply(*_game, *replica, lookState, net::kFieldLook);
+        EXPECT_FALSE(replica->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+    }
+    // Late-learned tier-1 dark power via applyCoopLevelUp triggers PowerMastery roll when alignMasterySpell was 0.
+    {
+        alice->setGoodEvil(0);
+        alice->attributes().removeSpell(static_cast<SpellType>(21));
+        alice->attributes().removeSpell(static_cast<SpellType>(23));
+        alice->setAlignmentTier5Boons(sw5e::LightTier5Boon::LayOnHands, sw5e::DarkTier5Boon::PowerMastery, 0);
+        EXPECT_EQ(0u, alice->alignMasterySpell());
+        CreatureAttributes lvlAttrs = alice->attributes();
+        lvlAttrs.addSpell(static_cast<SpellType>(21));
+        applyCoopLevelUp(*_game, *alice, lvlAttrs);
+        EXPECT_EQ(21u, alice->alignMasterySpell());
+        EXPECT_EQ(0, alice->forcePowerCost(*shockSp));
+        alice->attributes().addSpell(static_cast<SpellType>(23));
+    }
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "1"}, out));
+    EXPECT_GT(alice->forcePowerCost(*shockSp), 0);
+
+    // 8. Organic roll once & lifetime keep across alignment swing + respec; rows 346/347 NEVER in vault_export.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "50"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "0", "0", "0"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "100"}, out));
+    const auto rolledLight = alice->lightTier5Boon();
+    ASSERT_NE(sw5e::LightTier5Boon::None, rolledLight);
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "50"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_alignment", "Alice", "100"}, out));
+    EXPECT_EQ(rolledLight, alice->lightTier5Boon());
+
+    // Keep Lay On Hands active for vault serialization check.
+    ASSERT_EQ("", _session->hostSandboxOp({"align_boons", "set_boon", "Alice", "3", "0", "0"}, out));
+    ASSERT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const std::string b64Str = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
+    const std::string rawBytes = decodeBase64(b64Str);
+    net::GuestCharacter exportedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawBytes.begin(), rawBytes.end()), exportedGuest));
+    EXPECT_EQ(exportedGuest.spells.end(),
+              std::find(exportedGuest.spells.begin(), exportedGuest.spells.end(),
+                        static_cast<uint16_t>(tactical_abilities::kAlignLayOnHands)));
+    EXPECT_EQ(exportedGuest.spells.end(),
+              std::find(exportedGuest.spells.begin(), exportedGuest.spells.end(),
+                        static_cast<uint16_t>(tactical_abilities::kAlignRecovery)));
+
+    // Respec preserves lifetime Tier V boon state & alignment.
+    boost::json::object respecOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    EXPECT_EQ(sw5e::LightTier5Boon::LayOnHands, alice->lightTier5Boon());
+
+    // Host Game::endCoopSession() resets _alignmentBoonsEnabled and strips Tier V boons/FP immediately for SP continuation.
+    {
+        _game->setCoopSession(_session);
+        _game->setAlignmentBoonsEnabled(true);
+        _player->attributes() = CreatureAttributes();
+        _player->attributes().addClassLevels(soldierCls.get(), 4);
+        _player->attributes().addFeat(FeatType::ForceSensitive);
+        _player->addBaseForcePoints(30);
+        _player->setGoodEvilQuiet(50);
+        _player->recalculateForcePoints();
+        const int playerBaseMaxFp = _player->maxForcePoints();
+        _player->setGoodEvil(100);
+        _player->setAlignmentTier5Boons(sw5e::LightTier5Boon::Lightbringer, sw5e::DarkTier5Boon::None, 0);
+        EXPECT_EQ(playerBaseMaxFp + sw5e::kAlignTier5BonusForcePoints, _player->maxForcePoints());
+
+        ally->setGoodEvil(100);
+        ally->setAlignmentTier5Boons(sw5e::LightTier5Boon::LayOnHands, sw5e::DarkTier5Boon::None, 0);
+        EXPECT_TRUE(ally->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+
+        _game->endCoopSession();
+        EXPECT_FALSE(_game->alignmentBoonsEnabled());
+        EXPECT_FALSE(ally->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands)));
+        EXPECT_EQ(playerBaseMaxFp, _player->maxForcePoints());
+    }
+
+    // SessionFlags missing alignBoons= and client Game::endCoopSession() reset _alignmentBoonsEnabled back to false.
+    {
+        auto clientTrans = std::make_unique<MultiHubHostTransport>();
+        auto *ctptr = clientTrans.get();
+        CoopConfig ccfg;
+        ccfg.role = CoopRole::Client;
+        ccfg.mode = "free";
+        ccfg.build = "build-align1";
+        ccfg.k1 = {true, 1, 2, 3};
+        auto cli = std::make_shared<CoopSession>(*_game, ccfg, std::move(clientTrans));
+        _game->setCoopSession(cli);
+        ctptr->connect(1);
+        ctptr->push(1, net::encode(net::Notice {net::NoticeKind::SessionFlags, "noPause=1|noStory=1|dedicated=1|alignBoons=1"}));
+        cli->pollNetwork();
+        EXPECT_TRUE(_game->alignmentBoonsEnabled());
+
+        ctptr->push(1, net::encode(net::Notice {net::NoticeKind::SessionFlags, "noPause=1|noStory=1|dedicated=1"}));
+        cli->pollNetwork();
+        EXPECT_FALSE(_game->alignmentBoonsEnabled());
+
+        ctptr->push(1, net::encode(net::Notice {net::NoticeKind::SessionFlags, "noPause=1|noStory=1|dedicated=1|alignBoons=1"}));
+        cli->pollNetwork();
+        EXPECT_TRUE(_game->alignmentBoonsEnabled());
+        _game->endCoopSession();
+        EXPECT_FALSE(_game->alignmentBoonsEnabled());
+    }
 }
 
 

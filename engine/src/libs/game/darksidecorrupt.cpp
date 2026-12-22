@@ -280,17 +280,19 @@ void transformSpeciesAndDarkSideRgba(
     uint8_t accentVariant,
     int darkSideStage,
     CorruptionRegion region,
-    bool baseAlreadyDarkAuthored) {
+    bool baseAlreadyDarkAuthored,
+    int lightSideStage) {
     (void)accentVariant;
     if (width <= 0 || height <= 0 || rgba.size() < static_cast<size_t>(width) * height * 4) {
         return;
     }
     int stage = std::clamp(darkSideStage, 0, 4);
+    int lightStage = (stage > 0) ? 0 : std::clamp(lightSideStage, 0, 5);
     float s = static_cast<float>(stage) / 4.0f;
     const SpeciesPalette &pal = pickPalette(spec, skinVariant);
 
-    // Pure vanilla human on natural default skin with authored D1..D base needs zero synthetic modification
-    if (spec.id == "human" && skinVariant == 0 && (stage == 0 || baseAlreadyDarkAuthored)) {
+    // Pure vanilla human on natural default skin with neutral alignment needs zero synthetic modification
+    if (spec.id == "human" && skinVariant == 0 && lightStage == 0 && (stage == 0 || baseAlreadyDarkAuthored)) {
         return;
     }
 
@@ -308,10 +310,44 @@ void transformSpeciesAndDarkSideRgba(
                 float lum = lumaOf(rgb);
                 float hDeg = 0.0f, sat = 0.0f, val = 0.0f;
                 rgbToHsv(rgb, hDeg, sat, val);
-                if (lum >= 0.10f) {
-                    if (lum > 0.62f && sat < 0.24f) {
+                const bool isPupil = (lum < 0.022f) || (lum < 0.055f && sat < 0.28f);
+                const bool isSclera = !pal.forceNeutralEyeTint &&
+                                      ((lum >= 0.54f && sat < 0.40f) ||
+                                       (lum >= 0.26f && sat < 0.38f));
+                if (!isPupil) {
+                    if (isSclera) {
                         if (stage > 0) {
                             rgb *= mix3(glm::vec3(1.0f), glm::vec3(0.76f, 0.72f, 0.74f), s);
+                        } else if (lightStage >= 5) {
+                            rgb = mix3(rgb, glm::vec3(0.98f, 0.99f, 1.0f), 0.16f);
+                        }
+                    } else if (lightStage >= 1 && stage == 0) {
+                        // ALIGN-1 Light Side stages (1..5):
+                        // 1: brighten; 2: vivid; 3..4: complementary color; 5: luminous faint glow.
+                        if (pal.forceNeutralEyeTint) {
+                            float shade = clamp01((lum - 0.03f) / 0.28f) * 0.48f + 0.54f;
+                            rgb = mix3(rgb, pal.eyeTint * shade, 0.88f);
+                            lum = lumaOf(rgb);
+                            rgbToHsv(rgb, hDeg, sat, val);
+                        }
+                        if (lightStage == 1) {
+                            glm::vec3 bright = hsvToRgb(hDeg, clamp01(sat * 1.18f + 0.08f), clamp01(val * 1.24f + 0.10f));
+                            rgb = mix3(rgb, bright, 0.75f);
+                        } else if (lightStage == 2) {
+                            glm::vec3 vivid = hsvToRgb(hDeg, clamp01(sat * 1.35f + 0.16f), clamp01(val * 1.42f + 0.18f));
+                            rgb = mix3(rgb, vivid, 0.88f);
+                        } else {
+                            const bool coolIris = (hDeg >= 165.0f && hDeg <= 270.0f);
+                            glm::vec3 compBase = coolIris
+                                                     ? glm::vec3(0.96f, 0.82f, 0.30f)  // serene warm gold
+                                                     : glm::vec3(0.28f, 0.76f, 1.00f); // luminous cerulean-blue
+                            float shade = clamp01((lum - 0.03f) / 0.28f) * 0.48f + 0.52f;
+                            float blend = (lightStage == 3) ? 0.78f : (lightStage == 4) ? 0.88f : 0.94f;
+                            if (lightStage >= 5) {
+                                compBase = mix3(compBase, glm::vec3(1.0f, 0.99f, 0.94f), 0.28f);
+                                shade = clamp01(shade * 1.18f + 0.12f);
+                            }
+                            rgb = mix3(rgb, compBase * shade, blend);
                         }
                     } else {
                         // Iris pixels: preserve shading while applying Chiss neutral red or Sith sulfur-amber/crimson glow
@@ -319,16 +355,16 @@ void transformSpeciesAndDarkSideRgba(
                         float eyeBlend = 0.0f;
                         if (stage >= 1) {
                             if (stage >= 4 && !pal.forceNeutralEyeTint && spec.id != "zabrak") {
-                                targetIris = mix3(pal.eyeTint, glm::vec3(0.92f, 0.36f, 0.08f), 0.72f);
+                                targetIris = mix3(pal.eyeTint, glm::vec3(0.94f, 0.38f, 0.08f), 0.72f);
                             } else if (stage >= 4 && (pal.forceNeutralEyeTint || spec.id == "zabrak")) {
                                 targetIris = glm::vec3(0.86f, 0.14f, 0.10f);
                             }
-                            eyeBlend = (stage == 1) ? 0.25f : (stage == 2) ? 0.55f : (stage == 3) ? 0.82f : 0.96f;
+                            eyeBlend = (stage == 1) ? 0.30f : (stage == 2) ? 0.58f : (stage == 3) ? 0.84f : 0.96f;
                         } else if (pal.forceNeutralEyeTint) {
                             eyeBlend = 0.88f;
                         }
                         if (eyeBlend > 0.0f) {
-                            float shade = clamp01((lum - 0.08f) / 0.36f) * 0.55f + 0.55f;
+                            float shade = clamp01((lum - 0.03f) / 0.28f) * 0.48f + 0.56f;
                             rgb = mix3(rgb, targetIris * shade, eyeBlend);
                         }
                     }
@@ -347,6 +383,17 @@ void transformSpeciesAndDarkSideRgba(
                 // Skin, Eyelid, and Portrait all share clean species recoloring with zero procedural veins;
                 // Dark Side skin textures are used only when BioWare/Obsidian authored real D1..D artwork.
                 rgb = recolorSkinPixel(rgb, spec, pal, stage, baseAlreadyDarkAuthored, mask);
+                if (lightStage >= 1 && stage == 0 && spec.id == "human" && mask > 0.005f) {
+                    // Humans receive subtle clean luminance radiance across light stages 1..5;
+                    // aliens keep their natural skin tone unchanged (eyes-only per RACE-3).
+                    float postLum = lumaOf(rgb);
+                    float lift = (0.015f * static_cast<float>(lightStage)) * mask;
+                    rgb = setLum(rgb, clamp01(postLum + lift));
+                    if (lightStage >= 4) {
+                        float warmMix = (lightStage == 5 ? 0.14f : 0.07f) * mask;
+                        rgb = mix3(rgb, setLum(glm::vec3(0.99f, 0.94f, 0.86f), clamp01(lumaOf(rgb) + 0.015f)), warmMix);
+                    }
+                }
             }
 
             rgba[idx + 0] = static_cast<uint8_t>(std::lround(clamp01(rgb.r) * 255.0f));
@@ -364,7 +411,8 @@ std::shared_ptr<graphics::Texture> synthesizeSpeciesTexture(
     uint8_t accentVariant,
     int darkSideStage,
     CorruptionRegion region,
-    bool baseAlreadyDarkAuthored) {
+    bool baseAlreadyDarkAuthored,
+    int lightSideStage) {
     int w = source.width();
     int h = source.height();
     if (!source.is2D() || w <= 0 || h <= 0 || source.layers().empty() || !source.layers()[0].pixels) {
@@ -417,7 +465,8 @@ std::shared_ptr<graphics::Texture> synthesizeSpeciesTexture(
         accentVariant,
         darkSideStage,
         region,
-        baseAlreadyDarkAuthored);
+        baseAlreadyDarkAuthored,
+        lightSideStage);
 
     graphics::Texture::Properties props;
     if (region == CorruptionRegion::Portrait) {

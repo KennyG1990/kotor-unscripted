@@ -187,6 +187,12 @@ constexpr int kDestinyChannelForce = 345;
 constexpr int kFirstDestinyAbility = kCallOnDestiny;
 constexpr int kLastDestinyAbility = kDestinyChannelForce;
 
+// ALIGN-1: SW5e Tier V Alignment Boon action-bar rows (`spells.2da` rows 346..347).
+constexpr int kAlignLayOnHands = 346;
+constexpr int kAlignRecovery = 347;
+constexpr int kFirstAlignAbility = kAlignLayOnHands;
+constexpr int kLastAlignAbility = kAlignRecovery;
+
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
 constexpr float kTutaminisAbsorbFraction = 0.65f;
@@ -206,6 +212,10 @@ inline bool isDestinyAbility(int spellId) {
     return spellId >= kFirstDestinyAbility && spellId <= kLastDestinyAbility;
 }
 
+inline bool isAlignmentBoonAbility(int spellId) {
+    return spellId >= kFirstAlignAbility && spellId <= kLastAlignAbility;
+}
+
 inline bool isNormalSpeedCustomAbility(int spellId) {
     return spellId == kSecondWind;
 }
@@ -213,7 +223,8 @@ inline bool isNormalSpeedCustomAbility(int spellId) {
 inline bool isCustomAbility(int spellId) {
     return (spellId >= kFirstAbility && spellId <= kLastAbility) ||
            isCombat6Ability(spellId) ||
-           isDestinyAbility(spellId);
+           isDestinyAbility(spellId) ||
+           isAlignmentBoonAbility(spellId);
 }
 
 inline bool isForce2Spell(int spellId) {
@@ -297,6 +308,8 @@ bool hasAnyGuardianAura(const CreatureAttributes &attributes);
 bool isForcePowerSpell(Game &game, uint32_t spellId);
 bool isEnemyBetween(Game &game, const Creature &a, const Creature &b);
 bool isCoopAllyOf(Game &game, const Creature &caster, const Creature &cand);
+/** ALIGN-1: Pick lowest-HP-ratio eligible living ally within 9 m for Lay On Hands self/Action-Bar activation. */
+std::shared_ptr<Creature> selectAutoLayOnHandsTarget(Game &game, const Creature &caster);
 void updateGuardianAurasForCreature(Game &game, Creature &guardian);
 void clearProjectedGuardianAuras(Game &game, Creature &guardian);
 bool tryRedirectProtectionDamage(

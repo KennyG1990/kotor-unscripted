@@ -822,12 +822,14 @@ public:
         sw5e::RollKind kind,
         const Object *opponent = nullptr,
         int savingThrow = 0,
-        SavingThrowType savingThrowType = SavingThrowType::All) const;
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        bool isFearSave = false) const;
     sw5e::Edge edgeFor(
         sw5e::RollKind kind,
         const Object *opponent = nullptr,
         int savingThrow = 0,
-        SavingThrowType savingThrowType = SavingThrowType::All) const;
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        bool isFearSave = false) const;
     void grantEdge(sw5e::RollKind kind, sw5e::Edge edge, float seconds);
     void clearEdgeGrants() { _edgeGrants.clear(); }
     const std::vector<sw5e::EdgeGrant> &edgeGrants() const { return _edgeGrants; }
@@ -847,7 +849,9 @@ public:
         bool currentlyPassing = false,
         bool criticalThreat = false,
         bool hostileRoll = true,
-        bool suppressStyleReroll = false) const;
+        bool suppressStyleReroll = false,
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        bool isFearSave = false) const;
 
     // COMBAT-2: single-slot caster concentration.
     void beginConcentration(
@@ -1146,7 +1150,22 @@ public:
     /** Shift GoodEvil by delta, kept within 0..100. */
     void adjustGoodEvil(int delta);
     void setGoodEvil(int value);
+    void setGoodEvilQuiet(int value);
     int darkSideStage() const;
+    int lightSideStage() const;
+
+    /** ALIGN-1: SW5e Tier V Alignment Boon lifetime state & sync. */
+    sw5e::LightTier5Boon lightTier5Boon() const { return _lightTier5Boon; }
+    sw5e::DarkTier5Boon darkTier5Boon() const { return _darkTier5Boon; }
+    uint16_t alignMasterySpell() const { return _alignMasterySpell; }
+    void setAlignmentTier5Boons(
+        sw5e::LightTier5Boon lightBoon,
+        sw5e::DarkTier5Boon darkBoon,
+        uint16_t masterySpell = 0);
+    bool hasActiveLightTier5Boon(sw5e::LightTier5Boon boon) const;
+    bool hasActiveDarkTier5Boon(sw5e::DarkTier5Boon boon) const;
+    bool ensureTier5AlignmentBoonRolled();
+    void syncAlignmentBoonAbilities();
 
     const SpeciesLook &speciesLook() const { return _speciesLook; }
     void setSpeciesLook(const SpeciesLook &look);
@@ -1481,6 +1500,9 @@ private:
     mutable float _destinyDisadvantageSeconds {0.0f};
     uint32_t _destinyGuardTargetId {0};
     float _destinyGuardSeconds {0.0f};
+    sw5e::LightTier5Boon _lightTier5Boon {sw5e::LightTier5Boon::None};
+    sw5e::DarkTier5Boon _darkTier5Boon {sw5e::DarkTier5Boon::None};
+    uint16_t _alignMasterySpell {0};
     std::vector<std::pair<scene::MeshSceneNode *, graphics::Texture *>> _originalMeshTextures;
     std::vector<std::shared_ptr<graphics::Texture>> _speciesVisualTextures;
     // Serializable

@@ -142,6 +142,8 @@ class DaemonCoreMixin:
         self._alignment_unsaved = {}
         self._alignment_unconfirmed = set()
         self._alignment_poll = False
+        self._synced_align_boons = {}
+        self._synced_alignment_boons = None
         self._synced_sanctuary = {}
         self._synced_ffa = {}
         self._synced_order = {}
@@ -269,7 +271,12 @@ class DaemonCoreMixin:
                 raise RuntimeError(f'sandbox_op {op_s}: control characters rejected')
             clean_args.append(s)
         cmd_str = 'coopsandbox ' + ' '.join((op_s, *clean_args))
-        if op_s in _MUTATING_GUEST_SANDBOX_OPS and clean_args and admission.service_blocked_target(self, clean_args[0]):
+        blocked_target = None
+        if op_s in _MUTATING_GUEST_SANDBOX_OPS and clean_args:
+            blocked_target = clean_args[0]
+        elif op_s == 'align_boons' and len(clean_args) >= 2 and clean_args[0] == 'set_boon':
+            blocked_target = clean_args[1]
+        if blocked_target is not None and admission.service_blocked_target(self, blocked_target):
             raise RuntimeError('Character in gateway transit')
         res = self.host.cmd(cmd_str)
         out_lines = (res or {}).get('output') or []
@@ -523,6 +530,41 @@ class DaemonCoreMixin:
             self._tick_save_pending = False
             self._alignment_poll = False
 
+    def _presync_tier5_boons_before_enable(self):
+        if not hasattr(self.host, 'state'):
+            return
+        try:
+            net = self.host.state('netstatus')
+        except Exception:
+            return
+        if not isinstance(net, dict):
+            return
+        for row in net.get('clients') or ():
+            name = admission.character(row)
+            if name in self._active_guest_names and not admission.paused(self, name) and name in self.players:
+                alignment.sync_tier5_boons(self, name, row, self.players[name], force=True, pre_enable=True)
+
+    def _sync_alignment_boons_config(self):
+        want = bool(getattr(self.config, 'alignment_boons', False))
+        prev = getattr(self, '_synced_alignment_boons', None)
+        if prev is None and not want:
+            self._synced_alignment_boons = False
+            return False
+        if prev is want:
+            return want
+        if want:
+            self._presync_tier5_boons_before_enable()
+        try:
+            res = self._sandbox_op('align_boons', 1 if want else 0)
+        except RuntimeError as err:
+            msg = str(err).lower()
+            if 'unknown' in msg or 'usage:' in msg or 'unsupported' in msg:
+                self._synced_alignment_boons = want
+            return getattr(self, '_synced_alignment_boons', None)
+        if not isinstance(res, dict) or res.get('ok', True):
+            self._synced_alignment_boons = want
+        return self._synced_alignment_boons
+
     def _process_tick(self, poll, collisions, *, incomplete):
         now = time.monotonic()
         raw = poll.net
@@ -555,6 +597,7 @@ class DaemonCoreMixin:
             self.containers_seeded += seeded
             self._last_container_scan_at = now
 
+        self._sync_alignment_boons_config()
         self._provision_new_guests(clients_pre)
         has_blocked_gw = bool(
             getattr(self, '_stale_gateway_vault_sessions', None)

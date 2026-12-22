@@ -11,7 +11,7 @@ from .. import sandbox as sandbox_mod
 from ..mmo_director import ZONE_HUB_SPAWN_OVERRIDES
 from ..mmo_progression import effective_level
 
-from . import admission, party_restore, transit, travel_profiles, vaults
+from . import admission, alignment, party_restore, transit, travel_profiles, vaults
 from .constants import (
     CLASS_ID_TO_KEY,
     DISTRICT_ORDER,
@@ -900,6 +900,8 @@ class ArrivalsMixin:
                     origins_mod.sync_origin_to_engine(self, aname, ag)
                 if (arr_prec.get('destiny') or {}).get('id'):
                     destiny_mod.sync_destiny_to_engine(self, aname, ag)
+                if bool(getattr(getattr(self, 'config', None), 'alignment_boons', False)):
+                    alignment.sync_tier5_boons(self, aname, ag, arr_prec)
                 motd = str(getattr(self.config, 'motd', '') or '').strip()
                 if motd:
                     self._say_private(aname, ag, f"[MOTD] {motd}")

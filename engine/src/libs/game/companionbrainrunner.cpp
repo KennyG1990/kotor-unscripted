@@ -196,6 +196,9 @@ std::optional<Talent> spellTalent(const Creature &creature, ISpells &spells, con
     case TalentRole::Cure:
         if (item) {
             talent.selfOnly = true; // stims and shields on oneself; kits on whoever is matched
+        } else if (static_cast<int>(spell.type) == tactical_abilities::kAlignLayOnHands) {
+            talent.allyOnly = true;
+            talent.radius = sw5e::kAlignBoonRangeMeters;
         } else if (area) {
             talent.onCaster = true;
             talent.radius = kAreaHealRadius;
@@ -269,6 +272,29 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
             const int maxWindTemp = sw5e::kSecondWindDieSides + scoutLevel;
             if (scoutLevel < sw5e::kCombat6SecondWindMinLevel || !pool || pool->current < 1 ||
                 (creature.exhaustionLevel() == 0 && creature.temporaryHitPoints() >= maxWindTemp)) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kAlignLayOnHands) {
+            const auto *pool = creature.chargePool(sw5e::kAlignLayOnHandsPoolId);
+            const bool injuredAllyNear = std::any_of(view.allies.begin(), view.allies.end(), [&](const Actor &ally) {
+                return ally.id != creature.id() &&
+                       ally.hitPoints > 0 &&
+                       ally.maxHitPoints > 0 &&
+                       ally.hitPoints * 100 <= ally.maxHitPoints * 55 &&
+                       glm::distance(ally.position, creature.position()) <= sw5e::kAlignBoonRangeMeters;
+            });
+            if (!creature.hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands) ||
+                !pool || pool->current < 1 || !injuredAllyNear) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kAlignRecovery) {
+            const auto *pool = creature.chargePool(sw5e::kAlignRecoveryPoolId);
+            const bool injuredSelf = creature.maxHitPoints() > 0 &&
+                                     creature.currentHitPoints() * 100 <= creature.maxHitPoints() * 55;
+            if (!creature.hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery) ||
+                !pool || pool->current < 1 || !injuredSelf) {
                 continue;
             }
         }

@@ -39,6 +39,9 @@ public:
     bool onApply(Object &object, const EffectInstance &instance) override;
 
 private:
+    int resolveHealAmount(Object &object, uint32_t spellId) const;
+    void applyToWithSpellId(Object &object, uint32_t spellId);
+
     int _damageToHeal;
     int _maxHeal {0};
 };

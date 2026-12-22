@@ -370,6 +370,8 @@ void applyCoopLevelUp(Game &game, Creature &companion, const CreatureAttributes 
     companion.setMaxHitPoints(companion.hitPoints() + clazz->hitdie());
     companion.addBaseForcePoints(clazz->forcePointsPerLevel());
     companion.syncSuperiorityPool();
+    companion.syncAlignmentBoonAbilities();
+    companion.recalculateForcePoints();
 }
 
 CoopLevelUpOptions coopLevelUpOptions(const IFeats &feats, const ISpells &spells, const CreatureClass &clazz,
@@ -864,6 +866,10 @@ CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed)
     sheet.destinyFlags = dFlags;
     sheet.destinySkillMask = creature.destinySkillMask();
     sheet.destinyAllSavesBonus = static_cast<uint8_t>(std::clamp(creature.destinyAllSavesBonus(), 0, 5));
+    const uint8_t lightBoon = std::min<uint8_t>(static_cast<uint8_t>(creature.lightTier5Boon()), 3u);
+    const uint8_t darkBoon = std::min<uint8_t>(static_cast<uint8_t>(creature.darkTier5Boon()), 5u);
+    sheet.alignBoonFlags = static_cast<uint8_t>(lightBoon | (darkBoon << 3));
+    sheet.alignMasterySpell = (darkBoon == 5u) ? creature.alignMasterySpell() : 0;
     for (const auto &[slot, item] : creature.equipment()) {
         if (!item || slot < 0 || slot > 255 || sheet.equipment.size() >= kMaxSheetEquipment) {
             continue;
@@ -899,6 +905,11 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
     }
     creature.attributes() = attributes;
     creature.syncSuperiorityPool();
+    {
+        const auto lightBoon = static_cast<sw5e::LightTier5Boon>(sheet.alignBoonFlags & 0x07u);
+        const auto darkBoon = static_cast<sw5e::DarkTier5Boon>((sheet.alignBoonFlags >> 3) & 0x07u);
+        creature.setAlignmentTier5Boons(lightBoon, darkBoon, sheet.alignMasterySpell);
+    }
     int wantFp = std::max<int>(sheet.baseFp, attributes.hasFeat(FeatType::ForceSensitive) ? 40 : 0);
     if (wantFp > creature.forcePoints()) {
         creature.addBaseForcePoints(wantFp - creature.forcePoints());

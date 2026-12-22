@@ -314,8 +314,18 @@ void Game::endCoopSession() {
     if (!_coop) {
         return;
     }
-    bool client = _coop->isClient();
+    const bool client = _coop->isClient();
+    const bool hadAlignBoons = _alignmentBoonsEnabled;
     _coop.reset();
+    _alignmentBoonsEnabled = false;
+    if (hadAlignBoons && !client) {
+        for (const auto &member : _party.members()) {
+            if (member.creature) {
+                member.creature->syncAlignmentBoonAbilities();
+                member.creature->recalculateForcePoints();
+            }
+        }
+    }
     info("Co-op: session closed");
     if (client && _module) {
         // The world was the host's: nothing of it is ours to keep playing.
@@ -2339,6 +2349,7 @@ void Game::initCoopConsole() {
         out["dark_side_mode"] = static_cast<int>(spec->darkSideMode);
         out["skin_variant"] = look.skinVariant;
         out["dark_side_stage"] = actor->darkSideStage();
+        out["light_side_stage"] = actor->lightSideStage();
         out["good_evil"] = actor->goodEvil();
         _console.printLine(boost::json::serialize(out));
     });

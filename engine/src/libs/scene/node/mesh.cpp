@@ -897,6 +897,11 @@ void MeshSceneNode::setMainTexture(Texture *texture) {
     refreshAdditionalTextures();
 }
 
+void MeshSceneNode::setLocalMainTexture(Texture *texture) {
+    _nodeTextures.diffuse = texture;
+    refreshAdditionalTextures();
+}
+
 void MeshSceneNode::setEnvironmentMap(Texture *texture) {
     ModelNodeSceneNode::setEnvironmentMap(texture);
     _nodeTextures.envmap = std::move(texture);

@@ -1167,6 +1167,12 @@ std::vector<ContextAction> Module::getContextActions(const std::shared_ptr<Objec
                     actions.push_back(ContextAction(nullptr, std::move(spell)));
                 }
             }
+            const SpellType layOnHandsId = static_cast<SpellType>(tactical_abilities::kAlignLayOnHands);
+            if (leader->attributes().hasSpell(layOnHandsId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(layOnHandsId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
             const SpellType guardId = static_cast<SpellType>(tactical_abilities::kGuardianGuard);
             if (leader->attributes().hasSpell(guardId) && !creature->isDead()) {
                 if (auto spell = _services.game.spells.get(guardId)) {

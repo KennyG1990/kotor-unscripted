@@ -1387,7 +1387,8 @@ static std::shared_ptr<Texture> resolveNativePcHumanOverride(
     bool female,
     uint8_t skinVariant,
     uint8_t accentVariant,
-    int dsStage) {
+    int dsStage,
+    int lightStage = 0) {
     std::string head = boost::to_lower_copy(female ? spec.defaultFemaleHead : spec.defaultMaleHead);
     std::string stem;
     std::string k2Stem;
@@ -1436,13 +1437,15 @@ static std::shared_ptr<Texture> resolveNativePcHumanOverride(
 
     bool heavyPalette = !spec.palettes.empty() &&
                         spec.palettes[skinVariant % spec.palettes.size()].hueBlend > 0.35f;
-    if (heavyPalette || skinVariant > 0 || dsStage > 0) {
+    const int effLightStage = (dsStage > 0) ? 0 : lightStage;
+    if (heavyPalette || skinVariant > 0 || dsStage > 0 || effLightStage > 0) {
         bool darkBase = dsStage > 0 && spec.authoredDarkBase && chosen != stem && chosen != k2Stem;
         std::string synName = "__species_pc_port:" + spec.id + ":" + (female ? "f" : "m") + ":" +
-                              std::to_string(skinVariant) + ":" + std::to_string(dsStage);
+                              std::to_string(skinVariant) + ":" + std::to_string(dsStage) + ":" +
+                              std::to_string(effLightStage);
         if (auto syn = synthesizeSpeciesTexture(
                 *basePort, synName, spec, skinVariant, accentVariant,
-                dsStage, CorruptionRegion::Portrait, darkBase)) {
+                dsStage, CorruptionRegion::Portrait, darkBase, effLightStage)) {
             return syn;
         }
     }
@@ -1456,7 +1459,8 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
     int effectiveApp,
     const SpeciesSpec &spec,
     const SpeciesLook &look,
-    int dsStage) {
+    int dsStage,
+    int lightStage = 0) {
     static thread_local bool sInPortraitStudio = false;
     if (sInPortraitStudio || graphics::isNoGpuMode()) {
         return nullptr;
@@ -1468,6 +1472,7 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
         return nullptr;
     }
 
+    const int effLightStage = (dsStage > 0) ? 0 : lightStage;
     const bool isFemale = resolveSpeciesFemaleBody(gender, spec, look);
     const std::string cacheKey =
         std::to_string(reinterpret_cast<uintptr_t>(realCtx)) + "|" +
@@ -1475,6 +1480,7 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
         std::to_string(look.skinVariant) + "|" +
         std::to_string(look.accentVariant) + "|" +
         std::to_string(dsStage) + "|" +
+        std::to_string(effLightStage) + "|" +
         boost::to_lower_copy(look.headResRef);
 
     static std::unordered_map<std::string, std::weak_ptr<Texture>> sPortraitCache;
@@ -1510,8 +1516,10 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
             studio->equip("g_a_clothes01");
         }
         studio->loadAppearance();
-        int previewGE = dsStage <= 0 ? 50 : std::max(0, 40 - (dsStage - 1) * 10);
-        studio->setGoodEvil(previewGE);
+        int previewGE = dsStage > 0
+                            ? std::max(0, 40 - (dsStage - 1) * 10)
+                            : (effLightStage > 0 ? std::min(100, 50 + effLightStage * 10) : 50);
+        studio->setGoodEvilQuiet(previewGE);
         studio->setSpeciesLook(look);
         studio->updateModelAnimation();
 
@@ -1634,7 +1642,8 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
     int effectiveApp,
     const SpeciesSpec *speciesSpec,
     const SpeciesLook &look,
-    int dsStage) {
+    int dsStage,
+    int lightStage = 0) {
     if (!speciesSpec) {
         return resolveCreaturePortrait(services.game.portraits, portraitId, effectiveApp, dsStage);
     }
@@ -1642,6 +1651,7 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
         return nullptr;
     }
 
+    const int effLightStage = (dsStage > 0) ? 0 : lightStage;
     const bool isFemale = resolveSpeciesFemaleBody(gender, *speciesSpec, look);
     auto policy = resolveSpeciesPortraitPolicy(*speciesSpec, isFemale, look.skinVariant, dsStage);
     bool heavyPalette = !speciesSpec->palettes.empty() &&
@@ -1650,17 +1660,18 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
     if (policy.mode == SpeciesPortraitMode::NativePcHuman) {
         if (auto ovr = resolveNativePcHumanOverride(
                 services.resource, *speciesSpec, isFemale,
-                look.skinVariant, look.accentVariant, dsStage)) {
+                look.skinVariant, look.accentVariant, dsStage, effLightStage)) {
             return ovr;
         }
         auto port = resolveCreaturePortrait(services.game.portraits, portraitId, effectiveApp, dsStage);
-        if (port && (heavyPalette || look.skinVariant > 0)) {
+        if (port && (heavyPalette || look.skinVariant > 0 || (effLightStage > 0 && speciesSpec->id == "human"))) {
             std::string synName = "__species_port:" + speciesSpec->id + ":" +
-                                  std::to_string(look.skinVariant) + ":" + std::to_string(dsStage);
+                                  std::to_string(look.skinVariant) + ":" + std::to_string(dsStage) + ":" +
+                                  std::to_string(effLightStage);
             if (auto synPort = synthesizeSpeciesTexture(
                     *port, synName, *speciesSpec,
                     look.skinVariant, look.accentVariant,
-                    dsStage, CorruptionRegion::Portrait, dsStage > 0 && speciesSpec->authoredDarkBase)) {
+                    dsStage, CorruptionRegion::Portrait, dsStage > 0 && speciesSpec->authoredDarkBase, effLightStage)) {
                 return synPort;
             }
         }
@@ -1682,11 +1693,12 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
             const bool darkBase = dsStage > 0 && (endsWithLower(chosen, "d1") || endsWithLower(chosen, "d2"));
             if (policy.tintNative && !skipHanharrTint && (heavyPalette || look.skinVariant > 0)) {
                 std::string synName = "__species_comp_port:" + speciesSpec->id + ":" +
-                                      std::to_string(look.skinVariant) + ":" + std::to_string(dsStage);
+                                      std::to_string(look.skinVariant) + ":" + std::to_string(dsStage) + ":" +
+                                      std::to_string(effLightStage);
                 if (auto syn = synthesizeSpeciesTexture(
                         *compTex, synName, *speciesSpec,
                         look.skinVariant, look.accentVariant,
-                        dsStage, CorruptionRegion::Portrait, darkBase)) {
+                        dsStage, CorruptionRegion::Portrait, darkBase, effLightStage)) {
                     return syn;
                 }
             }
@@ -1695,7 +1707,7 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
     }
 
     if (auto rendered = renderSpeciesModelPortrait(
-            game, services, gender, effectiveApp, *speciesSpec, look, dsStage)) {
+            game, services, gender, effectiveApp, *speciesSpec, look, dsStage, effLightStage)) {
         return rendered;
     }
     return resolveCreaturePortrait(services.game.portraits, portraitId, effectiveApp, dsStage);
@@ -1764,9 +1776,11 @@ void Creature::loadAppearanceProperties() {
         _envmap = boost::to_lower_copy(appearances->getString(_appearance, "envmap"));
     }
 
+    int dsStage = darkSideStage();
+    int lsStage = (dsStage > 0) ? 0 : lightSideStage();
     _portrait = resolveAndSynthesizeSpeciesPortrait(
         _game, _services, _sceneName, _portraitId, _gender,
-        effectiveApp, speciesSpec, _speciesLook, darkSideStage());
+        effectiveApp, speciesSpec, _speciesLook, dsStage, lsStage);
 }
 
 void Creature::loadAppearance() {
@@ -1774,8 +1788,8 @@ void Creature::loadAppearance() {
 
     auto modelSceneNode = buildModel();
     if (modelSceneNode) {
+        _sceneNode = modelSceneNode;
         finalizeModel(*modelSceneNode);
-        _sceneNode = std::move(modelSceneNode);
         _sceneNode->setUser(*this);
         _sceneNode->setLocalTransform(_transform);
         _sceneNode->setEnabled(_visible);
@@ -2652,6 +2666,11 @@ int Creature::getSkillValue(SkillType skill) const {
     if (hasSkillProficiency(skill)) {
         bonus += sw5e::proficiencyBonus(_attributes.getAggregateLevel());
     }
+    if (skill == SkillType::Persuade &&
+        _game.alignmentBoonsEnabled() &&
+        static_cast<int>(_goodEvil) >= 60) {
+        bonus += sw5e::kAlignBenevolence1PersuadeBonus;
+    }
     return std::max(0, value + modifier + bonus);
 }
 
@@ -2671,10 +2690,14 @@ int Creature::deriveMaxForcePoints() const {
     subject.basePoints = _forcePoints;
     subject.droid = _race == RacialType::Droid;
     subject.playerProgression = _isPC;
+    int maxFp = computeMaxForcePoints(_attributes, subject);
+    if (_race != RacialType::Droid &&
+        (hasActiveLightTier5Boon(sw5e::LightTier5Boon::Lightbringer) ||
+         hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Deathbringer))) {
+        maxFp += sw5e::kAlignTier5BonusForcePoints;
+    }
     // Temporary force points are a separate pool, not part of the maximum.
-    return std::min(
-        computeMaxForcePoints(_attributes, subject),
-        static_cast<int>(std::numeric_limits<int16_t>::max()));
+    return std::min(maxFp, static_cast<int>(std::numeric_limits<int16_t>::max()));
 }
 
 void Creature::addBaseForcePoints(int amount) {
@@ -2769,6 +2792,9 @@ int Creature::forcePowerCostForMask(const Spell &spell, uint8_t appliedMask) con
         _services.resource.k2Merge != nullptr, _goodEvil);
     payer.formMultiplier = forms::forcePointCostMultiplier(_activeForm);
     payer.empowerSurcharge = empower::computeSurchargeForMask(spell, appliedMask);
+    payer.zeroBaseCost = hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::PowerMastery) &&
+                         _alignMasterySpell != 0 &&
+                         static_cast<uint16_t>(spell.type) == _alignMasterySpell;
     std::shared_ptr<TwoDA> forceAdjust;
     if (spell.forcePoints > 0 && _isPC && (spell.goodEvil == 'G' || spell.goodEvil == 'E')) {
         forceAdjust = _services.resource.twoDas.get("forceadjust");
@@ -2854,26 +2880,166 @@ bool Creature::addMultiClass(ClassType classType) {
     return true;
 }
 
-void Creature::adjustGoodEvil(int delta) {
-    int prevStage = darkSideStage();
+void Creature::setGoodEvilQuiet(int value) {
+    int prevDark = darkSideStage();
+    int prevLight = lightSideStage();
     _alignmentVisualsEnabled = true;
-    _goodEvil = static_cast<uint8_t>(std::clamp(static_cast<int>(_goodEvil) + delta, 0, 100));
-    if (_sceneNode && darkSideStage() != prevStage) {
+    _goodEvil = static_cast<uint8_t>(std::clamp(value, 0, 100));
+    if (_sceneNode && (darkSideStage() != prevDark || lightSideStage() != prevLight)) {
         refreshSpeciesAndDarkSideVisuals();
     }
 }
 
+void Creature::adjustGoodEvil(int delta) {
+    int prevDark = darkSideStage();
+    int prevLight = lightSideStage();
+    _alignmentVisualsEnabled = true;
+    _goodEvil = static_cast<uint8_t>(std::clamp(static_cast<int>(_goodEvil) + delta, 0, 100));
+    if (_sceneNode && (darkSideStage() != prevDark || lightSideStage() != prevLight)) {
+        refreshSpeciesAndDarkSideVisuals();
+    }
+    if (_game.alignmentBoonsEnabled()) {
+        ensureTier5AlignmentBoonRolled();
+        syncAlignmentBoonAbilities();
+        recalculateForcePoints();
+    }
+}
+
 void Creature::setGoodEvil(int value) {
-    int prevStage = darkSideStage();
+    int prevDark = darkSideStage();
+    int prevLight = lightSideStage();
     _alignmentVisualsEnabled = true;
     _goodEvil = static_cast<uint8_t>(std::clamp(value, 0, 100));
-    if (_sceneNode && darkSideStage() != prevStage) {
+    if (_sceneNode && (darkSideStage() != prevDark || lightSideStage() != prevLight)) {
         refreshSpeciesAndDarkSideVisuals();
+    }
+    if (_game.alignmentBoonsEnabled()) {
+        ensureTier5AlignmentBoonRolled();
+        syncAlignmentBoonAbilities();
+        recalculateForcePoints();
     }
 }
 
 int Creature::darkSideStage() const {
     return _alignmentVisualsEnabled ? darkSideStageFromGoodEvil(_goodEvil) : 0;
+}
+
+int Creature::lightSideStage() const {
+    return _alignmentVisualsEnabled ? lightSideStageFromGoodEvil(_goodEvil) : 0;
+}
+
+void Creature::setAlignmentTier5Boons(
+    sw5e::LightTier5Boon lightBoon,
+    sw5e::DarkTier5Boon darkBoon,
+    uint16_t masterySpell) {
+    _lightTier5Boon = lightBoon;
+    _darkTier5Boon = darkBoon;
+    _alignMasterySpell = (darkBoon == sw5e::DarkTier5Boon::PowerMastery) ? masterySpell : 0;
+    syncAlignmentBoonAbilities();
+    recalculateForcePoints();
+}
+
+bool Creature::hasActiveLightTier5Boon(sw5e::LightTier5Boon boon) const {
+    return _game.alignmentBoonsEnabled() &&
+           static_cast<int>(_goodEvil) >= 100 &&
+           boon != sw5e::LightTier5Boon::None &&
+           _lightTier5Boon == boon;
+}
+
+bool Creature::hasActiveDarkTier5Boon(sw5e::DarkTier5Boon boon) const {
+    return _game.alignmentBoonsEnabled() &&
+           static_cast<int>(_goodEvil) <= 0 &&
+           boon != sw5e::DarkTier5Boon::None &&
+           _darkTier5Boon == boon;
+}
+
+bool Creature::ensureTier5AlignmentBoonRolled() {
+    if (!_game.alignmentBoonsEnabled()) {
+        return false;
+    }
+    bool changed = false;
+    if (static_cast<int>(_goodEvil) >= 100 && _lightTier5Boon == sw5e::LightTier5Boon::None) {
+        _lightTier5Boon = static_cast<sw5e::LightTier5Boon>(randomInt(1, 3));
+        changed = true;
+    }
+    if (static_cast<int>(_goodEvil) <= 0 && _darkTier5Boon == sw5e::DarkTier5Boon::None) {
+        _darkTier5Boon = static_cast<sw5e::DarkTier5Boon>(randomInt(1, 5));
+        changed = true;
+    }
+    if (static_cast<int>(_goodEvil) <= 0 &&
+        _darkTier5Boon == sw5e::DarkTier5Boon::PowerMastery &&
+        _alignMasterySpell == 0) {
+        std::vector<uint16_t> candidates;
+        for (SpellType st : _attributes.spells()) {
+            const int sid = static_cast<int>(st);
+            if (sid <= 0 || sid > 65535 || tactical_abilities::isAlignmentBoonAbility(sid)) {
+                continue;
+            }
+            if (auto sp = _services.game.spells.get(st);
+                sp && sp->userType == 1 && sp->goodEvil == 'E' &&
+                sp->prerequisites.empty() && sp->forcePoints > 0) {
+                candidates.push_back(static_cast<uint16_t>(sid));
+            }
+        }
+        if (!candidates.empty()) {
+            const int pick = randomInt(0, static_cast<int>(candidates.size()) - 1);
+            _alignMasterySpell = candidates[static_cast<size_t>(pick)];
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void Creature::syncAlignmentBoonAbilities() {
+    if (!_game.alignmentBoonsEnabled()) {
+        removeChargePool(sw5e::kAlignProtectionPoolId);
+        removeChargePool(sw5e::kAlignInvincibilityPoolId);
+        removeChargePool(sw5e::kAlignLayOnHandsPoolId);
+        removeChargePool(sw5e::kAlignRecoveryPoolId);
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+        return;
+    }
+    if (static_cast<int>(_goodEvil) <= 0 &&
+        _darkTier5Boon == sw5e::DarkTier5Boon::PowerMastery &&
+        _alignMasterySpell == 0) {
+        ensureTier5AlignmentBoonRolled();
+    }
+    auto ensureBinaryPool = [&](const char *poolId, bool owned, sw5e::RestKind refill) {
+        if (!owned) {
+            return;
+        }
+        if (!chargePool(poolId)) {
+            setChargePool(poolId, 1, refill, 1);
+        }
+    };
+    ensureBinaryPool(
+        sw5e::kAlignProtectionPoolId,
+        _lightTier5Boon == sw5e::LightTier5Boon::Protection,
+        sw5e::RestKind::Short);
+    ensureBinaryPool(
+        sw5e::kAlignInvincibilityPoolId,
+        _darkTier5Boon == sw5e::DarkTier5Boon::Invincibility,
+        sw5e::RestKind::Short);
+    ensureBinaryPool(
+        sw5e::kAlignLayOnHandsPoolId,
+        _lightTier5Boon == sw5e::LightTier5Boon::LayOnHands,
+        sw5e::RestKind::Long);
+    ensureBinaryPool(
+        sw5e::kAlignRecoveryPoolId,
+        _darkTier5Boon == sw5e::DarkTier5Boon::Recovery,
+        sw5e::RestKind::Long);
+
+    if (hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands)) {
+        _attributes.addSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+    } else {
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+    }
+    if (hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery)) {
+        _attributes.addSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+    } else {
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+    }
 }
 
 void Creature::setSpeciesLook(const SpeciesLook &look) {
@@ -2937,6 +3103,7 @@ bool Creature::hasSkillProficiency(SkillType skill) const {
 
 void Creature::refreshSpeciesAndDarkSideVisuals() {
     int dsStage = darkSideStage();
+    int lsStage = (dsStage > 0) ? 0 : lightSideStage();
     const SpeciesSpec *speciesSpec = !_speciesLook.empty() ? findPlayableSpecies(_speciesLook.speciesId) : nullptr;
     int effectiveApp = _appearance;
     if (speciesSpec && speciesSpec->tier == SpeciesTier::Tier1FullArmor) {
@@ -2949,7 +3116,7 @@ void Creature::refreshSpeciesAndDarkSideVisuals() {
     }
     _portrait = resolveAndSynthesizeSpeciesPortrait(
         _game, _services, _sceneName, _portraitId, _gender,
-        effectiveApp, speciesSpec, _speciesLook, dsStage);
+        effectiveApp, speciesSpec, _speciesLook, dsStage, lsStage);
     if (_sceneNode) {
         applySpeciesAndDarkSideTextures();
     }
@@ -5906,7 +6073,8 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
 static bool isHostileCombatSave(
     const Creature &creature,
     SavingThrowType type,
-    const Creature *versus) {
+    const Creature *versus,
+    tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None) {
     if (creature.plotFlag() || (versus && versus->plotFlag())) {
         return false;
     }
@@ -5914,6 +6082,9 @@ static bool isHostileCombatSave(
         return true;
     }
     if (!versus) {
+        if (ccCategory == tactical_abilities::CcCategory::Fear) {
+            return true;
+        }
         switch (type) {
         case SavingThrowType::Poison:
         case SavingThrowType::Fear:
@@ -5954,15 +6125,27 @@ static bool resolveSaveRoll(
     uint32_t castSerial = 0,
     int32_t castSpellId = -1) {
 
-    const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus);
-    auto sources = creature.edgeSourcesFor(sw5e::RollKind::Save, versus, savingThrow, savingThrowType);
+    const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus, ccCategory);
+    const bool isFearSave = (savingThrowType == SavingThrowType::Fear ||
+                             ccCategory == tactical_abilities::CcCategory::Fear);
+    auto sources = creature.edgeSourcesFor(
+        sw5e::RollKind::Save, versus, savingThrow, savingThrowType, isFearSave);
     if (savingThrowType != SavingThrowType::ForcePower &&
         castSpellId >= 0 &&
         tactical_abilities::isForcePowerSpell(creature.game(), static_cast<uint32_t>(castSpellId))) {
         auto forceSources = creature.edgeSourcesFor(
-            sw5e::RollKind::Save, versus, savingThrow, SavingThrowType::ForcePower);
+            sw5e::RollKind::Save, versus, savingThrow, SavingThrowType::ForcePower, isFearSave);
         sources.advantage = sources.advantage || forceSources.advantage;
         sources.disadvantage = sources.disadvantage || forceSources.disadvantage;
+    }
+    // ALIGN-1 Corruption III: Advantage on saves vs Dark-Side ('E') Force powers at goodEvil <= 20.
+    if (creature.game().alignmentBoonsEnabled() &&
+        static_cast<int>(creature.goodEvil()) <= 20 &&
+        castSpellId >= 0) {
+        if (auto sp = creature.game().services().game.spells.get(static_cast<SpellType>(castSpellId));
+            sp && sp->goodEvil == 'E') {
+            sources.advantage = true;
+        }
     }
     if (versus && castSerial != 0 &&
         versus->tryConsumeHeightenedDisadvantage(castSerial, castSpellId, creature.id())) {
@@ -6044,7 +6227,9 @@ static bool resolveSaveRoll(
         initialPassing,
         false,
         hostileSave,
-        false);
+        false,
+        savingThrowType,
+        isFearSave);
     bool passing = (hooked.roll.kept + totalModifier + hooked.bonus) >= difficultyClass;
     if (hooked.turnedOutcome) {
         passing = !passing;
@@ -7631,11 +7816,14 @@ void Creature::applySpeciesAndDarkSideTextures() {
         return;
     }
     int stage = darkSideStage();
+    int lightStage = (stage > 0) ? 0 : lightSideStage();
     const SpeciesSpec *speciesSpec = !_speciesLook.empty() ? findPlayableSpecies(_speciesLook.speciesId) : nullptr;
-    if (stage == 0 && (!speciesSpec || (speciesSpec->id == "human" && _speciesLook.skinVariant == 0))) {
+    if (stage == 0 && lightStage == 0 && (!speciesSpec || (speciesSpec->id == "human" && _speciesLook.skinVariant == 0))) {
         _speciesVisualTextures.clear();
         for (const auto &[meshNode, origTex] : _originalMeshTextures) {
-            meshNode->setMainTexture(origTex);
+            if (origTex) {
+                meshNode->setLocalMainTexture(origTex);
+            }
         }
         return;
     }
@@ -7691,7 +7879,16 @@ void Creature::applySpeciesAndDarkSideTextures() {
     auto classifyMesh = [&](const MeshSceneNode &meshNode) -> std::optional<CorruptionRegion> {
         std::string n = boost::to_lower_copy(meshNode.modelNode().name());
         bool isSubHeadModel = (_sceneNode != nullptr && &meshNode.model() != _sceneNode.get());
-        if (meshNode.isEyeMesh()) {
+        const bool isEyeballMesh =
+            meshNode.model().usage() == ModelUsage::Creature &&
+            !meshNode.modelNode().isSkinMesh() &&
+            n.find("eye") != std::string::npos &&
+            n.find("lid") == std::string::npos &&
+            n.find("brow") == std::string::npos &&
+            n.find("lash") == std::string::npos &&
+            n.find("socket") == std::string::npos &&
+            n.find("_g") == std::string::npos;
+        if (isEyeballMesh) {
             return (isSubHeadModel || effectiveSpec->tier == SpeciesTier::Tier2FixedAttire)
                        ? std::optional<CorruptionRegion>(CorruptionRegion::Eyeball)
                        : std::nullopt;
@@ -7743,7 +7940,6 @@ void Creature::applySpeciesAndDarkSideTextures() {
     std::unordered_map<std::string, std::shared_ptr<Texture>> cacheByKey;
     for (const auto &[meshNode, origTex] : _originalMeshTextures) {
         if (!origTex) {
-            meshNode->setMainTexture(origTex);
             continue;
         }
         bool isSubHeadModel = (_sceneNode != nullptr && &meshNode->model() != _sceneNode.get());
@@ -7751,34 +7947,36 @@ void Creature::applySpeciesAndDarkSideTextures() {
         // Vanilla human (or un-tinted Zabrak/Echani/Miraluka with default palette) at Dark Side stage > 0:
         // apply BioWare/Obsidian authored head texture verbatim across the entire head model.
         if (isSubHeadModel && authoredDarkHeadTex && skinVar == 0 && !heavyPalette) {
-            meshNode->setMainTexture(authoredDarkHeadTex.get());
+            meshNode->setLocalMainTexture(authoredDarkHeadTex.get());
             continue;
         }
 
         auto region = classifyMesh(*meshNode);
         if (!region) {
-            meshNode->setMainTexture(origTex);
+            meshNode->setLocalMainTexture(origTex);
             continue;
         }
 
         bool useAuthoredBase = (isSubHeadModel && static_cast<bool>(authoredDarkHeadTex));
         Texture *sourceTex = useAuthoredBase ? authoredDarkHeadTex.get() : origTex;
+        int texLightStage = (*region == CorruptionRegion::Eyeball || effectiveSpec->id == "human") ? lightStage : 0;
         std::string key = sourceTex->name() + "|" + effectiveSpec->id + "|" +
                           std::to_string(skinVar) + "|" + std::to_string(accentVar) + "|" +
-                          std::to_string(stage) + "|" + std::to_string(static_cast<int>(*region)) +
+                          std::to_string(stage) + "|" + std::to_string(texLightStage) + "|" +
+                          std::to_string(static_cast<int>(*region)) +
                           (useAuthoredBase ? "|A" : "|P");
         auto it = cacheByKey.find(key);
         if (it == cacheByKey.end()) {
             std::string synName = "__species:" + key;
             auto syn = synthesizeSpeciesTexture(
                 *sourceTex, synName, *effectiveSpec, skinVar, accentVar,
-                stage, *region, useAuthoredBase);
+                stage, *region, useAuthoredBase, texLightStage);
             it = cacheByKey.emplace(key, std::move(syn)).first;
             if (it->second) {
                 _speciesVisualTextures.push_back(it->second);
             }
         }
-        meshNode->setMainTexture(it->second ? it->second.get() : origTex);
+        meshNode->setLocalMainTexture(it->second ? it->second.get() : origTex);
     }
 }
 
@@ -8767,7 +8965,9 @@ sw5e::RollHookResult Creature::applyRollHooks(
     bool currentlyPassing,
     bool criticalThreat,
     bool hostileRoll,
-    bool suppressStyleReroll) const {
+    bool suppressStyleReroll,
+    SavingThrowType savingThrowType,
+    bool isFearSave) const {
 
     sw5e::RollHookContext ctx;
     ctx.kind = kind;
@@ -8781,6 +8981,8 @@ sw5e::RollHookResult Creature::applyRollHooks(
     ctx.rerollCount = 0;
     ctx.criticalThreat = criticalThreat;
     ctx.hostileRoll = hostileRoll;
+    ctx.savingThrowType = static_cast<int>(savingThrowType);
+    ctx.isFearSave = isFearSave;
 
     sw5e::RollHookResult registeredResult;
     if (!_rollHooks.empty()) {
@@ -8893,6 +9095,76 @@ sw5e::RollHookResult Creature::applyRollHooks(
                     _game.floatingText().addMessage(*helper, "Lucky!");
                     _game.floatingText().addMessage(*this, "Lucky!");
                     return bRes;
+                }
+            }
+        }
+
+        // ALIGN-1: Benevolence II (failed Fear save, ally >= 70 within 9 m, 5 FP) &
+        // Benevolence III (natural 1 save, ally >= 80 within 9 m, 5 FP).
+        if (kind == sw5e::RollKind::Save && _game.alignmentBoonsEnabled()) {
+            const bool ben2Eligible =
+                !saveCurrentlyPassing &&
+                (isFearSave || savingThrowType == SavingThrowType::Fear);
+            const bool ben3Eligible = initialRoll.natural1();
+            if (ben2Eligible || ben3Eligible) {
+                auto module = _game.module();
+                auto area = module ? module->area() : nullptr;
+                auto findHelper = [&](int minGoodEvil) -> std::shared_ptr<Creature> {
+                    if (!area) {
+                        return nullptr;
+                    }
+                    std::shared_ptr<Creature> best;
+                    uint32_t bestId = std::numeric_limits<uint32_t>::max();
+                    const float maxDist2 = sw5e::kAlignBoonRangeMeters * sw5e::kAlignBoonRangeMeters;
+                    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                        auto ally = std::static_pointer_cast<Creature>(obj);
+                        if (!ally || ally.get() == this || ally->isDead() ||
+                            ally->isReplicaDowned() || ally->isDebilitated() || !ally->isRuntimeLive()) {
+                            continue;
+                        }
+                        if (!tactical_abilities::isCoopAllyOf(_game, *ally, *this)) {
+                            continue;
+                        }
+                        if (getSquareDistanceTo(*ally) > maxDist2) {
+                            continue;
+                        }
+                        if (static_cast<int>(ally->goodEvil()) < minGoodEvil ||
+                            ally->currentForce() < sw5e::kAlignRerollForcePoints) {
+                            continue;
+                        }
+                        if (ally->id() < bestId) {
+                            bestId = ally->id();
+                            best = std::move(ally);
+                        }
+                    }
+                    return best;
+                };
+                std::shared_ptr<Creature> helper;
+                const char *reason = nullptr;
+                if (ben2Eligible) {
+                    helper = findHelper(70);
+                    if (helper) {
+                        reason = "Benevolence II";
+                    }
+                }
+                if (!helper && ben3Eligible) {
+                    helper = findHelper(80);
+                    if (helper) {
+                        reason = "Benevolence III";
+                    }
+                }
+                if (helper && reason) {
+                    helper->setCurrentForcePoints(
+                        helper->currentForce() - sw5e::kAlignRerollForcePoints);
+                    std::vector<sw5e::RegisteredRollHook> alignHook {
+                        sw5e::RegisteredRollHook {0, [reason](const sw5e::RollHookContext &) {
+                            return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, reason};
+                        }}};
+                    auto aRes = sw5e::applyRollHooks(alignHook, initialRoll, ctx);
+                    aRes.bonus += carriedBonus;
+                    _game.floatingText().addMessage(*helper, "BENEVOLENCE!");
+                    _game.floatingText().addMessage(*this, "BENEVOLENCE!");
+                    return aRes;
                 }
             }
         }
@@ -9136,7 +9408,8 @@ Creature::EdgeSources Creature::edgeSourcesFor(
     sw5e::RollKind kind,
     const Object *opponent,
     int savingThrow,
-    SavingThrowType savingThrowType) const {
+    SavingThrowType savingThrowType,
+    bool isFearSave) const {
     EdgeSources sources;
     if (kind == sw5e::RollKind::Skill && _exhaustionLevel >= 1) {
         sources.disadvantage = true;
@@ -9155,6 +9428,19 @@ Creature::EdgeSources Creature::edgeSourcesFor(
         }
     }
     if (kind == sw5e::RollKind::Save) {
+        if (_game.alignmentBoonsEnabled()) {
+            const int ge = static_cast<int>(_goodEvil);
+            if (ge <= 30) {
+                if (isFearSave || savingThrowType == SavingThrowType::Fear) {
+                    sources.advantage = true;
+                } else if (savingThrowType == SavingThrowType::MindAffecting) {
+                    sources.disadvantage = true;
+                }
+            }
+            if (ge <= 20 && savingThrowType == SavingThrowType::DarkSide) {
+                sources.advantage = true;
+            }
+        }
         for (const auto &[slot, item] : _equipment) {
             if (!item || !equippedItemPropertiesAreActive(slot)) {
                 continue;
@@ -9327,8 +9613,9 @@ sw5e::Edge Creature::edgeFor(
     sw5e::RollKind kind,
     const Object *opponent,
     int savingThrow,
-    SavingThrowType savingThrowType) const {
-    auto sources = edgeSourcesFor(kind, opponent, savingThrow, savingThrowType);
+    SavingThrowType savingThrowType,
+    bool isFearSave) const {
+    auto sources = edgeSourcesFor(kind, opponent, savingThrow, savingThrowType, isFearSave);
     return sw5e::combineEdge(sources.advantage, sources.disadvantage);
 }
 

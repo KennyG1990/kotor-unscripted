@@ -286,7 +286,12 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Call on Destiny",
         "Destiny Point (No Action, 6 s window): Target yourself for Advantage on your next attack or save; an enemy for Disadvantage on its next attack or save; or an ally within 1.5 m to take their next incoming hit instead.",
         "Destiny: Channel Force",
-        "Destiny Point (No Action, Force Users, 6 s window): Spend your Destiny Point to restore 10 Force Points."};
+        "Destiny Point (No Action, Force Users, 6 s window): Spend your Destiny Point to restore 10 Force Points.",
+        // ALIGN-1: SW5e Alignment Boons action-bar rows (indices 176..179, resolved via kOwnStrRefFlag)
+        "Lay On Hands",
+        "Light Side Boon (Tier V, 1/Long Rest): Restore half of a living ally's maximum Hit Points within 9 m.",
+        "Recovery",
+        "Dark Side Boon (Tier V, 1/Long Rest): Restore half of your maximum Hit Points."};
     return kStrings;
 }
 
@@ -635,6 +640,9 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         // PROG-2: SW5e Destiny action-bar rows (`spells.2da` rows 344..345)
         {kOwnSpellProg2StartRow + 0, "SW_CALL_ON_DESTINY", 172, 173, "ip_f_val_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
         {kOwnSpellProg2StartRow + 1, "SW_DESTINY_CHANNEL_FORCE", 174, 175, "ip_f_med_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        // ALIGN-1: SW5e Tier V Alignment Boons (`spells.2da` rows 346..347)
+        {kOwnSpellAlign1StartRow + 0, "SW_ALIGN_LAY_ON_HANDS", 176, 177, "ip_f_heal_01", "1", "0", "0", "S", "0", "0", "0x1401", "1", "G", nullptr, nullptr, nullptr},
+        {kOwnSpellAlign1StartRow + 1, "SW_ALIGN_RECOVERY", 178, 179, "ip_f_heal_01", "1", "0", "0", "P", "0", "0", "0x1401", "1", "E", nullptr, nullptr, nullptr},
     };
     return kSpells;
 }

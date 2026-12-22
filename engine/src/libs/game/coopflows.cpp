@@ -1210,13 +1210,30 @@ void CoopSession::clientHandleNotice(const Notice &notice) {
 std::string CoopSession::hostSessionFlagsPayload() const {
     return std::string("noPause=") + (pauseDisabled() ? "1" : "0") +
            "|noStory=" + (sandboxNoStory() ? "1" : "0") +
-           "|dedicated=" + (_config.dedicated ? "1" : "0");
+           "|dedicated=" + (_config.dedicated ? "1" : "0") +
+           "|alignBoons=" + (_game.alignmentBoonsEnabled() ? "1" : "0");
 }
 
 void CoopSession::clientHandleSessionFlags(const std::string &payload) {
     _clientNoPause = true;
     _clientNoStory = payload.find("noStory=1") != std::string::npos;
     _clientHostDedicated = payload.find("dedicated=1") != std::string::npos;
+    const bool nextAlignBoons = payload.find("alignBoons=1") != std::string::npos;
+    if (_game.alignmentBoonsEnabled() != nextAlignBoons) {
+        _game.setAlignmentBoonsEnabled(nextAlignBoons);
+        auto leader = _game.party().getLeader();
+        if (leader) {
+            leader->syncAlignmentBoonAbilities();
+            leader->recalculateForcePoints();
+        }
+        if (uint32_t ctrlHost = controlledHostId()) {
+            if (auto controlled = std::dynamic_pointer_cast<Creature>(localObjectForHost(ctrlHost));
+                controlled && controlled.get() != leader.get()) {
+                controlled->syncAlignmentBoonAbilities();
+                controlled->recalculateForcePoints();
+            }
+        }
+    }
     // Check boot identity only on the flag record accompanying Welcome.
     // Ordinary session updates and cancellation notices omit the marker.
     const auto boot = payload.find("|boot=");

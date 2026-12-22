@@ -1775,3 +1775,96 @@ TEST(NetRoundTrip, guest_character_origin_tag6_roundtrip_and_compat) {
         EXPECT_FALSE(decode(encode(threeBits), back));
     }
 }
+
+TEST(NetRoundTrip, character_sheet_align_boon_tag4_roundtrip_and_compat) {
+    auto makeSheet = []() {
+        CharacterSheet s;
+        s.creature = 88;
+        s.xp = 2500;
+        s.classes.push_back({4, 3});
+        s.baseHp = 32;
+        s.baseFp = 40;
+        s.equipment.push_back({4, 15, "g_a_clothes01", {}});
+        return s;
+    };
+
+    {
+        CharacterSheet plain = makeSheet();
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(plain), back));
+        EXPECT_EQ(0u, back.alignBoonFlags);
+        EXPECT_EQ(0u, back.alignMasterySpell);
+    }
+
+    {
+        CharacterSheet s = makeSheet();
+        s.alignBoonFlags = static_cast<uint8_t>(3u | (5u << 3)); // LayOnHands + PowerMastery
+        s.alignMasterySpell = 44;
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(s), back));
+        EXPECT_EQ(s.alignBoonFlags, back.alignBoonFlags);
+        EXPECT_EQ(44u, back.alignMasterySpell);
+    }
+
+    {
+        CharacterSheet combined = makeSheet();
+        combined.equipment[0].craft.craftId = "cr_a4";
+        combined.equipment[0].craft.makerMark = "Ken";
+        combined.equipment[0].craft.durability = 100;
+        combined.originId = "noble";
+        combined.originSkillMask = 0x24;
+        combined.destinyFlags = 0x03;
+        combined.destinySkillMask = 0x40;
+        combined.destinyAllSavesBonus = 1;
+        combined.alignBoonFlags = static_cast<uint8_t>(1u | (2u << 3)); // Lightbringer + Invincibility
+        combined.alignMasterySpell = 0;
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(combined), back));
+        EXPECT_EQ("noble", back.originId);
+        EXPECT_EQ(0x03u, back.destinyFlags);
+        EXPECT_EQ(combined.alignBoonFlags, back.alignBoonFlags);
+        EXPECT_EQ(0u, back.alignMasterySpell);
+    }
+
+    {
+        auto plainBytes = encode(makeSheet());
+        CharacterSheet s = makeSheet();
+        s.alignBoonFlags = static_cast<uint8_t>(2u | (5u << 3));
+        s.alignMasterySpell = 19;
+        auto bytes = encode(s);
+        ASSERT_GT(bytes.size(), plainBytes.size());
+        CharacterSheet back;
+
+        auto truncated = bytes;
+        truncated.pop_back();
+        EXPECT_FALSE(decode(truncated, back));
+
+        auto dup = bytes;
+        dup.insert(dup.end(), bytes.begin() + static_cast<ptrdiff_t>(plainBytes.size()), bytes.end());
+        EXPECT_FALSE(decode(dup, back));
+
+        auto badBits = makeSheet();
+        badBits.alignBoonFlags = 0x41;
+        EXPECT_FALSE(decode(encode(badBits), back));
+
+        auto badLight = makeSheet();
+        badLight.alignBoonFlags = 4u;
+        EXPECT_FALSE(decode(encode(badLight), back));
+
+        auto badDark = makeSheet();
+        badDark.alignBoonFlags = static_cast<uint8_t>(6u << 3);
+        EXPECT_FALSE(decode(encode(badDark), back));
+
+        auto nonMasterySpell = makeSheet();
+        nonMasterySpell.alignBoonFlags = static_cast<uint8_t>(1u | (2u << 3));
+        nonMasterySpell.alignMasterySpell = 19;
+        EXPECT_FALSE(decode(encode(nonMasterySpell), back));
+
+        auto zeroTag4 = encode(makeSheet());
+        zeroTag4.push_back(4);
+        zeroTag4.push_back(0);
+        zeroTag4.push_back(0);
+        zeroTag4.push_back(0);
+        EXPECT_FALSE(decode(zeroTag4, back));
+    }
+}

@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-22",
+  "spec": "ALIGN-1 (#183)",
+  "status": "VERIFIED",
+  "engine_sha256": "e38ae2888301782270626cdf554eef946a2ae7a1ab2acd9cd2f9e36382b4fa5f",
+  "phase_2_scope": [
+    "engine/{include/reone/game/species.h,src/libs/game/species.cpp,include/reone/game/darksidecorrupt.h,src/libs/game/darksidecorrupt.cpp,include/reone/scene/node/mesh.h,src/libs/scene/node/mesh.cpp,include/reone/game/object/creature.h,src/libs/game/object/creature.cpp}: lightSideStageFromGoodEvil (60..100 -> 1..5), cosmetic light stages (eyes brighten/vivid/complementary/glow; human subtle luminance radiance; alien eyes-only per RACE-3; mutually exclusive with dark stages <= 40), MeshSceneNode::setLocalMainTexture non-recursive diffuse assignment, and NativeCompanion effLightStage portrait cache key",
+    "engine/{include/reone/game/d20/forcepoints.h,src/libs/game/d20/forcepoints.cpp,include/reone/game/d20/sw5erules.h,include/reone/game/d20/tacticalabilities.h,src/libs/game/d20/tacticalabilities.cpp,include/reone/resource/k2merge.h,src/libs/resource/k2merge.cpp}: SW5e Benevolence I/II/III, Corruption II/III, Tier V lifetime boons (Lightbringer, Protection, LayOnHands, Deathbringer, Invincibility, IrresistibleOffense, Recovery, PowerMastery), kOwnSpellAlign1StartRow (346..347), and selectAutoLayOnHandsTarget Action Bar fallback",
+    "engine/{include/reone/game/effect.h,include/reone/game/effect/heal.h,src/libs/game/effect/heal.cpp,src/libs/game/effect/damage.cpp}: Corruption III halving of 'G' Force heals (>= 1 floor), Protection/Invincibility >=25% maxHP big-hit short-rest prevention, and Irresistible Offense DamageResistance bypass",
+    "engine/{include/reone/game/game.h,src/libs/game/game.cpp,src/libs/game/coopgame.cpp,src/libs/game/coopflows.cpp,src/libs/game/coopsession.h,src/libs/game/coopsession.cpp,src/libs/game/coopfree.cpp,src/libs/game/coopprogress.cpp,src/libs/game/coopreplication.cpp,src/libs/game/coopcommand.cpp,src/libs/game/action/castspellatobject.cpp,include/reone/game/companionbrain.h,src/libs/game/companionbrain.cpp,src/libs/game/companionbrainrunner.cpp,src/libs/game/gui/actionbar.cpp,src/libs/game/gui/chargen.cpp,src/libs/game/gui/selectoverlay.cpp,src/libs/game/object/module.cpp,include/reone/net/protocol.h,src/libs/net/protocol.cpp}: host alignment_boons gate, SessionFlags alignBoons= & endCoopSession reset, CharacterSheet Tag 4 replication, PowerMastery level-up/awaken sync, CompanionBrain allyOnly heal guard, coopsandbox align_boons commands, and vault-safe spell stripping",
+    "kotor_player2/{mmo_chat/party_pvp.py,mmo_chat/interactions.py,mmo_server/alignment.py,mmo_server/daemon_arrivals.py,mmo_server/daemon_core.py,mmo_server/daemon_players.py,sandbox_cluster.py}: !align mutation refusal & Kolto manual-row omission while alignment_boons is ON, RCON pre-enable boon sync, Gateway transit sandbox guard, and SQLite lifetime Tier V persistence",
+    "engine/test/{game/coopnet.cpp,game/companionbrain.cpp,game/species.cpp,net/roundtrip.cpp,resource/k2merge.cpp} & tests/test_align1_boons.py: C++ & Python unit and integration test suites"
+  ],
+  "automated_tests": {
+    "gtest_primary_command": "tests.exe --gtest_filter=\"CompanionBrain*:Mesh*:Species*:K2Merge.*:NetRoundTrip.*:CoopDedicatedSessionTest.*:Combat6Test.*:Prog1TestFixture.*:SkillRules.*:K2Prestige.*\" --gtest_brief=1 --gmock_verbose=error",
+    "gtest_primary_passed": 213,
+    "gtest_primary_failed": 0,
+    "gtest_companion_hud_command": "tests.exe --gtest_filter=\"CoopCompanionCombatTest.*:K1HUD.*:K1HUDPass2.*\" --gtest_brief=1 --gmock_verbose=error",
+    "gtest_companion_hud_passed": 27,
+    "gtest_companion_hud_failed": 0,
+    "pytest_command": "python -m pytest tests/test_align1_boons.py tests/test_launcher_server.py tests/test_server_rcon_and_security.py tests/test_config_economy_crafting_hardening.py tests/test_destiny.py tests/test_origins.py tests/test_mmo_economy_and_comlink.py tests/test_spec_sheets.py -q",
+    "pytest_passed": 66,
+    "pytest_failed": 0,
+    "pytest_skipped": 0,
+    "pytest_duration_sec": 84.84
+  },
+  "friend_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "exit_code": 0
+    }
+  },
+  "live_hidden_game_verification": {
+    "module": "tar_m03aa",
+    "summary": "7/7 passed",
+    "orphan_engines": 0,
+    "checks": [
+      "1. Visual light/dark stages & Human/Twilek PNG captures (50/60/80/100/10): PASS",
+      "2. alignment_boons OFF keeps boons inert at goodEvil=100 while visual stage==5: PASS",
+      "3. RCON enables alignment_boons live; !align light refused while bare !align works: PASS",
+      "4. Benevolence I +2 Persuade (60 vs 59) & organic Tier V roll kept across alignment swing: PASS",
+      "5. Lightbringer (+50 FP at 100, drops at 99) & Lay On Hands (346) live ally maxHp/2 heal: PASS",
+      "6. Dark Recovery (347) self maxHp/2 heal & Corruption III halves Cure(10) heal at 20 vs 50 (30 vs 14): PASS",
+      "7. Reboot persistence & SQLite integrity_check (lightBoon=2, darkBoon=4, alignment=100): PASS"
+    ],
+    "render_captures": [
+      {
+        "screen": "Human light/neutral/dark stages (50, 60, 80, 100, 10)",
+        "resolution": [1280, 720],
+        "non_black": true,
+        "visual_inspection": "PASS - neutral brown eyes at 50, brighten at 60, cerulean complementary iris at 80, luminous glowing iris + subtle warm skin lift at 100, unchanged dark veins + amber eyes at 10"
+      },
+      {
+        "screen": "Twilek light/neutral/dark stages (50, 60, 80, 100, 10)",
+        "resolution": [1280, 720],
+        "non_black": true,
+        "visual_inspection": "PASS - green alien skin unchanged across all light stages; eyes brighten at 60, cerulean at 80, luminous sky-blue + bright sclera glow at 100; dark veins/eyes intact at 10"
+      },
+      {
+        "screen": "Taris HUD Action Bar (Lay On Hands 346 live heal on Vette)",
+        "resolution": [1280, 720],
+        "non_black": true,
+        "visual_inspection": "PASS - Action Bar slot 0 Force-heal icon rendered, luminous light-side 2D portrait eyes, combat chat confirms Lay On Hands heal on Vette"
+      }
+    ]
+  },
+  "challenger_review": {
+    "round": 2,
+    "verdict": "PASS",
+    "blocking_findings": 0,
+    "independent_gtest_primary_passed": 213,
+    "independent_gtest_companion_hud_passed": 27,
+    "independent_pytest_passed": 66,
+    "round_1_history": "FAIL (3 blockers: Action Bar/Companion AI Lay On Hands self-target, PowerMastery late spell sync & SessionFlags/endCoopSession reset) - all fixed and verified in R2",
+    "non_blocking_notes": [
+      "LOW: SelectionOverlay target-menu Lay On Hands clicks on allies > 9 m away fail silently without floating 'Out of range' text or approach (co-op client matches).",
+      "LOW: autolevel.cpp autoLevelCreature does not call syncAlignmentBoonAbilities() for Story companions who roll PowerMastery before learning a tier-1 'E' power.",
+      "LOW: coopsandbox align_boons set_boon enforces generation checks on numeric client IDs (all Python sync callers pass clientId); spec line 36 updated from mmo_chat_commands.py to mmo_chat/party_pvp.py."
+    ]
+  }
+}

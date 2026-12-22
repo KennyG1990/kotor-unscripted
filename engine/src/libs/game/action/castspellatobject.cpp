@@ -242,7 +242,9 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
             _empowerPrepared = true;
             const float baseRange = tactical_abilities::customAbilityCastRange(spellId, _spell->range);
             const bool selfAutoSelectsAlly =
-                spellId == tactical_abilities::kRescue || spellId == tactical_abilities::kShareLife;
+                spellId == tactical_abilities::kRescue ||
+                spellId == tactical_abilities::kShareLife ||
+                spellId == tactical_abilities::kAlignLayOnHands;
             const bool targetingSelf = _target && _target.get() == &caster && !selfAutoSelectsAlly;
             _candidateEmpowerMask = paysForcePoints()
                                         ? empower::filterQualifyingMask(

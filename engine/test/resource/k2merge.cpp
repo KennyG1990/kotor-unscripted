@@ -305,8 +305,8 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(46u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellProg2StartRow + 2, ownSpellEndRow());
+    EXPECT_EQ(48u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellAlign1StartRow + 2, ownSpellEndRow());
     EXPECT_EQ(50u, ownFeatRegistry().size());
     EXPECT_EQ(kOwnFeatProg1StartRow + 9, ownFeatEndRow());
 
@@ -424,6 +424,19 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("0", spellRows[kOwnSpellProg2StartRow + 1].values[12]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 174), spellRows[kOwnSpellProg2StartRow + 1].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 175), spellRows[kOwnSpellProg2StartRow + 1].values[2]);
+    // ALIGN-1: Tier V Alignment Boons (`spells.2da` rows 346..347)
+    EXPECT_EQ("SW_ALIGN_LAY_ON_HANDS", spellRows[kOwnSpellAlign1StartRow + 0].values[0]);
+    EXPECT_EQ("0x1401", spellRows[kOwnSpellAlign1StartRow + 0].values[5]);
+    EXPECT_EQ("S", spellRows[kOwnSpellAlign1StartRow + 0].values[10]);
+    EXPECT_EQ("G", spellRows[kOwnSpellAlign1StartRow + 0].values[13]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 176), spellRows[kOwnSpellAlign1StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 177), spellRows[kOwnSpellAlign1StartRow + 0].values[2]);
+    EXPECT_EQ("SW_ALIGN_RECOVERY", spellRows[kOwnSpellAlign1StartRow + 1].values[0]);
+    EXPECT_EQ("0x1401", spellRows[kOwnSpellAlign1StartRow + 1].values[5]);
+    EXPECT_EQ("P", spellRows[kOwnSpellAlign1StartRow + 1].values[10]);
+    EXPECT_EQ("E", spellRows[kOwnSpellAlign1StartRow + 1].values[13]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 178), spellRows[kOwnSpellAlign1StartRow + 1].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 179), spellRows[kOwnSpellAlign1StartRow + 1].values[2]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 

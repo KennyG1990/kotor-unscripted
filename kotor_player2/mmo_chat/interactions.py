@@ -344,31 +344,36 @@ class InteractionsMixin:
                         rested_ok = False
                 except RuntimeError:
                     rested_ok = False
+                boons_on = bool(getattr(getattr(self, 'config', None), 'alignment_boons', False))
+                service_label = 'medical service' if boons_on else 'medical or alignment service'
+                rows = ['1. Requisition Medpac & Crystal (200 cr)']
+                callbacks = [lambda p=pname, g=guest: self._buy_kolto_crystal(p, g)]
+                if not boons_on:
+                    rows.extend([
+                        '2. Pledge Light Side (Safe Until PvP Toggled)',
+                        '3. Embrace Dark Side (Safe Until PvP Toggled)',
+                        '4. Stand Neutral (Defensive Only)',
+                    ])
+                    callbacks.extend([
+                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'light'),
+                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'dark'),
+                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'neutral'),
+                    ])
                 spec = {
                     'button': 'Kolto Station',
                     'title': 'KOLTO BACTA STATION',
                     'text': (
-                        'Your wounds are bathed in medicinal Kolto (+100% HP & rested abilities restored).\n\nSelect a medical or alignment service:'
+                        f'Your wounds are bathed in medicinal Kolto (+100% HP & rested abilities restored).\n\nSelect a {service_label}:'
                         if rested_ok else
-                        'Kolto sensors detect active combat - full rest unavailable right now.\n\nSelect a medical or alignment service:'
+                        f'Kolto sensors detect active combat - full rest unavailable right now.\n\nSelect a {service_label}:'
                     ),
-                    'rows': [
-                        '1. Requisition Medpac & Crystal (200 cr)',
-                        '2. Pledge Light Side (Safe Until PvP Toggled)',
-                        '3. Embrace Dark Side (Safe Until PvP Toggled)',
-                        '4. Stand Neutral (Defensive Only)',
-                    ],
+                    'rows': rows,
                     'back': 'Close',
                 }
                 self.send_remote_menu(
                     int(cid),
                     spec,
-                    [
-                        lambda p=pname, g=guest: self._buy_kolto_crystal(p, g),
-                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'light'),
-                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'dark'),
-                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'neutral'),
-                    ],
+                    callbacks,
                 )
             elif role == 'ops_board':
                 comlink_mod.open_main_comlink(self, int(cid), pname, guest)

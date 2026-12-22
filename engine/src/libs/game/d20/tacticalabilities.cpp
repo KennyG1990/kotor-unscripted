@@ -246,6 +246,50 @@ bool isCoopAllyOf(Game &game, const Creature &caster, const Creature &cand) {
     return coop && coop->isRevivableCoopAlly(cand);
 }
 
+static bool isEligibleLayOnHandsTarget(Game &game, const Creature &caster, const Creature &cand) {
+    return &cand != &caster &&
+           cand.isRuntimeLive() &&
+           !cand.isDead() &&
+           !cand.isReplicaDowned() &&
+           !cand.plotFlag() &&
+           isCoopAllyOf(game, caster, cand);
+}
+
+std::shared_ptr<Creature> selectAutoLayOnHandsTarget(Game &game, const Creature &caster) {
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return nullptr;
+    }
+    std::shared_ptr<Creature> best;
+    float bestRatio = std::numeric_limits<float>::infinity();
+    float bestDist = std::numeric_limits<float>::infinity();
+    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+        auto cand = std::static_pointer_cast<Creature>(obj);
+        if (!cand || !isEligibleLayOnHandsTarget(game, caster, *cand)) {
+            continue;
+        }
+        const float dist = glm::distance(caster.position(), cand->position());
+        if (dist > sw5e::kAlignBoonRangeMeters) {
+            continue;
+        }
+        const float ratio = static_cast<float>(cand->currentHitPoints()) /
+                            static_cast<float>(std::max(1, cand->maxHitPoints()));
+        constexpr float kEps = 1e-4f;
+        const bool better = !best ||
+                            ratio < bestRatio - kEps ||
+                            (std::abs(ratio - bestRatio) <= kEps &&
+                             (dist < bestDist - kEps ||
+                              (std::abs(dist - bestDist) <= kEps && cand->id() < best->id())));
+        if (better) {
+            best = std::move(cand);
+            bestRatio = ratio;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
 namespace {
 
 bool isRevivableAllyFor(Game &game, const Creature &caster, const Creature &cand) {
@@ -726,7 +770,10 @@ float customAbilityCastRange(int spellId, float spellRange) {
     if (spellId == kGuardianGuard) {
         return std::max(0.5f, sw5e::kGuardianGuardCastRangeMeters - 0.5f);
     }
-    if (spellId == kBeaconOfHope || isDestinyAbility(spellId)) {
+    if (spellId == kAlignLayOnHands) {
+        return std::max(0.5f, sw5e::kAlignBoonRangeMeters - 0.5f);
+    }
+    if (spellId == kBeaconOfHope || isDestinyAbility(spellId) || spellId == kAlignRecovery) {
         return 0.0f;
     }
     return spellRange;
@@ -878,6 +925,14 @@ int abilityFromName(const std::string &name) {
         key == "sw_destiny_channel_force") {
         return kDestinyChannelForce;
     }
+    if (key == "346" || key == "lay_on_hands" || key == "align_lay_on_hands" ||
+        key == "sw_align_lay_on_hands") {
+        return kAlignLayOnHands;
+    }
+    if (key == "347" || key == "recovery" || key == "align_recovery" ||
+        key == "sw_align_recovery") {
+        return kAlignRecovery;
+    }
     return 0;
 }
 
@@ -959,6 +1014,10 @@ const char *abilityName(int spellId) {
         return "Call on Destiny";
     case kDestinyChannelForce:
         return "Destiny: Channel Force";
+    case kAlignLayOnHands:
+        return "Lay On Hands";
+    case kAlignRecovery:
+        return "Recovery";
     default:
         return "Ability";
     }
@@ -1007,6 +1066,8 @@ float cooldownSeconds(int spellId) {
     case kSecondWind:
     case kCallOnDestiny:
     case kDestinyChannelForce:
+    case kAlignLayOnHands:
+    case kAlignRecovery:
         return 0.0f;
     case kDuelistFeint:
     case kSteadyAim:
@@ -2985,6 +3046,82 @@ AbilityExecResult executeCustomAbility(
             coop->onDestinySpend(caster, mode, resolvedTargetId, targetDistance, targetAlive);
         }
         return {true, mode};
+    }
+
+    case kAlignLayOnHands: {
+        if (!caster.hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands) && !cheat) {
+            return {false, "boon_inactive"};
+        }
+        if (caster.isDebilitated()) {
+            return {false, "unavailable"};
+        }
+        std::shared_ptr<Creature> tgtCreature;
+        if (target && target.get() != &caster) {
+            tgtCreature = std::dynamic_pointer_cast<Creature>(target);
+            if (!tgtCreature || !isEligibleLayOnHandsTarget(game, caster, *tgtCreature)) {
+                return {false, "invalid_target"};
+            }
+            if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kAlignBoonRangeMeters) {
+                return {false, "out_of_range"};
+            }
+        } else {
+            tgtCreature = selectAutoLayOnHandsTarget(game, caster);
+            if (!tgtCreature) {
+                game.floatingText().addMessage(caster, "No Ally in Range");
+                return {false, "no_ally"};
+            }
+        }
+        const auto *pool = caster.chargePool(sw5e::kAlignLayOnHandsPoolId);
+        if (!cheat && (!pool || pool->current < 1)) {
+            game.floatingText().addMessage(caster, "Requires Long Rest");
+            return {false, "rest_req"};
+        }
+        if (!cheat) {
+            caster.spendCharge(sw5e::kAlignLayOnHandsPoolId, 1);
+        }
+        spendCostAndStartCooldown();
+        const int amount = std::max(1, tgtCreature->maxHitPoints() / 2);
+        auto heal = std::make_shared<HealEffect>(amount);
+        heal->setSaveFacingCreator(game.getObjectById(caster.id()));
+        heal->setSaveFacingSpellId(spellId);
+        tgtCreature->applyEffect(std::move(heal), DurationType::Instant);
+        game.floatingText().addMessage(*tgtCreature, "LAY ON HANDS!");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " uses Lay On Hands on " + tgtCreature->name());
+        return {true, "lay_on_hands"};
+    }
+
+    case kAlignRecovery: {
+        if (!caster.hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery) && !cheat) {
+            return {false, "boon_inactive"};
+        }
+        if (caster.isDebilitated()) {
+            return {false, "unavailable"};
+        }
+        const auto *pool = caster.chargePool(sw5e::kAlignRecoveryPoolId);
+        if (!cheat && (!pool || pool->current < 1)) {
+            game.floatingText().addMessage(caster, "Requires Long Rest");
+            return {false, "rest_req"};
+        }
+        if (!cheat) {
+            caster.spendCharge(sw5e::kAlignRecoveryPoolId, 1);
+        }
+        spendCostAndStartCooldown();
+        const int amount = std::max(1, caster.maxHitPoints() / 2);
+        auto heal = std::make_shared<HealEffect>(amount);
+        heal->setSaveFacingCreator(game.getObjectById(caster.id()));
+        heal->setSaveFacingSpellId(spellId);
+        caster.applyEffect(std::move(heal), DurationType::Instant);
+        game.floatingText().addMessage(caster, "RECOVERY!");
+        emitHostLog(
+            game,
+            &caster,
+            &caster,
+            caster.name() + " channels Recovery");
+        return {true, "recovery"};
     }
 
     default:

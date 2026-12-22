@@ -76,7 +76,7 @@ int computeMaxForcePoints(const CreatureAttributes &attributes, const ForcePoint
 
 int computeForcePowerCost(const Spell &spell, const ForcePowerPayer &payer, const resource::TwoDA *forceAdjust) {
     const int surcharge = std::max(0, payer.empowerSurcharge);
-    if (spell.forcePoints <= 0) {
+    if (spell.forcePoints <= 0 || payer.zeroBaseCost) {
         return surcharge;
     }
     float multiplier = 1.0f;

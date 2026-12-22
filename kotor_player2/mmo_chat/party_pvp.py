@@ -521,6 +521,11 @@ class PartyAndPvpMixin:
             band = self._alignment_band(val)
             self._say(f"[ALIGNMENT] {speaker}: {band} ({val}/100) — Sworn Jedi vs Sith fight open-world PvP; unaffiliated players only join alignment PvP by choice.")
             return val
+        if bool(getattr(getattr(self, 'config', None), 'alignment_boons', False)):
+            self._say(
+                f"[ALIGNMENT] {speaker}: manual !align is disabled while Force Alignment Boons are enabled."
+            )
+            return None
         if raw in ('light', 'l', 'jedi'):
             val = 85
         elif raw in ('dark', 'd', 'sith'):
