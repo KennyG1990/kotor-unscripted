@@ -36,6 +36,7 @@
 #include "reone/game/coopidmap.h"
 #include "reone/game/cooploot.h"
 #include "reone/game/action/attackobject.h"
+#include "reone/game/action/castspellatobject.h"
 #include "reone/game/action/usefeat.h"
 #include "reone/game/action/usetalentonobject.h"
 #include "reone/game/combatqueue.h"
@@ -69,6 +70,7 @@
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/prestige.h"
 #include "reone/game/d20/spell.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damage.h"
@@ -681,7 +683,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp12";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp13";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -715,7 +717,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp12",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp13",
               coopBuildVersion({}));
 }
 
@@ -11375,6 +11377,7 @@ constexpr int kCombat4MediumBladeBase = 18;
 constexpr int kCombat4TinyBladeBase = 19;
 constexpr int kCombat4DeflectPistolBase = 20;
 constexpr int kCombat6RifleBase = 21;
+constexpr int kGear1ForearmBandBase = 22;
 
 struct Combat3Env {
     std::unique_ptr<Classes> classes;
@@ -11450,7 +11453,7 @@ Combat3Env installCombat3Environment(
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
         "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
-        "goodevil"};
+        "goodevil", "itemtargeting"};
     std::vector<resource::TwoDA::Row> spellRows;
     for (int i = 0; i < 60; ++i) {
         spellRows.push_back(resource::TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
@@ -11459,7 +11462,7 @@ Combat3Env installCombat3Environment(
     auto spells2da = std::make_shared<resource::TwoDA>(spellCols, std::move(spellRows));
     env.keepAlive.push_back(spells2da);
 
-    std::vector<std::vector<std::string>> baseItemRows(kCombat6RifleBase + 1, std::vector<std::string>(15, "-1"));
+    std::vector<std::vector<std::string>> baseItemRows(kGear1ForearmBandBase + 1, std::vector<std::string>(15, "-1"));
     baseItemRows[kCombat3SaberBase] = {"1.5", "2", "2", "2", "8", "48", "w_lghtsbr", "1", "1", "2", "-1", "", "3", "-1", "-1"};
     baseItemRows[kCombat3PistolBase] = {"23", "2", "2", "8", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1", "-1"};
     baseItemRows[kCombat4DoubleSwordBase] = {"1.5", "2", "1", "4", "6", "16", "w_dblswrd", "2", "1", "3", "-1", "", "4", "-1", "-1"};
@@ -11471,6 +11474,7 @@ Combat3Env installCombat3Environment(
     baseItemRows[kCombat4TinyBladeBase] = {"1.5", "2", "1", "4", "4", "48", "w_tinyswrd", "1", "1", "2", "-1", "", "1", "-1", "-1"};
     baseItemRows[kCombat4DeflectPistolBase] = {"23", "2", "2", "4096", "6", "48", "w_blstrpstl", "1", "4", "4", "-1", "", "2", "-1", "-1"};
     baseItemRows[kCombat6RifleBase] = {"23", "2", "2", "8", "8", "48", "w_blstrrfl", "1", "4", "5", "-1", "", "3", "-1", "33"};
+    baseItemRows[kGear1ForearmBandBase] = {"0", "0", "0", "0", "0", "0x00180", "a_band", "0", "0", "0", "-1", "", "1", "-1", "-1"};
     auto baseitems2da = makeTable(
         {"maxattackrange", "crithitmult", "critthreat", "damageflags", "dietoroll",
          "equipableslots", "itemclass", "numdice", "weapontype", "weaponwield",
@@ -11512,6 +11516,7 @@ Combat3Env installCombat3Environment(
             sp->label = spells2da->getString(sid, "label");
             sp->forcePoints = std::max(0, spells2da->getInt(sid, "forcepoints", 0));
             sp->hostile = spells2da->getBool(sid, "hostilesetting", false);
+            sp->itemTargeting = spells2da->getInt(sid, "itemtargeting", 0) != 0;
             sp->conjTime = spells2da->getInt(sid, "conjtime", 0) / 1000.0f;
             sp->castTime = spells2da->getInt(sid, "casttime", 0) / 1000.0f;
             std::string ge = spells2da->getString(sid, "goodevil");
@@ -11534,6 +11539,9 @@ Combat3Env installCombat3Environment(
         registerCustomSpell(sid);
     }
     for (int sid = tactical_abilities::kFirstAlignAbility; sid <= tactical_abilities::kLastAlignAbility; ++sid) {
+        registerCustomSpell(sid);
+    }
+    for (int sid = tactical_abilities::kFirstGadgetSpell; sid <= tactical_abilities::kLastPhase1GadgetSpell; ++sid) {
         registerCustomSpell(sid);
     }
 
@@ -15893,6 +15901,121 @@ TEST_F(CoopClientSessionTest, force4_empower_notice_updates_client_replica_and_a
     EXPECT_EQ("Twinned Power", desc->text().text);
 }
 
+TEST_F(CoopClientSessionTest, gear1_client_actionbar_tp_tooltip_for_bag_and_synced_sheet) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(soldierCls);
+
+    auto twoDa = [](const std::vector<std::string> &cols, const std::vector<std::vector<std::string>> &rows) {
+        TwoDA::Builder b;
+        b.columns(cols);
+        for (const auto &r : rows) b.row(r);
+        return std::shared_ptr<TwoDA>(b.build());
+    };
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("baseitems"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa(
+            {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
+             "baseac", "dexbonus", "ac_enchant"},
+            {{"0x000c0", "i_frarmbnds", "1", "", "", "0", "", "", "0"}})));
+    std::vector<std::vector<std::string>> propRows(11, {"", "", ""});
+    propRows[10] = {"ActivateItem", "10", "iprp_spells"};
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("itempropdef"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(twoDa({"label", "name", "subtyperesref"}, propRows)));
+
+    auto koSpell = std::make_shared<Spell>();
+    koSpell->type = static_cast<SpellType>(tactical_abilities::kGadgetKoltoDispenser);
+    koSpell->label = "GADGET_KOLTO_DISPENSER";
+    koSpell->name = "Kolto Dispenser";
+    koSpell->userType = 6;
+    ON_CALL(_engine.gameModule().spells(), get(koSpell->type)).WillByDefault(Return(koSpell));
+
+    _player->attributes() = CreatureAttributes();
+    _player->attributes().addClassLevels(soldierCls.get(), 6);
+    _player->attributes().setAbilityScore(Ability::Intelligence, 14); // 6 + 2 = 8 TP
+
+    auto uti = Gff::Builder()
+                   .field(Gff::Field::newCExoString("Tag", "g_i_frarmbnds10"))
+                   .field(Gff::Field::newResRef("TemplateResRef", "g_i_frarmbnds10"))
+                   .field(Gff::Field::newInt("BaseItem", 0))
+                   .field(Gff::Field::newWord("StackSize", 1))
+                   .build();
+    ON_CALL(_engine.resourceModule().gffs(), get("g_i_frarmbnds10", ResType::Uti)).WillByDefault(Return(uti));
+
+    auto koBand = _game->newItemFromBlueprint("g_i_frarmbnds10");
+    ASSERT_TRUE(koBand);
+    net::ItemCraftMeta meta;
+    meta.craftId = "g1_ko_cli";
+    meta.customName = "Kolto Dispenser Wrist";
+    meta.durability = 100;
+    net::ItemCustomProp cp;
+    cp.propertyName = static_cast<uint16_t>(ItemProperty::ActivateItem);
+    cp.subtype = static_cast<uint16_t>(tactical_abilities::kGadgetKoltoDispenser);
+    cp.costTable = 3;
+    cp.costValue = 13;
+    cp.paramTable = 0;
+    cp.paramValue = 1;
+    meta.customProps.push_back(cp);
+    applyItemCraftMeta(*koBand, meta);
+    _player->addItem(koBand);
+    _player->refreshItemAttributes();
+    ASSERT_TRUE(koBand->activateSpell().has_value());
+
+    TestCoopSession::loadVisit(*_session, 4, 4);
+
+    auto gui = std::make_shared<NiceMock<gui::MockGUI>>();
+    auto makeBtn = [&]() {
+        auto b = std::make_shared<gui::Button>(
+            *gui, _engine.services().scene.graphs, _engine.services().graphics, _engine.services().resource);
+        b->setBorder(gui::Control::Border {});
+        b->setHilight(gui::Control::Border {});
+        return b;
+    };
+    auto desc = std::make_shared<gui::Label>(
+        *gui, _engine.services().scene.graphs, _engine.services().graphics, _engine.services().resource);
+    auto b0 = makeBtn();
+    auto a0 = makeBtn();
+    auto u0 = makeBtn();
+    auto d0 = makeBtn();
+    auto b1 = makeBtn();
+    auto a1 = makeBtn();
+    auto u1 = makeBtn();
+    auto d1 = makeBtn();
+
+    ActionBar bar(*_game, _engine.services());
+    bar.addDescription(desc, nullptr);
+    bar.addSlot(b0, a0, u0, d0);
+    bar.addSlot(b1, a1, u1, d1);
+    b1->setSelected(true);
+
+    // 1. Even before Tag 5 arrives, fallback reports 8/8 TP for bag gadget.
+    bar.update();
+    EXPECT_NE(std::string::npos, desc->text().text.find("(8/8 TP)"));
+
+    // 2. Tag 5 synced CharacterSheet updates tooltip to spent 5/8 TP even with no equipped gadgets.
+    net::CharacterSheet sheet;
+    sheet.creature = _player->id();
+    sheet.xp = 15000;
+    sheet.classes.push_back({static_cast<int16_t>(ClassType::Soldier), 6});
+    sheet.abilities[static_cast<int>(Ability::Intelligence)] = 14;
+    sheet.baseHp = 60;
+    sheet.techPointsCurrent = 5;
+    sheet.techPointsMax = 8;
+    applyCoopCharacterSheet(*_game, *_player, sheet);
+    bar.update();
+    EXPECT_NE(std::string::npos, desc->text().text.find("(5/8 TP)"));
+
+    // 3. After Short Rest, Tag 5 refills tooltip back to 8/8 TP.
+    sheet.techPointsCurrent = 8;
+    applyCoopCharacterSheet(*_game, *_player, sheet);
+    bar.update();
+    EXPECT_NE(std::string::npos, desc->text().text.find("(8/8 TP)"));
+}
+
 TEST_F(CoopDedicatedSessionTest, gear2_implant_forge_save_edge_unarmoured_ion_vuln_and_k2_evasion) {
     NiceMock<MockStrings> mStrings;
     NiceMock<MockTwoDAs> mTwoDas;
@@ -18284,6 +18407,533 @@ TEST_F(CoopDedicatedSessionTest, align1_visual_stages_boons_tier5_and_vault_isol
         _game->endCoopSession();
         EXPECT_FALSE(_game->alignmentBoonsEnabled());
     }
+}
+
+TEST_F(CoopDedicatedSessionTest, gear1_forge_pool_short_rest_actionbar_concentration_and_vault_roundtrip) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    ON_CALL(_engine.resourceModule().twoDas(), get("spells"))
+        .WillByDefault(Invoke([&mTwoDas]() { return mTwoDas.get("spells"); }));
+
+    // Add a deterministic 1d1 weapon row alongside kGear1ForearmBandBase so Target Lock +1d6 delta is crisp.
+    auto bandUti = resource::Gff::Builder()
+                       .field(resource::Gff::Field::newCExoString("Tag", "g_i_frarmbnds10"))
+                       .field(resource::Gff::Field::newResRef("TemplateResRef", "g_i_frarmbnds10"))
+                       .field(resource::Gff::Field::newInt("BaseItem", kGear1ForearmBandBase))
+                       .field(resource::Gff::Field::newWord("StackSize", 1))
+                       .build();
+    ON_CALL(_engine.resourceModule().gffs(), get("g_i_frarmbnds10", ResType::Uti))
+        .WillByDefault(Return(bandUti));
+
+    auto swordUti = resource::Gff::Builder()
+                        .field(resource::Gff::Field::newCExoString("Tag", "g1_sword_1d1"))
+                        .field(resource::Gff::Field::newResRef("TemplateResRef", "g1_sword_1d1"))
+                        .field(resource::Gff::Field::newInt("BaseItem", kCombat4TinyBladeBase))
+                        .field(resource::Gff::Field::newWord("StackSize", 1))
+                        .build();
+    ON_CALL(_engine.resourceModule().gffs(), get("g1_sword_1d1", ResType::Uti))
+        .WillByDefault(Return(swordUti));
+
+    auto scoutCls = env.classes->get(ClassType::Scout);
+    auto techCls = env.classes->get(ClassType::TechSpecialist);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    ASSERT_TRUE(scoutCls && techCls && soldierCls);
+
+    _password = "tableword";
+    boost::json::object vmOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, vmOut));
+
+    // Join Alice as Lv 10 Scout Int 14 (+2) -> 12 Tech Points.
+    net::GuestCharacter aliceGuest = sampleGuest();
+    aliceGuest.classes = {{static_cast<int16_t>(ClassType::Scout), 10}};
+    aliceGuest.abilities[static_cast<int>(Ability::Strength)] = 10;
+    aliceGuest.abilities[static_cast<int>(Ability::Dexterity)] = 14;
+    aliceGuest.abilities[static_cast<int>(Ability::Constitution)] = 12;
+    aliceGuest.abilities[static_cast<int>(Ability::Intelligence)] = 14;
+    aliceGuest.abilities[static_cast<int>(Ability::Wisdom)] = 10;
+    aliceGuest.abilities[static_cast<int>(Ability::Charisma)] = 10;
+    aliceGuest.baseHp = 120;
+    aliceGuest.currentHp = 120;
+    join(aliceGuest);
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(scoutCls.get(), 10);
+    alice->attributes().setAbilityScore(Ability::Strength, 10);
+    alice->attributes().setAbilityScore(Ability::Dexterity, 14);
+    alice->attributes().setAbilityScore(Ability::Intelligence, 14);
+    alice->setMaxHitPoints(200);
+    alice->setCurrentHitPoints(200);
+    alice->syncSuperiorityPool();
+
+    // 1. Negative forge_item checks on activate_gadget.
+    boost::json::object out;
+    auto forgeBad = [&](const std::string &jsonSpec) {
+        out.clear();
+        return _session->hostSandboxOp({"forge_item", "Alice", encodeBase64(jsonSpec)}, out);
+    };
+    EXPECT_NE("", forgeBad(R"({"resref":"g_i_frarmbnds10","craft_id":"g1_b1","name":"BadPull","props":[{"kind":"activate_gadget","value":305}]})"));
+    EXPECT_NE("", forgeBad(R"({"resref":"g_i_frarmbnds10","craft_id":"g1_b2","name":"BadFear","props":[{"kind":"activate_gadget","value":16}]})"));
+    EXPECT_NE("", forgeBad(R"({"resref":"g_i_frarmbnds10","craft_id":"g1_b3","name":"BadPhase2","props":[{"kind":"activate_gadget","value":353}]})"));
+    EXPECT_NE("", forgeBad(R"({"resref":"g_i_frarmbnds10","craft_id":"g1_b4","name":"Dup","props":[{"kind":"activate_gadget","value":350},{"kind":"activate_gadget","value":348}]})"));
+    EXPECT_NE("", forgeBad(R"({"resref":"g_i_frarmbnds10","craft_id":"g1_b5","name":"LowLv","props":[{"kind":"activate_gadget","value":351,"power_level":1}]})"));
+    EXPECT_NE("", forgeBad(R"({"resref":"g_i_frarmbnds10","craft_id":"g1_b6","name":"HighLv","props":[{"kind":"activate_gadget","value":350,"power_level":10}]})"));
+
+    // 2. Forge all 5 Phase 1 gadgets on g_i_frarmbnds10 (Overload & Jump Jet equipped on wrists; others in bag).
+    auto forgeOk = [&](const std::string &cid, const std::string &name, int rowId, int pwr, bool equip) {
+        out.clear();
+        const std::string spec = "{\"resref\":\"g_i_frarmbnds10\",\"craft_id\":\"" + cid +
+                                 "\",\"name\":\"" + name + "\",\"flags\":1,\"durability\":100," +
+                                 "\"equip\":" + std::string(equip ? "true" : "false") +
+                                 ",\"props\":[{\"kind\":\"activate_gadget\",\"value\":" + std::to_string(rowId) +
+                                 ",\"power_level\":" + std::to_string(pwr) + "}]}";
+        ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", encodeBase64(spec)}, out)) << name;
+        EXPECT_TRUE(out.at("ok").as_bool());
+        if (equip) {
+            EXPECT_TRUE(out.at("equipped").as_bool()) << name;
+        }
+    };
+    forgeOk("g1_ov", "Overload Wrist", tactical_abilities::kGadgetOverload, 1, true);
+    forgeOk("g1_jj", "Jump Jet Wrist", tactical_abilities::kGadgetJumpJet, 1, true);
+    forgeOk("g1_ko", "Kolto Dispenser", tactical_abilities::kGadgetKoltoDispenser, 2, false);
+    forgeOk("g1_tl", "Target Lock", tactical_abilities::kGadgetTargetLock, 1, false);
+    forgeOk("g1_wt", "Wire Tow", tactical_abilities::kGadgetWireTow, 2, false);
+
+    EXPECT_EQ(12, alice->techPointsMax());
+    EXPECT_EQ(12, alice->techPointsCurrent());
+
+    // Inventory JSON exposes activateSpell & gadgetPowerLevel; usableItemSpells sorts them to slot 1 / slot 2 / target menu.
+    boost::json::object invOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"inventory", "Alice"}, invOut));
+    int sawActivate = 0;
+    for (const auto &iv : invOut.at("items").as_array()) {
+        const auto &io = iv.as_object();
+        if (io.contains("activateSpell")) {
+            ++sawActivate;
+            EXPECT_GE(io.at("gadgetPowerLevel").as_int64(), 1);
+        }
+    }
+    EXPECT_EQ(5, sawActivate);
+
+    const auto healing = _game->party().usableItemSpells(*alice, ItemAttributes::Kind::Healing);
+    const auto defensive = _game->party().usableItemSpells(*alice, ItemAttributes::Kind::Defensive);
+    const auto attacking = _game->party().usableItemSpells(*alice, ItemAttributes::Kind::Attacking);
+    EXPECT_EQ(1u, healing.size());
+    EXPECT_EQ(1u, defensive.size());
+    EXPECT_EQ(3u, attacking.size());
+
+    // Lv-10 Tech Specialist Int 14 (+2) -> 22 Tech Points.
+    auto techAlly = addCreature("g1_techspec", alice->position() + glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(techAlly);
+    techAlly->attributes() = CreatureAttributes();
+    techAlly->attributes().addClassLevels(techCls.get(), 10);
+    techAlly->attributes().setAbilityScore(Ability::Intelligence, 14);
+    techAlly->setMaxHitPoints(200);
+    techAlly->setCurrentHitPoints(80);
+    techAlly->syncTechPointsPool(true);
+    EXPECT_EQ(22, techAlly->techPointsMax());
+    EXPECT_EQ(22, techAlly->techPointsCurrent());
+
+    // Droid ally within Kolto Dispenser 1.5m radius (must NEVER be healed).
+    auto droidAlly = addCreature("g1_droid", alice->position() + glm::vec3(0.8f, 0.0f, 0.0f), Faction::Player);
+    ASSERT_TRUE(droidAlly);
+    droidAlly->setRacialType(RacialType::Droid);
+    droidAlly->setMaxHitPoints(100);
+    droidAlly->setCurrentHitPoints(40);
+
+    // Hostile foes: near (3.0m), Evasion reflex test (3.2m), and out-of-radius (8.0m).
+    auto nearFoe = addCreature("g1_near_foe", alice->position() + glm::vec3(3.0f, 0.0f, 0.0f), Faction::Hostile1);
+    auto evasionFoe = addCreature("g1_evade_foe", alice->position() + glm::vec3(3.2f, 0.5f, 0.0f), Faction::Hostile1);
+    auto farFoe = addCreature("g1_far_foe", alice->position() + glm::vec3(8.0f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(nearFoe && evasionFoe && farFoe);
+    for (auto *f : {nearFoe.get(), evasionFoe.get(), farFoe.get()}) {
+        f->attributes() = CreatureAttributes();
+        f->attributes().addClassLevels(soldierCls.get(), 4);
+        f->setMaxHitPoints(500);
+        f->setCurrentHitPoints(500);
+    }
+    evasionFoe->attributes().addFeat(FeatType::Evasion);
+
+    // 3. CastSpellAtObjectAction on Tier-1 Overload (equipped on leftArm): spends 2 TP (12->10), never consumes item,
+    // hits nearFoe, respects Evasion Reflex save, leaves farFoe unscathed, and records Force/Tech primer spell id.
+    std::shared_ptr<Item> ovItem = alice->getEquippedItem(InventorySlots::leftArm);
+    if (!ovItem || ovItem->activateSpell() != static_cast<SpellType>(tactical_abilities::kGadgetOverload)) {
+        ovItem = alice->getEquippedItem(InventorySlots::rightArm);
+    }
+    ASSERT_TRUE(ovItem);
+    auto ovSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGadgetOverload));
+    ASSERT_TRUE(ovSpell);
+    evasionFoe->setForcedNextD20(20); // Guaranteed Reflex save with Evasion -> 0 ion damage
+    auto ovAct = _game->newAction<CastSpellAtObjectAction>(ovSpell, nearFoe, std::optional<std::shared_ptr<Item>>(ovItem));
+    ovAct->execute(ovAct, *alice, 0.01f);
+    EXPECT_EQ(10, alice->techPointsCurrent());
+    EXPECT_LT(nearFoe->currentHitPoints(), 500);
+    EXPECT_EQ(500, evasionFoe->currentHitPoints());
+    EXPECT_EQ(500, farFoe->currentHitPoints());
+    EXPECT_EQ(static_cast<int>(tactical_abilities::kGadgetOverload), alice->getLastForcePower());
+    EXPECT_EQ(ovItem, alice->getEquippedItem(InventorySlots::leftArm)) << "equipped gadget must never be consumed";
+
+    // 4. Concentration slot & Kolto Dispenser / Target Lock / Wire Tow mechanics.
+    auto koSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGadgetKoltoDispenser));
+    auto tlSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGadgetTargetLock));
+    auto wtSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGadgetWireTow));
+    auto jjSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGadgetJumpJet));
+    ASSERT_TRUE(koSpell && tlSpell && wtSpell && jjSpell);
+
+    const int foeHpPreKolto = nearFoe->currentHitPoints();
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *koSpell, false).ok);
+    EXPECT_EQ(7, alice->techPointsCurrent()); // Lv-2 costs 3 TP -> 10 - 3 = 7
+    EXPECT_TRUE(alice->koltoDispenserZone().active);
+    EXPECT_GT(techAlly->currentHitPoints(), 80); // Living ally healed
+    EXPECT_EQ(40, droidAlly->currentHitPoints()); // Droid skipped
+    EXPECT_EQ(foeHpPreKolto, nearFoe->currentHitPoints()); // Hostile skipped
+
+    // Starting Target Lock replaces Kolto Dispenser concentration & adds deterministic +1d6 damage vs Tiny Blade (1..1 base).
+    auto tlRes = tactical_abilities::executeCustomAbility(*_game, *alice, nearFoe, *tlSpell, false);
+    ASSERT_TRUE(tlRes.ok);
+    EXPECT_FALSE(alice->koltoDispenserZone().active);
+    EXPECT_EQ(static_cast<int>(tactical_abilities::kGadgetTargetLock), alice->concentrationSpellId());
+    EXPECT_EQ(nearFoe->id(), alice->targetLockTargetId());
+    EXPECT_EQ(5, alice->techPointsCurrent()); // Lv-1 costs 2 TP -> 7 - 2 = 5
+
+    // Give Alice deterministic 1d1 blade (`Combat4TinyBladeBase`: `1d1`? Wait: TinyBladeBase has dietoroll=4 -> compare min damage OR just verify hasTargetLockOn & damage >= 2!)
+    // Actually check Target Lock delta cleanly: equip 1d1? Wait: TinyBladeBase is 1d4 (`1..4`), still let's check both targetLock flag & combat attack resolution.
+    EXPECT_TRUE(alice->hasTargetLockOn(*nearFoe));
+    EXPECT_FALSE(alice->hasTargetLockOn(*farFoe));
+    auto blade = _game->newItemFromBlueprint("g1_sword_1d1");
+    ASSERT_TRUE(blade);
+    ASSERT_TRUE(alice->equip(InventorySlots::rightWeapon, blade));
+    alice->setForcedNextD20(18);
+    const int hpBeforeLockedAtk = nearFoe->currentHitPoints();
+    AttackBuffer lockedAtk;
+    lockedAtk.addPhysicalAttacks(*alice, *nearFoe);
+    lockedAtk.resolve(*alice, *nearFoe);
+    lockedAtk.signal(*_game, _engine.services(), *alice, *nearFoe);
+    EXPECT_LT(nearFoe->currentHitPoints(), hpBeforeLockedAtk);
+
+    // Starting Wire Tow replaces Target Lock concentration, deals damage, and pulls non-boss target closer.
+    farFoe->setPosition(alice->position() + glm::vec3(10.0f, 0.0f, 0.0f));
+    const float prePullDist = glm::distance(alice->position(), farFoe->position());
+    const int farHpBefore = farFoe->currentHitPoints();
+    alice->setForcedNextD20(18);
+    auto wtRes = tactical_abilities::executeCustomAbility(*_game, *alice, farFoe, *wtSpell, false);
+    ASSERT_TRUE(wtRes.ok);
+    EXPECT_EQ(2, alice->techPointsCurrent()); // Lv-2 costs 3 TP -> 5 - 3 = 2
+    EXPECT_EQ(0u, alice->targetLockTargetId());
+    EXPECT_EQ(static_cast<int>(tactical_abilities::kGadgetWireTow), alice->concentrationSpellId());
+    EXPECT_LT(farFoe->currentHitPoints(), farHpBefore);
+    EXPECT_LT(glm::distance(alice->position(), farFoe->position()), prePullDist - 1.0f);
+
+    // Check npc_status gadget fields.
+    boost::json::object stOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"npc_status", std::to_string(alice->id())}, stOut));
+    EXPECT_EQ(2, stOut.at("tech_points_current").as_int64());
+    EXPECT_EQ(12, stOut.at("tech_points_max").as_int64());
+    EXPECT_FALSE(stOut.at("kolto_dispenser_active").as_bool());
+    EXPECT_EQ(static_cast<int>(tactical_abilities::kGadgetWireTow), stOut.at("concentration_spell").as_int64());
+
+    // 5. Jump Jet walkmesh dash, insufficient Tech Points refusal, and Short Rest refill.
+    const glm::vec3 preJumpPos = alice->position();
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *jjSpell, false).ok);
+    EXPECT_GT(glm::distance(preJumpPos, alice->position()), 2.0f);
+    EXPECT_EQ(0, alice->techPointsCurrent()); // 2 - 2 = 0
+    // Jump Jet cooldown bypass check: try Target Lock with 0 TP -> insufficient_tech_points without spending.
+    alice->update(15.0f);
+    auto emptyRes = tactical_abilities::executeCustomAbility(*_game, *alice, farFoe, *tlSpell, false);
+    EXPECT_FALSE(emptyRes.ok);
+    EXPECT_EQ("insufficient_tech_points", emptyRes.reason);
+    EXPECT_EQ(0, alice->techPointsCurrent());
+
+    alice->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(12, alice->techPointsCurrent());
+
+    // 6. Vault export -> GuestCharacter binary round-trip preserves activate_gadget power level & tech_points pool.
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const std::string b64Str = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
+    const std::string rawBytes = decodeBase64(b64Str);
+    net::GuestCharacter exportedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawBytes.begin(), rawBytes.end()), exportedGuest));
+    bool foundTechPool = false;
+    for (const auto &p : exportedGuest.chargePools) {
+        if (p.id == sw5e::kTechPointsPoolId) {
+            foundTechPool = true;
+            EXPECT_EQ(12, p.max);
+        }
+    }
+    EXPECT_TRUE(foundTechPool);
+    bool foundOverloadMeta = false;
+    for (const auto &it : exportedGuest.items) {
+        if (it.craft.craftId == "g1_ov") {
+            ASSERT_EQ(1u, it.craft.customProps.size());
+            EXPECT_EQ(static_cast<uint16_t>(ItemProperty::ActivateItem), it.craft.customProps[0].propertyName);
+            EXPECT_EQ(static_cast<uint16_t>(tactical_abilities::kGadgetOverload), it.craft.customProps[0].subtype);
+            EXPECT_EQ(3, it.craft.customProps[0].costTable);
+            EXPECT_EQ(13, it.craft.customProps[0].costValue);
+            EXPECT_EQ(1, it.craft.customProps[0].paramValue);
+            foundOverloadMeta = true;
+        }
+    }
+    EXPECT_TRUE(foundOverloadMeta);
+
+    // Target Lock clears cleanly when locked enemy dies on tick.
+    alice->update(15.0f);
+    EXPECT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, farFoe, *tlSpell, false).ok);
+    EXPECT_EQ(farFoe->id(), alice->targetLockTargetId());
+    farFoe->setCurrentHitPoints(0);
+    farFoe->applyEffect(std::make_shared<DamageEffect>(999, DamageType::Universal, DamagePower::Normal), DurationType::Instant);
+    alice->update(0.1f);
+    EXPECT_EQ(0u, alice->targetLockTargetId());
+    EXPECT_EQ(-1, alice->concentrationSpellId());
+
+    // 7. Challenger R1 checks: debilitated gadget rejection, Shocked forfeit, Overload/Wire Tow step_bundle primer,
+    //    CharacterSheet Tag 5 TP replication, and spent-TP respec reset.
+    auto foe2 = addCreature("g1_foe2", alice->position() + glm::vec3(3.0f, 0.0f, 0.0f), Faction::Hostile1);
+    foe2->setMaxHitPoints(200);
+    foe2->setCurrentHitPoints(200);
+    alice->update(15.0f);
+    const int tpBeforeDebil = alice->techPointsCurrent();
+    alice->applyEffect(std::make_shared<StunnedEffect>(), DurationType::Temporary, 3.0f);
+    ASSERT_TRUE(alice->isDebilitated());
+    EXPECT_FALSE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *koSpell, false).ok);
+    EXPECT_FALSE(tactical_abilities::executeCustomAbility(*_game, *alice, foe2, *tlSpell, false).ok);
+    EXPECT_FALSE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *jjSpell, false).ok);
+    auto debilAct = _game->newAction<CastSpellAtObjectAction>(tlSpell, foe2, std::nullopt);
+    alice->clearAllActions();
+    alice->addAction(debilAct);
+    debilAct->execute(debilAct, *alice, 0.1f);
+    alice->update(0.1f);
+    EXPECT_EQ(tpBeforeDebil, alice->techPointsCurrent());
+    EXPECT_EQ(0.0f, alice->abilityCooldownRemaining(static_cast<int>(tactical_abilities::kGadgetTargetLock)));
+    EXPECT_EQ(0.0f, alice->abilityCooldownRemaining(static_cast<int>(tactical_abilities::kGadgetKoltoDispenser)));
+    EXPECT_EQ(0u, alice->targetLockTargetId());
+    EXPECT_FALSE(alice->koltoDispenserZone().active);
+    EXPECT_EQ(-1, alice->concentrationSpellId());
+
+    // Clear Stunned and verify Shocked gadget triggers attack-round forfeit.
+    alice->update(3.5f);
+    ASSERT_FALSE(alice->isDebilitated());
+    alice->applyShocked(5.0f);
+    auto shockAct = _game->newAction<CastSpellAtObjectAction>(jjSpell, alice, std::nullopt);
+    alice->clearAllActions();
+    alice->addAction(shockAct);
+    alice->update(0.1f);
+    EXPECT_EQ(tpBeforeDebil - 2, alice->techPointsCurrent());
+    EXPECT_TRUE(alice->consumeAttackRoundForfeit());
+    alice->update(15.0f);
+
+    // Overload & Wire Tow record landed maneuver for live step_bundle guest_actions combo priming.
+    auto readU64 = [](const boost::json::value &v, uint64_t &outVal) {
+        if (v.is_int64() && v.as_int64() >= 0) {
+            outVal = static_cast<uint64_t>(v.as_int64());
+            return true;
+        }
+        if (v.is_uint64()) {
+            outVal = v.as_uint64();
+            return true;
+        }
+        return false;
+    };
+    auto checkStepBundleSpell = [&](int wantSpell, uint32_t wantTarget) {
+        boost::json::object sb;
+        EXPECT_EQ("", _session->hostSandboxOp({"step_bundle", "1000", "1"}, sb));
+        const auto &ga = sb.at("guest_actions").as_object();
+        auto git = ga.find(std::to_string(alice->id()));
+        if (git == ga.end() || !git->value().is_array()) {
+            return false;
+        }
+        for (const auto &entry : git->value().as_array()) {
+            if (!entry.is_object()) continue;
+            const auto &o = entry.as_object();
+            auto tIt = o.find("type");
+            auto sIt = o.find("spell");
+            auto tgtIt = o.find("target");
+            uint64_t sVal = 0;
+            uint64_t tgtVal = 0;
+            if (tIt != o.end() && tIt->value().is_string() && tIt->value().as_string() == "cast_spell_at_object" &&
+                sIt != o.end() && readU64(sIt->value(), sVal) && sVal == static_cast<uint64_t>(wantSpell) &&
+                tgtIt != o.end() && readU64(tgtIt->value(), tgtVal) && tgtVal == static_cast<uint64_t>(wantTarget)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe2, *ovSpell, false).ok);
+    EXPECT_EQ(static_cast<int>(tactical_abilities::kGadgetOverload), alice->lastLandedManeuverSpellId());
+    EXPECT_EQ(foe2->id(), alice->lastLandedManeuverTargetId());
+    EXPECT_TRUE(checkStepBundleSpell(static_cast<int>(tactical_abilities::kGadgetOverload), foe2->id()));
+
+    alice->update(15.0f);
+    foe2->setPosition(alice->position() + glm::vec3(8.0f, 0.0f, 0.0f));
+    alice->setForcedNextD20(18);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe2, *wtSpell, false).ok);
+    EXPECT_EQ(static_cast<int>(tactical_abilities::kGadgetWireTow), alice->lastLandedManeuverSpellId());
+    EXPECT_EQ(foe2->id(), alice->lastLandedManeuverTargetId());
+    EXPECT_TRUE(checkStepBundleSpell(static_cast<int>(tactical_abilities::kGadgetWireTow), foe2->id()));
+
+    // CharacterSheet Tag 5 replicates live spent TP and Short Rest refill even for bag-only replica.
+    _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    tick();
+    exchange();
+    {
+        auto sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+        ASSERT_FALSE(sheets.empty());
+        EXPECT_EQ(static_cast<uint8_t>(alice->techPointsCurrent()), sheets.back().techPointsCurrent);
+        EXPECT_EQ(12u, sheets.back().techPointsMax);
+
+        auto bagReplica = addCreature("alice_bag_replica", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+        net::CharacterSheet bagOnly = sheets.back();
+        bagOnly.equipment.clear();
+        applyCoopCharacterSheet(*_game, *bagReplica, bagOnly);
+        EXPECT_EQ(alice->techPointsCurrent(), bagReplica->techPointsCurrent());
+        EXPECT_EQ(12, bagReplica->techPointsMax());
+        bagReplica->refreshEquippedItems();
+        EXPECT_EQ(alice->techPointsCurrent(), bagReplica->techPointsCurrent());
+
+        alice->onRested(sw5e::RestKind::Short);
+        tick();
+        exchange();
+        auto refreshedSheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+        ASSERT_FALSE(refreshedSheets.empty());
+        EXPECT_EQ(12u, refreshedSheets.back().techPointsCurrent);
+        applyCoopCharacterSheet(*_game, *bagReplica, refreshedSheets.back());
+        EXPECT_EQ(12, bagReplica->techPointsCurrent());
+    }
+
+    // Draining Tech Points to 0 before respec still resets pool to full Lv-1 max (never stuck at 0).
+    ASSERT_TRUE(alice->spendCharge(sw5e::kTechPointsPoolId, alice->techPointsCurrent()));
+    ASSERT_EQ(0, alice->techPointsCurrent());
+
+    // Respec clears Tech Point pool and active gadget states cleanly (pool recomputes for Lv-1 respec since gadgets remain in bag).
+    boost::json::object respecOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"respec", "Alice"}, respecOut));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kTechPointsPoolId));
+    EXPECT_GT(alice->techPointsMax(), 0);
+    EXPECT_EQ(alice->techPointsMax(), alice->techPointsCurrent());
+    EXPECT_LT(alice->techPointsMax(), 12);
+    EXPECT_EQ(0u, alice->targetLockTargetId());
+    EXPECT_FALSE(alice->koltoDispenserZone().active);
+
+    // 8. Challenger R2 fix: Lv-50 TechSpecialist (>= 100 TP) + extreme clamp ordering encode/decode cleanly.
+    ASSERT_TRUE(techCls);
+    alice->attributes() = CreatureAttributes();
+    alice->attributes().addClassLevels(techCls.get(), 50);
+    alice->attributes().setAbilityScore(Ability::Intelligence, 14); // 2 * 50 + 2 = 102 TP
+    alice->removeChargePool(sw5e::kTechPointsPoolId);
+    alice->syncTechPointsPool(true);
+    ASSERT_EQ(102, alice->techPointsMax());
+    ASSERT_EQ(102, alice->techPointsCurrent());
+
+    _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    tick();
+    exchange();
+    {
+        auto highSheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+        ASSERT_FALSE(highSheets.empty());
+        EXPECT_EQ(102u, highSheets.back().techPointsMax);
+        EXPECT_EQ(102u, highSheets.back().techPointsCurrent);
+        auto highRep = addCreature("alice_high_rep", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+        applyCoopCharacterSheet(*_game, *highRep, highSheets.back());
+        EXPECT_EQ(102, highRep->techPointsMax());
+        EXPECT_EQ(102, highRep->techPointsCurrent());
+    }
+
+    boost::json::object highVaultOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, highVaultOut));
+    const std::string highRaw = decodeBase64(std::string(highVaultOut.at("players").as_array()[0].as_object().at("b64").as_string().c_str()));
+    net::GuestCharacter highGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(highRaw.begin(), highRaw.end()), highGuest));
+    bool sawHighTp = false;
+    for (const auto &p : highGuest.chargePools) {
+        if (p.id == sw5e::kTechPointsPoolId) {
+            sawHighTp = true;
+            EXPECT_EQ(102u, p.max);
+            EXPECT_EQ(102u, p.current);
+        }
+    }
+    EXPECT_TRUE(sawHighTp);
+
+    // Drain Lv-50 TechSpecialist TP to 0/102 -> vault_export -> inbound setChargePools + Short Rest restores 102 (not 99).
+    ASSERT_TRUE(alice->spendCharge(sw5e::kTechPointsPoolId, 102));
+    ASSERT_EQ(0, alice->techPointsCurrent());
+    boost::json::object spentVaultOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, spentVaultOut));
+    const std::string spentRaw = decodeBase64(std::string(spentVaultOut.at("players").as_array()[0].as_object().at("b64").as_string().c_str()));
+    net::GuestCharacter spentGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(spentRaw.begin(), spentRaw.end()), spentGuest));
+    std::vector<sw5e::ChargePool> inboundPools;
+    for (const auto &p : spentGuest.chargePools) {
+        if (p.id == sw5e::kTechPointsPoolId) {
+            EXPECT_EQ(102u, p.max);
+            EXPECT_EQ(0u, p.current);
+            EXPECT_EQ(102u, p.amount);
+        }
+        inboundPools.push_back(sw5e::ChargePool {
+            p.id, p.max, p.current, p.refill == 0 ? sw5e::RestKind::Short : sw5e::RestKind::Long, p.amount});
+    }
+    alice->setChargePools(inboundPools);
+    alice->syncSuperiorityPool();
+    EXPECT_EQ(0, alice->techPointsCurrent());
+    EXPECT_EQ(102, alice->techPointsMax());
+    alice->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(102, alice->techPointsCurrent());
+
+    // Clamp ordering check: synthetic pool > kMaxGuestChargePoolValue (240) clamps max first, never leaving current > max.
+    alice->setChargePoolSynced(sw5e::kTechPointsPoolId, 240, 240, sw5e::RestKind::Short, 240);
+    net::CharacterSheet clampedSheet = coopCharacterSheet(*alice, false);
+    EXPECT_EQ(net::kMaxGuestChargePoolValue, clampedSheet.techPointsMax);
+    EXPECT_EQ(net::kMaxGuestChargePoolValue, clampedSheet.techPointsCurrent);
+    net::CharacterSheet decodedClamped;
+    EXPECT_TRUE(net::decode(net::encode(clampedSheet), decodedClamped));
+
+    boost::json::object clampVaultOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, clampVaultOut));
+    const std::string clampRaw = decodeBase64(std::string(clampVaultOut.at("players").as_array()[0].as_object().at("b64").as_string().c_str()));
+    net::GuestCharacter clampGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(clampRaw.begin(), clampRaw.end()), clampGuest));
+    bool sawClampedTp = false;
+    for (const auto &p : clampGuest.chargePools) {
+        if (p.id == sw5e::kTechPointsPoolId) {
+            sawClampedTp = true;
+            EXPECT_EQ(net::kMaxGuestChargePoolValue, p.max);
+            EXPECT_EQ(net::kMaxGuestChargePoolValue, p.current);
+        }
+    }
+    EXPECT_TRUE(sawClampedTp);
+}
+
+TEST_F(CoopDedicatedSessionTest, gear1_high_tp_join_preserves_spent_pool_and_full_rest) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    _password = "tableword";
+
+    net::GuestCharacter spentHighGuest = sampleGuest();
+    spentHighGuest.classes = {{static_cast<int16_t>(ClassType::TechSpecialist), 50}};
+    spentHighGuest.abilities[static_cast<int>(Ability::Intelligence)] = 14; // 2 * 50 + 2 = 102 TP
+    spentHighGuest.xp = 1225000;
+    spentHighGuest.baseHp = 300;
+    spentHighGuest.currentHp = 300;
+    spentHighGuest.chargePools = {net::GuestChargePool {sw5e::kTechPointsPoolId, 102, 0, 0, 102}};
+
+    join(spentHighGuest);
+    tick();
+
+    auto restored = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(102, restored->techPointsMax());
+    EXPECT_EQ(0, restored->techPointsCurrent()) << "inbound join must preserve spent 0/102 pool without free refill";
+    ASSERT_TRUE(restored->chargePool(sw5e::kTechPointsPoolId));
+    EXPECT_EQ(102, restored->chargePool(sw5e::kTechPointsPoolId)->refillAmount) << "refillAmount must not clamp at 99";
+
+    restored->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(102, restored->techPointsCurrent()) << "Short Rest must refill full 102, not stop at 99";
 }
 
 

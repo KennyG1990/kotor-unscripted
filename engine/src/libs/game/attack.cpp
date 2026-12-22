@@ -663,6 +663,16 @@ static void computeWeaponDamage(
 
     DamageType type = getPrimaryDamageType(weapon.damageFlags());
     damage.add(weaponBaseDamage(amount, hasActiveItemProperty(weapon, ItemProperty::NoDamage)), type);
+    if (attacker.hasTargetLockOn(target)) {
+        const int tlExtra = randomInt(1, 6);
+        damage.add(tlExtra, type);
+        if (diceLogOut) {
+            if (!diceLogOut->empty()) {
+                *diceLogOut += "; ";
+            }
+            *diceLogOut += "+1d6 Target Lock (" + std::to_string(tlExtra) + ")";
+        }
+    }
     damage.setDamageFlags(weapon.damageFlags());
     attacker.addPhysicalDamageModifiers(
         damage,

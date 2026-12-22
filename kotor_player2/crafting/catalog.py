@@ -442,13 +442,13 @@ CHASSIS_FRAMES: dict[str, dict] = {
 }
 
 # Verified non-activating forearm-band gadget registry & overcharge constants (`GEAR-1`)
-GADGET_ROW_BASE = 320
-GADGET_ROW_MAX = 329
+GADGET_ROW_BASE = 348
+GADGET_ROW_MAX = 357
 GADGET_CATALOG: dict[str, dict] = {
     'jump_jet': {
         'name': 'Jump Jet',
         'label': 'GADGET_JUMP_JET',
-        'row': 320,
+        'row': 348,
         'base_level': 1,
         'action_slot': 2,
         'hostile': False,
@@ -460,7 +460,7 @@ GADGET_CATALOG: dict[str, dict] = {
     'wire_tow': {
         'name': 'Wire Tow',
         'label': 'GADGET_WIRE_TOW',
-        'row': 321,
+        'row': 349,
         'base_level': 2,
         'action_slot': 0,
         'hostile': True,
@@ -472,7 +472,7 @@ GADGET_CATALOG: dict[str, dict] = {
     'overload': {
         'name': 'Overload',
         'label': 'GADGET_OVERLOAD',
-        'row': 322,
+        'row': 350,
         'base_level': 1,
         'action_slot': 0,
         'hostile': True,
@@ -484,7 +484,7 @@ GADGET_CATALOG: dict[str, dict] = {
     'kolto_dispenser': {
         'name': 'Kolto Dispenser',
         'label': 'GADGET_KOLTO_DISPENSER',
-        'row': 323,
+        'row': 351,
         'base_level': 2,
         'action_slot': 1,
         'hostile': False,
@@ -496,7 +496,7 @@ GADGET_CATALOG: dict[str, dict] = {
     'target_lock': {
         'name': 'Target Lock',
         'label': 'GADGET_TARGET_LOCK',
-        'row': 324,
+        'row': 352,
         'base_level': 1,
         'action_slot': 0,
         'hostile': True,
@@ -508,7 +508,7 @@ GADGET_CATALOG: dict[str, dict] = {
     'carbonite': {
         'name': 'Carbonite Projector',
         'label': 'GADGET_CARBONITE',
-        'row': 325,
+        'row': 353,
         'base_level': 6,
         'action_slot': 0,
         'hostile': True,
@@ -520,7 +520,7 @@ GADGET_CATALOG: dict[str, dict] = {
     'squad_shield': {
         'name': 'Squad Shield Emitter',
         'label': 'GADGET_SQUAD_SHIELD',
-        'row': 326,
+        'row': 354,
         'base_level': 7,
         'action_slot': 2,
         'hostile': False,

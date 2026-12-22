@@ -33,6 +33,7 @@
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/empower.h"
 #include "reone/game/d20/forms.h"
+#include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/sw5erules.h"
 #include "reone/game/effect/acincrease.h"
@@ -56,6 +57,7 @@
 #include "reone/game/object/area.h"
 #include "reone/game/object/creature.h"
 #include "reone/game/object/door.h"
+#include "reone/game/object/item.h"
 #include "reone/game/object/module.h"
 #include "reone/game/party.h"
 #include "reone/game/reputes.h"
@@ -773,8 +775,18 @@ float customAbilityCastRange(int spellId, float spellRange) {
     if (spellId == kAlignLayOnHands) {
         return std::max(0.5f, sw5e::kAlignBoonRangeMeters - 0.5f);
     }
-    if (spellId == kBeaconOfHope || isDestinyAbility(spellId) || spellId == kAlignRecovery) {
+    if (spellId == kBeaconOfHope || isDestinyAbility(spellId) || spellId == kAlignRecovery ||
+        spellId == kGadgetJumpJet || spellId == kGadgetKoltoDispenser) {
         return 0.0f;
+    }
+    if (spellId == kGadgetOverload) {
+        return std::max(0.5f, sw5e::kGadgetOverloadRadiusMeters - 0.5f);
+    }
+    if (spellId == kGadgetWireTow) {
+        return std::max(0.5f, sw5e::kGadgetWireTowMaxRangeMeters - 0.5f);
+    }
+    if (spellId == kGadgetTargetLock) {
+        return std::max(0.5f, sw5e::kGadgetTargetLockMaxRangeMeters - 0.5f);
     }
     return spellRange;
 }
@@ -933,6 +945,21 @@ int abilityFromName(const std::string &name) {
         key == "sw_align_recovery") {
         return kAlignRecovery;
     }
+    if (key == "348" || key == "jump_jet" || key == "gadget_jump_jet") {
+        return kGadgetJumpJet;
+    }
+    if (key == "349" || key == "wire_tow" || key == "gadget_wire_tow") {
+        return kGadgetWireTow;
+    }
+    if (key == "350" || key == "overload" || key == "gadget_overload") {
+        return kGadgetOverload;
+    }
+    if (key == "351" || key == "kolto_dispenser" || key == "gadget_kolto_dispenser") {
+        return kGadgetKoltoDispenser;
+    }
+    if (key == "352" || key == "target_lock" || key == "gadget_target_lock") {
+        return kGadgetTargetLock;
+    }
     return 0;
 }
 
@@ -1018,6 +1045,16 @@ const char *abilityName(int spellId) {
         return "Lay On Hands";
     case kAlignRecovery:
         return "Recovery";
+    case kGadgetJumpJet:
+        return "Jump Jet";
+    case kGadgetWireTow:
+        return "Wire Tow";
+    case kGadgetOverload:
+        return "Overload";
+    case kGadgetKoltoDispenser:
+        return "Kolto Dispenser";
+    case kGadgetTargetLock:
+        return "Target Lock";
     default:
         return "Ability";
     }
@@ -1072,6 +1109,15 @@ float cooldownSeconds(int spellId) {
     case kDuelistFeint:
     case kSteadyAim:
         return sw5e::kRoundSeconds;
+    case kGadgetJumpJet:
+    case kGadgetOverload:
+        return 8.0f;
+    case kGadgetWireTow:
+        return 10.0f;
+    case kGadgetKoltoDispenser:
+        return 12.0f;
+    case kGadgetTargetLock:
+        return 6.0f;
     default:
         return 0.0f;
     }
@@ -1278,7 +1324,7 @@ AbilityExecResult executeCustomAbility(
     if (!isCustomAbility(spellId) || caster.isDead()) {
         return {false, "unavailable"};
     }
-    if (isForce2Spell(spellId) && caster.isDebilitated()) {
+    if ((isForce2Spell(spellId) || isGadgetSpell(spellId)) && caster.isDebilitated()) {
         return {false, "unavailable"};
     }
     if (!cheat && isForce2Spell(spellId) && !caster.attributes().hasSpell(spell.type)) {
@@ -3124,8 +3170,315 @@ AbilityExecResult executeCustomAbility(
         return {true, "recovery"};
     }
 
+    case kGadgetJumpJet:
+    case kGadgetWireTow:
+    case kGadgetOverload:
+    case kGadgetKoltoDispenser:
+    case kGadgetTargetLock: {
+        const int basePowerLvl = gadgetBasePowerLevel(spellId);
+        int powerLvl = basePowerLvl;
+        if (empowerCtx && empowerCtx->castItem && empowerCtx->castItem->activateGadgetPowerLevel() > 0) {
+            powerLvl = std::clamp(empowerCtx->castItem->activateGadgetPowerLevel(), basePowerLvl, 9);
+        }
+        const int extraLevels = std::max(0, powerLvl - basePowerLvl);
+        const int tpCost = sw5e::powerCostPoints(powerLvl);
+        const int intMod = caster.getEffectiveAbilityModifier(Ability::Intelligence);
+        const int saveDc = sw5e::saveDC(level, intMod);
+
+        auto trySpendTechPointsAndCooldown = [&]() -> bool {
+            caster.syncTechPointsPool(true);
+            if (!cheat && !caster.spendCharge(sw5e::kTechPointsPoolId, tpCost)) {
+                game.floatingText().addMessage(caster, "Not Enough Tech Points");
+                return false;
+            }
+            caster.startAbilityCooldown(spellId, cooldownSeconds(spellId));
+            return true;
+        };
+
+        if (spellId == kGadgetJumpJet) {
+            if (caster.isSteadyAimRooted()) {
+                game.floatingText().addMessage(caster, "Steady Aim Active");
+                return {false, "steady_aim_rooted"};
+            }
+            const float maxDash = sw5e::gadgetJumpJetDashMeters(intMod, extraLevels);
+            const float facing = caster.getFacing();
+            const glm::vec2 dirXY(-std::sin(facing), std::cos(facing));
+            WalkStepResult step = stepWalkmeshPath(*area, caster, caster.position(), dirXY, maxDash);
+            if (step.blockedByDoor || step.moved < 0.5f) {
+                game.floatingText().addMessage(caster, step.blockedByDoor ? "Blocked by door" : "Path blocked");
+                return {false, step.blockedByDoor ? "blocked_by_door" : "blocked_path"};
+            }
+            if (!trySpendTechPointsAndCooldown()) {
+                return {false, "insufficient_tech_points"};
+            }
+            addCombatFlashRing(game, "gear1_jump_from_" + std::to_string(caster.id()), caster.position(), 1.1f, glm::vec3(1.0f, 0.65f, 0.15f), 0.35f);
+            caster.setPosition(step.pos);
+            area->snapObjectToWalkmeshSafe(caster, 0.40f, 2.0f);
+            caster.recordVoluntaryMovement();
+            addCombatFlashRing(game, "gear1_jump_to_" + std::to_string(caster.id()), step.pos, 1.3f, glm::vec3(1.0f, 0.65f, 0.15f), 0.40f);
+            game.floatingText().addMessage(caster, "JUMP JET!");
+            emitHostLog(
+                game,
+                &caster,
+                nullptr,
+                caster.name() + " engages Jump Jet (" +
+                    std::to_string(static_cast<int>(std::lround(step.moved))) + "m, -" +
+                    std::to_string(tpCost) + " TP)");
+            return {true, "ok"};
+        }
+
+        if (spellId == kGadgetWireTow) {
+            auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+            if (!tgtCreature || tgtCreature->isDead() || !isEnemyBetween(game, caster, *tgtCreature)) {
+                return {false, "invalid_target"};
+            }
+            if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kGadgetWireTowMaxRangeMeters) {
+                return {false, "out_of_range"};
+            }
+            if (!area->walkablePointAt(tgtCreature->position())) {
+                game.floatingText().addMessage(caster, "Invalid target path");
+                return {false, "off_walkmesh"};
+            }
+            if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+                game.floatingText().addMessage(caster, "Blocked by door");
+                return {false, "blocked_by_door"};
+            }
+            if (!trySpendTechPointsAndCooldown()) {
+                return {false, "insufficient_tech_points"};
+            }
+            const sw5e::Edge attackEdge = cheat ? sw5e::Edge::None : caster.edgeFor(sw5e::RollKind::Attack, tgtCreature.get());
+            const sw5e::D20Roll d20 = caster.rollD20ForCombat(attackEdge);
+            const int bab = caster.attributes().getAggregateAttackBonus();
+            const int dexMod = caster.getEffectiveAbilityModifier(Ability::Dexterity);
+            const int targetTouchAc = std::max(10, 10 + tgtCreature->getEffectiveAbilityModifier(Ability::Dexterity));
+            const bool hit = !d20.natural1() && (d20.natural20() || (d20.kept + bab + dexMod >= targetTouchAc));
+            if (!hit) {
+                game.floatingText().addMessage(caster, "WIRE TOW MISSED");
+                emitHostLog(
+                    game,
+                    &caster,
+                    tgtCreature.get(),
+                    caster.name() + " fires Wire Tow at " + tgtCreature->name() +
+                        " (" + sw5e::describeD20(d20.kept, d20.first, d20.second, d20.edge) +
+                        " + " + std::to_string(bab + dexMod) + " vs Touch " + std::to_string(targetTouchAc) + ": miss)");
+                return {true, "miss"};
+            }
+            const int dice = 2 + extraLevels;
+            int dmgAmt = 0;
+            for (int d = 0; d < dice; ++d) {
+                dmgAmt += randomInt(1, 10);
+            }
+            auto dmg = std::make_shared<DamageEffect>(dmgAmt, DamageType::Bludgeoning, DamagePower::Normal);
+            dmg->setSaveFacingCreator(casterPtr);
+            dmg->setSaveFacingSpellId(spellId);
+            tgtCreature->applyEffect(std::move(dmg), DurationType::Instant);
+
+            if (isBossLike(*tgtCreature)) {
+                tgtCreature->applyTaunt(caster.id(), computeBossTauntDuration(true, 0), true);
+            } else if (!tgtCreature->isDead()) {
+                glm::vec2 pullDir(caster.position().x - tgtCreature->position().x, caster.position().y - tgtCreature->position().y);
+                const float pullMax = std::min(sw5e::kGadgetWireTowMaxPullMeters, std::max(0.0f, glm::length(pullDir) - 1.85f));
+                if (pullMax > 0.25f) {
+                    WalkStepResult step = stepWalkmeshPath(*area, *tgtCreature, tgtCreature->position(), pullDir, pullMax);
+                    if (step.moved > 0.1f) {
+                        tgtCreature->clearAllActions();
+                        tgtCreature->setPosition(step.pos);
+                        area->snapObjectToWalkmeshSafe(*tgtCreature, 0.40f, 2.0f);
+                    }
+                }
+            }
+            caster.beginConcentration(kGadgetWireTow, {tgtCreature->id()});
+            caster.recordLandedManeuver(kGadgetWireTow, tgtCreature->id());
+            addCombatFlashRing(game, "gear1_wiretow_" + std::to_string(tgtCreature->id()), tgtCreature->position(), 1.6f, glm::vec3(0.35f, 0.85f, 1.0f), 0.45f);
+            game.floatingText().addMessage(*tgtCreature, "WIRE TOW!");
+            emitHostLog(
+                game,
+                &caster,
+                tgtCreature.get(),
+                caster.name() + " hits " + tgtCreature->name() + " with Wire Tow (" +
+                    std::to_string(dmgAmt) + " kinetic dmg, -" + std::to_string(tpCost) + " TP)");
+            return {true, "ok"};
+        }
+
+        if (spellId == kGadgetOverload) {
+            if (!trySpendTechPointsAndCooldown()) {
+                return {false, "insufficient_tech_points"};
+            }
+            const int dice = 2 + extraLevels;
+            int rawDmg = 0;
+            for (int d = 0; d < dice; ++d) {
+                rawDmg += randomInt(1, 6);
+            }
+            int hitCount = 0;
+            uint32_t primaryHitId = 0;
+            float primaryHitDist = std::numeric_limits<float>::max();
+            const auto areaCreatures = area->getObjectsByType(ObjectType::Creature);
+            for (const auto &obj : areaCreatures) {
+                auto foe = std::static_pointer_cast<Creature>(obj);
+                if (!foe || foe->isDead() || !isEnemyBetween(game, caster, *foe)) {
+                    continue;
+                }
+                const float foeDist = glm::distance(caster.position(), foe->position());
+                if (foeDist > sw5e::kGadgetOverloadRadiusMeters) {
+                    continue;
+                }
+                if (closedDoorBlocksSegment(*area, caster.position(), foe->position())) {
+                    continue;
+                }
+                const bool saved = foe->rollSavingThrowVersus(
+                    static_cast<int>(sw5e::SaveKind::Reflex),
+                    saveDc,
+                    SavingThrowType::None,
+                    &caster);
+                const bool evasion = k2feats::hasEvasion([&](FeatType f) { return foe->hasEffectiveFeat(f); });
+                const int finalDmg = k2feats::reflexAdjustedDamage(rawDmg, saved, evasion);
+                if (finalDmg > 0) {
+                    auto dmg = std::make_shared<DamageEffect>(finalDmg, DamageType::Ion, DamagePower::Normal);
+                    dmg->setSaveFacingCreator(casterPtr);
+                    dmg->setSaveFacingSpellId(spellId);
+                    foe->applyEffect(std::move(dmg), DurationType::Instant);
+                }
+                if (!saved && !isBossLike(*foe) && !foe->isDead()) {
+                    glm::vec2 away(foe->position().x - caster.position().x, foe->position().y - caster.position().y);
+                    if (glm::length(away) <= 1e-3f) {
+                        away = glm::vec2(1.0f, 0.0f);
+                    }
+                    foe->startKnockback(glm::normalize(away), sw5e::kGadgetOverloadPushMeters, false);
+                }
+                if ((target && foe->id() == target->id()) ||
+                    ((!target || primaryHitId != target->id()) && foeDist < primaryHitDist)) {
+                    primaryHitId = foe->id();
+                    primaryHitDist = foeDist;
+                }
+                ++hitCount;
+            }
+            if (primaryHitId != 0) {
+                caster.recordLandedManeuver(kGadgetOverload, primaryHitId);
+            }
+            addCombatFlashRing(game, "gear1_overload_" + std::to_string(caster.id()), caster.position(), sw5e::kGadgetOverloadRadiusMeters, glm::vec3(0.30f, 0.70f, 1.0f), 0.50f);
+            game.floatingText().addMessage(caster, "OVERLOAD!");
+            emitHostLog(
+                game,
+                &caster,
+                nullptr,
+                caster.name() + " discharges Overload (" + std::to_string(hitCount) +
+                    " foe(s), " + std::to_string(rawDmg) + " base ion dmg, DC " +
+                    std::to_string(saveDc) + ", -" + std::to_string(tpCost) + " TP)");
+            return {true, "ok"};
+        }
+
+        if (spellId == kGadgetKoltoDispenser) {
+            if (!trySpendTechPointsAndCooldown()) {
+                return {false, "insufficient_tech_points"};
+            }
+            const int maxHeals = sw5e::gadgetKoltoMaxHeals(intMod);
+            const int dice = 1 + extraLevels;
+            caster.beginConcentration(kGadgetKoltoDispenser, {});
+            caster.startKoltoDispenserZone(
+                caster.position(),
+                sw5e::kGadgetKoltoDurationSeconds,
+                maxHeals,
+                dice);
+            tickKoltoDispenserZone(game, caster, sw5e::kGadgetKoltoPulseIntervalSeconds);
+            game.floatingText().addMessage(caster, "KOLTO DISPENSER!");
+            emitHostLog(
+                game,
+                &caster,
+                nullptr,
+                caster.name() + " activates Kolto Dispenser (" + std::to_string(dice) +
+                    "d6, " + std::to_string(maxHeals) + " pulses, -" + std::to_string(tpCost) + " TP)");
+            return {true, "ok"};
+        }
+
+        // kGadgetTargetLock
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        if (!tgtCreature || tgtCreature->isDead() || !isEnemyBetween(game, caster, *tgtCreature)) {
+            return {false, "invalid_target"};
+        }
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kGadgetTargetLockMaxRangeMeters) {
+            return {false, "out_of_range"};
+        }
+        if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+            return {false, "blocked_by_door"};
+        }
+        if (!trySpendTechPointsAndCooldown()) {
+            return {false, "insufficient_tech_points"};
+        }
+        caster.beginConcentration(kGadgetTargetLock, {tgtCreature->id()});
+        caster.setTargetLock(tgtCreature->id(), sw5e::kGadgetTargetLockDurationSeconds);
+        addCombatFlashRing(game, "gear1_targetlock_" + std::to_string(tgtCreature->id()), tgtCreature->position(), 1.4f, glm::vec3(1.0f, 0.25f, 0.20f), 0.50f);
+        game.floatingText().addMessage(*tgtCreature, "TARGET LOCKED!");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " locks Target Lock on " + tgtCreature->name() +
+                " (+1d6 weapon dmg, -" + std::to_string(tpCost) + " TP)");
+        return {true, "ok"};
+    }
+
     default:
         return {false, "unknown"};
+    }
+}
+
+void tickKoltoDispenserZone(Game &game, Creature &caster, float dt) {
+    auto &zone = caster.koltoDispenserZone();
+    if (!zone.active) {
+        return;
+    }
+    if (caster.isDead() || caster.isDebilitated() || caster.concentrationSpellId() != kGadgetKoltoDispenser) {
+        caster.clearKoltoDispenserZone();
+        return;
+    }
+    const float step = std::max(0.0f, dt);
+    zone.remainingSeconds = std::max(0.0f, zone.remainingSeconds - step);
+    zone.pulseTimer += step;
+    if (zone.healsRemaining > 0 && zone.pulseTimer >= sw5e::kGadgetKoltoPulseIntervalSeconds) {
+        zone.pulseTimer -= sw5e::kGadgetKoltoPulseIntervalSeconds;
+        auto module = game.module();
+        auto area = module ? module->area() : nullptr;
+        if (area) {
+            int rawHeal = 0;
+            for (int d = 0; d < zone.diceCount; ++d) {
+                rawHeal += randomInt(1, 6);
+            }
+            const int maxPossible = zone.diceCount * 6;
+            auto casterPtr = game.getObjectById(caster.id());
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto ally = std::static_pointer_cast<Creature>(obj);
+                if (!ally || ally->isDead() || ally->isReplicaDowned() ||
+                    ally->racialType() == RacialType::Droid ||
+                    !isCoopAllyOf(game, caster, *ally)) {
+                    continue;
+                }
+                if (glm::distance(zone.center, ally->position()) > sw5e::kGadgetKoltoRadiusMeters) {
+                    continue;
+                }
+                if (closedDoorBlocksSegment(*area, zone.center, ally->position())) {
+                    continue;
+                }
+                const int healAmt = ally->hasBeaconOfHope() ? maxPossible : rawHeal;
+                auto heal = std::make_shared<HealEffect>(healAmt, maxPossible);
+                heal->setSaveFacingCreator(casterPtr);
+                heal->setSaveFacingSpellId(kGadgetKoltoDispenser);
+                ally->applyEffect(std::move(heal), DurationType::Instant);
+            }
+            addCombatFlashRing(
+                game,
+                "gear1_kolto_" + std::to_string(caster.id()),
+                zone.center,
+                sw5e::kGadgetKoltoRadiusMeters,
+                glm::vec3(0.20f, 0.90f, 0.45f),
+                0.55f);
+        }
+        --zone.healsRemaining;
+    }
+    if (zone.healsRemaining <= 0 || zone.remainingSeconds <= 0.0f) {
+        caster.clearKoltoDispenserZone();
+        if (caster.concentrationSpellId() == kGadgetKoltoDispenser) {
+            caster.endConcentration(nullptr);
+        }
     }
 }
 

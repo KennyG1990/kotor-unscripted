@@ -30,8 +30,10 @@
 #include "reone/game/effect/blind.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/game.h"
 #include "reone/game/modulesnapshot.h"
+#include "reone/net/protocol.h"
 #include "reone/game/object/area.h"
 #include "reone/game/object/camera/static.h"
 #include "reone/game/object/creature.h"
@@ -445,6 +447,55 @@ TEST_F(SnapshotFixture, a_saved_creature_keeps_its_spent_charge_pools) {
     ASSERT_TRUE(loaded->chargePool("luck"));
     EXPECT_EQ(3, loaded->chargePool("luck")->current);
     EXPECT_EQ(2, loaded->chargePool("luck")->refillAmount);
+}
+
+TEST_F(SnapshotFixture, high_tech_points_pool_survives_save_load_and_short_rest) {
+    auto worldCreature = game.newCreature();
+    worldCreature->setTag("tech_hi");
+    worldCreature->setChargePoolSynced(sw5e::kTechPointsPoolId, 0, 102, sw5e::RestKind::Short, 102);
+    TestGameModule::addSnapshotObject(*area, worldCreature);
+
+    auto saved = ModuleSnapshotBuilder(game, "module_gear1_tp").build();
+    ASSERT_TRUE(saved) << saved.message;
+    std::shared_ptr<Gff> techRecord;
+    for (const auto &record : saved.snapshot->git->getList("Creature List")) {
+        if (record->getString("Tag") == "tech_hi") {
+            techRecord = record;
+            break;
+        }
+    }
+    ASSERT_TRUE(techRecord);
+    auto pools = techRecord->getList("COOPChargePools");
+    ASSERT_EQ(1u, pools.size());
+    EXPECT_EQ("tech_points", pools[0]->getString("Id"));
+    EXPECT_EQ(102u, pools[0]->getUint("Max"));
+    EXPECT_EQ(0u, pools[0]->getUint("Current"));
+    EXPECT_EQ(0u, pools[0]->getUint("Refill"));
+    EXPECT_EQ(102u, pools[0]->getUint("Amount"));
+
+    Classes realClasses(
+        engine.resourceModule().strings(),
+        engine.resourceModule().twoDas());
+    CreatureClass techCls(
+        ClassType::TechSpecialist,
+        realClasses,
+        engine.resourceModule().strings(),
+        engine.resourceModule().twoDas());
+    auto loaded = game.newCreature();
+    loaded->attributes().addClassLevels(&techCls, 50);
+    loaded->attributes().setAbilityScore(Ability::Intelligence, 14); // 2 * 50 + 2 = 102 TP
+    loaded->setChargePools(Creature::chargePoolsFromSave(*techRecord));
+    ASSERT_TRUE(loaded->chargePool(sw5e::kTechPointsPoolId));
+    EXPECT_EQ(102, loaded->chargePool(sw5e::kTechPointsPoolId)->max);
+    EXPECT_EQ(0, loaded->chargePool(sw5e::kTechPointsPoolId)->current);
+    EXPECT_EQ(102, loaded->chargePool(sw5e::kTechPointsPoolId)->refillAmount);
+
+    loaded->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(102, loaded->chargePool(sw5e::kTechPointsPoolId)->current);
+
+    loaded->setChargePools({sw5e::ChargePool {"bad_high", net::kMaxGuestChargePoolValue + 1, 0, sw5e::RestKind::Short, 0}});
+    EXPECT_EQ(nullptr, loaded->chargePool("bad_high"));
+    loaded->attributes() = CreatureAttributes();
 }
 
 TEST_F(SnapshotFixture, a_shepard_cameo_is_never_saved) {

@@ -281,11 +281,11 @@ class Gear1TechGadgetsTests(unittest.TestCase):
         # Negative checks on activate_gadget row & duplicate properties
         self.assertFalse(craft_mod.validate_activate_gadget_prop({'kind': 'activate_gadget', 'value': 305})[0])  # Force Pull
         self.assertFalse(craft_mod.validate_activate_gadget_prop({'kind': 'activate_gadget', 'value': 16})[0])   # Vanilla Fear
-        self.assertFalse(craft_mod.validate_activate_gadget_prop({'kind': 'activate_gadget', 'value': 325})[0])  # Phase 2 Carbonite
+        self.assertFalse(craft_mod.validate_activate_gadget_prop({'kind': 'activate_gadget', 'value': 353})[0])  # Phase 2 Carbonite
         self.assertFalse(
             craft_mod.validate_gadget_props([
-                {'kind': 'activate_gadget', 'value': 322},
-                {'kind': 'activate_gadget', 'value': 320},
+                {'kind': 'activate_gadget', 'value': 350},
+                {'kind': 'activate_gadget', 'value': 348},
             ])[0]
         )
 
@@ -311,11 +311,11 @@ class Gear1TechGadgetsTests(unittest.TestCase):
             gadget = _complete_gadget_forge(daemon, vex, 'Vex', cmgr, corrupt=False)
             self.assertEqual(gadget['resref'], 'g_i_frarmbnds10')
             self.assertEqual(gadget['gadget_id'], 'overload')
-            self.assertEqual(gadget['gadget_row'], 322)
+            self.assertEqual(gadget['gadget_row'], 350)
             self.assertEqual(gadget['gadget_primer'], 'stagger')
             self.assertGreaterEqual(gadget['gadget_power_level'], 1)
             self.assertEqual(gadget['props'][0]['kind'], 'activate_gadget')
-            self.assertEqual(gadget['props'][0]['value'], 322)
+            self.assertEqual(gadget['props'][0]['value'], 350)
             self.assertTrue(craft_mod.validate_gadget_props(gadget['props'])[0])
 
             # Forge a Corrupted Kolto Dispenser Gadget and purify it via CRAFT-6 -> activate_gadget stays intact!
@@ -324,13 +324,13 @@ class Gear1TechGadgetsTests(unittest.TestCase):
             self.assertTrue(cmgr.start_synthesis_session('Vex', 'gadget', gadget_id='kolto_dispenser', seed=6)[0])
             corr_g = _complete_gadget_forge(daemon, vex, 'Vex', cmgr, corrupt=True)
             self.assertEqual(corr_g['tier'], 'Corrupted')
-            self.assertEqual(corr_g['props'][0]['value'], 323)
+            self.assertEqual(corr_g['props'][0]['value'], 351)
 
             ok_pu, msg_pu, pu_g = cmgr.reforge_crafted_item(daemon, vex, 'Vex', corr_g['craft_id'], mode='purify')
             self.assertTrue(ok_pu, msg_pu)
             self.assertNotEqual(pu_g['tier'], 'Corrupted')
             self.assertEqual(pu_g['props'][0]['kind'], 'activate_gadget')
-            self.assertEqual(pu_g['props'][0]['value'], 323)
+            self.assertEqual(pu_g['props'][0]['value'], 351)
             self.assertFalse(any(p.get('kind') == 'decreased_save' for p in pu_g['props']))
 
             # ModMenuScreen validation for open_gadget_select_menu & frame picker page 3
@@ -342,6 +342,45 @@ class Gear1TechGadgetsTests(unittest.TestCase):
                 host.menus.clear()
                 self.assertTrue(fn())
                 settings_page._validate_spec(host.menus[-1][1])
+
+    def test_tech_primer_spells_and_coop_combo_priming(self):
+        from kotor_player2.world_director.catalog import (
+            LIGHTNING_DETONATOR_SPELLS,
+            SABER_DETONATOR_SPELLS,
+            TECH_PRIMER_SPELLS,
+        )
+        self.assertEqual(TECH_PRIMER_SPELLS.get(349), ('Wire Tow', 'stagger'))
+        self.assertEqual(TECH_PRIMER_SPELLS.get(350), ('Overload', 'stagger'))
+        self.assertEqual(TECH_PRIMER_SPELLS.get(353), ('Carbonite Projector', 'freeze'))
+
+        with tempfile.TemporaryDirectory() as td:
+            host, daemon = self._make_daemon(Path(td), zone_id='danm14aa', game_mode='combined')
+            host.register_player('Kael', 2, credits=5000, level=12)
+            daemon.players['Vex'] = {'alignment': 50}
+            daemon.players['Kael'] = {'alignment': 50}
+            daemon.events = []
+            boss_id = 999
+            daemon.boss = dict(id=boss_id, name='Bandon', hp=2000, maxhp=2000, ward_active=False)
+
+            det_spell = next(iter(sorted(SABER_DETONATOR_SPELLS | LIGHTNING_DETONATOR_SPELLS)))
+            t0 = 100.0
+            # Overload (350) primes hostile target with tech primer; self-detonation refused
+            self.assertFalse(daemon.record_force_cast('Vex', 350, boss_id, now=t0, clients=host.clients))
+            self.assertIn(boss_id, daemon._force_primers)
+            self.assertEqual(daemon._force_primers[boss_id]['kind'], 'tech')
+            self.assertEqual(daemon._force_primers[boss_id]['spell_id'], 350)
+            self.assertFalse(daemon.record_force_cast('Vex', det_spell, boss_id, now=t0 + 0.5, clients=host.clients))
+            self.assertIn(boss_id, daemon._force_primers)
+
+            # Aligned ally Force cast detonates the Overload tech primer
+            self.assertTrue(daemon.record_force_cast('Kael', det_spell, boss_id, now=t0 + 1.0, clients=host.clients))
+            self.assertNotIn(boss_id, daemon._force_primers)
+            self.assertGreater(daemon.force_combos_triggered, 0)
+
+            # Wire Tow (349) also primes and detonates via aligned Force ally
+            self.assertFalse(daemon.record_force_cast('Vex', 349, boss_id, now=t0 + 3.0, clients=host.clients))
+            self.assertEqual(daemon._force_primers[boss_id]['spell_id'], 349)
+            self.assertTrue(daemon.record_force_cast('Kael', det_spell, boss_id, now=t0 + 3.5, clients=host.clients))
 
 
 if __name__ == '__main__':

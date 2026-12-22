@@ -3582,6 +3582,7 @@ bool Creature::equip(int slot, const std::shared_ptr<Item> &item) {
     item->setOwner(_id);
     syncUnarmouredImplantProperties();
     replaceEffectState(std::move(replacementEffects));
+    refreshItemAttributes();
     if (auto module = _game.module()) {
         module->setLastItemEquipped(item->id());
     }
@@ -3655,6 +3656,7 @@ bool Creature::replaceEquipment(
     }
     displacedReceiver.addItem(previous);
     replaceEffectState(std::move(replacementEffects));
+    refreshItemAttributes();
     updateEquipmentPresentation();
     validateStyleStateForEquipment();
     return true;
@@ -3676,6 +3678,7 @@ std::shared_ptr<Item> Creature::takeEquippedItem(
     _equipment.erase(equipped);
     syncUnarmouredImplantProperties();
     replaceEffectState(std::move(replacementEffects));
+    refreshItemAttributes();
     updateEquipmentPresentation();
     validateStyleStateForEquipment();
     return result;
@@ -3767,6 +3770,7 @@ bool Creature::swapWeaponSets() {
     }
     _equipment = std::move(replacementEquipment);
     replaceEffectState(std::move(replacementEffects));
+    refreshItemAttributes();
     updateEquipmentPresentation();
     if (_sceneNode && _combatState.active) {
         setLightsabersPowered(true, true);
@@ -5440,6 +5444,7 @@ void Creature::syncUnarmouredImplantProperties() {
 void Creature::refreshEquippedItems() {
     syncUnarmouredImplantProperties();
     replaceEffectState(rebuildEquippedItemEffects(_equipment));
+    refreshItemAttributes();
     updateEquipmentPresentation();
 }
 
@@ -8357,9 +8362,9 @@ void Creature::deserializeAll(
     deserializeSoundSet(gff);
     deserializeBodyBag(gff);
     deserializeAttributes(gff);
-    syncSuperiorityPool();
     deserializePerception(gff);
     deserializeOwnedItemsAndEquipment(gff, identityContext);
+    syncSuperiorityPool();
 }
 
 void Creature::deserializeName(const resource::Gff &gff) {
@@ -8562,6 +8567,13 @@ void Creature::deserializeOwnedItemsAndEquipment(
                 for (const auto &item : replacementItems) {
                     replacementAttributes.addItem(item, _services.game);
                 }
+                for (const auto &[slot, item] : replacementEquipment) {
+                    if (equippedItemPropertiesAreActive(slot) &&
+                        item && item->activateSpell() &&
+                        tactical_abilities::isGadgetSpell(static_cast<int>(*item->activateSpell()))) {
+                        replacementAttributes.addItem(item, _services.game);
+                    }
+                }
                 if (replaceEquipment) {
                     replacementEffects =
                         rebuildEquippedItemEffects(replacementEquipment);
@@ -8575,6 +8587,7 @@ void Creature::deserializeOwnedItemsAndEquipment(
                     replaceEffectState(std::move(replacementEffects));
                 }
             });
+        syncTechPointsPool(false);
         return;
     }
 
@@ -8658,6 +8671,13 @@ void Creature::deserializeOwnedItemsAndEquipment(
             for (const auto &item : replacementItems) {
                 replacementAttributes.addItem(item, _services.game);
             }
+            for (const auto &[slot, item] : replacementEquipment) {
+                if (equippedItemPropertiesAreActive(slot) &&
+                    item && item->activateSpell() &&
+                    tactical_abilities::isGadgetSpell(static_cast<int>(*item->activateSpell()))) {
+                    replacementAttributes.addItem(item, _services.game);
+                }
+            }
             if (replaceEquipment) {
                 replacementEffects =
                     rebuildEquippedItemEffects(replacementEquipment);
@@ -8686,6 +8706,7 @@ void Creature::deserializeOwnedItemsAndEquipment(
                 replaceEffectState(std::move(replacementEffects));
             }
         });
+    syncTechPointsPool(false);
     uint32_t previousAppearance = _appearance;
     updateDisguise();
     if (_appearance != previousAppearance) {
@@ -9312,6 +9333,10 @@ void Creature::endConcentration(const char *reason) {
     if (spellId == tactical_abilities::kSenseShatterpoint ||
         spellId == tactical_abilities::kRevealShatterpoint) {
         clearShatterpoint();
+    } else if (spellId == tactical_abilities::kGadgetKoltoDispenser) {
+        clearKoltoDispenserZone();
+    } else if (spellId == tactical_abilities::kGadgetTargetLock) {
+        clearTargetLock();
     }
 
     bool strippedSelf = false;
@@ -9661,6 +9686,7 @@ void Creature::onRested(sw5e::RestKind kind) {
     _gwmRepeatCooldown = 0.0f;
     _foeSlayerCooldown = 0.0f;
     resetCombat6State();
+    syncTechPointsPool(false);
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -9695,6 +9721,24 @@ void Creature::setChargePool(const std::string &id, int max, sw5e::RestKind refi
     _chargePools.push_back(sw5e::ChargePool {id, max, max, refill, refillAmount});
 }
 
+void Creature::setChargePoolSynced(const std::string &id, int current, int max, sw5e::RestKind refill, int refillAmount) {
+    if (max <= 0) {
+        removeChargePool(id);
+        return;
+    }
+    const int clampedCurrent = std::clamp(current, 0, max);
+    for (auto &pool : _chargePools) {
+        if (pool.id == id) {
+            pool.max = max;
+            pool.current = clampedCurrent;
+            pool.refill = refill;
+            pool.refillAmount = refillAmount;
+            return;
+        }
+    }
+    _chargePools.push_back(sw5e::ChargePool {id, max, clampedCurrent, refill, refillAmount});
+}
+
 bool Creature::spendCharge(const std::string &id, int count) const {
     for (auto &pool : _chargePools) {
         if (pool.id == id) {
@@ -9717,6 +9761,7 @@ void Creature::syncSuperiorityPool() {
     syncCombat5Pools();
     syncProg1Pools();
     syncCombat6Pools();
+    syncTechPointsPool(false);
     if (tactical_abilities::ownedManeuverCount(_attributes) <= 0) {
         const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
         if (existing && existing->refill == sw5e::RestKind::Short &&
@@ -9812,6 +9857,122 @@ void Creature::syncCombat6Pools() {
             removeChargePool(sw5e::kSecondWindPoolId);
         }
     }
+}
+
+void Creature::refreshItemAttributes() {
+    ItemAttributes replacement;
+    for (const auto &item : _items) {
+        if (item) {
+            replacement.addItem(item, _services.game);
+        }
+    }
+    for (const auto &[slot, item] : _equipment) {
+        if (equippedItemPropertiesAreActive(slot) &&
+            item && item->activateSpell() &&
+            tactical_abilities::isGadgetSpell(static_cast<int>(*item->activateSpell()))) {
+            replacement.addItem(item, _services.game);
+        }
+    }
+    _itemAttributes = std::move(replacement);
+    syncTechPointsPool(false);
+}
+
+bool Creature::hasAnyGadgetItem() const {
+    for (const auto &item : _items) {
+        if (item && item->activateSpell() &&
+            tactical_abilities::isGadgetSpell(static_cast<int>(*item->activateSpell()))) {
+            return true;
+        }
+    }
+    for (const auto &[slot, item] : _equipment) {
+        if (equippedItemPropertiesAreActive(slot) &&
+            item && item->activateSpell() &&
+            tactical_abilities::isGadgetSpell(static_cast<int>(*item->activateSpell()))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Creature::syncTechPointsPool(bool createIfMissing) {
+    if (auto *coop = _game.coop(); coop && coop->isClient()) {
+        return;
+    }
+    const auto *existing = chargePool(sw5e::kTechPointsPoolId);
+    if (!existing && !createIfMissing && !hasAnyGadgetItem()) {
+        return;
+    }
+    const int level = std::max(1, _attributes.getAggregateLevel());
+    const int intMod = getEffectiveAbilityModifier(Ability::Intelligence);
+    const bool isTechSpec = _attributes.getClassLevel(ClassType::TechSpecialist) > 0;
+    const int maxPts = sw5e::techPointPoolMax(level, intMod, isTechSpec);
+    const bool hadPool = existing != nullptr;
+    const int oldMax = existing ? existing->max : 0;
+    const int oldCurrent = existing ? existing->current : maxPts;
+    setChargePool(sw5e::kTechPointsPoolId, maxPts, sw5e::RestKind::Short, maxPts);
+    if (hadPool && maxPts > oldMax) {
+        for (auto &pool : _chargePools) {
+            if (pool.id == sw5e::kTechPointsPoolId) {
+                pool.current = std::min(maxPts, oldCurrent + (maxPts - oldMax));
+                break;
+            }
+        }
+    }
+}
+
+int Creature::techPointsCurrent() const {
+    if (const auto *pool = chargePool(sw5e::kTechPointsPoolId)) {
+        return pool->current;
+    }
+    return techPointsMax();
+}
+
+int Creature::techPointsMax() const {
+    if (const auto *pool = chargePool(sw5e::kTechPointsPoolId)) {
+        return pool->max;
+    }
+    if (!hasAnyGadgetItem()) {
+        return 0;
+    }
+    const int level = std::max(1, _attributes.getAggregateLevel());
+    const int intMod = getEffectiveAbilityModifier(Ability::Intelligence);
+    const bool isTechSpec = _attributes.getClassLevel(ClassType::TechSpecialist) > 0;
+    return sw5e::techPointPoolMax(level, intMod, isTechSpec);
+}
+
+void Creature::startKoltoDispenserZone(const glm::vec3 &center, float durationSec, int maxHeals, int diceCount) {
+    const bool valid = durationSec > 0.0f && maxHeals > 0 && diceCount > 0;
+    _koltoDispenser.active = valid;
+    _koltoDispenser.center = center;
+    _koltoDispenser.remainingSeconds = valid ? durationSec : 0.0f;
+    _koltoDispenser.pulseTimer = 0.0f;
+    _koltoDispenser.healsRemaining = valid ? maxHeals : 0;
+    _koltoDispenser.diceCount = std::max(1, diceCount);
+}
+
+void Creature::clearKoltoDispenserZone() {
+    _koltoDispenser = {};
+}
+
+void Creature::setTargetLock(uint32_t targetId, float durationSec) {
+    if (targetId == 0 || durationSec <= 0.0f || isDead()) {
+        clearTargetLock();
+        return;
+    }
+    _targetLockTargetId = targetId;
+    _targetLockSeconds = durationSec;
+}
+
+void Creature::clearTargetLock() {
+    _targetLockTargetId = 0;
+    _targetLockSeconds = 0.0f;
+}
+
+bool Creature::hasTargetLockOn(const Object &target) const {
+    return !isDead() &&
+           _targetLockSeconds > 0.0f &&
+           _targetLockTargetId != 0 &&
+           _targetLockTargetId == target.id();
 }
 
 void Creature::resetCombat6State() {
@@ -10838,14 +10999,15 @@ std::vector<sw5e::ChargePool> Creature::chargePoolsFromSave(const resource::Gff 
 }
 
 void Creature::setChargePools(const std::vector<sw5e::ChargePool> &pools) {
+    constexpr int kMaxPoolVal = static_cast<int>(net::kMaxGuestChargePoolValue);
     _chargePools.clear();
     for (const auto &pool : pools) {
-        if (pool.id.empty() || pool.id.size() > 32 || pool.max < 1 || pool.max > 99 || chargePool(pool.id)) {
+        if (pool.id.empty() || pool.id.size() > 32 || pool.max < 1 || pool.max > kMaxPoolVal || chargePool(pool.id)) {
             continue;
         }
         sw5e::ChargePool kept = pool;
         kept.current = std::clamp(pool.current, 0, pool.max);
-        kept.refillAmount = std::clamp(pool.refillAmount, 0, 99);
+        kept.refillAmount = std::clamp(pool.refillAmount, 0, kMaxPoolVal);
         _chargePools.push_back(std::move(kept));
     }
 }
@@ -10921,6 +11083,8 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         clearStyleMark();
         clearShatterpoint();
         resetCombat6State();
+        clearKoltoDispenserZone();
+        clearTargetLock();
         _destinySelfAdvantageSeconds = 0.0f;
         _destinyDisadvantageSeconds = 0.0f;
         _destinyGuardTargetId = 0;
@@ -11010,6 +11174,19 @@ void Creature::updateTacticalAbilityTimers(float dt) {
             _destinyGuardSeconds = std::max(0.0f, _destinyGuardSeconds - step);
             if (_destinyGuardSeconds <= 0.0f) {
                 _destinyGuardTargetId = 0;
+            }
+        }
+        if (_koltoDispenser.active) {
+            tactical_abilities::tickKoltoDispenserZone(_game, *this, step);
+        }
+        if (_targetLockSeconds > 0.0f) {
+            _targetLockSeconds = std::max(0.0f, _targetLockSeconds - step);
+            auto locked = _targetLockTargetId ? _game.getObjectById<Creature>(_targetLockTargetId) : nullptr;
+            if (_targetLockSeconds <= 0.0f || !locked || locked->isDead()) {
+                clearTargetLock();
+                if (_concentration.spellId == tactical_abilities::kGadgetTargetLock) {
+                    endConcentration(nullptr);
+                }
             }
         }
     }

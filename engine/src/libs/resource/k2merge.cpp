@@ -291,7 +291,18 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Lay On Hands",
         "Light Side Boon (Tier V, 1/Long Rest): Restore half of a living ally's maximum Hit Points within 9 m.",
         "Recovery",
-        "Dark Side Boon (Tier V, 1/Long Rest): Restore half of your maximum Hit Points."};
+        "Dark Side Boon (Tier V, 1/Long Rest): Restore half of your maximum Hit Points.",
+        // GEAR-1: Tech Gadget Framework strings (indices 180..189, resolved via kOwnStrRefFlag)
+        "Jump Jet",
+        "Wrist Gadget (Lv 1, 2 Tech Pts, Slot 2): Thruster dash along clear walkmesh toward your facing (1.5 m x Int mod + 1.5 m per Overcharge level; 8 s CD).",
+        "Wire Tow",
+        "Wrist Gadget (Lv 2, 3 Tech Pts, Concentration): Ranged touch attack dealing 2d10 kinetic damage (+1d10 per Overcharge level) and pulling target up to 7.5 m (10 s CD).",
+        "Overload",
+        "Wrist Gadget (Lv 1, 2 Tech Pts): 4.5 m electrical pulse dealing 2d6 ion damage (+1d6 per Overcharge level) and pushing 3 m on a failed Reflex save (8 s CD).",
+        "Kolto Dispenser",
+        "Wrist Gadget (Lv 2, 3 Tech Pts, Concentration 30 s): 1.5 m mist healing non-droid allies for 1d6 (+1d6 per Overcharge level) every 3 s up to 1 + Int mod times (12 s CD).",
+        "Target Lock",
+        "Wrist Gadget (Lv 1, 2 Tech Pts, Concentration 30 min): Mark one hostile target within 28 m so your weapon hits deal +1d6 bonus damage (6 s CD)."};
     return kStrings;
 }
 
@@ -643,6 +654,12 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         // ALIGN-1: SW5e Tier V Alignment Boons (`spells.2da` rows 346..347)
         {kOwnSpellAlign1StartRow + 0, "SW_ALIGN_LAY_ON_HANDS", 176, 177, "ip_f_heal_01", "1", "0", "0", "S", "0", "0", "0x1401", "1", "G", nullptr, nullptr, nullptr},
         {kOwnSpellAlign1StartRow + 1, "SW_ALIGN_RECOVERY", 178, 179, "ip_f_heal_01", "1", "0", "0", "P", "0", "0", "0x1401", "1", "E", nullptr, nullptr, nullptr},
+        // GEAR-1: Forged Wrist Gadgets (`spells.2da` rows 348..352; category keeps companionbrain inert)
+        {kOwnSpellGear1StartRow + 0, "GADGET_JUMP_JET", 180, 181, "ip_f_spd_01", "6", "0", "0", "P", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "1"},
+        {kOwnSpellGear1StartRow + 1, "GADGET_WIRE_TOW", 182, 183, "ip_f_res_01", "6", "0", "1", "M", "0", "0", "0x8000", "2", "-", nullptr, nullptr, nullptr, "0"},
+        {kOwnSpellGear1StartRow + 2, "GADGET_OVERLOAD", 184, 185, "ip_f_lght_01", "6", "0", "1", "S", "0", "0", "0x8000", "1", "-", nullptr, nullptr, nullptr, "0"},
+        {kOwnSpellGear1StartRow + 3, "GADGET_KOLTO_DISPENSER", 186, 187, "ip_f_heal_01", "6", "0", "0", "P", "0", "0", nullptr, "2", "-", nullptr, nullptr, nullptr, "0"},
+        {kOwnSpellGear1StartRow + 4, "GADGET_TARGET_LOCK", 188, 189, "ip_f_brst_01", "6", "0", "1", "L", "0", "0", "0x8000", "1", "-", nullptr, nullptr, nullptr, "0"},
     };
     return kSpells;
 }
@@ -781,6 +798,9 @@ void appendOwnSpellRows(
         }
         setCol(cells, "prerequisites", kDeletedCell);
         setCol(cells, "hostilesetting", def.hostile ? def.hostile : "0");
+        if (def.itemTargeting && *def.itemTargeting) {
+            setCol(cells, "itemtargeting", def.itemTargeting);
+        }
         setCol(cells, "range", def.range ? def.range : "P");
         setCol(cells, "conjtime", def.conjTime ? def.conjTime : "0");
         setCol(cells, "casttime", def.castTime ? def.castTime : "0");

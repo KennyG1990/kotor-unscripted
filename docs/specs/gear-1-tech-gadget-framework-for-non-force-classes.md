@@ -3,11 +3,11 @@ id: GEAR-1
 title: Tech Gadget Framework for Non-Force Classes (Forged Wrist Gadgets, Tech Point Pool, First Five Gadgets)
 repo: kotor-unscripted
 milestone: v0.9.0-physics-combat
-status: In Progress
+status: Done
 labels: enhancement, combat, crafting, d20, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{src/libs/game/d20/tacticalabilities.cpp,src/libs/game/action/castspellatobject.cpp,src/libs/game/object/item.cpp,src/libs/game/d20/itemattributes.cpp,src/libs/game/gui/actionbar.cpp,src/libs/game/object/module.cpp,src/libs/game/object/creature.cpp,src/libs/game/coopfree.cpp}; kotor-coop/kotor_player2/{mmo_crafting.py,mmo_director.py}; SW5e (sw5e.com), Player's Handbook, Tech Powers and Force- and Tech-casting, as inspiration
 commits: -
-validation: Phase 1 (pure-Python gadget chassis verified in K1+K2 chitin.key g_i_frarmbnds10/a_band_c01, GADGET_CATALOG 5 Phase 1 gadgets with GADGET_ labels/primers, tech point pool, overcharge ladder 1..9, activate_gadget validation, CRAFT-6 purify preservation & ModMenuScreen) VERIFIED (validation/2026-12-10-gear1-phase1-gadgets-verification.json); Phase 2 C++ (tacticalabilities.cpp/coopfree.cpp/item.cpp/creature.cpp & mmo_director.py TECH_PRIMER_SPELLS) awaits COMBAT-2/COND-1/#155
+validation: Phase 1 (pure-Python gadget chassis verified in K1+K2 chitin.key g_i_frarmbnds10/a_band_c01, GADGET_CATALOG 5 Phase 1 gadgets with GADGET_ labels/primers, tech point pool, overcharge ladder 1..9, activate_gadget validation, CRAFT-6 purify preservation & ModMenuScreen) VERIFIED (validation/2026-12-10-gear1-phase1-gadgets-verification.json); Phase 2 C++/Python (rows 348..352 in COMBAT-2 ownSpellRegistry, tech_points ChargePool + Short Rest refill, Overcharge 1..9, single-slot concentration, Action Bar/coopgear + CharacterSheet Tag 5 tech_points sync with kMaxGuestChargePoolValue=200 cap across outbound/inbound wire, Creature::setChargePools & save-load/reconnect Int-gear sync ordering, step_bundle/TECH_PRIMER_SPELLS combo priming, mp13) VERIFIED (validation/2026-12-22-gear-1-phase2-verification.json; 4408 C++ tests + 225x3 shuffle, 73 Python tests, crafting_balance_audit 0 findings, live 2-client danm14aa 12/12 + 1080p renders, free 32/32, story 24/24, friend-seat 9/9)
 ---
 
 # [GEAR-1] Tech Gadget Framework for Non-Force Classes
@@ -85,6 +85,7 @@ Dropped as already covered:
 ## Validation
 
 - Phase 1 VERIFIED (`validation/2026-12-10-gear1-phase1-gadgets-verification.json`): `tools/crafting_balance_audit.py` (`FINDINGS: []`), `tests/test_gear1_tech_gadgets.py` (`chitin.key` verified non-activating forearm-band resrefs `g_i_frarmbnds10` / `a_band_c01` BaseItem=46, tech point pool & Save DC formulas, overcharge tier ladder `1..9`, single `activate_gadget` guard, refusal of non-gadget/Phase-2 rows & duplicate activations, `CRAFT-6` Corruption purify preservation, and `ModMenuScreen` bounds), plus full crafting/economy/spec regression suites.
-- Phase 2 (Pending C++ `COMBAT-2` / `COND-1` / `#155` lane):
-  - C++ tests: the gadget registry block, `activate_gadget` in `coopfree.cpp` & `item.cpp`, `tech_points` `ChargePool` cost and refill in `creature.cpp`, and `mmo_director.py` `TECH_PRIMER_SPELLS` wiring.
-  - A live 2-client probe in a hidden game, using each Phase 1 gadget, plus the friend-seat checks.
+- Phase 2 VERIFIED (`validation/2026-12-22-gear-1-phase2-verification.json`):
+  - C++ unit/integration (`4408` passed / `13` baseline skipped across `641` suites, plus `225x3` targeted shuffle): `ownSpellRegistry()` rows `348..352`, `companion::classifySpell`/`describeSpell` `std::nullopt` guard without editing `companionbrain.cpp`, `tech_points` `ChargePool` + Short Rest refill, Overcharge `1..9`, debilitated/`Shocked` guards, single-slot concentration exclusivity, Action Bar / `coopgear` tooltips + `CharacterSheet` Tag 5, `GuestChargePool`, and `Creature::setChargePools` sync (`kMaxGuestChargePoolValue = 200` with save-load/reconnect Int-gear sync ordering and inbound `0/102 -> Short Rest -> 102/102` coverage), `coopsandbox respec`, and `vault_export` binary round-trips.
+  - Python (`73` pytest in `51.22s` + `tools/crafting_balance_audit.py` `FINDINGS: []`): `TECH_PRIMER_SPELLS` (`349`, `350`, `353`) alignment and spec-sheet integrity.
+  - Live 2-client hidden OpenGL probe (`danm14aa`, `12/12` + `1920x1080` renders) exercising all five Phase 1 gadgets, live `step_bundle` -> `_poll_force_combos` tech priming, insufficient-TP refusal, `vault_export`, and Short Rest refill, plus `smoke_reone.py` (`32/32` free, `24/24` story) and `friend_seat_bot_check.py` (`9/9`).

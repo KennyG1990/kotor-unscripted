@@ -697,20 +697,9 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         creature->setMaxHitPoints(guest.baseHp);
         int maximum = creature->maxHitPoints();
         creature->setCurrentHitPoints(guest.currentHp > 0 ? std::min<int>(guest.currentHp, maximum) : maximum);
-        if (!guest.chargePools.empty()) {
-            std::vector<sw5e::ChargePool> pools;
-            for (const auto &pool : guest.chargePools) {
-                pools.push_back(sw5e::ChargePool {pool.id, pool.max, pool.current,
-                                                  pool.refill == 0 ? sw5e::RestKind::Short : sw5e::RestKind::Long, pool.amount});
-            }
-            creature->setChargePools(pools);
-        }
-        creature->syncSuperiorityPool();
         creature->addBaseForcePoints(guest.baseFp);
         creature->setCurrentForcePoints(creature->maxForcePoints());
         creature->setXP(guest.xp);
-        hostApplyDestinyToGuest(client.name, creature.get(), &record->second);
-        hostApplyAlignBoonsToGuest(client.name, creature.get(), &record->second);
         auto &unloaded = _unloadedGuestItems[client.name];
         unloaded.clear();
         for (const auto &entry : guest.items) {
@@ -749,6 +738,17 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
             }
         }
         creature->refreshEquippedItems();
+        if (!guest.chargePools.empty()) {
+            std::vector<sw5e::ChargePool> pools;
+            for (const auto &pool : guest.chargePools) {
+                pools.push_back(sw5e::ChargePool {pool.id, pool.max, pool.current,
+                                                  pool.refill == 0 ? sw5e::RestKind::Short : sw5e::RestKind::Long, pool.amount});
+            }
+            creature->setChargePools(pools);
+        }
+        creature->syncSuperiorityPool();
+        hostApplyDestinyToGuest(client.name, creature.get(), &record->second);
+        hostApplyAlignBoonsToGuest(client.name, creature.get(), &record->second);
         // Keep fallen guest bodies revivable on the walkmesh (never decaying into body bags at 3s).
         creature->setDestroyable(false, true, true);
         // Outside the party table (K2's puppet mechanism): scripts that count
@@ -929,15 +929,18 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         guest.exhaustionLevel = static_cast<uint8_t>(std::clamp(syncedEx, 0, Creature::kMaxExhaustionLevel));
         // COMBAT-2: pools ride in the record, so a reconnect does not refill them.
         guest.chargePools.clear();
+        constexpr int kMaxWirePool = static_cast<int>(net::kMaxGuestChargePoolValue);
         for (const auto &pool : creature->chargePools()) {
             if (guest.chargePools.size() >= net::kMaxGuestChargePools) {
                 break;
             }
+            const int clampedMax = std::clamp(pool.max, 1, kMaxWirePool);
             guest.chargePools.push_back(net::GuestChargePool {
-                pool.id, static_cast<uint8_t>(std::clamp(pool.max, 1, 99)),
-                static_cast<uint8_t>(std::clamp(pool.current, 0, pool.max)),
+                pool.id,
+                static_cast<uint8_t>(clampedMax),
+                static_cast<uint8_t>(std::clamp(pool.current, 0, clampedMax)),
                 static_cast<uint8_t>(pool.refill == sw5e::RestKind::Short ? 0 : 1),
-                static_cast<uint8_t>(std::clamp(pool.refillAmount, 0, 99))});
+                static_cast<uint8_t>(std::clamp(pool.refillAmount, 0, kMaxWirePool))});
         }
         const auto &sp = creature->speciesLook();
         if (!sp.empty()) {
@@ -3061,6 +3064,34 @@ bool buildAllowlistedCraftProperty(
         return true;
     }
 
+    if (kind == "activate_gadget") {
+        int row = intVal(-1);
+        if (!tactical_abilities::isGadgetSpell(row)) {
+            err = "activate_gadget row must be a valid Phase 1 gadget spell";
+            return false;
+        }
+        const int baseLvl = tactical_abilities::gadgetBasePowerLevel(row);
+        int powerLvl = baseLvl;
+        if (obj.contains("power_level")) {
+            if (!(obj.at("power_level").is_int64() || obj.at("power_level").is_uint64())) {
+                err = "activate_gadget power_level must be integer";
+                return false;
+            }
+            powerLvl = static_cast<int>(obj.at("power_level").to_number<int64_t>());
+            if (powerLvl < baseLvl || powerLvl > 9) {
+                err = "activate_gadget power_level out of range";
+                return false;
+            }
+        }
+        entry.propertyName = static_cast<uint16_t>(ItemProperty::ActivateItem);
+        entry.subtype = static_cast<uint16_t>(row);
+        entry.costTable = 3;  // iprp_chargecost.2da
+        entry.costValue = 13; // Unlimited_Use (never consumed)
+        entry.paramTable = 0;
+        entry.paramValue = static_cast<uint8_t>(powerLvl);
+        return true;
+    }
+
     err = "unknown craft property kind '" + kind + "'";
     return false;
 }
@@ -3095,6 +3126,15 @@ void attachCraftFieldsToInventoryJson(boost::json::object &entry, const net::Ite
         po["paramTable"] = static_cast<int>(p.paramTable);
         po["paramValue"] = static_cast<int>(p.paramValue);
         parr.push_back(std::move(po));
+        if (!attenuated &&
+            p.propertyName == static_cast<uint16_t>(ItemProperty::ActivateItem) &&
+            tactical_abilities::isGadgetSpell(p.subtype)) {
+            entry["activateSpell"] = static_cast<int>(p.subtype);
+            entry["gadgetPowerLevel"] = std::clamp<int>(
+                p.paramValue,
+                tactical_abilities::gadgetBasePowerLevel(p.subtype),
+                9);
+        }
     }
     entry["customProps"] = std::move(parr);
 }
@@ -4542,21 +4582,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "";
         }
         if (args.size() >= 3) {
+            constexpr int kMaxPoolVal = static_cast<int>(net::kMaxGuestChargePoolValue);
             const std::string &verb = args[2];
             if (verb == "set") {
                 int max = 0;
                 int amount = 0;
                 sw5e::RestKind refill;
-                if (args.size() < 6 || args[3].empty() || args[3].size() > 32 || !parseInt(args[4], max) || max < 1 || max > 99 ||
-                    !sw5e::parseRestKind(args[5], refill) ||
-                    (args.size() >= 7 && (!parseInt(args[6], amount) || amount < 0 || amount > 99))) {
-                    return "Usage: coopsandbox charge_pool <obj_id> set <pool> <max 1-99> <short|long> [refill 0-99]";
+                if (args.size() < 6 || args[3].empty() || args[3].size() > 32 || !parseInt(args[4], max) ||
+                    max < 1 || max > kMaxPoolVal || !sw5e::parseRestKind(args[5], refill) ||
+                    (args.size() >= 7 && (!parseInt(args[6], amount) || amount < 0 || amount > kMaxPoolVal))) {
+                    return "Usage: coopsandbox charge_pool <obj_id> set <pool> <max 1-200> <short|long> [refill 0-200]";
                 }
                 creature->setChargePool(args[3], max, refill, amount);
             } else if (verb == "spend") {
                 int count = 1;
-                if (args.size() < 4 || (args.size() >= 5 && (!parseInt(args[4], count) || count < 1 || count > 99))) {
-                    return "Usage: coopsandbox charge_pool <obj_id> spend <pool> [n 1-99]";
+                if (args.size() < 4 || (args.size() >= 5 && (!parseInt(args[4], count) || count < 1 || count > kMaxPoolVal))) {
+                    return "Usage: coopsandbox charge_pool <obj_id> spend <pool> [n 1-200]";
                 }
                 if (!creature->chargePool(args[3])) {
                     return "coopsandbox charge_pool: no pool '" + args[3] + "'";
@@ -5958,6 +5999,13 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["destiny_self_adv"] = creature->hasDestinySelfAdvantage();
         out["destiny_disadv"] = creature->hasDestinyDisadvantage();
         out["destiny_guard_target"] = creature->destinyGuardTargetId();
+        out["tech_points_current"] = creature->techPointsCurrent();
+        out["tech_points_max"] = creature->techPointsMax();
+        out["kolto_dispenser_active"] = creature->koltoDispenserZone().active;
+        out["kolto_dispenser_heals_remaining"] = creature->koltoDispenserZone().healsRemaining;
+        out["target_lock_target"] = creature->targetLockTargetId();
+        out["target_lock_seconds"] = creature->targetLockSeconds();
+        out["concentration_spell"] = creature->concentrationSpellId();
         {
             boost::json::object skillsObj;
             for (int i = 0; i < 8; ++i) {
@@ -9462,6 +9510,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 return "coopsandbox forge_item: a crafted item carries at most " +
                        std::to_string(gearcheck::kMaxImmunitiesPerCraftedItem) + " immunities";
             }
+            int activateCount = static_cast<int>(std::count_if(customProps.begin(), customProps.end(), [](const Item::PropertyEntry &p) {
+                return static_cast<ItemProperty>(p.propertyName) == ItemProperty::ActivateItem;
+            }));
+            if (activateCount > 1) {
+                return "coopsandbox forge_item: a crafted item carries at most 1 activate_gadget property";
+            }
         }
 
         net::ItemCraftMeta meta;
@@ -9540,16 +9594,26 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             finalFlags = item->craftFlags();
             attenuatedNow = item->isAttenuated();
             if (wantEquip) {
-                if (item->isEquippable(InventorySlots::body) &&
-                    !creature->getEquippedItem(InventorySlots::body)) {
-                    equippedNow = creature->equip(InventorySlots::body, item);
-                } else if (item->isEquippable(InventorySlots::rightWeapon) &&
-                           !creature->getEquippedItem(InventorySlots::rightWeapon)) {
-                    equippedNow = creature->equip(InventorySlots::rightWeapon, item);
-                } else if (item->isEquippable(InventorySlots::implant) &&
-                           !creature->getEquippedItem(InventorySlots::implant) &&
-                           getItemUseRestriction(*creature, *item) == EquipmentCandidateReason::None) {
-                    equippedNow = creature->equip(InventorySlots::implant, item);
+                static constexpr std::array<int, 9> kEquipSlots {{
+                    InventorySlots::body,
+                    InventorySlots::rightWeapon,
+                    InventorySlots::leftWeapon,
+                    InventorySlots::head,
+                    InventorySlots::hands,
+                    InventorySlots::leftArm,
+                    InventorySlots::rightArm,
+                    InventorySlots::belt,
+                    InventorySlots::implant,
+                }};
+                for (int slot : kEquipSlots) {
+                    if (item->isEquippable(slot) &&
+                        !creature->getEquippedItem(slot) &&
+                        getItemUseRestriction(*creature, *item) == EquipmentCandidateReason::None) {
+                        equippedNow = creature->equip(slot, item);
+                        if (equippedNow) {
+                            break;
+                        }
+                    }
                 }
             }
             if (!equippedNow) {
@@ -9858,6 +9922,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->removeChargePool(sw5e::kOverwhelmingPresencePoolId);
             creature->removeChargePool(sw5e::kChannelForcePoolId);
             creature->removeChargePool(sw5e::kSecondWindPoolId);
+            creature->removeChargePool(sw5e::kTechPointsPoolId);
             creature->armManeuver(0, 0.0f);
             creature->clearReactionManeuver();
             creature->setCommanderAttackForfeit(false);
@@ -9867,6 +9932,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->resetProg1State();
             creature->resetCombat6State();
             creature->endConcentration(nullptr);
+            creature->clearKoltoDispenserZone();
+            creature->clearTargetLock();
             creature->resetForce2State();
             creature->clearOrigin();
             creature->syncSuperiorityPool();
@@ -9880,7 +9947,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                        p.id == sw5e::kStrokeOfLuckPoolId ||
                        p.id == sw5e::kOverwhelmingPresencePoolId ||
                        p.id == sw5e::kChannelForcePoolId ||
-                       p.id == sw5e::kSecondWindPoolId;
+                       p.id == sw5e::kSecondWindPoolId ||
+                       p.id == sw5e::kTechPointsPoolId;
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);

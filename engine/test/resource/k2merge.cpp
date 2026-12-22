@@ -305,15 +305,16 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(48u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellAlign1StartRow + 2, ownSpellEndRow());
+    EXPECT_EQ(53u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellGear1StartRow + 5, ownSpellEndRow());
     EXPECT_EQ(50u, ownFeatRegistry().size());
     EXPECT_EQ(kOwnFeatProg1StartRow + 9, ownFeatEndRow());
 
     std::vector<std::string> spellCols {
         "label", "name", "spelldesc", "iconresref", "usertype", "category",
         "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
-        "goodevil", "guardian", "consular", "sentinel", "weapmstr", "jedimaster", "watchman", "marauder", "sithlord", "assassin"};
+        "goodevil", "guardian", "consular", "sentinel", "weapmstr", "jedimaster", "watchman", "marauder", "sithlord", "assassin",
+        "itemtargeting"};
     std::vector<TwoDA::Row> spellRows;
     for (int i = 0; i < 60; ++i) {
         spellRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
@@ -437,6 +438,47 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("E", spellRows[kOwnSpellAlign1StartRow + 1].values[13]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 178), spellRows[kOwnSpellAlign1StartRow + 1].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 179), spellRows[kOwnSpellAlign1StartRow + 1].values[2]);
+    // GEAR-1: Forged Wrist Gadget rows (`spells.2da` rows 348..352, usertype=6)
+    EXPECT_EQ("GADGET_JUMP_JET", spellRows[kOwnSpellGear1StartRow + 0].values[0]);
+    EXPECT_EQ("6", spellRows[kOwnSpellGear1StartRow + 0].values[4]);
+    EXPECT_EQ("****", spellRows[kOwnSpellGear1StartRow + 0].values[5]);
+    EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 0].values[9]);
+    EXPECT_EQ("P", spellRows[kOwnSpellGear1StartRow + 0].values[10]);
+    EXPECT_EQ("1", spellRows[kOwnSpellGear1StartRow + 0].values[23]); // itemtargeting -> Defensive slot 2
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 180), spellRows[kOwnSpellGear1StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 181), spellRows[kOwnSpellGear1StartRow + 0].values[2]);
+
+    EXPECT_EQ("GADGET_WIRE_TOW", spellRows[kOwnSpellGear1StartRow + 1].values[0]);
+    EXPECT_EQ("6", spellRows[kOwnSpellGear1StartRow + 1].values[4]);
+    EXPECT_EQ("0x8000", spellRows[kOwnSpellGear1StartRow + 1].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellGear1StartRow + 1].values[9]);
+    EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 1].values[23]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 182), spellRows[kOwnSpellGear1StartRow + 1].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 183), spellRows[kOwnSpellGear1StartRow + 1].values[2]);
+
+    EXPECT_EQ("GADGET_OVERLOAD", spellRows[kOwnSpellGear1StartRow + 2].values[0]);
+    EXPECT_EQ("6", spellRows[kOwnSpellGear1StartRow + 2].values[4]);
+    EXPECT_EQ("0x8000", spellRows[kOwnSpellGear1StartRow + 2].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellGear1StartRow + 2].values[9]);
+    EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 2].values[23]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 184), spellRows[kOwnSpellGear1StartRow + 2].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 185), spellRows[kOwnSpellGear1StartRow + 2].values[2]);
+
+    EXPECT_EQ("GADGET_KOLTO_DISPENSER", spellRows[kOwnSpellGear1StartRow + 3].values[0]);
+    EXPECT_EQ("6", spellRows[kOwnSpellGear1StartRow + 3].values[4]);
+    EXPECT_EQ("****", spellRows[kOwnSpellGear1StartRow + 3].values[5]);
+    EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 3].values[9]);
+    EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 3].values[23]); // Healing slot 1
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 186), spellRows[kOwnSpellGear1StartRow + 3].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 187), spellRows[kOwnSpellGear1StartRow + 3].values[2]);
+
+    EXPECT_EQ("GADGET_TARGET_LOCK", spellRows[kOwnSpellGear1StartRow + 4].values[0]);
+    EXPECT_EQ("6", spellRows[kOwnSpellGear1StartRow + 4].values[4]);
+    EXPECT_EQ("0x8000", spellRows[kOwnSpellGear1StartRow + 4].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellGear1StartRow + 4].values[9]);
+    EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 4].values[23]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 188), spellRows[kOwnSpellGear1StartRow + 4].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 189), spellRows[kOwnSpellGear1StartRow + 4].values[2]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 

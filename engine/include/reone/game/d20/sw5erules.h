@@ -484,6 +484,25 @@ constexpr char kAlignInvincibilityPoolId[] = "align_invincibility";
 constexpr char kAlignLayOnHandsPoolId[] = "align_lay_on_hands";
 constexpr char kAlignRecoveryPoolId[] = "align_recovery";
 
+/**
+ * GEAR-1: Tech Gadget Framework constants and Tech Point rules.
+ */
+constexpr char kTechPointsPoolId[] = "tech_points";
+constexpr float kGadgetOverloadRadiusMeters = 4.5f;
+constexpr float kGadgetOverloadPushMeters = 3.0f;
+constexpr float kGadgetWireTowMaxRangeMeters = 18.0f;
+constexpr float kGadgetWireTowMaxPullMeters = 7.5f;
+constexpr float kGadgetKoltoRadiusMeters = 1.5f;
+constexpr float kGadgetKoltoDurationSeconds = 30.0f;
+constexpr float kGadgetKoltoPulseIntervalSeconds = kRoundSeconds;
+constexpr float kGadgetTargetLockMaxRangeMeters = 28.0f;
+constexpr float kGadgetTargetLockDurationSeconds = 1800.0f;
+constexpr float kGadgetJumpJetStepMeters = 1.5f;
+
+int techPointPoolMax(int characterLevel, int intModifier, bool isTechSpecialist);
+int gadgetKoltoMaxHeals(int intModifier);
+float gadgetJumpJetDashMeters(int intModifier, int extraPowerLevels);
+
 } // namespace sw5e
 
 } // namespace game

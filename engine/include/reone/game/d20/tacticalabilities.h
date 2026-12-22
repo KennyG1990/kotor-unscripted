@@ -34,6 +34,7 @@ class CreatureAttributes;
 class Effect;
 struct EffectInstance;
 class Game;
+class Item;
 class Object;
 class Spell;
 
@@ -193,6 +194,16 @@ constexpr int kAlignRecovery = 347;
 constexpr int kFirstAlignAbility = kAlignLayOnHands;
 constexpr int kLastAlignAbility = kAlignRecovery;
 
+// GEAR-1: Tech Gadget Framework action rows (`spells.2da` rows 348..352; 353..357 reserved).
+constexpr int kGadgetJumpJet = 348;
+constexpr int kGadgetWireTow = 349;
+constexpr int kGadgetOverload = 350;
+constexpr int kGadgetKoltoDispenser = 351;
+constexpr int kGadgetTargetLock = 352;
+constexpr int kFirstGadgetSpell = kGadgetJumpJet;
+constexpr int kLastPhase1GadgetSpell = kGadgetTargetLock;
+constexpr int kGadgetRowMax = 357;
+
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
 constexpr float kTutaminisAbsorbFraction = 0.65f;
@@ -216,6 +227,23 @@ inline bool isAlignmentBoonAbility(int spellId) {
     return spellId >= kFirstAlignAbility && spellId <= kLastAlignAbility;
 }
 
+inline bool isGadgetSpell(int spellId) {
+    return spellId >= kFirstGadgetSpell && spellId <= kLastPhase1GadgetSpell;
+}
+
+inline int gadgetBasePowerLevel(int spellId) {
+    switch (spellId) {
+    case kGadgetWireTow:
+    case kGadgetKoltoDispenser:
+        return 2;
+    case kGadgetJumpJet:
+    case kGadgetOverload:
+    case kGadgetTargetLock:
+    default:
+        return 1;
+    }
+}
+
 inline bool isNormalSpeedCustomAbility(int spellId) {
     return spellId == kSecondWind;
 }
@@ -224,7 +252,8 @@ inline bool isCustomAbility(int spellId) {
     return (spellId >= kFirstAbility && spellId <= kLastAbility) ||
            isCombat6Ability(spellId) ||
            isDestinyAbility(spellId) ||
-           isAlignmentBoonAbility(spellId);
+           isAlignmentBoonAbility(spellId) ||
+           isGadgetSpell(spellId);
 }
 
 inline bool isForce2Spell(int spellId) {
@@ -467,7 +496,11 @@ struct EmpowerCastContext {
     uint8_t appliedMask {0};
     float effectiveRange {0.0f};
     std::shared_ptr<Object> twinnedTarget;
+    const Item *castItem {nullptr};
 };
+
+/** GEAR-1: advance active Kolto Dispenser mist heals on `caster` (calls pulse & clears when spent/expired). */
+void tickKoltoDispenserZone(Game &game, Creature &caster, float dt);
 
 AbilityExecResult executeCustomAbility(
     Game &game,

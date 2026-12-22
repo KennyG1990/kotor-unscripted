@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-22",
+  "spec": "GEAR-1 (#197)",
+  "title": "Tech Gadget Framework for Non-Force Classes (Phase 2)",
+  "issue": 197,
+  "branch": "gemini/gear-1-phase2",
+  "base_commit": "19d8daf91d6540563ecd5fb7d69f985431d93856",
+  "engine_sha256": "0464c64ca41ae813afc79a1db116e38110f8afc8d78246b2e9ca76bcfaf06035",
+  "challenger_r1_fixes": [
+    "Added isDebilitated() guard to CastSpellAtObjectAction and executeCustomAbility for all GEAR-1 gadgets, and aligned Shocked onInstantAbilityUsed() attack-round forfeit across instant gadgets.",
+    "Recorded landed maneuver primer via recordLandedManeuver in Wire Tow (349) and Overload (350) so live coopsandbox step_bundle guest_actions drives _poll_force_combos / TECH_PRIMER_SPELLS.",
+    "Added CharacterSheet Tag 5 techPointsCurrent/techPointsMax wire replication, setChargePoolSynced after refreshEquippedItems, client syncTechPointsPool guard, ActionBar fallback tooltip calculation, and inactive weapon-set exclusion in clientHostItemId.",
+    "Cleared kTechPointsPoolId from live creature charge pools during coopsandbox respec before syncSuperiorityPool so drained TP resets cleanly to Lv-1 max."
+  ],
+  "challenger_r2_fix": [
+    "Raised shared wire pool cap to net::kMaxGuestChargePoolValue (200) across CharacterSheet Tag 5, GuestCharacter Tag 4 GuestChargePool, and coopsandbox charge_pool so Lv 48-50 TechSpecialist (>= 100 TP, e.g. 102/102) round-trips without rejection, and clamped max before current in coopCharacterSheet and hostSyncGuest so current > max is impossible even at synthetic bounds (240 -> 200/200)."
+  ],
+  "challenger_r3_fix": [
+    "Raised Creature::setChargePools cap from 99 to net::kMaxGuestChargePoolValue (200) for both pool.max and kept.refillAmount, moved syncSuperiorityPool() after equipment application in Creature::loadFromGff (deserializeOwnedItemsAndEquipment) and CoopSession::hostSpawnGuest (after refreshEquippedItems and chargePools restoration), and added inbound spent-TP (0/102 -> Short Rest -> 102/102) tests in coopnet.cpp and modulesnapshot.cpp."
+  ],
+  "cpp_tests": {
+    "full_suite": {
+      "command": "tests.exe --gmock_verbose=error --gtest_brief=1",
+      "passed": 4408,
+      "skipped": 13,
+      "failed": 0,
+      "total": 4421,
+      "suites": 641
+    },
+    "targeted_shuffle_3x": {
+      "command": "tests.exe --gmock_verbose=error --gtest_filter=\"*CraftForge*:*K2Merge*:*NetRoundTrip*:*CoopNet*:*CoopDedicated*:*Tactical*:*Gear1*:*SnapshotFixture*\" --gtest_shuffle --gtest_repeat=3 --gtest_brief=1",
+      "passed_per_repeat": 225,
+      "repeats": 3,
+      "passed_total": 675,
+      "failed": 0
+    }
+  },
+  "python_tests": {
+    "command": "python -m pytest tests/test_gear1_tech_gadgets.py tests/test_gear_attunement.py tests/test_mmo_crafting.py tests/test_bank_state.py tests/test_mmo_economy_and_comlink.py tests/test_craft6_cosmetics_reforge_sets.py tests/test_craft8_crystal_grades.py tests/test_spec_sheets.py -q",
+    "passed": 73,
+    "failed": 0,
+    "skipped": 0,
+    "duration_sec": 51.22
+  },
+  "balance_audit": {
+    "command": "python tools/crafting_balance_audit.py",
+    "findings": []
+  },
+  "live_probe": {
+    "module": "danm14aa",
+    "clients": 2,
+    "passed": 12,
+    "failed": 0,
+    "checks": {
+      "negative_forge_item_rejections": {
+        "force_pull_305": true,
+        "vanilla_16": true,
+        "phase2_353": true,
+        "dup_activate": true,
+        "bad_power": true
+      },
+      "tech_points_pool": {
+        "scout_lv10_int14": [12, 12],
+        "tech_specialist_lv10_int14": [22, 22]
+      },
+      "inventory_json_fields": {
+        "overload_activateSpell": 350,
+        "overload_powerLevel": 1,
+        "jump_jet_activateSpell": 348,
+        "jump_jet_equipped": true
+      },
+      "client_coopgear": {
+        "has_worn_guard": true,
+        "has_bag_attack": true
+      },
+      "overload_350": {
+        "tp_after": 10,
+        "foe_hp_before": 800,
+        "foe_hp_after": 791,
+        "item_preserved": true,
+        "saw_ov_bundle": true,
+        "primed_spell": 350,
+        "primed_kind": "tech",
+        "ally_combo": true
+      },
+      "jump_jet_348": {
+        "moved_m": 3.0,
+        "tp_after": 8
+      },
+      "kolto_dispenser_351": {
+        "tp_after": 5,
+        "concentration_spell": 351,
+        "kolto_dispenser_active": true,
+        "heals_remaining": 2,
+        "living_party_ally_hp": [20, 25],
+        "allied_droid_hp": [40, 40],
+        "droid_enemy_of_caster": false
+      },
+      "target_lock_352": {
+        "tp_after": 3,
+        "kolto_dispenser_active": false,
+        "concentration_spell": 352,
+        "target_lock_target": 277
+      },
+      "wire_tow_349": {
+        "tp_after": 0,
+        "target_lock_target": 0,
+        "concentration_spell": 349,
+        "saw_wt_bundle": true
+      },
+      "insufficient_tp_refusal": {
+        "tp_before": 0,
+        "tp_after": 0,
+        "foe_hp_unchanged": [520, 520]
+      },
+      "vault_export": {
+        "payload_present": true,
+        "b64_length": 732
+      },
+      "short_rest_refill": {
+        "rested": true,
+        "short_rests": 1,
+        "tech_points_before": 0,
+        "tech_points_after": 12,
+        "tech_points_max": 12
+      }
+    }
+  },
+  "visual_frames": [
+    {
+      "filename": "gear1_actionbar_live.png",
+      "resolution": [1920, 1080],
+      "bytes": 4318550,
+      "mean_rgb": [78.0, 51.0, 33.6],
+      "non_black": true,
+      "visual_inspection": "PASS - 1080p Dantooine courtyard render with Action Bar slots 1 & 2 populated and Overload (-2 TP) + Tempest Chain combo logged in chat"
+    },
+    {
+      "filename": "gear1_jumpjet_live.png",
+      "resolution": [1920, 1080],
+      "bytes": 4262663,
+      "mean_rgb": [75.9, 50.9, 34.2],
+      "non_black": true,
+      "visual_inspection": "PASS - 1080p render showing 3.0m Jump Jet displacement toward target with energy tracer VFX and combat log confirmation"
+    }
+  ],
+  "regressions": {
+    "smoke_free": {
+      "passed": 32,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "smoke_story": {
+      "passed": 24,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "friend_seat": {
+      "passed": 9,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "orphan_engine_processes": 0
+  },
+  "challenger_review": {
+    "round": 4,
+    "status": "approved",
+    "verdict": "APPROVE",
+    "blocking_findings": 0
+  }
+}

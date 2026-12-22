@@ -1885,6 +1885,11 @@ std::vector<uint8_t> encode(const CharacterSheet &m) {
         w.u8(m.alignBoonFlags);
         w.u16(m.alignMasterySpell);
     }
+    if (m.techPointsMax > 0 || m.techPointsCurrent > 0) {
+        w.u8(5);
+        w.u8(m.techPointsCurrent);
+        w.u8(m.techPointsMax);
+    }
     return w.take();
 }
 
@@ -1951,6 +1956,7 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
     bool sawOrigin = false;
     bool sawDestiny = false;
     bool sawAlignBoon = false;
+    bool sawTechPoints = false;
     while (r.ok() && r.remaining() > 0) {
         uint8_t tag = r.u8();
         if (tag == 1 && !sawCraft) {
@@ -1997,6 +2003,14 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
                 lightBoon > 3u || darkBoon > 5u ||
                 (out.alignBoonFlags == 0 && out.alignMasterySpell == 0) ||
                 (out.alignMasterySpell != 0 && darkBoon != 5u)) {
+                return false;
+            }
+        } else if (tag == 5 && !sawTechPoints) {
+            sawTechPoints = true;
+            out.techPointsCurrent = r.u8();
+            out.techPointsMax = r.u8();
+            if (!r.ok() || out.techPointsMax == 0 || out.techPointsMax > kMaxGuestChargePoolValue ||
+                out.techPointsCurrent > out.techPointsMax) {
                 return false;
             }
         } else {
@@ -2254,7 +2268,8 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
                     pool.refill = r.u8();
                     pool.amount = r.u8();
                     if (!r.ok() || pool.id.empty() || pool.id.size() > 32 || !validText(pool.id) || pool.max == 0 ||
-                        pool.max > 99 || pool.current > pool.max || pool.refill > 1 || pool.amount > 99) {
+                        pool.max > kMaxGuestChargePoolValue || pool.current > pool.max || pool.refill > 1 ||
+                        pool.amount > kMaxGuestChargePoolValue) {
                         return false;
                     }
                     out.chargePools.push_back(std::move(pool));
