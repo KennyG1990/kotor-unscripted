@@ -343,10 +343,16 @@ void ModelSceneNode::update(float dt) {
         }
         return;
     }
+    if (!_culled && _hitstopTimer <= 0.0f) {
+        restoreFootPlantBasePose(_footPlant);
+    }
     SceneNode::update(dt);
     updateAnimations(dt);
     // Animation sets the references back to their keyed places.
     applyReferenceAim();
+    if (_footPlantEnabled && !_culled && _hitstopTimer <= 0.0f) {
+        applyFootPlanting(*this, dt, _footPlant);
+    }
 }
 
 void ModelSceneNode::renderLeafs(IRenderPass &pass, const std::vector<SceneNode *> &leafs) {
@@ -781,7 +787,8 @@ void ModelSceneNode::playBase(Animation &anim, std::shared_ptr<LipAnimation> lip
     case AnimationBlendMode::Single:
         // In Single mode, clear channels and add animation on top. The pose
         // jumps to the new clip: no blend from the old pose (render interp).
-        interp::snapBelow(*this);
+        restoreFootPlantBasePose(_footPlant);
+    interp::snapBelow(*this);
         _animChannels.clear();
         _animChannels.push_front(AnimationChannel(anim, lipAnim, properties));
         break;
@@ -816,7 +823,8 @@ void ModelSceneNode::playBase(Animation &anim, std::shared_ptr<LipAnimation> lip
         // channels: they are kept apart, above the base.)
         AnimationChannel channel(anim, lipAnim, properties);
         if (_animBlendMode != AnimationBlendMode::Overlay) {
-            interp::snapBelow(*this);
+            restoreFootPlantBasePose(_footPlant);
+    interp::snapBelow(*this);
             _animChannels.clear();
         } else if (properties.flags & AnimationFlags::newOverlaySet) {
             // The same clip without lip sync goes on from where it was: a
@@ -935,6 +943,7 @@ bool ModelSceneNode::restartAnimation(const std::string &name) {
     channel->time = 0.0f;
     channel->stateByNodeNumber.clear();
     channel->finished = false;
+    restoreFootPlantBasePose(_footPlant);
     interp::snapBelow(*this);
     return true;
 }
@@ -993,7 +1002,8 @@ void ModelSceneNode::updateAnimations(float dt) {
     if (!_culled && !graphics::isNoGpuMode()) {
         if (_culledLastTick) {
             // The pose last drawn is stale: do not blend from it.
-            interp::snapBelow(*this);
+            restoreFootPlantBasePose(_footPlant);
+    interp::snapBelow(*this);
         }
         if (_hitstopTimer > 0.0f) {
             _hitstopTimer = std::max(0.0f, _hitstopTimer - std::max(0.0f, dt));
@@ -1506,6 +1516,7 @@ void ModelSceneNode::setAnimationTime(float time) {
     }
     auto &channel = _animChannels.front();
     channel.time = time;
+    restoreFootPlantBasePose(_footPlant);
     interp::snapBelow(*this);
     bool looped = (channel.properties.flags & AnimationFlags::loop) != 0;
     bool frozen = channel.freeze;
@@ -1533,6 +1544,7 @@ std::string ModelSceneNode::activeAnimationName() const {
 }
 
 void ModelSceneNode::setModel(Model &model) {
+    _footPlant.reset();
     interp::snapTree(*this);
     _children.clear();
 

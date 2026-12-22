@@ -1,0 +1,108 @@
+{
+  "spec": "KJK-T2-2A",
+  "issue": "#16",
+  "date": "2026-12-22",
+  "branch": "gemini/kjk-t2-2a",
+  "base_commit": "1cb13931eecda04794615f009244ac90699dc7f6",
+  "changed_files": [
+    "docs/specs/kjk-t2-2a-slope-foot-planting.md",
+    "engine/include/reone/scene/footplant.h",
+    "engine/include/reone/scene/node/model.h",
+    "engine/src/libs/scene/CMakeLists.txt",
+    "engine/src/libs/scene/footplant.cpp",
+    "engine/src/libs/scene/node/model.cpp",
+    "engine/test/CMakeLists.txt",
+    "engine/test/scene/footplant.cpp",
+    "validation/2026-12-22-kjk-t2-2a-verification.json"
+  ],
+  "cpp_gtest": {
+    "unit_filter": "*FootPlant*",
+    "unit_ran": 6,
+    "unit_passed": 6,
+    "unit_failed": 0,
+    "unit_skipped": 0,
+    "unit_duration_ms": 5,
+    "focused_filter": "*FootPlant*:*SceneInitializer*:*Interp*:*Model*:*Determinism*",
+    "focused_ran": 68,
+    "focused_passed": 67,
+    "focused_failed": 0,
+    "focused_skipped_preexisting": 1,
+    "focused_duration_ms": 1886,
+    "full_suites_ran": 633,
+    "full_ran": 4276,
+    "full_passed": 4263,
+    "full_failed": 0,
+    "full_skipped_preexisting": 13,
+    "full_duration_ms": 111680
+  },
+  "live_opengl_verification": {
+    "zone": "danm13 (Enhanced K1+K2, 1280x720, deterministic tickgate)",
+    "orphans": 0,
+    "checks": [
+      {
+        "name": "flat courtyard baseline renders cleanly",
+        "passed": true,
+        "capture": "kjk_t2_2a_flat_baseline.png",
+        "pos": [188.31, 78.84, 12.621],
+        "mean_rgb": [106.6, 80.4, 49.6]
+      },
+      {
+        "name": "32.7 deg courtyard ramp renders non-black with settled character",
+        "passed": true,
+        "capture": "kjk_t2_2a_ramp_sideways.png",
+        "pos": [97.631, 24.569, 4.945],
+        "mean_rgb": [81.0, 59.7, 33.7]
+      },
+      {
+        "name": "19.7 deg Jedi Council stairs render cleanly",
+        "passed": true,
+        "capture": "kjk_t2_2a_stairs_front.png",
+        "pos": [68.55, 48.81, 4.961],
+        "mean_rgb": [76.7, 36.5, 16.2]
+      },
+      {
+        "name": "non-biped astromech droid on ramp renders cleanly without distortion",
+        "passed": true,
+        "capture": "kjk_t2_2a_nonbiped_droid.png",
+        "pos": [97.631, 24.569, 4.945],
+        "mean_rgb": [72.4, 53.0, 30.3]
+      },
+      {
+        "name": "kneeling bypass pose on ramp renders cleanly",
+        "passed": true,
+        "capture": "kjk_t2_2a_seated_bypass.png",
+        "pos": [97.631, 24.569, 4.945],
+        "mean_rgb": [80.1, 59.5, 33.7]
+      },
+      {
+        "name": "zero orphan engine processes",
+        "passed": true,
+        "orphans": 0
+      }
+    ],
+    "captures": [
+      "kjk_t2_2a_flat_baseline.png",
+      "kjk_t2_2a_ramp_sideways.png",
+      "kjk_t2_2a_stairs_front.png",
+      "kjk_t2_2a_nonbiped_droid.png",
+      "kjk_t2_2a_seated_bypass.png"
+    ]
+  },
+  "coop_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "orphans": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "orphans": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "orphans": 0
+    }
+  }
+}
