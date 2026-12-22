@@ -726,7 +726,7 @@ float customAbilityCastRange(int spellId, float spellRange) {
     if (spellId == kGuardianGuard) {
         return std::max(0.5f, sw5e::kGuardianGuardCastRangeMeters - 0.5f);
     }
-    if (spellId == kBeaconOfHope) {
+    if (spellId == kBeaconOfHope || isDestinyAbility(spellId)) {
         return 0.0f;
     }
     return spellRange;
@@ -871,6 +871,13 @@ int abilityFromName(const std::string &name) {
     if (key == "343" || key == "second_wind" || key == "sw_second_wind") {
         return kSecondWind;
     }
+    if (key == "344" || key == "call_on_destiny" || key == "destiny" || key == "sw_call_on_destiny") {
+        return kCallOnDestiny;
+    }
+    if (key == "345" || key == "destiny_channel_force" || key == "destiny_fp" ||
+        key == "sw_destiny_channel_force") {
+        return kDestinyChannelForce;
+    }
     return 0;
 }
 
@@ -948,6 +955,10 @@ const char *abilityName(int spellId) {
         return "Channel for Force Points";
     case kSecondWind:
         return "Second Wind";
+    case kCallOnDestiny:
+        return "Call on Destiny";
+    case kDestinyChannelForce:
+        return "Destiny: Channel Force";
     default:
         return "Ability";
     }
@@ -994,6 +1005,8 @@ float cooldownSeconds(int spellId) {
     case kGuardianGuard:
     case kChannelForcePoints:
     case kSecondWind:
+    case kCallOnDestiny:
+    case kDestinyChannelForce:
         return 0.0f;
     case kDuelistFeint:
     case kSteadyAim:
@@ -2853,6 +2866,127 @@ AbilityExecResult executeCustomAbility(
         return {true, "ok"};
     }
 
+    case kCallOnDestiny:
+    case kDestinyChannelForce: {
+        // PROG-2: Host-authoritative & completely inert unless configured via coopsandbox destiny.
+        if (!caster.destinyConfigured()) {
+            return {false, "destiny_inactive"};
+        }
+        if (caster.isDebilitated()) {
+            return {false, "unavailable"};
+        }
+        if (caster.destinyWindowRemaining() > 0.0f) {
+            game.floatingText().addMessage(caster, "Destiny window active");
+            return {false, "window_active"};
+        }
+        std::string mode;
+        std::shared_ptr<Creature> tgtCreature;
+        uint32_t resolvedTargetId = caster.id();
+        float targetDistance = 0.0f;
+        const bool targetAlive = true;
+
+        if (spellId == kDestinyChannelForce) {
+            if (!isForceCapable(caster.attributes()) && caster.maxForcePoints() <= 0) {
+                game.floatingText().addMessage(caster, "Requires Force Sensitivity");
+                return {false, "not_force_user"};
+            }
+            mode = "force_points";
+        } else if (!target || target.get() == &caster) {
+            mode = "self";
+        } else {
+            tgtCreature = std::dynamic_pointer_cast<Creature>(target);
+            if (!tgtCreature || !tgtCreature->isRuntimeLive() || tgtCreature->plotFlag()) {
+                return {false, "invalid_target"};
+            }
+            const auto &reputes = game.services().game.reputes;
+            if (reputes.phasesConflict(caster.id(), tgtCreature->id())) {
+                return {false, "invalid_target"};
+            }
+            bool hostile = isEnemyBetween(game, caster, *tgtCreature);
+            if (!hostile && reputes.isPvpGuest(caster.id()) && reputes.isPvpGuest(tgtCreature->id()) &&
+                !reputes.sameCustomParty(caster.id(), tgtCreature->id())) {
+                if (!reputes.canPvpEngage(caster, *tgtCreature, /*allowBreakSourceGrace=*/true)) {
+                    return {false, "invalid_target"};
+                }
+                hostile = true;
+            }
+            if (hostile) {
+                if (tgtCreature->isDead()) {
+                    return {false, "target_dead"};
+                }
+                mode = "enemy";
+                resolvedTargetId = tgtCreature->id();
+                targetDistance = glm::distance(caster.position(), tgtCreature->position());
+            } else {
+                const bool friendly = game.coop() ? isCoopAllyOf(game, caster, *tgtCreature)
+                                                  : isAllyBetween(game, caster, *tgtCreature);
+                if (!friendly) {
+                    return {false, "invalid_target"};
+                }
+                if (tgtCreature->isDead() || tgtCreature->isReplicaDowned()) {
+                    game.floatingText().addMessage(caster, "Ally is down (point kept)");
+                    return {false, "ally_dead"};
+                }
+                targetDistance = glm::distance(caster.position(), tgtCreature->position());
+                if (targetDistance > sw5e::kDestinyAllyReachMeters) {
+                    game.floatingText().addMessage(caster, "Ally out of reach (1.5 m)");
+                    return {false, "ally_out_of_reach"};
+                }
+                mode = "ally";
+                resolvedTargetId = tgtCreature->id();
+            }
+        }
+
+        if (caster.destinyFinal()) {
+            if (caster.destinyFinalCooldownRemaining() > 0.0f) {
+                game.floatingText().addMessage(caster, "Destiny round cooldown");
+                return {false, "final_round_cooldown"};
+            }
+        } else if (!caster.hasDestinyPoint()) {
+            game.floatingText().addMessage(caster, "No Destiny Point");
+            return {false, "no_destiny_point"};
+        }
+
+        caster.commitDestinySpend(sw5e::kDestinySpendWindowSeconds, sw5e::kDestinyFinalCooldownSeconds);
+        if (mode == "self") {
+            caster.activateDestinySelfAdvantage(sw5e::kDestinySpendWindowSeconds);
+            addCombatFlashRing(game, "prog2_destiny_self_" + std::to_string(caster.id()),
+                               caster.position(), 1.6f, glm::vec3(1.0f, 0.85f, 0.25f), 0.5f);
+            game.floatingText().addMessage(caster, "CALL ON DESTINY!");
+            emitHostLog(game, &caster, nullptr,
+                        caster.name() + " calls on Destiny (Advantage on next attack or save)");
+        } else if (mode == "enemy") {
+            tgtCreature->activateDestinyDisadvantage(sw5e::kDestinySpendWindowSeconds);
+            addCombatFlashRing(game, "prog2_destiny_enemy_" + std::to_string(tgtCreature->id()),
+                               tgtCreature->position(), 1.5f, glm::vec3(0.95f, 0.40f, 0.15f), 0.5f);
+            game.floatingText().addMessage(*tgtCreature, "DESTINY DISADVANTAGE!");
+            emitHostLog(game, &caster, tgtCreature.get(),
+                        caster.name() + " calls on Destiny against " + tgtCreature->name() + " (Disadvantage)");
+        } else if (mode == "ally") {
+            caster.activateDestinyGuard(tgtCreature->id(), sw5e::kDestinySpendWindowSeconds);
+            addCombatFlashRing(game, "prog2_destiny_ally_" + std::to_string(tgtCreature->id()),
+                               tgtCreature->position(), 1.5f, glm::vec3(0.45f, 0.85f, 1.0f), 0.5f);
+            game.floatingText().addMessage(caster, "DESTINY GUARD!");
+            emitHostLog(game, &caster, tgtCreature.get(),
+                        caster.name() + " steps in by Destiny to intercept for " + tgtCreature->name());
+        } else {
+            const int beforeFp = caster.currentForce();
+            const int gainFp = sw5e::pointsToForcePoints(sw5e::kDestinyChannelSw5eForcePoints);
+            const int afterFp = std::min(caster.maxForcePoints(), beforeFp + gainFp);
+            caster.setCurrentForcePoints(afterFp);
+            const int netFp = std::max(0, afterFp - beforeFp);
+            addCombatFlashRing(game, "prog2_destiny_fp_" + std::to_string(caster.id()),
+                               caster.position(), 1.5f, glm::vec3(0.35f, 0.85f, 1.0f), 0.5f);
+            game.floatingText().addMessage(caster, "DESTINY CHANNEL (+" + std::to_string(netFp) + " FP)");
+            emitHostLog(game, &caster, nullptr,
+                        caster.name() + " channels Destiny (+" + std::to_string(netFp) + " FP)");
+        }
+        if (auto *coop = game.coop(); coop && coop->isHost()) {
+            coop->onDestinySpend(caster, mode, resolvedTargetId, targetDistance, targetAlive);
+        }
+        return {true, mode};
+    }
+
     default:
         return {false, "unknown"};
     }
@@ -3626,6 +3760,54 @@ bool tryRedirectProtectionDamage(
     }
     defender.markProtectionRedirected();
     outGuardian = std::move(bestGuardian);
+    return true;
+}
+
+bool tryRedirectDestinyDamage(
+    Game &game,
+    Creature &defender,
+    const Object *attacker,
+    int incomingDamage,
+    std::shared_ptr<Creature> &outProtector) {
+    outProtector.reset();
+    if (incomingDamage <= 0 || defender.isDead() || defender.isReplicaDowned()) {
+        return false;
+    }
+    auto module = game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return false;
+    }
+    std::shared_ptr<Creature> bestProtector;
+    uint32_t bestId = std::numeric_limits<uint32_t>::max();
+    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+        auto cand = std::static_pointer_cast<Creature>(obj);
+        if (!cand || cand.get() == &defender || cand.get() == attacker ||
+            !cand->isRuntimeLive() || cand->isDead() || cand->isReplicaDowned() ||
+            cand->currentHitPoints() <= 0) {
+            continue;
+        }
+        if (cand->destinyGuardTargetId() != defender.id() || cand->destinyGuardSeconds() <= 0.0f) {
+            continue;
+        }
+        if (glm::distance(cand->position(), defender.position()) > sw5e::kDestinyAllyReachMeters) {
+            continue;
+        }
+        const bool friendly = game.coop() ? isCoopAllyOf(game, *cand, defender)
+                                          : isAllyBetween(game, *cand, defender);
+        if (!friendly) {
+            continue;
+        }
+        if (cand->id() < bestId) {
+            bestId = cand->id();
+            bestProtector = std::move(cand);
+        }
+    }
+    if (!bestProtector) {
+        return false;
+    }
+    bestProtector->consumeDestinyGuard();
+    outProtector = std::move(bestProtector);
     return true;
 }
 

@@ -280,7 +280,9 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
             if (tactical_abilities::isForce2Spell(spellId)) {
                 caster.recordForcePowerUsed(_spell->type);
             }
-            caster.onInstantAbilityUsed(); // COND-1: a Shocked caster loses its next attack round
+            if (!tactical_abilities::isDestinyAbility(spellId)) {
+                caster.onInstantAbilityUsed(); // COND-1: a Shocked caster loses its next attack round
+            }
         }
         finish(caster);
         return;

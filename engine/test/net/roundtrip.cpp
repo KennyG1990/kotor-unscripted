@@ -1641,6 +1641,49 @@ TEST(NetRoundTrip, character_sheet_origin_tag2_roundtrip_and_compat) {
         zeroMask.back() = 0;
         EXPECT_FALSE(decode(zeroMask, back));
     }
+
+    // 5. PROG-2 Destiny Tag 3 roundtrip, defaults, combined tags 1+2+3, and validation rejections
+    {
+        CharacterSheet plain = makeSheet();
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(plain), back));
+        EXPECT_EQ(0u, back.destinyFlags);
+        EXPECT_EQ(0u, back.destinySkillMask);
+        EXPECT_EQ(0u, back.destinyAllSavesBonus);
+
+        CharacterSheet dest = makeSheet();
+        dest.equipment[0].craft.craftId = "cr_dest_1";
+        dest.equipment[0].craft.makerMark = "Built";
+        dest.equipment[0].craft.durability = 100;
+        dest.originId = "soldier";
+        dest.originSkillMask = static_cast<uint8_t>((1u << 4) | (1u << 5));
+        dest.destinyFlags = 0x0Bu; // configured + point + final
+        dest.destinySkillMask = static_cast<uint8_t>(1u << 2);
+        dest.destinyAllSavesBonus = 1;
+        auto bytes = encode(dest);
+        ASSERT_TRUE(decode(bytes, back));
+        EXPECT_EQ("soldier", back.originId);
+        EXPECT_EQ(dest.destinyFlags, back.destinyFlags);
+        EXPECT_EQ(dest.destinySkillMask, back.destinySkillMask);
+        EXPECT_EQ(dest.destinyAllSavesBonus, back.destinyAllSavesBonus);
+
+        // Reject invalid upper bits, >5 save bonus, or all-zero redundant tag 3
+        CharacterSheet badFlags = makeSheet();
+        badFlags.destinyFlags = 0x10u;
+        EXPECT_FALSE(decode(encode(badFlags), back));
+
+        CharacterSheet badSaves = makeSheet();
+        badSaves.destinyFlags = 0x01u;
+        badSaves.destinyAllSavesBonus = 6;
+        EXPECT_FALSE(decode(encode(badSaves), back));
+
+        auto zeroTag3 = encode(makeSheet());
+        zeroTag3.push_back(3);
+        zeroTag3.push_back(0);
+        zeroTag3.push_back(0);
+        zeroTag3.push_back(0);
+        EXPECT_FALSE(decode(zeroTag3, back));
+    }
 }
 
 TEST(NetRoundTrip, guest_character_origin_tag6_roundtrip_and_compat) {

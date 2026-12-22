@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from .. import destiny as destiny_mod
 from .. import dynamic_quests as dq_mod
 from .. import mmo_comlink as comlink_mod
 from .. import mmo_crafting as craft_mod
@@ -98,6 +99,34 @@ class InteractionsMixin:
             pname = str(ev.get('player') or '').strip()
             role = str(ev.get('role') or '').strip()
             if not pname or cid is None:
+                continue
+            if role in ('destiny_spend', 'destiny_enemy_consumed'):
+                entry = next((c for c in clients if c.get('id') == cid), None)
+                character = (entry or {}).get('guest') or {}
+                if (not entry or admission.held(self, admission.character(entry))
+                        or admission.service_blocked(self, admission.character(entry))
+                        or entry.get('name', character.get('name')) != pname
+                        or not character.get('id') or ev.get('actorId') != character['id']):
+                    continue
+                char_name = str(character.get('name') or pname)
+                if role == 'destiny_spend':
+                    mode = str(ev.get('action') or '').strip().lower()
+                    alive = str(ev.get('tag') or 'alive').strip().lower() != 'dead'
+                    try:
+                        dist_m = float(ev.get('distance') or 0.0)
+                    except (TypeError, ValueError):
+                        dist_m = 0.0
+                    self._handle_destiny_spend_event(
+                        char_name, entry, mode, target_alive=alive, ally_distance_m=dist_m
+                    )
+                    destiny_mod.sync_destiny_to_engine(self, char_name, entry)
+                else:
+                    prec = self._ensure_player(char_name, mark_dirty=True)
+                    if destiny_mod.consume_enemy_point(prec):
+                        self._dirty_players.add(char_name)
+                        self._save_players(names=[char_name])
+                        self._say_to_player(char_name, entry, f"[DESTINY] {char_name}: Enemy claimed its Destiny Advantage against you.")
+                    destiny_mod.sync_destiny_to_engine(self, char_name, entry)
                 continue
             if role.startswith('event_chest_'):
                 manager = getattr(self, 'event_mgr', None)

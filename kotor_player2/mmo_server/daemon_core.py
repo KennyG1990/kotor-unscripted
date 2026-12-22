@@ -783,6 +783,8 @@ class DaemonCoreMixin:
             prec.get('awakened')
             or story_mod.class_group_of(prec) == 'force'
             or bool(g_cids & force_class_ids)
+            or bool(g_info.get('forceUser'))
+            or int(g_info.get('maxFp') or 0) > 0
         )
         res = destiny_mod.spend(
             prec,

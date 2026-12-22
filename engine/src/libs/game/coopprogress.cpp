@@ -848,6 +848,22 @@ CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed)
     sheet.activeForm = static_cast<uint16_t>(forms::isForm(creature.activeForm()) ? creature.activeForm() : forms::kNoForm);
     sheet.originId = creature.originId();
     sheet.originSkillMask = creature.originSkillMask();
+    uint8_t dFlags = 0;
+    if (creature.destinyConfigured()) {
+        dFlags |= 0x01u;
+    }
+    if (creature.hasDestinyPoint()) {
+        dFlags |= 0x02u;
+    }
+    if (creature.hasDestinyEnemyPoint()) {
+        dFlags |= 0x04u;
+    }
+    if (creature.destinyFinal()) {
+        dFlags |= 0x08u;
+    }
+    sheet.destinyFlags = dFlags;
+    sheet.destinySkillMask = creature.destinySkillMask();
+    sheet.destinyAllSavesBonus = static_cast<uint8_t>(std::clamp(creature.destinyAllSavesBonus(), 0, 5));
     for (const auto &[slot, item] : creature.equipment()) {
         if (!item || slot < 0 || slot > 255 || sheet.equipment.size() >= kMaxSheetEquipment) {
             continue;
@@ -897,6 +913,17 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
         creature.setOrigin(sheet.originId, sheet.originSkillMask);
     } else {
         creature.clearOrigin();
+    }
+    if (sheet.destinyFlags & 0x01u) {
+        creature.setDestinyState(
+            true,
+            (sheet.destinyFlags & 0x02u) != 0,
+            (sheet.destinyFlags & 0x04u) != 0,
+            (sheet.destinyFlags & 0x08u) != 0);
+        creature.setDestinySkillMask(sheet.destinySkillMask);
+        creature.setDestinyAllSavesBonus(sheet.destinyAllSavesBonus);
+    } else {
+        creature.clearDestinyState();
     }
     // Every equipment slot, by the client's own copy of the host's item.
     std::set<int> slots;

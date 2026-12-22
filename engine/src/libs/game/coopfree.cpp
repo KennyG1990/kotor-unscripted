@@ -99,6 +99,23 @@ constexpr int kAbilityCount = 6;
 constexpr uint64_t kGuestSyncTicks = 30;
 constexpr int32_t kMaxGuestCredits = 10000000;
 
+template <typename DestinyState>
+void snapshotDestinyTransient(const Creature &creature, DestinyState &st, double clockSec) {
+    st.windowUntilSec = creature.destinyWindowRemaining() > 0.0f
+                            ? (clockSec + creature.destinyWindowRemaining())
+                            : 0.0;
+    st.finalCooldownUntilSec = creature.destinyFinalCooldownRemaining() > 0.0f
+                                   ? (clockSec + creature.destinyFinalCooldownRemaining())
+                                   : 0.0;
+    st.selfAdvantageUntilSec = creature.hasDestinySelfAdvantage()
+                                   ? (clockSec + creature.destinySelfAdvantageRemaining())
+                                   : 0.0;
+    st.guardTargetId = creature.destinyGuardSeconds() > 0.0f ? creature.destinyGuardTargetId() : 0u;
+    st.guardUntilSec = creature.destinyGuardSeconds() > 0.0f
+                           ? (clockSec + creature.destinyGuardSeconds())
+                           : 0.0;
+}
+
 CreatureAttributes guestAttributes(Game &game, const GuestCharacter &guest) {
     auto &classes = game.services().game.classes;
     CreatureAttributes attributes;
@@ -149,6 +166,9 @@ void writeAttributes(const CreatureAttributes &attributes, GuestCharacter &guest
     }
     guest.spells.clear();
     for (auto spell : attributes.spells()) {
+        if (tactical_abilities::isDestinyAbility(static_cast<int>(spell))) {
+            continue;
+        }
         if (static_cast<int>(spell) >= 0 && guest.spells.size() < kMaxSheetEntries) {
             guest.spells.push_back(static_cast<uint16_t>(spell));
         }
@@ -236,7 +256,7 @@ GuestCharacter coopGuestFromCharacter(Game &game, const Character &character) {
 
 // Host
 
-std::string CoopSession::hostCheckGuest(const GuestCharacter &guest) const {
+std::string CoopSession::hostCheckGuest(const GuestCharacter &guest, bool trustedVault) const {
     // Design, "Guest characters": level within the cap, valid items, stats
     // consistent with its class and level.
     auto &services = _game.services().game;
@@ -250,9 +270,10 @@ std::string CoopSession::hostCheckGuest(const GuestCharacter &guest) const {
     if (level < 1 || level > kCoopGuestLevelCap) {
         return "level " + std::to_string(level) + " is outside 1-" + std::to_string(kCoopGuestLevelCap);
     }
+    const int capstoneHeadroom = trustedVault ? 4 : 2;
     for (int ability = 0; ability < kAbilityCount; ++ability) {
-        // 3-18 at creation, one point every fourth level, and item-free.
-        if (guest.abilities[ability] < 3 || guest.abilities[ability] > 18 + level / 4 + 2) {
+        // 3-18 at creation, one point every fourth level, and item-free (+PROG-1/+PROG-2 caps on trusted vault).
+        if (guest.abilities[ability] < 3 || guest.abilities[ability] > 18 + level / 4 + capstoneHeadroom) {
             return "ability score out of range";
         }
     }
@@ -509,6 +530,12 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
     // ORIGIN-1: hosts/servers assign backgrounds; clients cannot self-grant one on join.
     accepted.originId.clear();
     accepted.originSkillMask = 0;
+    // PROG-2: hosts/servers own Destiny action-bar rows; strip client-forged Destiny rows on join.
+    accepted.spells.erase(
+        std::remove_if(accepted.spells.begin(), accepted.spells.end(), [](uint16_t sid) {
+            return tactical_abilities::isDestinyAbility(static_cast<int>(sid));
+        }),
+        accepted.spells.end());
     auto why = hostCheckGuest(accepted);
     if (!why.empty()) {
         warn("Co-op: refused " + client.name + "'s character: " + why);
@@ -680,6 +707,7 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         creature->addBaseForcePoints(guest.baseFp);
         creature->setCurrentForcePoints(creature->maxForcePoints());
         creature->setXP(guest.xp);
+        hostApplyDestinyToGuest(client.name, creature.get(), &record->second);
         auto &unloaded = _unloadedGuestItems[client.name];
         unloaded.clear();
         for (const auto &entry : guest.items) {
@@ -919,6 +947,29 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         }
         guest.originId = creature->originId();
         guest.originSkillMask = creature->originSkillMask();
+        if (creature->destinyConfigured()) {
+            auto dit = _destinyState.find(boost::to_lower_copy(client.name));
+            if (dit != _destinyState.end() && dit->second.configured) {
+                dit->second.point = creature->hasDestinyPoint();
+                dit->second.enemyPoint = creature->hasDestinyEnemyPoint();
+                dit->second.finalActive = creature->destinyFinal();
+                dit->second.windowUntilSec = creature->destinyWindowRemaining() > 0.0f
+                                                 ? (_destinyClockSec + creature->destinyWindowRemaining())
+                                                 : 0.0;
+                dit->second.finalCooldownUntilSec = creature->destinyFinalCooldownRemaining() > 0.0f
+                                                        ? (_destinyClockSec + creature->destinyFinalCooldownRemaining())
+                                                        : 0.0;
+                dit->second.selfAdvantageUntilSec = creature->hasDestinySelfAdvantage()
+                                                        ? (_destinyClockSec + creature->destinySelfAdvantageRemaining())
+                                                        : 0.0;
+                dit->second.guardTargetId = creature->destinyGuardSeconds() > 0.0f ? creature->destinyGuardTargetId() : 0u;
+                dit->second.guardUntilSec = creature->destinyGuardSeconds() > 0.0f
+                                                ? (_destinyClockSec + creature->destinyGuardSeconds())
+                                                : 0.0;
+                dit->second.skillMask = creature->destinySkillMask();
+                dit->second.allSavesBonus = creature->destinyAllSavesBonus();
+            }
+        }
         guest.items.clear();
         for (const auto &[slot, item] : creature->equipment()) {
             auto resref = item ? itemResRef(*item) : std::string();
@@ -983,6 +1034,12 @@ void CoopSession::hostDespawnGuest(HostClient &client) {
     auto module = _game.module();
     if (creature && module && module->area()) {
         hostRememberAwaySpot(client, *creature);
+        if (creature->destinyConfigured()) {
+            auto dit = _destinyState.find(boost::to_lower_copy(client.name));
+            if (dit != _destinyState.end()) {
+                snapshotDestinyTransient(*creature, dit->second, _destinyClockSec);
+            }
+        }
         tactical_abilities::clearProjectedGuardianAuras(_game, *creature);
         creature->clearAllActions();
         module->area()->destroyObject(*creature);
@@ -3190,6 +3247,147 @@ bool parseSandboxInt(const std::string &s, int &val) {
 }
 
 } // namespace
+
+void CoopSession::hostApplyDestinyToGuest(const std::string &playerKey, Creature *creature, GuestCharacter *guest) {
+    (void)guest;
+    const std::string key = boost::to_lower_copy(boost::trim_copy(playerKey));
+    auto it = _destinyState.find(key);
+    const bool active = it != _destinyState.end() && it->second.configured;
+    const auto callId = static_cast<SpellType>(tactical_abilities::kCallOnDestiny);
+    const auto fpId = static_cast<SpellType>(tactical_abilities::kDestinyChannelForce);
+    const auto hasLoadedCall = _game.services().game.spells.get(callId) != nullptr;
+    const auto hasLoadedFp = _game.services().game.spells.get(fpId) != nullptr;
+
+    if (!active) {
+        if (creature) {
+            creature->clearDestinyState();
+            creature->attributes().removeSpell(callId);
+            creature->attributes().removeSpell(fpId);
+        }
+        return;
+    }
+
+    HostDestinyState &st = it->second;
+    bool forceUser = false;
+    if (creature) {
+        const bool wasConfigured = creature->destinyConfigured();
+        if (wasConfigured) {
+            snapshotDestinyTransient(*creature, st, _destinyClockSec);
+        }
+        forceUser = tactical_abilities::isForceCapable(creature->attributes()) || creature->maxForcePoints() > 0;
+        creature->setDestinyState(true, st.point, st.enemyPoint, st.finalActive);
+        if (!wasConfigured) {
+            creature->restoreDestinyTransientState(
+                static_cast<float>(std::max(0.0, st.windowUntilSec - _destinyClockSec)),
+                static_cast<float>(std::max(0.0, st.finalCooldownUntilSec - _destinyClockSec)),
+                static_cast<float>(std::max(0.0, st.selfAdvantageUntilSec - _destinyClockSec)),
+                st.guardUntilSec > _destinyClockSec ? st.guardTargetId : 0u,
+                static_cast<float>(std::max(0.0, st.guardUntilSec - _destinyClockSec)));
+        }
+        creature->setDestinySkillMask(st.skillMask);
+        creature->setDestinyAllSavesBonus(st.allSavesBonus);
+        if (hasLoadedCall) {
+            creature->attributes().addSpell(callId);
+        }
+        if (forceUser && hasLoadedFp) {
+            creature->attributes().addSpell(fpId);
+        } else {
+            creature->attributes().removeSpell(fpId);
+        }
+    }
+}
+
+void CoopSession::onDestinySpend(Creature &caster, const std::string &mode, uint32_t targetId, float distance, bool targetAlive) {
+    if (!isHost()) {
+        return;
+    }
+    HostClient *owner = nullptr;
+    for (auto &[connection, client] : _clients) {
+        (void)connection;
+        if (client.welcomed && (client.guestId == caster.id() || hostControlledId(client) == caster.id())) {
+            owner = &client;
+            break;
+        }
+    }
+    std::string playerName = owner ? owner->name : caster.name();
+    std::string key;
+    if (owner) {
+        key = boost::to_lower_copy(owner->name);
+    } else if (_game.party().actualPlayer().get() == &caster) {
+        key = "__leader__";
+    } else {
+        key = boost::to_lower_copy(playerName);
+    }
+    if (auto it = _destinyState.find(key); it != _destinyState.end()) {
+        it->second.point = caster.hasDestinyPoint();
+        it->second.enemyPoint = caster.hasDestinyEnemyPoint();
+        it->second.finalActive = caster.destinyFinal();
+        snapshotDestinyTransient(caster, it->second, _destinyClockSec);
+    }
+    if (_sandboxInteractions.size() >= 128) {
+        _sandboxInteractions.pop_front();
+    }
+    _sandboxInteractions.push_back(SandboxInteraction {
+        owner ? owner->clientId : 0u,
+        playerName,
+        caster.id(),
+        targetId,
+        targetAlive ? "alive" : "dead",
+        "destiny_spend",
+        mode,
+        -1,
+        distance,
+    });
+    if (owner) {
+        owner->sheetSent.clear();
+        owner->guestSent.clear();
+        hostSyncGuest(*owner, true);
+        hostSendSheets();
+    }
+}
+
+void CoopSession::onDestinyEnemyPointConsumed(const Creature &victim, const Creature &attacker) {
+    if (!isHost()) {
+        return;
+    }
+    HostClient *owner = nullptr;
+    for (auto &[connection, client] : _clients) {
+        (void)connection;
+        if (client.welcomed && (client.guestId == victim.id() || hostControlledId(client) == victim.id())) {
+            owner = &client;
+            break;
+        }
+    }
+    std::string playerName = owner ? owner->name : victim.name();
+    std::string key = owner ? boost::to_lower_copy(owner->name)
+                            : (_game.party().actualPlayer().get() == &victim ? "__leader__" : boost::to_lower_copy(playerName));
+    if (auto it = _destinyState.find(key); it != _destinyState.end()) {
+        it->second.enemyPoint = false;
+    }
+    _game.floatingText().addMessage(victim, "ENEMY DESTINY EDGE!");
+    hostSendCombatLog(&attacker, &victim,
+                      attacker.name() + " claims Destiny Advantage against " + victim.name());
+    if (_sandboxInteractions.size() >= 128) {
+        _sandboxInteractions.pop_front();
+    }
+    _sandboxInteractions.push_back(SandboxInteraction {
+        owner ? owner->clientId : 0u,
+        playerName,
+        victim.id(),
+        attacker.id(),
+        "consumed",
+        "destiny_enemy_consumed",
+        "enemy_point",
+        -1,
+        0.0f,
+    });
+    if (owner) {
+        owner->sheetSent.clear();
+        owner->guestSent.clear();
+        hostSyncGuest(*owner, true);
+        hostSendSheets();
+    }
+}
 
 std::string CoopSession::hostVendorCredits(const std::vector<std::string> &args, boost::json::object &out) {
     // Single host tick. Never infer the result from a later balance, which
@@ -5713,6 +5911,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             out["origin"] = creature->originId();
             out["originSkillMask"] = static_cast<int>(creature->originSkillMask());
         }
+        out["destiny_configured"] = creature->destinyConfigured();
+        out["destiny_point"] = creature->hasDestinyPoint();
+        out["destiny_enemy_point"] = creature->hasDestinyEnemyPoint();
+        out["destiny_final"] = creature->destinyFinal();
+        out["destiny_window"] = creature->destinyWindowRemaining();
+        out["destiny_self_adv"] = creature->hasDestinySelfAdvantage();
+        out["destiny_disadv"] = creature->hasDestinyDisadvantage();
+        out["destiny_guard_target"] = creature->destinyGuardTargetId();
         {
             boost::json::object skillsObj;
             for (int i = 0; i < 8; ++i) {
@@ -5900,6 +6106,218 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             out["skill_values"] = std::move(skillVals);
         }
+        return "";
+    }
+
+    if (op == "destiny") {
+        if (args.size() < 3) {
+            return "Usage: coopsandbox destiny <who> <point 0|1> <enemy 0|1> <final 0|1> | status | clear | cast <call|fp|344|345> [target] | reward <attr|all_saves|skill> <val>";
+        }
+        HostClient *client = findClient(args[1]);
+        std::shared_ptr<Creature> creature;
+        net::GuestCharacter *guestRec = nullptr;
+        std::string playerKey;
+        std::string playerName;
+        if (client) {
+            playerName = client->name;
+            playerKey = boost::to_lower_copy(playerName);
+            if (auto it = _guests.find(client->name); it != _guests.end()) {
+                guestRec = &it->second;
+            }
+            creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        } else {
+            auto actual = _game.party().actualPlayer();
+            int oid = 0;
+            const std::string lowWho = boost::to_lower_copy(boost::trim_copy(args[1]));
+            const bool matchesLeader =
+                actual && actual->isRuntimeLive() &&
+                (lowWho == "player" || lowWho == "leader" ||
+                 boost::iequals(actual->name(), args[1]) ||
+                 (parseInt(args[1], oid) && oid > 0 && static_cast<uint32_t>(oid) == actual->id()));
+            if (matchesLeader) {
+                playerName = actual->name();
+                playerKey = "__leader__";
+                creature = actual;
+            } else {
+                if (parseInt(args[1], oid) && oid > 0) {
+                    if (auto other = _game.getObjectById<Creature>(static_cast<uint32_t>(oid))) {
+                        return "coopsandbox destiny: companions and NPCs cannot hold a destiny";
+                    }
+                }
+                return "no such player";
+            }
+        }
+
+        auto writeStatus = [&]() {
+            const auto stIt = _destinyState.find(playerKey);
+            const bool conf = creature ? creature->destinyConfigured() : (stIt != _destinyState.end() && stIt->second.configured);
+            out["ok"] = true;
+            out["player"] = playerName;
+            out["configured"] = conf;
+            out["point"] = creature ? creature->hasDestinyPoint() : (conf && stIt->second.point);
+            out["enemy_point"] = creature ? creature->hasDestinyEnemyPoint() : (conf && stIt->second.enemyPoint);
+            out["final"] = creature ? creature->destinyFinal() : (conf && stIt->second.finalActive);
+            out["window_remaining"] = creature ? creature->destinyWindowRemaining()
+                                               : (conf ? static_cast<float>(std::max(0.0, stIt->second.windowUntilSec - _destinyClockSec)) : 0.0f);
+            out["self_adv"] = creature ? creature->hasDestinySelfAdvantage() : false;
+            out["guard_target"] = creature ? creature->destinyGuardTargetId() : 0u;
+            out["skill_mask"] = static_cast<int>(creature ? creature->destinySkillMask() : (stIt != _destinyState.end() ? stIt->second.skillMask : 0u));
+            out["all_saves_bonus"] = creature ? creature->destinyAllSavesBonus() : (stIt != _destinyState.end() ? stIt->second.allSavesBonus : 0);
+            if (creature) {
+                out["id"] = creature->id();
+                out["fp"] = creature->currentForce();
+                out["max_fp"] = creature->maxForcePoints();
+                out["has_call_spell"] = creature->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+                out["has_fp_spell"] = creature->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kDestinyChannelForce));
+            }
+        };
+
+        auto syncClientOut = [&]() {
+            if (client) {
+                client->sheetSent.clear();
+                client->guestSent.clear();
+                hostSyncGuest(*client, true);
+                hostSendSheets();
+            }
+        };
+
+        const std::string sub = boost::to_lower_copy(boost::trim_copy(args[2]));
+        if (sub == "status") {
+            writeStatus();
+            return "";
+        }
+        if (sub == "clear") {
+            _destinyState.erase(playerKey);
+            hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+            syncClientOut();
+            writeStatus();
+            return "";
+        }
+        if (sub == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox destiny <who> cast <call|fp|344|345> [target_obj|self]";
+            }
+            if (!creature || !creature->isRuntimeLive()) {
+                return "no live creature";
+            }
+            const std::string skey = boost::to_lower_copy(boost::trim_copy(args[3]));
+            int sid = 0;
+            if (skey == "call" || skey == "call_on_destiny" || skey == "344" || skey == "sw_call_on_destiny") {
+                sid = tactical_abilities::kCallOnDestiny;
+            } else if (skey == "fp" || skey == "channel" || skey == "destiny_fp" || skey == "345" || skey == "sw_destiny_channel_force") {
+                sid = tactical_abilities::kDestinyChannelForce;
+            } else {
+                return "coopsandbox destiny cast: unknown destiny row '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox destiny cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt = creature;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-" && !boost::iequals(args[4], "self")) {
+                std::shared_ptr<Creature> tgtCreature;
+                std::string err;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["spell"] = sid;
+            out["reason"] = res.reason;
+            writeStatus();
+            out["ok"] = res.ok;
+            return "";
+        }
+        if (sub == "reward") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox destiny <who> reward <str|dex|con|int|wis|cha|all_saves|skill> <val>";
+            }
+            auto &st = _destinyState[playerKey];
+            st.configured = true;
+            const std::string what = boost::to_lower_copy(boost::trim_copy(args[3]));
+            if (what == "skill") {
+                int sidx = sw5e::parseSkillIndex(args[4]);
+                if (sidx < 0 || sidx >= 8) {
+                    return "coopsandbox destiny reward: unknown skill '" + args[4] + "'";
+                }
+                const uint8_t bit = static_cast<uint8_t>(1u << sidx);
+                st.skillMask = static_cast<uint8_t>(st.skillMask | bit);
+                if (creature && creature->isRuntimeLive()) {
+                    creature->addDestinySkillProficiency(bit);
+                }
+                hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+                syncClientOut();
+                writeStatus();
+                out["reward"] = "skill";
+                out["skill"] = sw5e::canonicalSkillName(sidx);
+                return "";
+            }
+            int val = 0;
+            if (!parseInt(args[4], val) || val < 1 || val > 2) {
+                return "coopsandbox destiny reward: delta must be 1 or 2";
+            }
+            if (what == "all_saves") {
+                st.allSavesBonus = std::clamp(val, 1, 2);
+                hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+                syncClientOut();
+                writeStatus();
+                out["reward"] = "all_saves";
+                out["delta"] = val;
+                return "";
+            }
+            Ability ab = Ability::Strength;
+            if (what == "str" || what == "strength") {
+                ab = Ability::Strength;
+            } else if (what == "dex" || what == "dexterity") {
+                ab = Ability::Dexterity;
+            } else if (what == "con" || what == "constitution") {
+                ab = Ability::Constitution;
+            } else if (what == "int" || what == "intelligence") {
+                ab = Ability::Intelligence;
+            } else if (what == "wis" || what == "wisdom") {
+                ab = Ability::Wisdom;
+            } else if (what == "cha" || what == "charisma") {
+                ab = Ability::Charisma;
+            } else {
+                return "coopsandbox destiny reward: unknown reward '" + args[3] + "'";
+            }
+            if (creature && creature->isRuntimeLive()) {
+                int cur = creature->attributes().getAbilityScore(ab);
+                int next = std::min(38, cur + val);
+                creature->attributes().setAbilityScore(ab, next);
+                if (guestRec) {
+                    writeAttributes(creature->attributes(), *guestRec);
+                }
+            } else if (guestRec) {
+                int idx = static_cast<int>(ab);
+                guestRec->abilities[idx] = static_cast<uint8_t>(std::min(38, static_cast<int>(guestRec->abilities[idx]) + val));
+            }
+            hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+            syncClientOut();
+            writeStatus();
+            out["reward"] = what;
+            out["delta"] = val;
+            return "";
+        }
+
+        if (args.size() < 5) {
+            return "Usage: coopsandbox destiny <who> <point 0|1> <enemy 0|1> <final 0|1>";
+        }
+        int pt = 0, en = 0, fn = 0;
+        if (!parseInt(args[2], pt) || (pt != 0 && pt != 1) ||
+            !parseInt(args[3], en) || (en != 0 && en != 1) ||
+            !parseInt(args[4], fn) || (fn != 0 && fn != 1)) {
+            return "coopsandbox destiny: expected 0 or 1 flags";
+        }
+        auto &st = _destinyState[playerKey];
+        st.configured = true;
+        st.point = (pt == 1);
+        st.enemyPoint = (en == 1);
+        st.finalActive = (fn == 1);
+        hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+        syncClientOut();
+        writeStatus();
         return "";
     }
 
@@ -6851,7 +7269,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!decode(raw, g)) {
             return "coopsandbox vault_import: malformed guest record";
         }
-        auto why = hostCheckGuest(g);
+        auto why = hostCheckGuest(g, /*trustedVault=*/true);
         if (!why.empty()) {
             return "coopsandbox vault_import: " + why;
         }
@@ -6899,6 +7317,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         eraseCaseVariants(_guests, pname);
         eraseCaseVariants(_unloadedGuestItems, pname);
         eraseCaseVariants(_guestOwners, pname);
+        _destinyState.erase(boost::to_lower_copy(pname));
         _guests[pname] = std::move(g);
         _unloadedGuestItems.erase(pname);
         _guestOwners[pname] = tok;
@@ -7878,6 +8297,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             guest.currentHp = guest.baseHp;
         }
         writeAttributes(attrs, guest);
+        hostApplyDestinyToGuest(client->name, creature.get(), &guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
                               ? static_cast<int16_t>(std::clamp(creature->currentHitPoints() - creature->temporaryHitPoints(), 1, 32767))
                               : guest.baseHp;
@@ -8029,6 +8449,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->syncSuperiorityPool();
         }
         writeAttributes(attrs, guest);
+        hostApplyDestinyToGuest(client->name, creature.get(), &guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
                               ? static_cast<int16_t>(std::clamp(creature->currentHitPoints() - creature->temporaryHitPoints(), 1, 32767))
                               : guest.baseHp;
@@ -9422,6 +9843,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         writeAttributes(fresh, guest);
         guest.originId.clear();
         guest.originSkillMask = 0;
+        hostApplyDestinyToGuest(client->name, creature.get(), &guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
                               ? static_cast<int16_t>(std::min(32767, std::max(1, creature->currentHitPoints() - creature->temporaryHitPoints())))
                               : guest.baseHp;

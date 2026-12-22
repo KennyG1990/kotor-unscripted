@@ -411,12 +411,23 @@ void DamagePacket::resolve(Object &object) {
     if (amount > 0 && !_fromReaction && !_fromProtectionRedirect && defenderCreature &&
         !defenderCreature->isReviveGraceActive()) {
         std::shared_ptr<Creature> guardGuardian;
+        if (tactical_abilities::tryRedirectDestinyDamage(
+                object.game(), *defenderCreature, attackerObj.get(), amount, guardGuardian) &&
+            guardGuardian) {
+            _redirectTarget = guardGuardian;
+            _redirectTargetId = guardGuardian->id();
+            _redirectDamage = amount;
+            _redirectIsDestiny = true;
+            _resolvedDamage = 0;
+            return;
+        }
         if (tactical_abilities::tryRedirectProtectionDamage(
                 object.game(), *defenderCreature, attackerObj.get(), amount, guardGuardian) &&
             guardGuardian) {
             _redirectTarget = guardGuardian;
             _redirectTargetId = guardGuardian->id();
             _redirectDamage = amount;
+            _redirectIsDestiny = false;
             _resolvedDamage = 0;
             return;
         }
@@ -488,17 +499,22 @@ bool DamageEffect::onApply(
                 redirectAmt,
                 static_cast<int>(getPrimaryDamageType(_damage.damageFlags())),
                 instance.boundCreator());
-            object.game().floatingText().addMessage(object, "GUARDED!");
+            const bool byDestiny = _damage.redirectIsDestiny();
+            const char *floatMsg = byDestiny ? "DESTINY INTERCEPT!" : "GUARDED!";
+            object.game().floatingText().addMessage(object, floatMsg);
             if (auto *coop = object.game().coop()) {
                 if (auto *targetCreature = dyn_cast<Creature>(&object)) {
-                    coop->hostBroadcastAuraFloatingText(*targetCreature, "GUARDED!");
+                    coop->hostBroadcastAuraFloatingText(*targetCreature, floatMsg);
                 }
                 if (coop->isHost() && coop->freeMode()) {
                     coop->hostSendCombatLog(
                         guardian.get(),
                         &object,
-                        guardian->name() + " absorbs " + std::to_string(redirectAmt) +
-                            " damage for " + object.name() + " (Aura of Protection)");
+                        byDestiny
+                            ? (guardian->name() + " intercepts " + std::to_string(redirectAmt) +
+                               " damage for " + object.name() + " (Call on Destiny)")
+                            : (guardian->name() + " absorbs " + std::to_string(redirectAmt) +
+                               " damage for " + object.name() + " (Aura of Protection)"));
                 }
             }
             guardian->damage(redirectAmt, instance.boundCreator());

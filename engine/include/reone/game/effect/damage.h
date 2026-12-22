@@ -79,6 +79,7 @@ public:
     std::shared_ptr<Object> redirectTarget() const { return _redirectTarget.lock(); }
     uint32_t redirectTargetId() const { return _redirectTargetId; }
     int redirectDamage() const { return _redirectDamage; }
+    bool redirectIsDestiny() const { return _redirectIsDestiny; }
     bool empty() const { return _components.empty(); }
     bool isResolved() const { return _resolvedDamage.has_value(); }
 
@@ -107,6 +108,7 @@ private:
     std::weak_ptr<Object> _redirectTarget;
     uint32_t _redirectTargetId {0};
     int _redirectDamage {0};
+    bool _redirectIsDestiny {false};
 };
 
 class DamageEffect : public Effect {

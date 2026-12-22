@@ -5896,6 +5896,7 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
         k2Bonus += prestige::greySavingThrowBonus(grey >= 0 && hasEffectiveFeat(static_cast<FeatType>(grey)), _goodEvil);
     }
     k2Bonus += tactical_abilities::abilityCapstoneSaveBonus(*this, savingThrow);
+    k2Bonus += _destinyAllSavesBonus;
     return save + conditioningBonus + modifier + k2Bonus;
 }
 
@@ -6029,6 +6030,8 @@ static bool resolveSaveRoll(
         }
     }
     const sw5e::Edge edge = sw5e::combineEdge(sources.advantage, sources.disadvantage);
+    creature.consumeDestinySelfAdvantage();
+    creature.consumeDestinyDisadvantage();
     auto d20 = creature.rollD20ForCombat(edge);
     bool initialPassing = (d20.kept + totalModifier) >= difficultyClass;
     auto hooked = creature.applyRollHooks(
@@ -9172,6 +9175,14 @@ Creature::EdgeSources Creature::edgeSourcesFor(
             }
         }
     }
+    if (kind == sw5e::RollKind::Attack || kind == sw5e::RollKind::Save) {
+        if (hasDestinySelfAdvantage()) {
+            sources.advantage = true;
+        }
+        if (hasDestinyDisadvantage()) {
+            sources.disadvantage = true;
+        }
+    }
     if (kind == sw5e::RollKind::Attack) {
         if (hasSteadyAimAdvantage()) {
             sources.advantage = true;
@@ -9227,6 +9238,10 @@ Creature::EdgeSources Creature::edgeSourcesFor(
             sources.advantage = true;
         }
         if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
+            if (tgt->hasDestinyEnemyPoint() &&
+                _game.services().game.reputes.getIsEnemy(*this, *tgt)) {
+                sources.advantage = true;
+            }
             if (tgt->hasNextIncomingAttackAdvantage()) {
                 sources.advantage = true;
             }
@@ -9576,6 +9591,122 @@ bool Creature::consumeSteadyAimAdvantage() const {
     }
     _steadyAimAdvSeconds = 0.0f;
     return true;
+}
+
+void Creature::setDestinyState(bool configured, bool point, bool enemyPoint, bool finalActive) {
+    _destinyConfigured = configured;
+    if (!configured) {
+        clearDestinyState();
+        return;
+    }
+    _destinyPoint = point;
+    _destinyEnemyPoint = enemyPoint;
+    _destinyFinal = finalActive;
+}
+
+void Creature::restoreDestinyTransientState(
+    float windowSec,
+    float finalCooldownSec,
+    float selfAdvSec,
+    uint32_t guardTargetId,
+    float guardSec) {
+    _destinyWindowSeconds = std::max(0.0f, windowSec);
+    _destinyFinalCooldownSeconds = std::max(0.0f, finalCooldownSec);
+    _destinySelfAdvantageSeconds = (!isDead() && selfAdvSec > 0.0f) ? selfAdvSec : 0.0f;
+    if (!isDead() && guardTargetId != 0 && guardSec > 0.0f) {
+        _destinyGuardTargetId = guardTargetId;
+        _destinyGuardSeconds = guardSec;
+    } else {
+        _destinyGuardTargetId = 0;
+        _destinyGuardSeconds = 0.0f;
+    }
+}
+
+void Creature::clearDestinyState() {
+    _destinyConfigured = false;
+    _destinyPoint = false;
+    _destinyEnemyPoint = false;
+    _destinyFinal = false;
+    _destinyWindowSeconds = 0.0f;
+    _destinyFinalCooldownSeconds = 0.0f;
+    _destinySelfAdvantageSeconds = 0.0f;
+    _destinyDisadvantageSeconds = 0.0f;
+    _destinyGuardTargetId = 0;
+    _destinyGuardSeconds = 0.0f;
+    _destinySkillMask = 0;
+    _destinyAllSavesBonus = 0;
+}
+
+void Creature::commitDestinySpend(float windowSec, float finalCooldownSec) {
+    _destinyWindowSeconds = std::max(_destinyWindowSeconds, std::max(0.0f, windowSec));
+    if (_destinyFinal) {
+        _destinyFinalCooldownSeconds = std::max(_destinyFinalCooldownSeconds, std::max(0.0f, finalCooldownSec));
+    } else {
+        _destinyPoint = false;
+    }
+}
+
+void Creature::activateDestinySelfAdvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _destinySelfAdvantageSeconds = 0.0f;
+        return;
+    }
+    _destinySelfAdvantageSeconds = std::max(_destinySelfAdvantageSeconds, seconds);
+}
+
+bool Creature::consumeDestinySelfAdvantage() const {
+    if (!hasDestinySelfAdvantage()) {
+        return false;
+    }
+    _destinySelfAdvantageSeconds = 0.0f;
+    return true;
+}
+
+void Creature::activateDestinyDisadvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _destinyDisadvantageSeconds = 0.0f;
+        return;
+    }
+    _destinyDisadvantageSeconds = std::max(_destinyDisadvantageSeconds, seconds);
+}
+
+bool Creature::consumeDestinyDisadvantage() const {
+    if (!hasDestinyDisadvantage()) {
+        return false;
+    }
+    _destinyDisadvantageSeconds = 0.0f;
+    return true;
+}
+
+bool Creature::consumeDestinyEnemyPoint() const {
+    if (!hasDestinyEnemyPoint()) {
+        return false;
+    }
+    _destinyEnemyPoint = false;
+    return true;
+}
+
+void Creature::activateDestinyGuard(uint32_t targetId, float seconds) {
+    if (targetId == 0 || seconds <= 0.0f || isDead()) {
+        _destinyGuardTargetId = 0;
+        _destinyGuardSeconds = 0.0f;
+        return;
+    }
+    _destinyGuardTargetId = targetId;
+    _destinyGuardSeconds = std::max(_destinyGuardSeconds, seconds);
+}
+
+void Creature::consumeDestinyGuard() {
+    _destinyGuardTargetId = 0;
+    _destinyGuardSeconds = 0.0f;
+}
+
+void Creature::addDestinySkillProficiency(uint8_t skillMask) {
+    _destinySkillMask = static_cast<uint8_t>(_destinySkillMask | skillMask);
+}
+
+void Creature::setDestinyAllSavesBonus(int bonus) {
+    _destinyAllSavesBonus = std::clamp(bonus, 0, 5);
 }
 
 bool Creature::canUseFoeSlayer() const {
@@ -10492,11 +10623,21 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     if (_healBlockSeconds > 0.0f) {
         _healBlockSeconds = std::max(0.0f, _healBlockSeconds - step);
     }
+    if (_destinyWindowSeconds > 0.0f) {
+        _destinyWindowSeconds = std::max(0.0f, _destinyWindowSeconds - step);
+    }
+    if (_destinyFinalCooldownSeconds > 0.0f) {
+        _destinyFinalCooldownSeconds = std::max(0.0f, _destinyFinalCooldownSeconds - step);
+    }
     if (isDead()) {
         _commanderAttackForfeit = false;
         clearStyleMark();
         clearShatterpoint();
         resetCombat6State();
+        _destinySelfAdvantageSeconds = 0.0f;
+        _destinyDisadvantageSeconds = 0.0f;
+        _destinyGuardTargetId = 0;
+        _destinyGuardSeconds = 0.0f;
         _duelistFeintTargetId = 0;
         _duelistFeintSeconds = 0.0f;
         _armedManeuverSpellId = 0;
@@ -10571,6 +10712,18 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         }
         if (_steadyAimRootSeconds > 0.0f) {
             _steadyAimRootSeconds = std::max(0.0f, _steadyAimRootSeconds - step);
+        }
+        if (_destinySelfAdvantageSeconds > 0.0f) {
+            _destinySelfAdvantageSeconds = std::max(0.0f, _destinySelfAdvantageSeconds - step);
+        }
+        if (_destinyDisadvantageSeconds > 0.0f) {
+            _destinyDisadvantageSeconds = std::max(0.0f, _destinyDisadvantageSeconds - step);
+        }
+        if (_destinyGuardSeconds > 0.0f) {
+            _destinyGuardSeconds = std::max(0.0f, _destinyGuardSeconds - step);
+            if (_destinyGuardSeconds <= 0.0f) {
+                _destinyGuardTargetId = 0;
+            }
         }
     }
     // COMBAT-2 / GEAR-3 short rest: track creatures with a charge pool or any

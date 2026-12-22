@@ -11530,6 +11530,9 @@ Combat3Env installCombat3Environment(
     for (int sid = tactical_abilities::kFirstCombat6Ability; sid <= tactical_abilities::kLastCombat6Ability; ++sid) {
         registerCustomSpell(sid);
     }
+    for (int sid = tactical_abilities::kFirstDestinyAbility; sid <= tactical_abilities::kLastDestinyAbility; ++sid) {
+        registerCustomSpell(sid);
+    }
 
     auto isHostileFaction = [](Faction f) {
         return f == Faction::Hostile1 || f == Faction::Hostile2;
@@ -17461,6 +17464,338 @@ TEST_F(CoopDedicatedSessionTest, origin_set_origin_proficiency_scaling_anti_spoo
     EXPECT_TRUE(alice->originId().empty());
     EXPECT_EQ(0u, alice->originSkillMask());
 }
+
+TEST_F(CoopDedicatedSessionTest, prog2_destiny_op_all_spend_modes_window_reconnect_and_rewards) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    auto soldierCls = env.classes->get(ClassType::Soldier);
+    auto jediCls = env.classes->get(ClassType::JediGuardian);
+    ASSERT_TRUE(soldierCls);
+    ASSERT_TRUE(jediCls);
+
+    auto makeSkill = [](Ability ab, bool untrained, bool npcCanUse) {
+        auto s = std::make_shared<Skill>();
+        s->keyAbility = ab;
+        s->untrained = untrained;
+        s->npcCanUse = npcCanUse;
+        return s;
+    };
+    auto *mockSkills = dynamic_cast<MockSkills *>(&_engine.gameModule().services().skills);
+    ASSERT_NE(nullptr, mockSkills);
+    ON_CALL(*mockSkills, get(SkillType::Persuade)).WillByDefault(Return(makeSkill(Ability::Charisma, true, false)));
+    ON_CALL(*mockSkills, get(SkillType::ComputerUse)).WillByDefault(Return(makeSkill(Ability::Intelligence, true, true)));
+
+    _password = "tableword";
+    _client.autoAck = false;
+    // 1. Inertness & anti-spoof: client forging spell 344/345 on join has it stripped,
+    // and forced spell without coopsandbox destiny fails with destiny_inactive.
+    net::GuestCharacter forged = sampleGuest();
+    forged.abilities[static_cast<int>(Ability::Strength)] = 16;
+    forged.abilities[static_cast<int>(Ability::Charisma)] = 14;
+    forged.spells.push_back(static_cast<uint16_t>(tactical_abilities::kCallOnDestiny));
+    forged.spells.push_back(static_cast<uint16_t>(tactical_abilities::kDestinyChannelForce));
+    join(forged);
+    tick();
+
+    ASSERT_NE(0u, guestId());
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    alice->setName("Alice");
+    EXPECT_FALSE(alice->destinyConfigured());
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny)));
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kDestinyChannelForce)));
+
+    auto callSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+    auto fpSpell = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kDestinyChannelForce));
+    ASSERT_TRUE(callSpell);
+    ASSERT_TRUE(fpSpell);
+    EXPECT_EQ("destiny_inactive", tactical_abilities::executeCustomAbility(*_game, *alice, alice, *callSpell, true).reason);
+    alice->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+    EXPECT_EQ("destiny_inactive", tactical_abilities::executeCustomAbility(*_game, *alice, alice, *callSpell, false).reason);
+    alice->attributes().removeSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+
+    // Companion & NPC exclusion on coopsandbox destiny
+    auto ally = addCreature("destiny_ally", alice->position() + glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player);
+    auto foe = addCreature("destiny_foe", alice->position() + glm::vec3(2.5f, 0.0f, 0.0f), Faction::Hostile1);
+    ASSERT_TRUE(ally);
+    ASSERT_TRUE(foe);
+    ally->attributes() = CreatureAttributes();
+    ally->attributes().addClassLevels(soldierCls.get(), 4);
+    ally->setMaxHitPoints(300);
+    ally->setCurrentHitPoints(300);
+    _game->party().addAvailableMember(1, ally);
+    ASSERT_TRUE(_game->party().addMember(1, ally));
+    foe->attributes() = CreatureAttributes();
+    foe->attributes().addClassLevels(soldierCls.get(), 4);
+    foe->setMaxHitPoints(500);
+    foe->setCurrentHitPoints(500);
+
+    boost::json::object out;
+    EXPECT_NE("", _session->hostSandboxOp({"destiny", std::to_string(ally->id()), "1", "0", "0"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"destiny", std::to_string(foe->id()), "1", "0", "0"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"destiny", "Alice", "2", "0", "0"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"destiny", "Alice", "reward", "cha", "5"}, out));
+
+    // 2. Grant Destiny (non-Force): gets Call on Destiny (344), NOT Channel Force (345); CharacterSheet Tag 3 + ContextActions.
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "0"}, out));
+    EXPECT_TRUE(out.at("ok").as_bool());
+    EXPECT_TRUE(out.at("configured").as_bool());
+    EXPECT_TRUE(out.at("point").as_bool());
+    EXPECT_TRUE(out.at("has_call_spell").as_bool());
+    EXPECT_FALSE(out.at("has_fp_spell").as_bool());
+
+    // Non-Force character cannot use Destiny Channel Force even if called directly, keeping point.
+    EXPECT_EQ("not_force_user", tactical_abilities::executeCustomAbility(*_game, *alice, alice, *fpSpell, false).reason);
+    EXPECT_TRUE(alice->hasDestinyPoint());
+
+    exchange();
+    auto sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets.empty());
+    EXPECT_EQ(0x03u, sheets.back().destinyFlags);
+
+    // Module context actions expose Call on Destiny on both hostile foe and living ally (for party leader).
+    auto leader = _game->party().getLeader();
+    ASSERT_TRUE(leader);
+    leader->setFaction(Faction::Player);
+    leader->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+    auto hasCallCtx = [&](const std::shared_ptr<Object> &targetObj) {
+        auto acts = _game->module()->getContextActions(targetObj);
+        return std::any_of(acts.begin(), acts.end(), [](const ContextAction &a) {
+            return a.type == ActionType::CastSpellAtObject && a.spell &&
+                   static_cast<int>(a.spell->type) == tactical_abilities::kCallOnDestiny;
+        });
+    };
+    EXPECT_TRUE(hasCallCtx(foe));
+    EXPECT_TRUE(hasCallCtx(ally));
+    leader->attributes().removeSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+
+    // 3. Self spend via CommandType::UsePower: consumes point, 6s window rejects 2nd spend, grants non-stacking Attack Advantage, emits destiny_spend.
+    alice->update(0.1f);
+    {
+        net::Command cmd;
+        cmd.type = net::CommandType::UsePower;
+        cmd.actor = alice->id();
+        cmd.param = tactical_abilities::kCallOnDestiny;
+        cmd.target = alice->id();
+        _client.send(cmd);
+        tick();
+        exchange();
+    }
+    EXPECT_FALSE(alice->hasDestinyPoint());
+    EXPECT_GT(alice->destinyWindowRemaining(), 5.0f);
+    EXPECT_TRUE(alice->hasDestinySelfAdvantage());
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
+    // Non-stacking with another Advantage source still resolves cleanly as Advantage.
+    alice->grantEdge(sw5e::RollKind::Attack, sw5e::Edge::Advantage, 6.0f);
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Attack, foe.get()));
+    EXPECT_EQ(sw5e::Edge::Advantage, alice->edgeFor(sw5e::RollKind::Save, foe.get(), 1, SavingThrowType::All));
+
+    // Consuming on attack clears self advantage on first attack roll.
+    alice->setForcedNextD20(14);
+    AttackBuffer selfAtk;
+    selfAtk.addPhysicalAttacks(*alice, *foe);
+    selfAtk.resolve(*alice, *foe);
+    EXPECT_FALSE(alice->hasDestinySelfAdvantage());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "0", "0", "0"}, out));
+    EXPECT_FALSE(alice->hasDestinySelfAdvantage());
+    EXPECT_GT(alice->destinyWindowRemaining(), 4.5f);
+
+    // Poll events contains destiny_spend(self)
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"poll_events"}, out));
+    bool sawSelfEv = false;
+    for (const auto &ev : out.at("events").as_array()) {
+        const auto &obj = ev.as_object();
+        if (std::string(obj.at("role").as_string().c_str()) == "destiny_spend" &&
+            std::string(obj.at("action").as_string().c_str()) == "self") {
+            sawSelfEv = true;
+        }
+    }
+    EXPECT_TRUE(sawSelfEv);
+
+    // 4. Reconnect mid-window preserves spent state + remaining 6s window without refund/double-spend.
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "0"}, out)); // simulate point state, window already active -> spend rejected
+    EXPECT_EQ("window_active", tactical_abilities::executeCustomAbility(*_game, *alice, alice, *callSpell, false).reason);
+    EXPECT_TRUE(alice->hasDestinyPoint()); // rejected window_active keeps point
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "0", "0", "0"}, out)); // back to spent mid-window
+    const float remBeforeReconnect = alice->destinyWindowRemaining();
+    ASSERT_GT(remBeforeReconnect, 4.0f);
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::Conversation));
+    tick();
+    exchange();
+    TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+    tick();
+    exchange();
+    ASSERT_NE(0u, guestId());
+    alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    EXPECT_FALSE(alice->hasDestinyPoint());
+    EXPECT_FALSE(alice->hasDestinySelfAdvantage());
+    EXPECT_GT(alice->destinyWindowRemaining(), 3.0f);
+    EXPECT_LE(alice->destinyWindowRemaining(), remBeforeReconnect + 0.05f);
+
+    // Advance past 6s spend window
+    alice->update(6.5f);
+    EXPECT_FLOAT_EQ(0.0f, alice->destinyWindowRemaining());
+
+    // 5. Self Save roll also consumes self advantage cleanly.
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "0"}, out));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *callSpell, false).ok);
+    EXPECT_TRUE(alice->hasDestinySelfAdvantage());
+    alice->rollSavingThrow(1, 10, SavingThrowType::All);
+    EXPECT_FALSE(alice->hasDestinySelfAdvantage());
+
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "0", "0", "0"}, out));
+    EXPECT_FALSE(alice->hasDestinySelfAdvantage());
+    EXPECT_GT(alice->destinyWindowRemaining(), 4.5f);
+    alice->update(6.5f);
+
+    // 6. Enemy spend imposes Disadvantage on enemy's next attack OR save, then consumes.
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "0"}, out));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *callSpell, false).ok);
+    EXPECT_TRUE(foe->hasDestinyDisadvantage());
+    EXPECT_EQ(sw5e::Edge::Disadvantage, foe->edgeFor(sw5e::RollKind::Attack, alice.get()));
+    foe->rollSavingThrow(2, 10, SavingThrowType::All);
+    EXPECT_FALSE(foe->hasDestinyDisadvantage());
+    alice->update(6.5f);
+
+    // 7. Ally spend: > 1.5m & dead ally fail preserving point; <= 1.5m redirects incoming hit unreduced (no Guardian Aura).
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "0"}, out));
+    ally->setPosition(alice->position() + glm::vec3(3.0f, 0.0f, 0.0f));
+    EXPECT_EQ("ally_out_of_reach", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *callSpell, false).reason);
+    EXPECT_TRUE(alice->hasDestinyPoint());
+
+    ally->setPosition(alice->position() + glm::vec3(1.2f, 0.0f, 0.0f));
+    ally->setCurrentHitPoints(0);
+    // force dead state via lethal damage
+    ally->damage(1000, foe);
+    ASSERT_TRUE(ally->isDead());
+    EXPECT_EQ("ally_dead", tactical_abilities::executeCustomAbility(*_game, *alice, ally, *callSpell, false).reason);
+    EXPECT_TRUE(alice->hasDestinyPoint());
+
+    ally->setRaiseable(true);
+    ASSERT_TRUE(ally->resurrect(100));
+    ally->setMaxHitPoints(300);
+    ally->setCurrentHitPoints(300);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, ally, *callSpell, false).ok);
+    EXPECT_FALSE(alice->hasDestinyPoint());
+    EXPECT_EQ(ally->id(), alice->destinyGuardTargetId());
+
+    alice->setMaxHitPoints(400);
+    alice->setCurrentHitPoints(400);
+    auto dmgHit = std::make_shared<DamageEffect>(25, DamageType::Blaster, DamagePower::Normal);
+    dmgHit->setSaveFacingCreator(foe);
+    const int expectedScaled = _session->scaleEnemyDamage(foe.get(), *alice, 25);
+    ally->applyEffect(dmgHit, DurationType::Instant);
+    EXPECT_EQ(300, ally->currentHitPoints());
+    EXPECT_EQ(400 - expectedScaled, alice->currentHitPoints());
+    EXPECT_EQ(0u, alice->destinyGuardTargetId());
+    alice->update(6.5f);
+
+    // 8. 10 FP Channel Force (row 345): promote Alice to Force class, restore +10 FP capped at max.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "8"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))}, out));
+    ASSERT_NE(0u, guestId());
+    alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    ASSERT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kDestinyChannelForce)));
+    alice->addBaseForcePoints(30);
+    alice->setCurrentForcePoints(12);
+    const int beforeFp = alice->currentForce();
+    const int maxFp = alice->maxForcePoints();
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "0"}, out));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *fpSpell, false).ok);
+    EXPECT_EQ(std::min(maxFp, beforeFp + 10), alice->currentForce());
+    EXPECT_FALSE(alice->hasDestinyPoint());
+    alice->update(6.5f);
+
+    // 9. Enemy Point grants hostile attack Advantage, consumes Enemy Point, emits destiny_enemy_consumed.
+    ASSERT_EQ("", _session->hostSandboxOp({"poll_events"}, out)); // drain prior events
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "0", "1", "0"}, out));
+    EXPECT_TRUE(alice->hasDestinyEnemyPoint());
+    EXPECT_EQ(sw5e::Edge::Advantage, foe->edgeFor(sw5e::RollKind::Attack, alice.get()));
+    AttackBuffer foeAtk;
+    foeAtk.addPhysicalAttacks(*foe, *alice);
+    foeAtk.resolve(*foe, *alice);
+    EXPECT_FALSE(alice->hasDestinyEnemyPoint());
+    ASSERT_EQ("", _session->hostSandboxOp({"poll_events"}, out));
+    bool sawEnemyConsumed = false;
+    for (const auto &ev : out.at("events").as_array()) {
+        const auto &obj = ev.as_object();
+        if (std::string(obj.at("role").as_string().c_str()) == "destiny_enemy_consumed") {
+            sawEnemyConsumed = true;
+        }
+    }
+    EXPECT_TRUE(sawEnemyConsumed);
+
+    // 10. Final Destiny retains point across round-paced spends (repeat use allowed after 6s window).
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "1", "0", "1"}, out));
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, alice, *callSpell, false).ok);
+    EXPECT_TRUE(alice->hasDestinyPoint());
+    EXPECT_EQ("window_active", tactical_abilities::executeCustomAbility(*_game, *alice, alice, *callSpell, false).reason);
+    alice->update(6.5f);
+    ASSERT_TRUE(tactical_abilities::executeCustomAbility(*_game, *alice, foe, *callSpell, false).ok);
+    EXPECT_TRUE(alice->hasDestinyPoint());
+
+    // 11. Fulfillment rewards (+2 CHA, Education Persuade proficiency) persist on live creature, CharacterSheet, and vault_export.
+    const int baseCha = alice->attributes().getAbilityScore(Ability::Charisma);
+    const int basePer = alice->getSkillValue(SkillType::Persuade);
+    const int pb = sw5e::proficiencyBonus(alice->attributes().getAggregateLevel());
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "reward", "cha", "2"}, out));
+    EXPECT_EQ(baseCha + 2, alice->attributes().getAbilityScore(Ability::Charisma));
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "reward", "skill", "persuade"}, out));
+    EXPECT_EQ(basePer + pb + 1, alice->getSkillValue(SkillType::Persuade)); // +2 CHA gives +1 mod plus PB
+
+    exchange();
+    sheets = _client.take<net::CharacterSheet>(net::MessageType::CharacterSheet);
+    ASSERT_FALSE(sheets.empty());
+    EXPECT_EQ(baseCha + 2, sheets.back().abilities[static_cast<int>(Ability::Charisma)]);
+    EXPECT_NE(0u, sheets.back().destinySkillMask);
+
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const std::string b64Str = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
+    const std::string rawBytes = decodeBase64(b64Str);
+    net::GuestCharacter exportedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawBytes.begin(), rawBytes.end()), exportedGuest));
+    EXPECT_EQ(baseCha + 2, exportedGuest.abilities[static_cast<int>(Ability::Charisma)]);
+
+    // Bug A regression: Destiny action-bar rows (344/345) must NEVER be serialized into GuestCharacter::spells,
+    // and clearing Destiny state on a fresh shard before re-sync must produce byte-identical vault_export b64.
+    EXPECT_EQ(exportedGuest.spells.end(),
+              std::find(exportedGuest.spells.begin(), exportedGuest.spells.end(),
+                        static_cast<uint16_t>(tactical_abilities::kCallOnDestiny)));
+    EXPECT_EQ(exportedGuest.spells.end(),
+              std::find(exportedGuest.spells.begin(), exportedGuest.spells.end(),
+                        static_cast<uint16_t>(tactical_abilities::kDestinyChannelForce)));
+
+    // Bug B regression: netstatus guest telemetry exposes forceUser=true and maxFp>0 after Force promotion.
+    {
+        auto stJson = _session->statusJson();
+        bool foundAliceStatus = false;
+        for (const auto &cv : stJson.at("clients").as_array()) {
+            const auto &co = cv.as_object();
+            if (co.contains("name") && std::string(co.at("name").as_string().c_str()) == "Alice" && co.contains("guest")) {
+                const auto &go = co.at("guest").as_object();
+                EXPECT_TRUE(go.contains("forceUser") && go.at("forceUser").as_bool());
+                EXPECT_TRUE(go.contains("maxFp") && go.at("maxFp").as_int64() > 0);
+                foundAliceStatus = true;
+            }
+        }
+        EXPECT_TRUE(foundAliceStatus);
+    }
+
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"destiny", "Alice", "clear"}, out));
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const std::string b64AfterClear = std::string(out.at("players").as_array()[0].as_object().at("b64").as_string().c_str());
+    EXPECT_EQ(b64Str, b64AfterClear);
+}
+
 
 
 

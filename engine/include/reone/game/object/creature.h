@@ -1160,8 +1160,43 @@ public:
     void clearOrigin();
     uint8_t speciesSkillMask() const { return _speciesSkillMask; }
     void setSpeciesSkillMask(uint8_t skillMask) { _speciesSkillMask = skillMask; }
-    uint8_t effectiveSkillProficiencyMask() const { return static_cast<uint8_t>(_originSkillMask | _speciesSkillMask); }
+    uint8_t effectiveSkillProficiencyMask() const { return static_cast<uint8_t>(_originSkillMask | _speciesSkillMask | _destinySkillMask); }
     bool hasSkillProficiency(SkillType skill) const;
+
+    /** PROG-2: SW5e Destiny & Destiny Points runtime state (host-authoritative). */
+    bool destinyConfigured() const { return _destinyConfigured; }
+    bool hasDestinyPoint() const { return _destinyConfigured && _destinyPoint; }
+    bool hasDestinyEnemyPoint() const { return _destinyConfigured && _destinyEnemyPoint; }
+    bool destinyFinal() const { return _destinyConfigured && _destinyFinal; }
+    float destinyWindowRemaining() const { return _destinyWindowSeconds; }
+    float destinyFinalCooldownRemaining() const { return _destinyFinalCooldownSeconds; }
+    float destinySelfAdvantageRemaining() const { return _destinySelfAdvantageSeconds; }
+    float destinyDisadvantageRemaining() const { return _destinyDisadvantageSeconds; }
+    bool hasDestinySelfAdvantage() const { return !isDead() && _destinySelfAdvantageSeconds > 0.0f; }
+    bool hasDestinyDisadvantage() const { return !isDead() && _destinyDisadvantageSeconds > 0.0f; }
+    uint32_t destinyGuardTargetId() const { return _destinyGuardTargetId; }
+    float destinyGuardSeconds() const { return _destinyGuardSeconds; }
+    uint8_t destinySkillMask() const { return _destinySkillMask; }
+    int destinyAllSavesBonus() const { return _destinyAllSavesBonus; }
+    void setDestinyState(bool configured, bool point, bool enemyPoint, bool finalActive);
+    void restoreDestinyTransientState(
+        float windowSec,
+        float finalCooldownSec,
+        float selfAdvSec,
+        uint32_t guardTargetId,
+        float guardSec);
+    void clearDestinyState();
+    void commitDestinySpend(float windowSec, float finalCooldownSec);
+    void activateDestinySelfAdvantage(float seconds);
+    bool consumeDestinySelfAdvantage() const;
+    void activateDestinyDisadvantage(float seconds);
+    bool consumeDestinyDisadvantage() const;
+    bool consumeDestinyEnemyPoint() const;
+    void activateDestinyGuard(uint32_t targetId, float seconds);
+    void consumeDestinyGuard();
+    void addDestinySkillProficiency(uint8_t skillMask);
+    void setDestinySkillMask(uint8_t mask) { _destinySkillMask = mask; }
+    void setDestinyAllSavesBonus(int bonus);
 
     /** GetDamageDealtByType: damage of one DAMAGE_TYPE_* bit in the last damage event. */
     int lastDamageOfType(int damageTypeBit) const;
@@ -1434,6 +1469,18 @@ private:
     std::string _originId;
     uint8_t _originSkillMask {0};
     uint8_t _speciesSkillMask {0};
+    uint8_t _destinySkillMask {0};
+    int _destinyAllSavesBonus {0};
+    bool _destinyConfigured {false};
+    bool _destinyPoint {false};
+    mutable bool _destinyEnemyPoint {false};
+    bool _destinyFinal {false};
+    float _destinyWindowSeconds {0.0f};
+    float _destinyFinalCooldownSeconds {0.0f};
+    mutable float _destinySelfAdvantageSeconds {0.0f};
+    mutable float _destinyDisadvantageSeconds {0.0f};
+    uint32_t _destinyGuardTargetId {0};
+    float _destinyGuardSeconds {0.0f};
     std::vector<std::pair<scene::MeshSceneNode *, graphics::Texture *>> _originalMeshTextures;
     std::vector<std::shared_ptr<graphics::Texture>> _speciesVisualTextures;
     // Serializable

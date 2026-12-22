@@ -43,6 +43,7 @@
 #include "reone/game/game.h"
 #include "reone/game/object/area.h"
 #include "reone/game/object/creature.h"
+#include "reone/game/reputes.h"
 #include "reone/game/object/door.h"
 #include "reone/game/object/item.h"
 #include "reone/game/object/module.h"
@@ -359,9 +360,17 @@ static AttackResolution computeAttack(
 
     // Attack roll (COMBAT-2: through the attacker's edge and single-pass roll hook)
     resolution.edge = attacker.edgeFor(sw5e::RollKind::Attack, &target);
+    attacker.consumeDestinySelfAdvantage();
+    attacker.consumeDestinyDisadvantage();
     if (targetCreature) {
         targetCreature->consumeDistractedFor(attacker);
         targetCreature->consumeNextIncomingAttackAdvantage();
+        if (attacker.game().services().game.reputes.getIsEnemy(attacker, *targetCreature) &&
+            targetCreature->consumeDestinyEnemyPoint()) {
+            if (auto *coop = attacker.game().coop(); coop && coop->isHost()) {
+                coop->onDestinyEnemyPointConsumed(*targetCreature, attacker);
+            }
+        }
     }
     attacker.consumeNextAttackDisadvantage();
     attacker.consumeSteadyAimAdvantage();

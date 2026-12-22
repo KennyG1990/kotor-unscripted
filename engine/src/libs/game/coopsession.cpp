@@ -1256,6 +1256,7 @@ void CoopSession::hostRetireGuest(const std::string &name, bool loot) {
     _guests.erase(name);
     _unloadedGuestItems.erase(name);
     _guestOwners.erase(name);
+    _destinyState.erase(boost::to_lower_copy(name));
     if (loot) {
         _lootLedger.forgetGuest(name);
     }
@@ -1861,7 +1862,9 @@ void CoopSession::beforeTick() {
                         session = true;
                     } else if (reason == CommandReject::None && !session && targets.actor &&
                                (command.type == CommandType::MoveTo || command.type == CommandType::Attack ||
-                                (command.type == CommandType::UsePower && !empower::isEmpowerSpell(command.param)) ||
+                                (command.type == CommandType::UsePower &&
+                                 !empower::isEmpowerSpell(command.param) &&
+                                 !tactical_abilities::isDestinyAbility(command.param)) ||
                                 command.type == CommandType::UseItem ||
                                 command.type == CommandType::UseFeat || command.type == CommandType::Stealth)) {
                         hostCancelReviveByRescuer(targets.actor->id());
@@ -2396,6 +2399,7 @@ void CoopSession::afterTick() {
     if (!isHost()) {
         return;
     }
+    _destinyClockSec += std::max(0.0, static_cast<double>(_game.tickSeconds()));
     hostDetectModuleChange();
     hostUpdateSlots();
     if (freeMode()) {
@@ -4754,6 +4758,8 @@ json::object CoopSession::statusJson() const {
                     guest["position"] = json::array {creature->position().x, creature->position().y, creature->position().z};
                     guest["hp"] = creature->currentHitPoints();
                     guest["level"] = creature->attributes().getAggregateLevel();
+                    guest["maxFp"] = creature->maxForcePoints();
+                    guest["forceUser"] = tactical_abilities::isForceCapable(creature->attributes()) || creature->maxForcePoints() > 0;
                     guest["alignment"] = creature->goodEvil(); // 0 dark to 100 light, as the host's game holds it
                     guest["inParty"] = _game.party().isMember(*creature);
                     guest["puppet"] = creature->isPuppet();

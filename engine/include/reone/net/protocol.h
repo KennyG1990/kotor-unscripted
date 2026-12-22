@@ -780,8 +780,11 @@ struct CharacterSheet {
     int16_t baseFp {0};
     uint16_t activeForm {0};
     std::vector<SheetEquipment> equipment;
-    std::string originId;        // tag 2 (ORIGIN-1): empty when none
-    uint8_t originSkillMask {0}; // tag 2: bitmask over SkillType 0..7
+    std::string originId;           // tag 2 (ORIGIN-1): empty when none
+    uint8_t originSkillMask {0};    // tag 2: bitmask over SkillType 0..7
+    uint8_t destinyFlags {0};       // tag 3 (PROG-2): bit0=configured, bit1=point, bit2=enemy_point, bit3=final
+    uint8_t destinySkillMask {0};   // tag 3 (PROG-2): Education proficiency bitmask over SkillType 0..7
+    uint8_t destinyAllSavesBonus {0}; // tag 3 (PROG-2): all-saves permanent bonus (0..5)
 };
 
 /** A guest's item: slot is an equipment slot, or kGuestInventory for the bag. */

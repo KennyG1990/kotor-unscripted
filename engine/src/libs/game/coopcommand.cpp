@@ -22,7 +22,9 @@
 #include "reone/game/action/useskill.h"
 #include "reone/game/d20/empower.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/floatingtext.h"
 #include "reone/game/game.h"
 #include "reone/game/script/runner.h"
 #include "reone/game/location.h"
@@ -477,6 +479,63 @@ net::CommandReject validateCoopCommand(
         if (!actor->attributes().hasSpell(static_cast<SpellType>(command.param))) {
             return CommandReject::PowerUnavailable;
         }
+        if (tactical_abilities::isDestinyAbility(command.param)) {
+            if (actor->isDead() || actor->isDebilitated() || !actor->destinyConfigured() ||
+                actor->destinyWindowRemaining() > 0.0f) {
+                return CommandReject::PowerUnavailable;
+            }
+            if (actor->destinyFinal()) {
+                if (actor->destinyFinalCooldownRemaining() > 0.0f) {
+                    return CommandReject::PowerUnavailable;
+                }
+            } else if (!actor->hasDestinyPoint()) {
+                return CommandReject::PowerUnavailable;
+            }
+            if (command.param == tactical_abilities::kDestinyChannelForce) {
+                if (!tactical_abilities::isForceCapable(actor->attributes()) && actor->maxForcePoints() <= 0) {
+                    return CommandReject::PowerUnavailable;
+                }
+                targets.target = actor;
+                return CommandReject::None;
+            }
+            auto reason = resolveTarget(false);
+            if (reason != CommandReject::None) {
+                return reason;
+            }
+            if (targets.target && targets.target != actor) {
+                auto creature = std::dynamic_pointer_cast<Creature>(targets.target);
+                if (!creature || creature->plotFlag()) {
+                    return CommandReject::TargetInvalid;
+                }
+                const auto &reputes = game.services().game.reputes;
+                bool hostile = reputes.getIsEnemy(*actor, *creature);
+                if (!hostile && reputes.isPvpGuest(actor->id()) && reputes.isPvpGuest(creature->id()) &&
+                    !reputes.sameCustomParty(actor->id(), creature->id())) {
+                    if (!reputes.canPvpEngage(*actor, *creature, /*allowBreakSourceGrace=*/true)) {
+                        return CommandReject::TargetInvalid;
+                    }
+                    hostile = true;
+                }
+                if (hostile) {
+                    if (reputes.isGarrisonFriendly(*actor, *creature) || creature->isDead()) {
+                        return CommandReject::TargetInvalid;
+                    }
+                } else {
+                    if (!tactical_abilities::isCoopAllyOf(game, *actor, *creature)) {
+                        return CommandReject::TargetInvalid;
+                    }
+                    if (creature->isDead() || creature->isReplicaDowned()) {
+                        game.floatingText().addMessage(*actor, "Ally is down (point kept)");
+                        return CommandReject::TargetInvalid;
+                    }
+                    if (glm::distance(actor->position(), creature->position()) > sw5e::kDestinyAllyReachMeters) {
+                        game.floatingText().addMessage(*actor, "Ally out of reach (1.5 m)");
+                        return CommandReject::TargetInvalid;
+                    }
+                }
+            }
+            return CommandReject::None;
+        }
         auto reason = resolveTarget(false);
         if (reason != CommandReject::None) {
             return reason;
@@ -710,6 +769,14 @@ void executeCoopCommand(Game &game, const net::Command &command, const CoopComma
             if (auto opt = empower::optionForSpell(command.param)) {
                 actor->toggleEmpowerOption(*opt);
             }
+            break;
+        }
+        if (tactical_abilities::isDestinyAbility(command.param)) {
+            std::shared_ptr<Object> target =
+                (command.param == tactical_abilities::kDestinyChannelForce || !targets.target)
+                    ? std::static_pointer_cast<Object>(actor)
+                    : targets.target;
+            tactical_abilities::executeCustomAbility(game, *actor, target, *spell, false);
             break;
         }
         if (spell->hostile) {

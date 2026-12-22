@@ -255,6 +255,9 @@ public:
     void hostBroadcastAuraFloatingText(const Creature &creature, const std::string &label);
     /** FORCE-4: Host -> client sync for armed Force-Empowered Casting mask. */
     void hostBroadcastEmpowerMask(const Creature &creature);
+    /** PROG-2: Host callbacks when a player spends a Destiny Point or an Enemy Point is consumed. */
+    void onDestinySpend(Creature &caster, const std::string &mode, uint32_t targetId, float distance, bool targetAlive);
+    void onDestinyEnemyPointConsumed(const Creature &victim, const Creature &attacker);
     /** Host: replicate synchronized world time (hour 0..24, cycleSec, enabled) to clients. */
     void hostBroadcastWorldClock(float hour, float cycleSeconds, bool enabled);
     /** Host: warn clients of an impending update restart so they hold connection instead of disconnecting. */
@@ -1306,6 +1309,21 @@ private:
         int skill {-1};
         float distance {0.0f};
     };
+    struct HostDestinyState {
+        bool configured {false};
+        bool point {false};
+        bool enemyPoint {false};
+        bool finalActive {false};
+        double windowUntilSec {0.0};
+        double finalCooldownUntilSec {0.0};
+        double selfAdvantageUntilSec {0.0};
+        uint32_t guardTargetId {0};
+        double guardUntilSec {0.0};
+        uint8_t skillMask {0};
+        int allSavesBonus {0};
+    };
+    std::map<std::string, HostDestinyState> _destinyState; // lowercase player name -> Destiny state across reconnects
+    double _destinyClockSec {0.0};
     std::map<uint32_t, std::string> _sandboxInteractables;
     std::deque<SandboxInteraction> _sandboxInteractions;
     std::map<uint32_t, double> _lastFreeRoamTransitionTime;
@@ -1393,7 +1411,8 @@ private:
     void chatReceived(const net::ChatMessage &message);
     void pingReceived(const net::PingMarker &marker);
     // Free Mode (coopfree.cpp)
-    std::string hostCheckGuest(const net::GuestCharacter &guest) const;
+    std::string hostCheckGuest(const net::GuestCharacter &guest, bool trustedVault = false) const;
+    void hostApplyDestinyToGuest(const std::string &playerKey, Creature *creature, net::GuestCharacter *guest);
     void hostHandleGuest(HostClient &client, const net::GuestCharacter &guest);
     void hostUpdateGuests();
     std::shared_ptr<Creature> hostSpawnGuest(HostClient &client, const Creature &leader, int index);

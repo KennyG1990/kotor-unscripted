@@ -1134,6 +1134,12 @@ std::vector<ContextAction> Module::getContextActions(const std::shared_ptr<Objec
             for (auto &power : hudForcePowers(leader->attributes().spells(), _services.game.spells, true)) {
                 actions.push_back(ContextAction(nullptr, std::move(power)));
             }
+            const SpellType destinyId = static_cast<SpellType>(tactical_abilities::kCallOnDestiny);
+            if (leader->attributes().hasSpell(destinyId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(destinyId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
 
             // The leader's own items and, for a companion, the party's.
             for (const auto &[item, spell] : _game.party().usableItemSpells(*leader, ItemAttributes::Kind::Attacking)) {
@@ -1164,6 +1170,12 @@ std::vector<ContextAction> Module::getContextActions(const std::shared_ptr<Objec
             const SpellType guardId = static_cast<SpellType>(tactical_abilities::kGuardianGuard);
             if (leader->attributes().hasSpell(guardId) && !creature->isDead()) {
                 if (auto spell = _services.game.spells.get(guardId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
+            const SpellType destinyId = static_cast<SpellType>(tactical_abilities::kCallOnDestiny);
+            if (leader->attributes().hasSpell(destinyId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(destinyId)) {
                     actions.push_back(ContextAction(nullptr, std::move(spell)));
                 }
             }

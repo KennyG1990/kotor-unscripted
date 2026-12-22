@@ -571,6 +571,8 @@ class ProgressionAndQuestsMixin:
             summary=f"Passed lore induction and swore into {spec.name} as {rank_title}.",
             rng=self.rng,
         )
+        if (prec.get('destiny') or {}).get('id'):
+            destiny_mod.sync_destiny_to_engine(self, gname, guest_entry)
         self._dirty_players.add(gname)
         alignment.commit(self, gname, guest_entry, prec)
         hq_lbl = factions_mod.hq_zone_for_mode(fid, self.config.galaxy_mode)
@@ -625,6 +627,8 @@ class ProgressionAndQuestsMixin:
             summary=f"Walked away from {spec.name} and severed rank ties.",
             rng=self.rng,
         )
+        if (prec.get('destiny') or {}).get('id'):
+            destiny_mod.sync_destiny_to_engine(self, gname, guest_entry)
         self._dirty_players.add(gname)
         self._save_players()
         self._say(f"[DEFECTED] {gname} left {spec.name} (standing reduced to {rep_map[fid]}).")
@@ -1598,6 +1602,8 @@ class ProgressionAndQuestsMixin:
                 planet=self.zone.planet, faction_id=quest.get('faction_id', ''),
                 summary=f"Persuaded {tname} to drop stolen gear without bloodshed.", rng=self.rng,
             )
+            if (prec.get('destiny') or {}).get('id'):
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
             self._dispatch_quest_beat_voice(
                 pname, guest_entry, quest, tname, 'challenger_or_thief', 'confront_persuade', npc_id=target_oid,
             )
@@ -1627,6 +1633,8 @@ class ProgressionAndQuestsMixin:
                 planet=self.zone.planet, faction_id=quest.get('faction_id', ''),
                 summary=f"Bought off {tname} for 100 cr.", rng=self.rng,
             )
+            if (prec.get('destiny') or {}).get('id'):
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
             self._dispatch_quest_beat_voice(
                 pname, guest_entry, quest, tname, 'challenger_or_thief', 'confront_buyoff', npc_id=target_oid,
             )
@@ -1689,6 +1697,8 @@ class ProgressionAndQuestsMixin:
                     faction_id=quest.get('faction_id', ''), alignment_delta=align_d,
                     summary=f"Ruled '{mode}' between {disps[0]} and {disps[1]}.", rng=self.rng,
                 )
+                if (prec.get('destiny') or {}).get('id'):
+                    destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
                 self._handle_dynamic_quest_turnin(pname, guest_entry, quest, resolution=mode)
             menu_spec = {
                 'button': 'Mediate',
@@ -1724,6 +1734,8 @@ class ProgressionAndQuestsMixin:
                 faction_id=quest.get('faction_id', ''), alignment_delta=ad,
                 summary=f"{'Cleansed' if cleanse else 'Siphoned'} Force Nexus on {self.zone.planet}.", rng=self.rng,
             )
+            if (prec.get('destiny') or {}).get('id'):
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
             self._advance_dynamic_quest_stage(pname, guest_entry, quest, detail=f"Nexus {'cleansed' if cleanse else 'siphoned'}.")
 
         menu_spec = {
@@ -1789,6 +1801,7 @@ class ProgressionAndQuestsMixin:
             if fd.get('ok'):
                 self._dirty_players.add(pname)
                 self._save_players(names=[pname])
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
                 self._say(f"[FINAL DESTINY] {pname}: Climactic confrontation active - Destiny Point stays unspent this fight!")
         if hasattr(self, '_leads_on_progress') and not qcopy.get('faction_induction_id'):
             self._leads_on_progress(pname, guest_entry, quest=qcopy)
@@ -1939,6 +1952,8 @@ class ProgressionAndQuestsMixin:
         if ful and ful.get('applied_now') and ful.get('destiny') is not None:
             dspec = ful['destiny']
             self._say(f"[DESTINY FULFILLED] {pname}: {dspec.name} ({dspec.reward_summary})!")
+        if (prec.get('destiny') or {}).get('id'):
+            destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
         self._dirty_players.add(pname)
         self._despawn_dynamic_quest_props(str(quest.get('qid') or quest.get('id') or ''))
         self._sync_player_dynamic_journals(pname, guest_entry=guest_entry, notify=True)
@@ -2224,6 +2239,7 @@ class ProgressionAndQuestsMixin:
         if res.get('ok'):
             self._dirty_players.add(pname)
             self._save_players(names=[pname])
+            res['engine_sync'] = destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
         if res.get('message'):
             if guest_entry is not None:
                 self._say_to_player(pname, guest_entry, f"[DESTINY] {pname}: {res['message']}")

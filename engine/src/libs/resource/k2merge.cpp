@@ -281,7 +281,12 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Channel for Force Points",
         "Guardian Improvement (Lv 3, Instant): Spend one Channel use (proficiency bonus per long rest) to restore 10 Force Points. Refused at full Force Points.",
         "Second Wind",
-        "Scout Improvement (Lv 3): Once per short or long rest, remove 1 Exhaustion level and gain 1d10 + Scout level Temporary Hit Points."};
+        "Scout Improvement (Lv 3): Once per short or long rest, remove 1 Exhaustion level and gain 1d10 + Scout level Temporary Hit Points.",
+        // PROG-2: SW5e Destiny action-bar rows (indices 172..175, resolved via kOwnStrRefFlag)
+        "Call on Destiny",
+        "Destiny Point (No Action, 6 s window): Target yourself for Advantage on your next attack or save; an enemy for Disadvantage on its next attack or save; or an ally within 1.5 m to take their next incoming hit instead.",
+        "Destiny: Channel Force",
+        "Destiny Point (No Action, Force Users, 6 s window): Spend your Destiny Point to restore 10 Force Points."};
     return kStrings;
 }
 
@@ -627,6 +632,9 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellCombat6StartRow + 0, "SW_STEADY_AIM", 166, 167, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
         {kOwnSpellCombat6StartRow + 1, "SW_CHANNEL_FORCE_POINTS", 168, 169, "ip_f_med_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
         {kOwnSpellCombat6StartRow + 2, "SW_SECOND_WIND", 170, 171, "ip_f_heal_01", "1", "0", "0", "P", "400", "1000", "0x1401", "1", "-", nullptr, nullptr, nullptr},
+        // PROG-2: SW5e Destiny action-bar rows (`spells.2da` rows 344..345)
+        {kOwnSpellProg2StartRow + 0, "SW_CALL_ON_DESTINY", 172, 173, "ip_f_val_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        {kOwnSpellProg2StartRow + 1, "SW_DESTINY_CHANNEL_FORCE", 174, 175, "ip_f_med_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
     };
     return kSpells;
 }

@@ -22,6 +22,7 @@
 #include "reone/game/d20/forcepowers.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/action/castspellatobject.h"
 #include "reone/game/action/trap.h"
 #include "reone/game/object/item.h"
@@ -178,6 +179,11 @@ void ActionBar::handleMouseButtonDown(ActionSlot &slot) {
         }
         return;
     }
+    if (ctxAction.type == ActionType::CastSpellAtObject && ctxAction.spell &&
+        tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type))) {
+        tactical_abilities::executeCustomAbility(_game, *leader, leader, *ctxAction.spell, false);
+        return;
+    }
     if (ctxAction.type == ActionType::SetTrap) {
         // Mines are laid a metre ahead of the leader (design note c11_data).
         float facing = leader->getFacing();
@@ -223,6 +229,10 @@ static std::string getDescription(const ContextAction &action, const Creature &c
             opt && creature.isEmpowerArmed(*opt)) {
             return action.spell->name + " *";
         }
+    }
+    if (action.spell && tactical_abilities::isDestinyAbility(static_cast<int>(action.spell->type)) &&
+        (creature.hasDestinyPoint() || creature.destinyFinal())) {
+        return action.spell->name + " *";
     }
     return action.spell->name;
 }

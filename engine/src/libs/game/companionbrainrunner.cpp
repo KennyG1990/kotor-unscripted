@@ -154,6 +154,7 @@ void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
             sid == tactical_abilities::kShareLife ||
             sid == tactical_abilities::kGuardianGuard ||
             tactical_abilities::isCombat6Ability(sid) ||
+            tactical_abilities::isDestinyAbility(sid) ||
             empower::isEmpowerSpell(sid)) {
             continue;
         }
@@ -229,6 +230,7 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
         if (sid == tactical_abilities::kRescue ||
             sid == tactical_abilities::kShareLife ||
             sid == tactical_abilities::kGuardianGuard ||
+            tactical_abilities::isDestinyAbility(sid) ||
             empower::isEmpowerSpell(sid)) {
             continue;
         }

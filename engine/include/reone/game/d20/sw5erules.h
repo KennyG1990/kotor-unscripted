@@ -443,6 +443,15 @@ int parseSkillIndex(std::string_view token);
 const char *canonicalSkillName(int index);
 bool parseOriginSkillMask(std::string_view csv, uint8_t &outMask);
 
+/**
+ * PROG-2: SW5e Destiny & Destiny Points constants.
+ * One point max per player character (no action, 6 s spend window, 1.5 m ally reach).
+ */
+constexpr float kDestinySpendWindowSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kDestinyFinalCooldownSeconds = kRoundSeconds;            // 3.0f
+constexpr float kDestinyAllyReachMeters = kMetersPerFiveFeet;            // 1.5f
+constexpr int kDestinyChannelSw5eForcePoints = 2;                        // pointsToForcePoints(2) = 10 FP
+
 } // namespace sw5e
 
 } // namespace game

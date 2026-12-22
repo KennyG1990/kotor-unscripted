@@ -1874,6 +1874,12 @@ std::vector<uint8_t> encode(const CharacterSheet &m) {
         w.str(m.originId);
         w.u8(m.originSkillMask);
     }
+    if (m.destinyFlags != 0 || m.destinySkillMask != 0 || m.destinyAllSavesBonus != 0) {
+        w.u8(3);
+        w.u8(m.destinyFlags);
+        w.u8(m.destinySkillMask);
+        w.u8(m.destinyAllSavesBonus);
+    }
     return w.take();
 }
 
@@ -1938,6 +1944,7 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
     }
     bool sawCraft = false;
     bool sawOrigin = false;
+    bool sawDestiny = false;
     while (r.ok() && r.remaining() > 0) {
         uint8_t tag = r.u8();
         if (tag == 1 && !sawCraft) {
@@ -1962,6 +1969,16 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
             if (!r.ok() || !validTokenId(out.originId, true) ||
                 (out.originId.empty() && out.originSkillMask == 0) ||
                 (!out.originId.empty() && out.originSkillMask == 0)) {
+                return false;
+            }
+        } else if (tag == 3 && !sawDestiny) {
+            sawDestiny = true;
+            out.destinyFlags = r.u8();
+            out.destinySkillMask = r.u8();
+            out.destinyAllSavesBonus = r.u8();
+            if (!r.ok() || (out.destinyFlags & ~0x0Fu) != 0 ||
+                out.destinyAllSavesBonus > 5 ||
+                (out.destinyFlags == 0 && out.destinySkillMask == 0 && out.destinyAllSavesBonus == 0)) {
                 return false;
             }
         } else {

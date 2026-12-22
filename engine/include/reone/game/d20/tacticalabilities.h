@@ -181,6 +181,12 @@ constexpr int kSecondWind = 343;
 constexpr int kFirstCombat6Ability = kSteadyAim;
 constexpr int kLastCombat6Ability = kSecondWind;
 
+// PROG-2: SW5e Destiny action-bar rows (`spells.2da` rows 344..345).
+constexpr int kCallOnDestiny = 344;
+constexpr int kDestinyChannelForce = 345;
+constexpr int kFirstDestinyAbility = kCallOnDestiny;
+constexpr int kLastDestinyAbility = kDestinyChannelForce;
+
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
 constexpr float kTutaminisAbsorbFraction = 0.65f;
@@ -196,12 +202,18 @@ inline bool isCombat6Ability(int spellId) {
     return spellId >= kFirstCombat6Ability && spellId <= kLastCombat6Ability;
 }
 
+inline bool isDestinyAbility(int spellId) {
+    return spellId >= kFirstDestinyAbility && spellId <= kLastDestinyAbility;
+}
+
 inline bool isNormalSpeedCustomAbility(int spellId) {
     return spellId == kSecondWind;
 }
 
 inline bool isCustomAbility(int spellId) {
-    return (spellId >= kFirstAbility && spellId <= kLastAbility) || isCombat6Ability(spellId);
+    return (spellId >= kFirstAbility && spellId <= kLastAbility) ||
+           isCombat6Ability(spellId) ||
+           isDestinyAbility(spellId);
 }
 
 inline bool isForce2Spell(int spellId) {
@@ -293,6 +305,14 @@ bool tryRedirectProtectionDamage(
     const Object *attacker,
     int incomingDamage,
     std::shared_ptr<Creature> &outGuardian);
+
+/** PROG-2: Call on Destiny 1.5 m ally hit intercept (no reaction or Guardian Aura required). */
+bool tryRedirectDestinyDamage(
+    Game &game,
+    Creature &defender,
+    const Object *attacker,
+    int incomingDamage,
+    std::shared_ptr<Creature> &outProtector);
 
 float customAbilityCastRange(int spellId, float spellRange);
 
