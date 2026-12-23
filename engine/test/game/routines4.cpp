@@ -190,6 +190,20 @@ TEST_P(Tranche4Routines, messages_to_the_player_reach_the_console_and_log_entrie
     EXPECT_NO_THROW(call("WriteTimestampedLogEntry", {Variable::ofString("an entry")}));
 }
 
+TEST_P(Tranche4Routines, condition_labels_leave_a_speaking_creature_alone) {
+    auto creature = addCreature();
+    auto &text = game->floatingText();
+    text.addSpeech(*creature, "Hold here", 1, 6.0f);
+    for (int i = 0; i < 6; ++i) {
+        text.addCondition(*creature, "Immune");
+    }
+    EXPECT_TRUE(text.hasText(creature->id(), "Immune"));
+    EXPECT_EQ(1u, text.activeSpeechCount());
+    text.update(3.5f);
+    EXPECT_FALSE(text.hasText(creature->id(), "Immune"));
+    EXPECT_TRUE(text.hasText(creature->id(), "Hold here"));
+}
+
 TEST_P(Tranche4Routines, floating_text_on_a_creature_floats_the_string_over_it) {
     auto creature = addCreature();
     call("FloatingTextStringOnCreature", {Variable::ofString("Ouch"), object(creature), i(1)});

@@ -79,6 +79,9 @@ const SpeciesSpec *findPlayableSpecies(std::string_view id);
 /** KotOR GoodEvil (0=Dark .. 100=Light) -> Dark Side corruption stage (0..4). */
 int darkSideStageFromGoodEvil(int goodEvil);
 
+/** KotOR GoodEvil (0=Dark .. 100=Light) -> Light Side benevolence visual stage (0..5). */
+int lightSideStageFromGoodEvil(int goodEvil);
+
 /** Candidate K1/K2 authored Dark Side head textures ordered best-first for stage (1..4). */
 std::vector<std::string> resolveAuthoredHeadDarkCandidates(const std::string &headModelLower, int stage);
 

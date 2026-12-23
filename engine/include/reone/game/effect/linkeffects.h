@@ -52,6 +52,9 @@ public:
 
     /** False when the target refused `child` when application `instanceId` went on. */
     bool accepts(EffectId instanceId, const Effect &child) const;
+    /** Override one child's lifetime for this application only. Zero means immune. */
+    void limitChild(EffectId id, const Effect &child, float seconds);
+    std::optional<float> childSeconds(EffectId id, const Effect &child) const;
 
     const std::shared_ptr<Effect> &childEffect() const { return _childEffect; }
     const std::shared_ptr<Effect> &parentEffect() const { return _parentEffect; }
@@ -62,6 +65,7 @@ private:
     // Per application (a link value can go on several targets): the direct
     // children that application's target refused.
     std::map<EffectId, std::set<const Effect *>> _refused;
+    std::map<EffectId, std::map<const Effect *, float>> _limits;
 };
 
 } // namespace game

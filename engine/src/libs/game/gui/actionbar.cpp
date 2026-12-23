@@ -18,9 +18,11 @@
 #include "reone/game/coopsession.h"
 #include "reone/game/gui/actionbar.h"
 
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/forcepowers.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/action/castspellatobject.h"
 #include "reone/game/action/trap.h"
 #include "reone/game/object/item.h"
@@ -74,10 +76,10 @@ void ActionBar::addSlot(std::shared_ptr<gui::Button> button,
         action,
         up,
         down,
-        up->border().fill,
-        up->hilight().fill,
-        down->border().fill,
-        down->hilight().fill});
+        up->borderOrNull() ? up->borderOrNull()->fill : nullptr,
+        up->hilightOrNull() ? up->hilightOrNull()->fill : nullptr,
+        down->borderOrNull() ? down->borderOrNull()->fill : nullptr,
+        down->hilightOrNull() ? down->hilightOrNull()->fill : nullptr});
     up->setBorderFill(std::shared_ptr<graphics::Texture>());
     up->setHilightFill(std::shared_ptr<graphics::Texture>());
     down->setBorderFill(std::shared_ptr<graphics::Texture>());
@@ -144,9 +146,11 @@ void ActionBar::handleMouseButtonDown(ActionSlot &slot) {
     }
 
     ContextAction &ctxAction = slot.actions[slot.indexSelected];
-    if (ctxAction.spell && ctxAction.spell->userType == forms::kFormUserType &&
+    if (ctxAction.spell &&
+        (ctxAction.spell->userType == forms::kFormUserType ||
+         ctxAction.spell->userType == empower::kEmpowerUserType) &&
         (leader->isDead() || leader->isDebilitated())) {
-        // A dead or disabled leader cannot change form (FORMS-2).
+        // A dead or disabled leader cannot change form or toggle Force-Empowered Casting.
         return;
     }
     if (auto *coop = _game.coop(); coop && coop->isClient()) {
@@ -166,6 +170,19 @@ void ActionBar::handleMouseButtonDown(ActionSlot &slot) {
         } else if (ctxAction.type == ActionType::CastSpellAtObject && ctxAction.spell) {
             coop->submitRequest(net::CommandType::UsePower, coop->controlledHostId(), static_cast<int32_t>(ctxAction.spell->type));
         }
+        return;
+    }
+    if (ctxAction.type == ActionType::CastSpellAtObject && ctxAction.spell &&
+        ctxAction.spell->userType == empower::kEmpowerUserType) {
+        if (auto opt = empower::optionForSpell(static_cast<int>(ctxAction.spell->type))) {
+            leader->toggleEmpowerOption(*opt);
+        }
+        return;
+    }
+    if (ctxAction.type == ActionType::CastSpellAtObject && ctxAction.spell &&
+        (tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type)) ||
+         static_cast<int>(ctxAction.spell->type) == tactical_abilities::kAlignRecovery)) {
+        tactical_abilities::executeCustomAbility(_game, *leader, leader, *ctxAction.spell, false);
         return;
     }
     if (ctxAction.type == ActionType::SetTrap) {
@@ -207,6 +224,27 @@ static std::string getDescription(const ContextAction &action, const Creature &c
         creature.activeForm() == static_cast<int>(action.spell->type)) {
         return action.spell->name + " *";
     }
+    // FORCE-4: Force-Empowered Casting toggle: marked while armed.
+    if (action.spell && action.spell->userType == empower::kEmpowerUserType) {
+        if (auto opt = empower::optionForSpell(static_cast<int>(action.spell->type));
+            opt && creature.isEmpowerArmed(*opt)) {
+            return action.spell->name + " *";
+        }
+    }
+    if (action.spell && tactical_abilities::isDestinyAbility(static_cast<int>(action.spell->type)) &&
+        (creature.hasDestinyPoint() || creature.destinyFinal())) {
+        return action.spell->name + " *";
+    }
+    if (action.spell && static_cast<int>(action.spell->type) == tactical_abilities::kAlignLayOnHands) {
+        if (const auto *pool = creature.chargePool(sw5e::kAlignLayOnHandsPoolId); pool && pool->current >= 1) {
+            return action.spell->name + " *";
+        }
+    }
+    if (action.spell && static_cast<int>(action.spell->type) == tactical_abilities::kAlignRecovery) {
+        if (const auto *pool = creature.chargePool(sw5e::kAlignRecoveryPoolId); pool && pool->current >= 1) {
+            return action.spell->name + " *";
+        }
+    }
     return action.spell->name;
 }
 
@@ -247,6 +285,11 @@ void ActionBar::update() {
                     if (auto spell = _services.game.spells.get(static_cast<SpellType>(form))) {
                         slot.actions.push_back(ContextAction(nullptr, spell));
                     }
+                }
+            }
+            for (auto opt : empower::knownOptions(leader->attributes())) {
+                if (auto spell = _services.game.spells.get(static_cast<SpellType>(empower::spellForOption(opt)))) {
+                    slot.actions.push_back(ContextAction(nullptr, spell));
                 }
             }
             break;

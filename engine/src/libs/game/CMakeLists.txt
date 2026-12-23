@@ -105,6 +105,7 @@ set(GAME_HEADERS
     ${GAME_INCLUDE_DIR}/d20/attributes.h
     ${GAME_INCLUDE_DIR}/d20/class.h
     ${GAME_INCLUDE_DIR}/d20/classes.h
+    ${GAME_INCLUDE_DIR}/d20/empower.h
     ${GAME_INCLUDE_DIR}/d20/feat.h
     ${GAME_INCLUDE_DIR}/d20/feats.h
     ${GAME_INCLUDE_DIR}/d20/forcepoints.h
@@ -503,6 +504,7 @@ set(GAME_SOURCES
     ${GAME_SOURCE_DIR}/d20/attributes.cpp
     ${GAME_SOURCE_DIR}/d20/class.cpp
     ${GAME_SOURCE_DIR}/d20/classes.cpp
+    ${GAME_SOURCE_DIR}/d20/empower.cpp
     ${GAME_SOURCE_DIR}/d20/feats.cpp
     ${GAME_SOURCE_DIR}/d20/forcepoints.cpp
     ${GAME_SOURCE_DIR}/d20/forcepowers.cpp
@@ -515,6 +517,7 @@ set(GAME_SOURCES
     ${GAME_SOURCE_DIR}/d20/spells.cpp
     ${GAME_SOURCE_DIR}/d20/gearcheck.cpp
     ${GAME_SOURCE_DIR}/d20/sw5erules.cpp
+    ${GAME_SOURCE_DIR}/d20/crowdcontrol.cpp
     ${GAME_SOURCE_DIR}/d20/tacticalabilities.cpp
     ${GAME_SOURCE_DIR}/debug.cpp
     ${GAME_SOURCE_DIR}/difficultyoptions.cpp

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from .. import sandbox as sandbox_mod
+from .creature_traits import build_creature_trait_payload, encode_trait_payload
 
 
 class SpawningMixin:
@@ -79,18 +80,7 @@ class SpawningMixin:
             args = [int(cid), hp_spec, fp_pool, ai_profile, spells_csv, feats_csv]
             if eff_level is not None:
                 args.append(int(eff_level))
-            raw_dmg_mult = getattr(
-                self.config,
-                'boss_damage_multiplier' if tier == 'raid_boss' else 'enemy_damage_multiplier',
-                1.0,
-            )
-            try:
-                dmg_mult = float(1.0 if raw_dmg_mult is None else raw_dmg_mult)
-            except (TypeError, ValueError):
-                dmg_mult = 1.0
-            if not math.isfinite(dmg_mult):
-                dmg_mult = 1.0
-            dmg_mult = max(0.25, min(5.0, dmg_mult))
+            dmg_mult = self._compute_npc_damage_multiplier(tier)
             if abs(dmg_mult - 1.0) >= 1e-4:
                 if eff_level is None:
                     args.append('-')
@@ -99,6 +89,42 @@ class SpawningMixin:
             return int(res.get('maxhp') or 0) if isinstance(res, dict) else 0
         except RuntimeError:
             return 0
+
+    def _compute_npc_damage_multiplier(self, tier='mob'):
+        cfg = getattr(self, 'config', None)
+        raw_dmg_mult = getattr(
+            cfg,
+            'boss_damage_multiplier' if tier == 'raid_boss' else 'enemy_damage_multiplier',
+            1.0,
+        )
+        try:
+            dmg_mult = float(1.0 if raw_dmg_mult is None else raw_dmg_mult)
+        except (TypeError, ValueError):
+            dmg_mult = 1.0
+        if not math.isfinite(dmg_mult):
+            dmg_mult = 1.0
+        return max(0.25, min(5.0, dmg_mult))
+
+    def _apply_creature_traits(self, cid, tpl, *, tier='mob', target_level=None):
+        eff_level = self._effective_zone_target_level(target_level)
+        payload = build_creature_trait_payload(tpl, target_level=eff_level)
+        if not payload:
+            return None
+        try:
+            res = self._sandbox_op('npc_trait', int(cid), encode_trait_payload(payload))
+        except RuntimeError:
+            return None
+        if payload.get('half_damage_when_bloodied'):
+            tracked = getattr(self, '_bloodied_tracked', None)
+            if not isinstance(tracked, dict):
+                tracked = {}
+                self._bloodied_tracked = tracked
+            tracked[int(cid)] = {
+                'base_dmg_mult': self._compute_npc_damage_multiplier(tier),
+                'bloodied': False,
+                'missing_polls': 0,
+            }
+        return res if isinstance(res, dict) else None
 
     def _spawn_hostile_creature(self, templates, pos, *, boss_buff=False, tier='mob', player_count=1, target_level=None, allow_near_hub=False):
         tpl_list = (templates,) if isinstance(templates, str) else tuple(templates)
@@ -129,5 +155,6 @@ class SpawningMixin:
                 )
                 if tuned_hp > 0:
                     mhp = tuned_hp
+                self._apply_creature_traits(cid, tpl, tier=actual_tier, target_level=target_level)
                 return cid, tpl, mhp
         return None

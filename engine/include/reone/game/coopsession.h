@@ -45,6 +45,10 @@ class ModelSceneNode;
 
 namespace game {
 
+namespace conditionfeedback {
+enum class Label;
+}
+
 class Area;
 struct Character;
 struct ContextAction;
@@ -246,6 +250,14 @@ public:
                                    float duration, const std::string &text);
     /** Host: throttled situational bark hook fired from native Creature::bark in combat. */
     void hostNotifyAutoCombatBark(const Creature &creature, resource::SoundSetEntry entry);
+    /** FORCE-3: Host -> client sync for Guardian Aura ground ring visual & first-entry floating text. */
+    void hostBroadcastGuardianAuraVisual(const Creature &creature, bool active);
+    void hostBroadcastAuraFloatingText(const Creature &creature, const std::string &label);
+    /** FORCE-4: Host -> client sync for armed Force-Empowered Casting mask. */
+    void hostBroadcastEmpowerMask(const Creature &creature);
+    /** PROG-2: Host callbacks when a player spends a Destiny Point or an Enemy Point is consumed. */
+    void onDestinySpend(Creature &caster, const std::string &mode, uint32_t targetId, float distance, bool targetAlive);
+    void onDestinyEnemyPointConsumed(const Creature &victim, const Creature &attacker);
     /** Host: replicate synchronized world time (hour 0..24, cycleSec, enabled) to clients. */
     void hostBroadcastWorldClock(float hour, float cycleSeconds, bool enabled);
     /** Host: warn clients of an impending update restart so they hold connection instead of disconnecting. */
@@ -394,6 +406,8 @@ public:
     bool chatSayMmo(MmoChatChannel channel, const std::string &text);
     /** Host: route a real combat log event into MmoChatChannel::Combat for nearby / party players. */
     void hostSendCombatLog(const Creature *attacker, const Object *target, const std::string &text);
+    void hostSendCombatLog(const Creature *attacker, const Object *target, const std::string &text,
+                           conditionfeedback::Label label);
     struct OutboundClusterChat {
         uint64_t seq {0};
         uint32_t sender {0};
@@ -402,6 +416,9 @@ public:
         MmoChatChannel channel {MmoChatChannel::Global};
         std::string text;
         uint32_t phaseId {0};
+        uint32_t senderGuest {0};
+        uint32_t senderGeneration {0};
+        uint32_t senderParty {0};
     };
     /** Host/sandbox: drain cross-shard outbound chat lines (Global, Planet, Party) for cluster relay. */
     std::vector<OutboundClusterChat> takeOutboundClusterChat();
@@ -763,6 +780,13 @@ private:
         uint64_t commandsAccepted {0};
         uint64_t commandsRejected {0};
         std::map<uint8_t, uint64_t> rejectCounts;
+        struct BusyMove {
+            uint32_t seq;
+            uint32_t actor;
+            uint32_t hostTick;
+            const char *source;
+        };
+        std::optional<BusyMove> lastBusyMove;
         uint64_t snapshotsSent {0};
         uint64_t snapshotBytes {0};
         uint64_t maxSnapshotBytes {0};
@@ -841,6 +865,8 @@ private:
         std::vector<uint8_t> benchSent;
         uint64_t miniGameIgnored {0}; // minigame inputs from this player that nobody was listening for
         std::vector<uint8_t> guestSent;
+        // Last opt-in vendor operation, scoped to this live connection.
+        boost::json::object vendorCredits;
         uint64_t guestSyncTick {0};
         bool levelFloorChecked {false};
         net::Offer offer;          // the prompt this guest has open, or answered with yes (Pazaak)
@@ -1208,6 +1234,7 @@ private:
     std::vector<ClientProjectile> _projectiles;
     std::vector<ClientFlyingSaber> _flyingSabers;
     std::map<uint32_t, ClientForceBlades> _clientForceBlades; // by host entity id
+    std::set<uint32_t> _clientGuardianAuras;                  // host entity ids showing golden Guardian Aura ring
     CoopReviveManager _reviveManager;
     std::vector<ClientReviveChannel> _clientRevives;
     void hostPushReviveEvents(const std::vector<ReviveEventOut> &events);
@@ -1255,8 +1282,13 @@ private:
     std::map<uint32_t, std::chrono::steady_clock::time_point> _lastAutoBarkByCreature;
     bool _restartingServer {false};
     std::string _restartByePayload;
+    std::string _pendingRestartId;
     bool _serverRestarting {false};
     std::string _serverRestartMessage;
+    // Dedicated hosts advertise a fresh, non-secret instance marker at Welcome.
+    // Unlike a guest token, it never follows a character into a restored world.
+    std::string _dedicatedBoot;
+    bool _compareBootOnRejoin {false};
     bool _hostRestartedPendingModule {false};
     uint32_t _hostRestartRejoins {0};
     bool _authoritativeVault {false};
@@ -1277,6 +1309,27 @@ private:
         int skill {-1};
         float distance {0.0f};
     };
+    struct HostDestinyState {
+        bool configured {false};
+        bool point {false};
+        bool enemyPoint {false};
+        bool finalActive {false};
+        double windowUntilSec {0.0};
+        double finalCooldownUntilSec {0.0};
+        double selfAdvantageUntilSec {0.0};
+        uint32_t guardTargetId {0};
+        double guardUntilSec {0.0};
+        uint8_t skillMask {0};
+        int allSavesBonus {0};
+    };
+    std::map<std::string, HostDestinyState> _destinyState; // lowercase player name -> Destiny state across reconnects
+    double _destinyClockSec {0.0};
+    struct HostAlignBoonState {
+        sw5e::LightTier5Boon light {sw5e::LightTier5Boon::None};
+        sw5e::DarkTier5Boon dark {sw5e::DarkTier5Boon::None};
+        uint16_t masterySpell {0};
+    };
+    std::map<std::string, HostAlignBoonState> _alignBoonState; // lowercase player name -> lifetime Tier V boons
     std::map<uint32_t, std::string> _sandboxInteractables;
     std::deque<SandboxInteraction> _sandboxInteractions;
     std::map<uint32_t, double> _lastFreeRoamTransitionTime;
@@ -1285,6 +1338,7 @@ private:
     bool _isolateNewGuests {false};
     std::map<std::string, uint32_t> _expectedPhases; // lowercase player name -> instance phaseId
     void syncNoStoryState();
+    std::string hostVendorCredits(const std::vector<std::string> &args, boost::json::object &out);
     void appendNoStoryTelemetry(boost::json::object &root) const;
 
     // Host
@@ -1356,12 +1410,16 @@ private:
     void clientHandleBark(const net::Bark &bark);
     void hostHandleChat(HostClient &client, const net::ChatSend &chat);
     void hostHandlePing(HostClient &client, const net::PingSend &ping);
+    bool injectChat(MmoChatChannel channel, const std::string &name, uint8_t colour,
+                    const std::string &text, const std::string &targetPlayer, uint32_t exactClient);
     void hostRelayChat(uint32_t sender, const std::string &name, net::ChatChannel channel, const std::string &text);
     void hostRelayPing(uint32_t sender, const std::string &name, const glm::vec3 &point, uint32_t objectId);
     void chatReceived(const net::ChatMessage &message);
     void pingReceived(const net::PingMarker &marker);
     // Free Mode (coopfree.cpp)
-    std::string hostCheckGuest(const net::GuestCharacter &guest) const;
+    std::string hostCheckGuest(const net::GuestCharacter &guest, bool trustedVault = false) const;
+    void hostApplyDestinyToGuest(const std::string &playerKey, Creature *creature, net::GuestCharacter *guest);
+    void hostApplyAlignBoonsToGuest(const std::string &playerKey, Creature *creature, net::GuestCharacter *guest);
     void hostHandleGuest(HostClient &client, const net::GuestCharacter &guest);
     void hostUpdateGuests();
     std::shared_ptr<Creature> hostSpawnGuest(HostClient &client, const Creature &leader, int index);

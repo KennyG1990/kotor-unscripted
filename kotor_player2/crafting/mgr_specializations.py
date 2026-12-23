@@ -53,6 +53,8 @@ class SpecializationsMixin:
         pname: str,
         spec_key: str,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'specialization')) is not None:
+            return blk
         sk = str(spec_key or '').strip().lower()
         spec = CRAFT_SPECIALIZATIONS.get(sk)
         if spec is None:
@@ -82,6 +84,8 @@ class SpecializationsMixin:
         pname: str,
         spec_key: str,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'specialization')) is not None:
+            return blk
         sk = str(spec_key or '').strip().lower()
         spec = CRAFT_SPECIALIZATIONS.get(sk)
         if spec is None:

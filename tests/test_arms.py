@@ -247,5 +247,103 @@ class WhatTheyHold(unittest.TestCase):
         self.assertIn('WHAT IS IN YOUR HANDS, AND YOUR TRAINING FOR IT\n  Short Sword: for striking in close; your trained attacks that go with it: Flurry', text)
 
 
+class FightingStylesAndMasteries(unittest.TestCase):
+    """COMBAT-4: Styles and Masteries filter by discipline, hands, armor, and one-style limit."""
+    @staticmethod
+    def combat4_facts():
+        return dict(
+            FACTS,
+            twoWeaponFeat=3, duelFeat=113, doubleWield=3, bothHandsWield=[5, 6],
+            feats=FACTS['feats'] + [
+                dict(id=316, name='Great Weapon Style'),
+                dict(id=317, name='Dual Wield Style'),
+                dict(id=318, name='Duelist Style'),
+                dict(id=319, name='Snapshot Style'),
+                dict(id=320, name='Defense Style'),
+                dict(id=321, name='Equilibrium Style'),
+                dict(id=322, name='Great Weapon Mastery', after=[316]),
+                dict(id=323, name='Dual Wield Mastery', after=[317]),
+                dict(id=324, name='Defense Mastery', after=[320]),
+                dict(id=325, name='Equilibrium Mastery', after=[321]),
+            ],
+            kinds=[
+                dict(base=12, label='Blaster_Pistol', weapon=True, ranged=True, wield=4, focus=32, needs=[39]),
+                dict(base=14, label='Blaster_Rifle', weapon=True, ranged=True, wield=5, focus=33, needs=[40]),
+                dict(base=1, label='Short_Sword', weapon=True, ranged=False, wield=2, focus=35, needs=[44]),
+                dict(base=2, label='Double_Sword', weapon=True, ranged=False, wield=3, focus=35, needs=[44]),
+                dict(base=3, label='Lightsaber', weapon=True, ranged=False, wield=2, focus=35, needs=[]),
+                dict(base=4, label='Double_Saber', weapon=True, ranged=False, wield=3, focus=35, needs=[]),
+                dict(base=40, label='Armor_Class_8', weapon=False, ranged=False, needs=[4]),
+                dict(base=41, label='Armor_Class_5', weapon=False, ranged=False, needs=[5]),
+                dict(base=42, label='Armor_Class_7', weapon=False, ranged=False, needs=[6]),
+            ])
+
+    @staticmethod
+    def combat4_options(*ids, choices=1):
+        names = {f['id']: f['name'] for f in FightingStylesAndMasteries.combat4_facts()['feats']}
+        options = test_build.options(feat_choices=choices)
+        options['feats'] = dict(choices=choices, candidates=[dict(id=i, name=names[i], description='') for i in ids])
+        options['recommended'] = options['recommended'].rsplit('|f', 1)[0] + f'|f{ids[0]}|p'
+        return options
+
+    def test_styles_match_discipline_and_armor_weights(self):
+        facts = self.combat4_facts()
+        dbl = dict(tpl='g_w_dblswrd001', name='Double Sword', baseItem=2, slots=[4])
+        heavy_armor = dict(tpl='g_a_class8001', name='Heavy Battle Armor', baseItem=40, slots=[1])
+        light_armor = dict(tpl='g_a_class5001', name='Light Armor', baseItem=41, slots=[1])
+
+        opts = self.combat4_options(316, 317, 318, 319, 320, 321, 84)
+        # Double blade discipline + heavy armor -> Great Weapon, Dual Wield, Defense fit; Duelist, Snapshot, Equilibrium wasted
+        gear_heavy = test_build.gear(bag=[], on={1: heavy_armor, 4: dbl})
+        notes, wasted = arms.feat_notes(opts, facts, OWN, gear_heavy, way='double_blade')
+        self.assertEqual(wasted, {318, 319, 321})
+        self.assertIn('two-handed', notes[316])
+
+        # Single blade discipline + light armor -> Duelist, Equilibrium fit; Great Weapon, Dual Wield, Snapshot, Defense wasted
+        gear_light = test_build.gear(bag=[], on={1: light_armor, 4: SWORD})
+        _, wasted_blade = arms.feat_notes(opts, facts, OWN, gear_light, way='blade')
+        self.assertEqual(wasted_blade, {316, 317, 319, 320})
+
+        # Pistol discipline + no armor -> Duelist, Snapshot, Equilibrium fit
+        _, wasted_pistol = arms.feat_notes(opts, facts, OWN, holding(PISTOL), way='pistol')
+        self.assertEqual(wasted_pistol, {316, 317, 320})
+
+        # Lightsaber discipline defaults to single-blade until holding/carrying a double saber
+        saber = dict(tpl='g_w_lghtsbr01', name='Lightsaber', baseItem=3, slots=[4, 5])
+        dsaber = dict(tpl='g_w_dblsbr01', name='Double Saber', baseItem=4, slots=[4])
+        _, wasted_saber = arms.feat_notes(opts, facts, OWN, holding(saber), way='lightsaber')
+        self.assertEqual(wasted_saber, {316, 317, 319, 320})
+        _, wasted_dsaber = arms.feat_notes(opts, facts, OWN, holding(dsaber), way='lightsaber')
+        self.assertEqual(wasted_dsaber, {318, 319, 320})
+
+    def test_masteries_and_single_style_limit_enforced_by_build(self):
+        facts = self.combat4_facts()
+        heavy_armor = dict(tpl='g_a_class8001', name='Heavy Battle Armor', baseItem=40, slots=[1])
+        med_armor_bag = dict(tpl='g_a_class7001', name='Medium Armor', baseItem=42, slots=[1])
+        own_med_prof = dict(feats=OWN['feats'] + [dict(id=6, name='Armor Proficiency: Medium')])
+        m_opts = self.combat4_options(322, 323, 324, 325, 84)
+
+        # Defense Mastery allowed when carrying usable medium armor; Equilibrium Mastery wasted in heavy armor
+        _, m_wasted = arms.feat_notes(m_opts, facts, own_med_prof, test_build.gear(bag=[med_armor_bag], on={1: heavy_armor, 4: SWORD}), way='two_blades')
+        self.assertEqual(m_wasted, {322, 325})
+
+        # Owning one style wastes every other style
+        own_with_style = dict(feats=OWN['feats'] + [dict(id=318, name='Duelist Style')])
+        opts = self.combat4_options(316, 319, 321, 84)
+        notes, wasted = arms.feat_notes(opts, facts, own_with_style, holding(PISTOL), way='pistol')
+        self.assertEqual(wasted, {316, 319, 321})
+        self.assertIn('only one style is allowed', notes[319])
+        opts.update(notes=notes, wasted=sorted(wasted), prefer=arms.preferred(opts, facts, own_with_style, holding(PISTOL), way='pistol'))
+        _, summary = legal_level_choice(opts, dict(feats=[319]))
+        self.assertEqual(summary['feats'], ['Toughness'])
+
+        # legal_level_choice picks fitting style and refuses taking two fighting styles in a 2-choice level-up
+        two_opts = self.combat4_options(318, 319, 84, choices=2)
+        notes2, wasted2 = arms.feat_notes(two_opts, facts, OWN, holding(PISTOL), way='pistol')
+        two_opts.update(notes=notes2, wasted=sorted(wasted2), prefer=arms.preferred(two_opts, facts, OWN, holding(PISTOL), way='pistol'))
+        _, summary2 = legal_level_choice(two_opts, dict(feats=[318, 319]))
+        self.assertEqual(summary2['feats'], ['Duelist Style', 'Toughness'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -20,7 +20,6 @@ import os
 from pathlib import Path
 import re
 import socket
-import subprocess
 import sys
 import time
 
@@ -29,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import mmo_systematic_overhaul_harness as mmo_h  # noqa: E402
-from sandbox_client import build_client_args  # noqa: E402
+from hidden_clients import _launch_client  # noqa: E402
 from kotor_player2 import (  # noqa: E402
     engine as eng_mod,
     factions as factions_mod,
@@ -42,7 +41,6 @@ from kotor_player2 import (  # noqa: E402
     sandbox_cluster as sbx_clu,
     sandbox_server as sbx_srv,
 )
-from kotor_player2.profile import ProfileStore  # noqa: E402
 
 ARTIFACT_DIR = Path(os.environ.get('KOTOR_ARTIFACT_DIR') or (ROOT / 'local' / 'runs' / 'mmo_progression_live_probe'))
 SHOT_FACTIONS = ARTIFACT_DIR / 'faction1-comlink-standings.png'
@@ -89,75 +87,6 @@ def _send_chat_and_pump(cluster, ch: eng_mod.Channel, msg: str, wait_sec: float 
 def _live_inventory(daemon, guest_entry: dict):
     res = daemon._sandbox_op('inventory', str(int(guest_entry['id'])))
     return int(res.get('credits') or 0), list(res.get('items') or ())
-
-
-def _launch_client(cluster, eset: dict, iso_game_dir: Path, udp_port: int, spec: dict, run_dir: Path,
-                   procs: list, log_files: list, channels: list, *, galaxy_mode: str) -> eng_mod.Channel:
-    cdir = spec['dir']
-    if not (cdir / 'engine.exe').exists():
-        eng_mod.copy_runtime(eset['join'], cdir)
-    ch = None
-    for attempt in range(1, 3):
-        cport = eng_mod.available_port(socket.SOCK_STREAM)
-        cmd = build_client_args(
-            cdir / 'engine.exe',
-            iso_game_dir,
-            spec['name'],
-            f'127.0.0.1:{udp_port}',
-            visible=False,
-            control_port=cport,
-            resolution='1280x720',
-            galaxy_mode=galaxy_mode,
-            k1_dir=iso_game_dir,
-            k2_dir=cluster.k2_game_dir,
-        )
-        clog = Path(f"{run_dir / spec['tag']}_{spec['name']}_p{cport}_a{attempt}.log").open('ab')
-        log_files.append(clog)
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(cdir),
-            stdout=clog,
-            stderr=subprocess.STDOUT,
-            env=dict(os.environ, REONE_COOP_LOOPBACK='1', NO_PROXY='127.0.0.1,localhost'),
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-        )
-        procs.append(proc)
-        c_dl = time.monotonic() + 75.0
-        while time.monotonic() < c_dl:
-            ch = mmo_h._try_channel(cport)
-            if ch is not None:
-                channels.append(ch)
-                break
-            if proc.poll() is not None:
-                break
-            cluster.step_all()
-            time.sleep(0.3)
-        if ch is not None:
-            break
-    if ch is None:
-        raise TimeoutError(f"Client {spec['name']} failed control-port startup")
-    spec['ch'] = ch
-    last_st = {}
-    join_deadline = time.monotonic() + 45.0
-    while time.monotonic() < join_deadline:
-        cluster.step_all()
-        last_st = ch.state() or {}
-        if last_st.get('state') == 'joined':
-            break
-        time.sleep(0.25)
-    if last_st.get('state') != 'joined':
-        raise TimeoutError(f"Client {spec['name']} failed to join {udp_port}: state={last_st!r}")
-    if not (last_st.get('guest') or {}).get('sent'):
-        prof = ProfileStore(run_dir / f"profile_{spec['tag']}.json")
-        prio = list(prof.snapshot()['build']['skill_priority'])
-        prof.configure({
-            'name': spec['name'],
-            'build': {'class_name': spec['class_name'], 'gender': spec['gender'], 'skill_priority': prio},
-        })
-        eng_mod.create_guest(ch, prof.snapshot())
-    eng_mod.wait_for(lambda c=ch: mmo_h._client_ready(c, 'manm26aa'), lambda ok: ok, timeout=55)
-    mmo_h._pump_cluster(cluster, 0.7)
-    return ch
 
 
 def main() -> int:

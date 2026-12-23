@@ -148,6 +148,9 @@ class SandboxServerConfig:
     gear_attunement_enabled: bool = False
     species_traits: bool = False
     alignment_boons: bool = False
+    society_sim_enabled: bool = False
+    society_sim_binary: str = ''
+    society_sim_tick_sec: float = 2.0
     auto_update_enabled: bool = False
     auto_report_crashes: bool = False
     github_repo: str = 'KennyG1990/kotor-unscripted'
@@ -260,6 +263,9 @@ class SandboxServerConfig:
         self.gear_attunement_enabled = _clean_bool(getattr(self, 'gear_attunement_enabled', False), False)
         self.species_traits = _clean_bool(getattr(self, 'species_traits', False), False)
         self.alignment_boons = _clean_bool(getattr(self, 'alignment_boons', False), False)
+        self.society_sim_enabled = _clean_bool(getattr(self, 'society_sim_enabled', False), False)
+        self.society_sim_binary = str(getattr(self, 'society_sim_binary', '') or '').strip()[:260]
+        self.society_sim_tick_sec = _clean_float(getattr(self, 'society_sim_tick_sec', 2.0), 2.0, 0.5, 30.0, 2)
         self.auto_update_enabled = _clean_bool(self.auto_update_enabled, False)
         self.auto_report_crashes = _clean_bool(self.auto_report_crashes, False)
         try:

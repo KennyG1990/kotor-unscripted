@@ -39,6 +39,7 @@ struct CoopCommandTargets {
     std::shared_ptr<Object> target;
     CoopUse use {CoopUse::Normal};
     bool story {false}; // a placeable use that changes story state (the terminal design)
+    const char *busySource {nullptr}; // static diagnostic only, never sent to a peer
 };
 
 /**

@@ -43,6 +43,7 @@ public:
     SaveOutcome requestSave(uint32_t slot, const std::string &name) override {
         saveRequests.push_back({slot, name});
         if (saveOutcome == SaveOutcome::Accepted) {
+            ++requestId;
             busy = true;
             busyFrames = holdSaveFrames;
         }
@@ -55,6 +56,8 @@ public:
         return busy;
     }
     bool lastSaveSucceeded() override { return saveOk; }
+    uint64_t requestId {0};
+    uint64_t saveRequestId() const override { return requestId; }
     std::vector<DedicatedPlayer> players() override { return roster; }
     bool kick(uint32_t id) override {
         for (auto it = roster.begin(); it != roster.end(); ++it) {
@@ -478,6 +481,27 @@ TEST_F(DedicatedAdminTest, save_takes_a_save_now_and_refuses_a_second_while_it_r
     EXPECT_FALSE(executeDedicatedAdmin(*host, "save").ok);
     run(*host, 5.0, 0.5);
     EXPECT_TRUE(executeDedicatedAdmin(*host, "save").ok);
+}
+
+TEST_F(DedicatedAdminTest, manual_status_tracks_only_its_own_terminal_save) {
+    auto receipt = [&]() -> boost::json::object {
+        return parse(executeDedicatedAdmin(*host, "status")).at("manualSave").as_object();
+    };
+    for (int i = 0; i < 3; ++i) {
+        backend.saveOk = i != 0;
+        auto reply = executeDedicatedAdmin(*host, "save");
+        ASSERT_TRUE(reply.ok);
+        const auto expected = parse(reply).at("requestId").as_int64();
+        EXPECT_GT(expected, 0);
+        EXPECT_EQ(expected, receipt().at("id").as_int64());
+        EXPECT_EQ("pending", receipt().at("result").as_string());
+        if (i == 1) {
+            ++backend.requestId; // a different save finished
+        }
+        run(*host, 3.0);
+        EXPECT_EQ(expected, receipt().at("id").as_int64());
+        EXPECT_EQ(i == 2 ? "durable" : "failed", receipt().at("result").as_string());
+    }
 }
 
 TEST_F(DedicatedAdminTest, a_save_the_game_refuses_is_reported) {

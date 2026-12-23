@@ -33,6 +33,7 @@ public:
     SaveOutcome requestSave(uint32_t slot, const std::string &name) override;
     bool saveBusy() override;
     bool lastSaveSucceeded() override;
+    uint64_t saveRequestId() const override { return _saveId; }
     std::vector<DedicatedPlayer> players() override;
     bool kick(uint32_t id) override;
     uint32_t storyDriver() override;
@@ -43,6 +44,8 @@ private:
     Game &_game;
     CommandRunner _runCommand;
     std::string _pendingWarp;
+    uint64_t _saveId {0};
+    uint32_t _saveSlot {0};
 };
 
 } // namespace game

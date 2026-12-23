@@ -15,7 +15,14 @@ concurrency:
 
 jobs:
   python-tests:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      REONE_COOP_LOOPBACK: '1'
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -24,18 +31,102 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install pytest
-        run: python -m pip install --upgrade pip pytest
+      - name: Install test tools
+        run: python -m pip install --upgrade pip pytest ruff==0.14.14
+
+      - name: Check for undefined names and invalid bindings
+        run: python -m ruff check --select F821,F823,F811,F704,F706 kotor_player2
 
       - name: Run headless Python & spec tests
         run: >
           python -m pytest
           tests/test_package.py
+          tests/test_package_outputs.py
+          tests/test_package_pair.py
           tests/test_publish_release.py
           tests/test_server_rcon_and_security.py
           tests/test_diagnostics_and_crash_reporter.py
           tests/test_mmo_crafting.py
+          tests/test_crafting_storage.py
+          tests/test_orbital_refuel.py
           tests/test_mmo_vendors.py
+          tests/test_vendor_purchase.py
+          tests/test_vendor_recovery.py
+          tests/test_vendor_expiry.py
+          tests/test_vendor_claims.py
+          tests/test_savepoints.py
+          tests/test_server_checkpoint.py
+          tests/test_status_snapshot.py
+          tests/test_hud_delivery.py
+          tests/test_held_recovery.py
+          tests/test_level_checkpoint.py
+          tests/test_held_comparison.py
+          tests/test_smoke_movement.py
+          tests/test_scale_outcomes.py
+          tests/test_load_telemetry.py
+          tests/test_npc_status.py
+          tests/test_checked_native_build.py
+          tests/test_world_slots.py
+          tests/test_companion_launch.py
+          tests/test_companion_installation.py
+          tests/test_install_repair.py
+          tests/test_server_guard.py
+          tests/test_launcher_preflight.py
+          tests/test_launcher_prompt_consent.py
+          tests/test_voice.py
+          tests/test_player2_attribution.py
+          tests/test_controller_modules.py
+          tests/test_companion_shutdown.py
+          tests/test_hint.py
+          tests/test_outage.py
+          tests/test_timeline.py
+          tests/test_timeline_retention.py
+          tests/test_transit.py
+          tests/test_transit_capacity.py
+          tests/test_mmo_ops_groups.py
+          tests/test_comlink_party.py
+          tests/test_party_identity.py
+          tests/test_party_restore.py
+          tests/test_group_chat.py
+          tests/test_party_relay_scenario.py
+          tests/test_party_delivery.py
+          tests/test_ship_delivery.py
+          tests/test_alignment_delivery.py
+          tests/test_alignment_native.py
+          tests/test_tick_receipts.py
+          tests/test_perf_and_hardening.py
+          tests/test_travel_handoff.py
+          tests/test_travel_identity.py
+          tests/test_travel_profiles.py
+          tests/test_comlink_progress.py
+          tests/test_raid_tracker_progress.py
+          tests/test_periodic_progress.py
+          tests/test_checkpoint_progress.py
+          tests/test_profile_writes.py
+          tests/test_bank_credits.py
+          tests/test_bank_items.py
+          tests/test_bank_locker.py
+          tests/test_bank_reservation.py
+          tests/test_bank_state.py
+          tests/test_travel_inventory.py
+          tests/test_item_receipt.py
+          tests/test_weekly_claims.py
+          tests/test_weekly_bounties_and_titles.py
+          tests/test_galaxy_invasions.py
+          tests/test_cluster_store.py
+          tests/test_legacy_characters.py
+          tests/test_legacy_ledgers.py
+          tests/test_legacy_world.py
+          tests/test_arrivals_and_k1_mode.py
+          tests/test_daemon_tick_performance.py
+          tests/test_llm1_persistent_galaxy.py
+          tests/test_guild_storage.py
+          tests/test_raid_storage.py
+          tests/test_territory_storage.py
+          tests/test_vendor_storage.py
+          tests/test_cluster_storage_identity.py
+          tests/test_cold_world_identity.py
+          tests/test_vault_names.py
           tests/test_raid_loot_split.py
           tests/test_spec_sheets.py
           tests/test_sync_github_projects.py

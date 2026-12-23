@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "SIM-3 (#612)",
+  "society_sim_snapshot": "KennyG1990/society-sim@e65ffdd",
+  "status": "VERIFIED_WITH_UPSTREAM_FINDINGS",
+  "capabilities_verified": [
+    "adjudication",
+    "affect",
+    "agreement",
+    "apprenticeship",
+    "autonomy",
+    "behavior",
+    "borrowedAssets",
+    "br1",
+    "br2",
+    "business",
+    "chronicle",
+    "coalition",
+    "command",
+    "commerce",
+    "commitment",
+    "comparison",
+    "contest",
+    "cooperation",
+    "covertMarket",
+    "crewProject",
+    "deception",
+    "decisionPacket",
+    "deliberation",
+    "deliveryEndpoints",
+    "deltaFeed",
+    "direction",
+    "discretionaryIntents",
+    "domain",
+    "epochCompaction",
+    "externalHelp",
+    "externalOffer",
+    "facility",
+    "forkSession",
+    "fundedDispatch",
+    "gossipDialogue",
+    "habitat",
+    "habitatCompaction",
+    "handoff",
+    "help",
+    "helpArbitration",
+    "household",
+    "identity",
+    "inclination",
+    "inspector",
+    "institution",
+    "instruction",
+    "journeyStop",
+    "lease",
+    "lifecycle",
+    "linkedAgreement",
+    "locklessCheckpointExport",
+    "mandate",
+    "marketDynamics",
+    "marketZone",
+    "multiHeirEstate",
+    "multiInputBom",
+    "needDelta",
+    "needReconciliation",
+    "norm",
+    "operationCancellation",
+    "operationEffects",
+    "passiveChange",
+    "preference",
+    "procedure",
+    "procedureProgress",
+    "process",
+    "procurement",
+    "progress",
+    "project",
+    "providerNegotiation",
+    "retirement",
+    "reusableCapacity",
+    "rivalry",
+    "routeLearning",
+    "runtimeLongevity",
+    "secretBallot",
+    "settlement",
+    "settlementNetwork",
+    "shortageDispatch",
+    "skillMastery",
+    "social",
+    "socialExchange",
+    "sourcedDialogue",
+    "stationaryCustody",
+    "succession",
+    "supplier",
+    "sustainedActivity",
+    "targetReconciliation",
+    "taxation",
+    "transientHazards",
+    "turnContext",
+    "utility",
+    "windowRelease",
+    "workday",
+    "workdayCommerceBridge",
+    "workshop"
+  ],
+  "multi_week_soak": {
+    "milestones": {
+      "day_7_normal": {
+        "tick": 168,
+        "br2_bytes": 10558,
+        "export_bytes": 10558,
+        "begin_save_ms": 257.671,
+        "export_checkpoint_ms": 12.79,
+        "epoch": {
+          "encoding": "br2",
+          "sequence": 2,
+          "foldedObservations": 0,
+          "foldedTransfers": 398,
+          "foldedUses": 398
+        },
+        "hub_a_medical_stock": 12,
+        "hub_a_alloy_parts": 12,
+        "hub_a_market_stress": 0
+      },
+      "day_14_disrupted": {
+        "tick": 336,
+        "br2_bytes": 18325,
+        "export_bytes": 18325,
+        "begin_save_ms": 12.694,
+        "export_checkpoint_ms": 6.329,
+        "epoch": {
+          "encoding": "br2",
+          "sequence": 4,
+          "foldedObservations": 0,
+          "foldedTransfers": 608,
+          "foldedUses": 662
+        },
+        "hub_a_medical_stock": 0,
+        "hub_a_alloy_parts": 0,
+        "hub_a_market_stress": 100
+      },
+      "day_28_recovered": {
+        "tick": 672,
+        "br2_bytes": 32317,
+        "export_bytes": 32317,
+        "begin_save_ms": 17.17,
+        "export_checkpoint_ms": 12.598,
+        "epoch": {
+          "encoding": "br2",
+          "sequence": 6,
+          "foldedObservations": 0,
+          "foldedTransfers": 1538,
+          "foldedUses": 1580
+        },
+        "hub_a_medical_stock": 12,
+        "hub_a_alloy_parts": 12,
+        "hub_a_market_stress": 0
+      }
+    },
+    "disruption_depleted_hub_a": true,
+    "recovery_restored_hub_a": true,
+    "br2_monotonic_growth_bytes": [
+      10558,
+      18325,
+      32317
+    ],
+    "latencies": {
+      "advanceWorkday": {
+        "p50_ms": 0.202,
+        "p95_ms": 0.268,
+        "samples": 168
+      },
+      "recordMarketSignal": {
+        "p50_ms": 0.108,
+        "p95_ms": 0.16,
+        "samples": 282
+      },
+      "settlementSignals": {
+        "p50_ms": 0.275,
+        "p95_ms": 0.408,
+        "samples": 168
+      },
+      "workdayStatus": {
+        "p50_ms": 0.182,
+        "p95_ms": 0.256,
+        "samples": 168
+      }
+    }
+  },
+  "work_order_ceiling_probe": {
+    "cycles_posted_and_cancelled": 500,
+    "early_settled_pruned": true,
+    "latest_settled_retained": true,
+    "br2_bytes": 1740,
+    "total_elapsed_ms": 400.11,
+    "begin_save_ms": 254.629
+  },
+  "network_in_transit_lock_probe": {
+    "workday_resident_rejected_by_dispatchCaravan": true,
+    "behavior_blocked_while_in_transit": true,
+    "arrive_and_abort_released_locks": true,
+    "workday_stock_progressed_on_disjoint_pool": true,
+    "stock_tick_4": 2,
+    "stock_tick_8": 4
+  },
+  "markets_dynamics_scrutiny": {
+    "units_1_price": 110,
+    "units_1000_price": 110,
+    "units_ignored_in_step": true,
+    "good_small_after_200_quiet_ticks": 200,
+    "zero_passive_mean_reversion": true,
+    "surplus_quote_price": 81,
+    "surplus_site_stress_score": 0,
+    "surplus_collapsed_to_zero_stress": true,
+    "shortage_site_stress_default_omitted_asOf": 0,
+    "shortage_site_stress_with_explicit_asOf": 55,
+    "settlementSignals_default_asOf_clock_skew_bug": true
+  },
+  "faults_and_isolation": {
+    "corrupt_checkpoint_rejected": true,
+    "quarantined_count": 1,
+    "cluster_db_untouched": true,
+    "sigkill_raises_unavailable_cleanly": true
+  },
+  "upstream_sim_lane_filings": [
+    {
+      "repo": "KennyG1990/society-sim",
+      "issue": 291,
+      "kind": "bug",
+      "summary": "br2 epoch compaction folds Economy and Workday.Uses but keeps full Markets, SettlementNetwork, Commerce, and Workday.Bridges journals (10,558 -> 18,325 -> 32,317 B over 672 ticks)."
+    },
+    {
+      "repo": "KennyG1990/society-sim",
+      "issue": 292,
+      "kind": "bug",
+      "summary": "settlementSignals defaults AsOfTick to stale Network.Tick (silently returning marketStressScore=0 when Markets is ahead of Network), and EngineSession.AdvanceWorkday blocks catch-up on pre-advance Work.Tick < NetworkTick."
+    },
+    {
+      "repo": "KennyG1990/society-sim",
+      "issue": 293,
+      "kind": "enhancement",
+      "summary": "MarketsBook.RecordSignal ignores Units magnitude (1 == 1000 units step), lacks opt-in tick mean-reversion decay, and SiteStressScore collapses below-base surplus to 0."
+    }
+  ],
+  "kotor_lane_verification": {
+    "single_authority_economy_preserved": true,
+    "off_by_default_parity_verified": true,
+    "pytest_10_suites": "69 passed in 30.22s (KOTOR_REQUIRE_SOCIETY_SIM=1, 0 failed, 0 skipped)",
+    "live_tar_m02aa": {
+      "passed": "4/4",
+      "idle_steps": 0,
+      "idle_saves": 0,
+      "idle_llm_submits": 0,
+      "disrupted_shortage_index": 0.7667,
+      "disrupted_routes": 6,
+      "recovered_shortage_index": 0.0,
+      "paired_br2_reload_tick": 32,
+      "cluster_db_intact_on_wipe": true,
+      "sigkill_degraded_cleanly": true,
+      "screenshot_1280x720_verified": true,
+      "stray_processes": 0
+    },
+    "cpp_engine_diff": "none (Python-only; society_sim_enabled defaults False across all presets)",
+    "independent_challenger": {
+      "status": "VERIFIED",
+      "rounds": 1,
+      "final_verdict": "PASS",
+      "blocking_findings": 0,
+      "independent_pytest": "69 passed in 29.80s (KOTOR_REQUIRE_SOCIETY_SIM=1, PYTHONDONTWRITEBYTECODE=1, -p no:cacheprovider, 10 suites)",
+      "non_blocking_notes": [
+        "[MEDIUM] CaravanLogisticsAdapter.step acquires self._lock before sync_conquest_state(conquest_mgr) and runs galaxy_overview() before idle/cooldown checks (safe under current single-thread step serialization, worth moving outside self._lock and after idle/interval gates).",
+        "[MEDIUM] _maybe_queue_alert_locked uses tick-suffixed freight:{zid}:{self._tick} keys for onset vs recovery, creating a new news item instead of updating the active shortage item to phase='over'.",
+        "[LOW] compute_faction_grievances reads spec.hq_zone directly rather than hq_zone_for_mode(fid, galaxy_mode).",
+        "[LOW] save_checkpoint records time.monotonic() in _last_save_at while maybe_save accepts custom wall/synthetic now parameters.",
+        "[LOW] validator.py network_in_transit_lock_probe reuses beh_blocked on arrive_and_abort_released_locks (post-release reconcileNeedLevel calls execute unguarded).",
+        "[LOW] world_cues.py _word_news_remarks skips freight: IDs ($0 remarks); _send_event_call retains standard planet contact call behavior if a live backend is configured and players linger in-zone."
+      ]
+    }
+  }
+}

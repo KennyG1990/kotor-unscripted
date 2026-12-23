@@ -57,6 +57,8 @@ public:
     uint32_t itemTargeting {0};
     bool hostile {false};
     float range {0.0f};          // spells.2da range letter resolved through ranges.2da (0: personal / unknown)
+    char rangeLetter {0};        // spells.2da uppercased range code ('P', 'T', 'S', 'M', 'L', 'W')
+    bool makesAttackRoll {false}; // FORCE-4: true when the power itself rolls a d20 attack
     int darkRecommendation {0};  // spells.2da dark_recom: Recommended order for dark-side characters (1 first)
     int lightRecommendation {0}; // spells.2da light_recom: the same for light-side characters
     int forcePoints {0};         // spells.2da forcepoints: base force point cost (0: free)

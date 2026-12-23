@@ -32,6 +32,8 @@ class ImplantInstallMixin:
         now_ts: float | None = None,
     ) -> tuple[bool, str, dict]:
         """Execute a workbench d20 + Treat Injury surgical install check for a forged cybernetic implant."""
+        if (blk := self._transit_blocked(daemon, wearer_name, 'implant surgery')) is not None:
+            return False, blk[1], {}
         ts = float(time.time() if now_ts is None else now_ts)
         cid_want = str(craft_id or '').strip()
         wlow = str(wearer_name or '').strip().lower()

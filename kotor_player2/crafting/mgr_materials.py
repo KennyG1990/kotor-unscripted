@@ -1,6 +1,7 @@
 """Material lots, salvage cores, catalysts, essences and schematic scrolls."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from .. import mmo_economy as econ
 
@@ -28,6 +29,8 @@ class MaterialsMixin:
         stats: dict[str, int],
         qty: int = 1,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return False, blk[1], None
         fam = str(family or '').strip().lower()
         if fam not in MATERIAL_FAMILIES:
             return False, f"Unknown material family '{family}'.", None
@@ -94,6 +97,8 @@ class MaterialsMixin:
             return True, f"{MATERIAL_FAMILIES[fam]['short']} ({planet} Q{sum(clean_stats.values()) // 4}) x{amount}", dict(entry)
 
     def grant_salvage_core(self, pname: str, core_tier: str = 'salvage_core_t1', qty: int = 1) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return blk
         cid = str(core_tier or 'salvage_core_t1').strip().lower()
         if cid not in SALVAGE_CORES:
             return False, f"Unknown salvage core '{core_tier}'."
@@ -112,6 +117,8 @@ class MaterialsMixin:
             return {k: int(v or 0) for k, v in (rec.get('salvage_cores') or {}).items()}
 
     def grant_catalyst(self, pname: str, catalyst_id: str, qty: int = 1) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return blk
         cat = str(catalyst_id or '').strip().lower()
         if cat not in RAID_CATALYSTS:
             return False, f"Unknown catalyst '{catalyst_id}'."
@@ -123,12 +130,14 @@ class MaterialsMixin:
             self._save_unlocked()
         return True, f"[CATALYST BoP] {pname} obtained {RAID_CATALYSTS[cat]['name']} x{amount}."
 
-    def grant_essence(self, pname: str, essence_id: str, qty: int = 1) -> tuple[bool, str]:
+    def grant_essence(self, pname: str, essence_id: str, qty: int = 1, *, lock_held: bool = False) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return blk
         ess = str(essence_id or '').strip().lower()
         if ess not in AUGMENT_ESSENCES:
             return False, f"Unknown essence '{essence_id}'."
         amount = max(1, min(10, int(qty)))
-        with self.lock:
+        with (nullcontext() if lock_held else self.lock):
             self._load_unlocked()
             rec = self._ensure_crafter_unlocked(pname)
             total = sum(int(v or 0) for v in rec['essences'].values())
@@ -146,12 +155,14 @@ class MaterialsMixin:
             return f'blueprint_{slug}', slug
         return '', ''
 
-    def grant_schematic_scroll(self, pname: str, blueprint_id: str, qty: int = 1) -> tuple[bool, str]:
+    def grant_schematic_scroll(self, pname: str, blueprint_id: str, qty: int = 1, *, lock_held: bool = False) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return blk
         bp_id, slug = self._normalize_schematic_scroll_id(blueprint_id)
         if not bp_id:
             return False, f"Unknown schematic scroll '{blueprint_id}'."
         amount = max(1, min(20, int(qty)))
-        with self.lock:
+        with (nullcontext() if lock_held else self.lock):
             self._load_unlocked()
             rec = self._ensure_crafter_unlocked(pname)
             rec['schematic_scrolls'][bp_id] = int(rec['schematic_scrolls'].get(bp_id) or 0) + amount
@@ -159,6 +170,8 @@ class MaterialsMixin:
         return True, f"[SCHEMATIC] {pname} obtained {VARIANT_SCHEMATICS[slug]['name']} ({bp_id}) x{amount}."
 
     def take_schematic_scroll(self, pname: str, blueprint_id: str, qty: int = 1) -> bool:
+        if self._transit_blocked(None, pname, 'crafting') is not None:
+            return False
         bp_id, _ = self._normalize_schematic_scroll_id(blueprint_id)
         amount = max(1, int(qty))
         if not bp_id:
@@ -177,6 +190,8 @@ class MaterialsMixin:
         return True
 
     def learn_schematic_scroll(self, pname: str, query: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(None, pname, 'crafting')) is not None:
+            return blk
         bp_id, slug = self._normalize_schematic_scroll_id(query)
         if not bp_id:
             return False, f"{pname}: unknown schematic '{query}'."
@@ -201,6 +216,8 @@ class MaterialsMixin:
         return True, f"[SCHEMATIC LEARNED] {pname} permanently learned {vspec['name']} (+{vspec['bonus_q']} Q variant)!"
 
     def salvage_schematic_scroll(self, daemon, guest_entry: dict | None, pname: str, query: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'crafting')) is not None:
+            return blk
         bp_id, slug = self._normalize_schematic_scroll_id(query)
         if not bp_id:
             return False, f"{pname}: unknown schematic '{query}'."

@@ -2503,6 +2503,7 @@ void Game::resetGame() {
     _messageLog.reset();
     _floatingText.reset();
     _cheatUsed = false;
+    _alignmentBoonsEnabled = false;
     _playedTimeFraction = 0.0;
     _services.resource.director.onNewGame();
 }

@@ -1,6 +1,7 @@
 """GEAR-3: keyed gear slot budgets and short-rest keying."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import time
 from .. import mmo_economy as econ
 
@@ -112,6 +113,8 @@ class KeyedGearMixin:
         *,
         guest_origin: bool = False,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'keyed gear')) is not None:
+            return blk
         if guest_origin:
             return False, f"[KEYED] {pname}: guests cannot directly modify keyed gear slots."
         if not gear_attune_enabled(daemon):
@@ -173,6 +176,8 @@ class KeyedGearMixin:
         *,
         now: float | None = None,
     ) -> tuple[list[str], str]:
+        if self._transit_blocked(daemon, pname, 'keyed gear') is not None:
+            return [], ''
         if not gear_attune_enabled(daemon):
             return [], ''
         ts = float(time.time() if now is None else now)
@@ -216,12 +221,35 @@ class KeyedGearMixin:
             if keyed_now or skipped_names:
                 self._save_unlocked()
 
-        if daemon is not None and guest_entry is not None:
-            for cid in keyed_now:
+        if daemon is not None and guest_entry is not None and keyed_now:
+            failed_cids: list[str] = []
+            for cid in list(keyed_now):
                 try:
-                    daemon._sandbox_op('item_attune', tref, cid, 'on')
-                except RuntimeError:
-                    pass
+                    res = daemon._sandbox_op('item_attune', tref, cid, 'on')
+                    if isinstance(res, dict) and res.get('ok') is False:
+                        failed_cids.append(cid)
+                except RuntimeError as err:
+                    msg = str(err).lower()
+                    if 'unknown' in msg or 'unsupported' in msg:
+                        continue
+                    failed_cids.append(cid)
+            if failed_cids:
+                failed_set = set(failed_cids)
+                keyed_now = [cid for cid in keyed_now if cid not in failed_set]
+                with self.lock:
+                    self._load_unlocked()
+                    for cid in failed_cids:
+                        row = (self.data.get('crafted_ledger') or {}).get(cid)
+                        if not isinstance(row, dict):
+                            continue
+                        used = max(0, used - self._ledger_attune_cost(row))
+                        row['attuned'] = False
+                        row['attuned_by'] = ''
+                        row['attuned_at'] = 0.0
+                        row['flags'] = int(row.get('flags') or 0) & ~CRAFT_FLAG_ATTUNED
+                        if isinstance(row.get('forge_spec'), dict):
+                            row['forge_spec']['flags'] = int(row['forge_spec'].get('flags') or 0) & ~CRAFT_FLAG_ATTUNED
+                    self._save_unlocked()
         if not keyed_now:
             return [], ''
         return keyed_now, f"[KEYED] {pname}: keyed {len(keyed_now)} item(s) after short rest ({used}/{cap} keyed)."
@@ -235,6 +263,8 @@ class KeyedGearMixin:
         *,
         guest_origin: bool = False,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'keyed gear')) is not None:
+            return blk
         if guest_origin:
             return False, f"[KEYED] {pname}: guests cannot directly unkey items."
         cid = str(craft_id or '').strip()
@@ -271,15 +301,21 @@ class KeyedGearMixin:
                 pass
         return True, f"[KEYED] {pname}: unkeyed '{item_name}'."
 
-    def clear_item_attunement(self, craft_id: str, *, reason: str = 'transferred') -> bool:
+    def clear_item_attunement(self, craft_id: str, *, reason: str = 'transferred', lock_held: bool = False) -> bool:
         """Clear keying flags when a forged item changes hands or enters the Galactic Vault."""
         cid = str(craft_id or '').strip()
         if not cid:
             return False
-        with self.lock:
+        with (nullcontext() if lock_held else self.lock):
             self._load_unlocked()
             led = (self.data.get('crafted_ledger') or {}).get(cid)
             if not isinstance(led, dict):
+                return False
+            owner = str(led.get('owner') or '').strip()
+            att_by = str(led.get('attuned_by') or '').strip()
+            if (owner and self._transit_blocked(None, owner, 'keyed gear') is not None) or (
+                att_by and self._transit_blocked(None, att_by, 'keyed gear') is not None
+            ):
                 return False
             flags = int(led.get('flags') or 0)
             changed = bool(
@@ -307,6 +343,8 @@ class KeyedGearMixin:
         new_level: int = 1,
     ) -> list[str]:
         """Unkey newest keyed items until total slot cost fits `gear_attune_slots(new_level)`."""
+        if self._transit_blocked(daemon, pname, 'keyed gear') is not None:
+            return []
         cap = gear_attune_slots(new_level)
         pkey = str(pname or '').strip().lower()
         tref = econ._target_ref(guest_entry, pname) if guest_entry is not None else pname
@@ -349,3 +387,25 @@ class KeyedGearMixin:
                 except RuntimeError:
                     pass
         return unkeyed
+
+    def transfer_forged_ownership(self, craft_id: str, new_owner: str, *, lock_held: bool = False) -> bool:
+        """Update forged item ownership after a sale and clear prior attunement state."""
+        cid = str(craft_id or '').strip()
+        if not cid:
+            return False
+        with (nullcontext() if lock_held else self.lock):
+            self._load_unlocked()
+            led = (self.data.get('crafted_ledger') or {}).get(cid)
+            if not isinstance(led, dict):
+                return False
+            flags = int(led.get('flags') or 0)
+            led['owner'] = str(new_owner or '').strip()
+            led['attuned'] = False
+            led['attuned_by'] = ''
+            led['attuned_at'] = 0.0
+            led['pending_attune_by'] = ''
+            led['flags'] = flags & ~CRAFT_FLAG_ATTUNED
+            if isinstance(led.get('forge_spec'), dict):
+                led['forge_spec']['flags'] = int(led['forge_spec'].get('flags') or 0) & ~CRAFT_FLAG_ATTUNED
+            self._save_unlocked()
+            return True

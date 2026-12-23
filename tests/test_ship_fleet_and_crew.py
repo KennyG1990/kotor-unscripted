@@ -102,12 +102,17 @@ class _FleetFakeHost:
         if op == 'remove_object' and len(parts) >= 3:
             self.removed_ids.append(int(parts[2]))
             return {'ok': True}
+        if op == 'vault_export':
+            pn = parts[2]
+            data = json.dumps([self.wallets[pn], self.bags[pn]]).encode()
+            return dict(ok=True, players=[dict(name=pn, token='123', b64=base64.b64encode(data).decode())])
         if op == 'inventory':
             c = self._find_client(parts[2])
             if not c:
                 raise RuntimeError('no such player')
             pn = c['name']
-            return {'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])}
+            return dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]),
+                        **(dict(bankItems=True, clientId=c['id']) if parts[3:] == ['bank'] else {}))
         if op == 'take_item':
             c = self._find_client(parts[2])
             if not c:
@@ -130,7 +135,7 @@ class _FleetFakeHost:
                     out.append(it)
             removed = qty - rem
             self.bags[pn] = out
-            return {'ok': True, 'removed': removed}
+            return dict(ok=True, guest=pn, resref=rr, removed=removed)
         if op == 'grant':
             c = self._find_client(parts[2])
             if not c:

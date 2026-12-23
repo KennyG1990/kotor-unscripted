@@ -66,15 +66,21 @@ void ModMenuScreen::onGUILoaded() {
     }
 }
 
-void ModMenuScreen::open() {
+void ModMenuScreen::open(bool returnToInGame) {
     _open = true;
+    _returnToInGame = returnToInGame;
     _shownAny = false;
     _model.noteOpened();
     refresh();
 }
 
-void ModMenuScreen::close() {
+void ModMenuScreen::close(bool allowReturnToInGame) {
+    bool shouldReturn = allowReturnToInGame && _open && _returnToInGame;
     _open = false;
+    _returnToInGame = false;
+    if (shouldReturn && _game.currentScreen() == Game::Screen::InGameMenu) {
+        _game.openInGame();
+    }
 }
 
 void ModMenuScreen::refresh() {

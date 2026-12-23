@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from .. import mmo_ship_fleet as fleet_mod
+from ..mmo_server import admission
 
 
 class ServicesMixin:
     """Kolto crystals."""
 
     def _buy_kolto_crystal(self, speaker: str, guest_entry: dict):
+        if admission.service_blocked(self, speaker):
+            return False
         prec = self._ensure_player(speaker)
         cid = guest_entry.get('id')
         tref = str(int(cid)) if cid is not None else speaker

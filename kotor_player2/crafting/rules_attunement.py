@@ -130,3 +130,29 @@ def gear_attune_companion_check(
             running -= cost
             overflow_ids.append(str(it.get('craft_id') or it.get('resref') or ''))
     return {'cap': cap, 'used': used, 'within_cap': used <= cap, 'overflow_ids': overflow_ids}
+
+
+def strip_forge_spec_attuned(spec: dict) -> dict:
+    """Return a shallow copy of a forge_spec dict with CRAFT_FLAG_ATTUNED cleared."""
+    out = dict(spec)
+    if 'flags' in out:
+        out['flags'] = int(out.get('flags') or 0) & ~CRAFT_FLAG_ATTUNED
+    return out
+
+
+def strip_forged_metadata_attuned(meta: dict | None) -> dict:
+    """Return a copy of vault/market metadata with any embedded forge_spec unattuned."""
+    out = dict(meta) if isinstance(meta, dict) else {}
+    if isinstance(out.get('forge_spec'), dict):
+        out['forge_spec'] = strip_forge_spec_attuned(out['forge_spec'])
+    return out
+
+
+def sync_forged_live_flags(spec: dict, live_flags: int | None) -> int:
+    """Merge live non-attuned C++ craft bits onto saved ledger flags and clear CRAFT_FLAG_ATTUNED."""
+    saved = int(spec.get('flags') or 0)
+    if spec.get('requires_attunement') is True:
+        saved |= CRAFT_FLAG_REQUIRES_ATTUNEMENT
+    if type(live_flags) is int:
+        return ((saved & ~7) | (live_flags & 7)) & ~CRAFT_FLAG_ATTUNED
+    return saved & ~CRAFT_FLAG_ATTUNED

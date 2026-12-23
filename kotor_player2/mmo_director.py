@@ -49,6 +49,13 @@ from .world_director.catalog import (  # noqa: F401
 from .world_director.barks import (  # noqa: F401
     select_combat_bark_for_template,
 )
+from .world_director.creature_traits import (  # noqa: F401
+    CREATURE_TRAITS,
+    build_creature_trait_payload,
+    compute_trait_dc,
+    encode_trait_payload,
+    match_creature_traits,
+)
 from .world_director.loot import (  # noqa: F401
     is_unique_item,
     strip_and_seed_containers,

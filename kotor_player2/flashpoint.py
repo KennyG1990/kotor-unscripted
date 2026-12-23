@@ -20,6 +20,7 @@ import time
 
 from . import boss_checks as checks_mod
 from . import mmo_raids as raids_mod
+from .mmo_server import admission
 
 
 # --- #268: callouts in plain words -----------------------------------------------------------------------------------
@@ -633,7 +634,7 @@ class FlashpointEncounterManager:
         1: 'Slice Console or defeat Sith guards',
         2: 'Override Droid IFF & defeat Overseer',
         3: 'Use 2P Force Combo to break Ward!',
-        4: 'Loot vaulted - use Extraction Shuttle',
+        4: 'Cleared - use Extraction Shuttle',
     }
 
     def __init__(self, daemon):
@@ -1068,6 +1069,8 @@ class FlashpointEncounterManager:
         for c in (clients or ()):
             g = c.get('guest') or {}
             gname = g.get('name') or c.get('name')
+            if admission.held(self.daemon, gname) or admission.service_blocked(self.daemon, gname):
+                continue
             self.daemon._grant_xp_and_credits(c, xp, credits)
             prec = self.daemon._ensure_player(gname, mark_dirty=True)
             prec['flashpoint_clears'] = int(prec.get('flashpoint_clears') or 0) + 1
@@ -1096,7 +1099,7 @@ class FlashpointEncounterManager:
             clients,
             xp=1000,
             credits=750,
-            announcement='[FLASHPOINT CLEARED!] Archon Vaelor defeated! (+1000 XP, +750 cr, Chassis, Core & Schematic vaulted) - use the Extraction Shuttle!',
+            announcement='[FLASHPOINT CLEARED!] Archon Vaelor defeated! Use the Extraction Shuttle!',
             is_raid=False,
             encounter_key='fp_enclave',
         )
@@ -1107,9 +1110,15 @@ class FlashpointEncounterManager:
             clients = (net or {}).get('clients') or ()
         except Exception:
             clients = ()
+        eligible = []
         for c in clients:
+            g = c.get('guest') or {}
+            gname = g.get('name') or c.get('name')
+            if admission.held(self.daemon, gname) or admission.service_blocked(self.daemon, gname):
+                continue
+            eligible.append(c)
             self.daemon._grant_xp_and_credits(c, xp, credits)
-        if clients:
+        if eligible:
             self.daemon.sync_vault_snapshots()
 
     def handle_interact(self, client_entry, cid: int, pname: str, role: str, target_id: int) -> bool:
@@ -1264,7 +1273,7 @@ class LeviathanRaidEncounterManager(FlashpointEncounterManager):
         1: 'Slice Hangar Console or clear Sith Guards',
         2: 'Flip War Droid IFF & defeat Saul Karath',
         3: 'Break Malak Ward: Combo or Grenade!',
-        4: 'Leviathan loot vaulted - use Shuttle',
+        4: 'Leviathan cleared - use Shuttle',
     }
 
     def _start_stage1(self):
@@ -1439,7 +1448,7 @@ class LeviathanRaidEncounterManager(FlashpointEncounterManager):
             clients,
             xp=1800,
             credits=1200,
-            announcement='[LEVIATHAN RAID CLEARED!] Darth Malak repelled (+1800 XP, +1200 cr, Catalyst, Chassis & Schematic vaulted) — board the Extraction Shuttle!',
+            announcement='[LEVIATHAN RAID CLEARED!] Darth Malak repelled — board the Extraction Shuttle!',
             is_raid=True,
             encounter_key='raid_leviathan',
         )
@@ -1527,7 +1536,7 @@ class StarForgeRaidEncounterManager(FlashpointEncounterManager):
         1: 'Overload Foundry or defeat Assault Droids',
         2: 'Use Force Suppressor & slay Dark Masters',
         3: 'Dodge Red Telegraphs, Soak & Sever Tanks!',
-        4: 'Endgame loot vaulted - use Shuttle',
+        4: 'Endgame cleared - use Shuttle',
     }
 
     def __init__(self, daemon):
@@ -2044,7 +2053,7 @@ class StarForgeRaidEncounterManager(FlashpointEncounterManager):
                 clients,
                 xp=xp,
                 credits=cred,
-                announcement=f'[SECRET CRUCIBLE CLEARED!] DARTH REVAN defeated (+{xp} XP, +{cred} cr, Twin Catalysts, Schematic & Trophy vaulted)!',
+                announcement='[SECRET CRUCIBLE CLEARED!] DARTH REVAN defeated!',
                 is_raid=True,
                 revan_echo='star_forge',
                 encounter_key='raid_star_forge_hm',
@@ -2057,7 +2066,7 @@ class StarForgeRaidEncounterManager(FlashpointEncounterManager):
             clients,
             xp=xp,
             credits=cred,
-            announcement=f'[STAR FORGE DESTROYED!] Darth Malak ({lvl_lbl}) defeated (+{xp} XP, +{cred} cr, Star Forge Alloy Catalyst & Schematic vaulted)!',
+            announcement=f'[STAR FORGE DESTROYED!] Darth Malak ({lvl_lbl}) defeated!',
             is_raid=True,
             revan_echo='star_forge',
             encounter_key='raid_star_forge',
@@ -2241,7 +2250,7 @@ class RavagerRaidEncounterManager(FlashpointEncounterManager):
         1: 'Arm Proton Core or slay Sith Boarding Party',
         2: 'Stabilize Deck & defeat Dark Masters',
         3: 'Stack 2P Void Breach Soaks & slay Nihilus!',
-        4: 'Endgame loot vaulted - use Shuttle',
+        4: 'Endgame cleared - use Shuttle',
     }
 
     def __init__(self, daemon):
@@ -2429,7 +2438,7 @@ class RavagerRaidEncounterManager(FlashpointEncounterManager):
             clients,
             xp=7500,
             credits=6000,
-            announcement='[RAVAGER DESTROYED!] Darth Nihilus consumed (+7500 XP, +6000 cr, Void Essence Catalyst, Schematic & Trophy vaulted)!',
+            announcement='[RAVAGER DESTROYED!] Darth Nihilus consumed!',
             is_raid=True,
             revan_echo='ravager',
             encounter_key='raid_ravager',
@@ -2650,7 +2659,7 @@ class TrayusCoreRaidEncounterManager(FlashpointEncounterManager):
         1: 'Clear Trayus Assassins & Marauders',
         2: 'Shatter Sion Will & dodge Pain Cones',
         3: 'Dodge Telekinetic Sabers & Soak Crush!',
-        4: 'Endgame loot vaulted - use Shuttle',
+        4: 'Endgame cleared - use Shuttle',
     }
 
     def __init__(self, daemon):
@@ -2835,7 +2844,7 @@ class TrayusCoreRaidEncounterManager(FlashpointEncounterManager):
             clients,
             xp=9000,
             credits=7500,
-            announcement='[TRAYUS CORE CLEARED!] Darth Sion & Darth Traya vanquished (+9000 XP, +7500 cr, Malachor Conduit Catalyst & Schematic vaulted)!',
+            announcement='[TRAYUS CORE CLEARED!] Darth Sion & Darth Traya vanquished!',
             is_raid=True,
             revan_echo='malachor',
             encounter_key='raid_trayus',
@@ -2910,7 +2919,7 @@ class RevanApexRaidEncounterManager(FlashpointEncounterManager):
         1: 'Light 4 Echo Beacons to wake Mirror',
         2: '1 Light Hero Left + 1 Dark Hero Right!',
         3: 'Keep Twin Revans within 20% HP!',
-        4: 'Apex Dual-Revan loot vaulted - Shuttle',
+        4: 'Apex Dual-Revan cleared - Shuttle',
     }
 
     def __init__(self, daemon):
@@ -3385,7 +3394,7 @@ class RevanApexRaidEncounterManager(FlashpointEncounterManager):
             clients,
             xp=15000,
             credits=12000,
-            announcement='[APEX CRUCIBLE CLEARED!] Revan Reborn defeated (+15000 XP, +12000 cr, Tri-Catalyst Cache, Schematic & Mask Shrine vaulted)!',
+            announcement='[APEX CRUCIBLE CLEARED!] Revan Reborn defeated!',
             is_raid=True,
             encounter_key='raid_revan',
         )

@@ -7,7 +7,9 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import mmo_economy as econ
+from ..mmo_server import travel_profiles, vaults
 
+from . import orbital_refuel
 from .catalog import (
     AXES,
     FRONTIER_HARVEST_ZONES,
@@ -107,6 +109,8 @@ class HarvestersMixin:
         pname: str,
         qty: int = 1,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         amount = max(1, min(4, int(qty or 1)))
         v_mult = econ._daemon_price_multiplier(daemon)
         cost = harvester_deed_cost_for(v_mult) * amount
@@ -163,6 +167,8 @@ class HarvestersMixin:
         now_ts: float | None = None,
         pos: tuple[float, float, float] | None = None,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return False, blk[1], None
         ok_z, reason_z = self._is_frontier_harvester_zone(daemon)
         if not ok_z:
             return False, f"[HARVESTER] {pname}: {reason_z}", None
@@ -267,6 +273,8 @@ class HarvestersMixin:
         use_techparts: bool = False,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         ts = float(time.time() if now_ts is None else now_ts)
         v_mult = econ._daemon_price_multiplier(daemon)
         cost = harvester_fuel_cost_for(v_mult, use_techparts=bool(use_techparts))
@@ -288,11 +296,11 @@ class HarvestersMixin:
             rec = self._ensure_crafter_unlocked(pname)
             prev_materials = json.loads(json.dumps(rec['materials']))
             if use_techparts:
-                slot = next((l for l in rec['materials'] if l.get('family') == 'techparts' and int(l.get('qty') or 0) > 0), None)
+                slot = next((lot for lot in rec['materials'] if lot.get('family') == 'techparts' and int(lot.get('qty') or 0) > 0), None)
                 if slot is None:
                     return False, f"[HARVESTER] {pname}: need 1x Precision Tech Parts in crafting bag for Tech discount refuel."
                 slot['qty'] = int(slot['qty']) - 1
-                rec['materials'] = [l for l in rec['materials'] if int(l.get('qty') or 0) > 0]
+                rec['materials'] = [lot for lot in rec['materials'] if int(lot.get('qty') or 0) > 0]
 
             if guest_entry is not None and daemon is not None:
                 try:
@@ -331,12 +339,13 @@ class HarvestersMixin:
     def _despawn_harvester_object(daemon, hrec: dict) -> None:
         hid = str(hrec.get('harvester_id') or '')
         zh = getattr(daemon, 'zone_harvesters', None)
-        if isinstance(zh, dict):
-            zh.pop(hid, None)
+        live = zh.pop(hid, None) if isinstance(zh, dict) else None
         terms = getattr(daemon, 'terminals', None)
         if isinstance(terms, dict):
             terms.pop(f'craft_harv_{hid}', None)
-        oid = int(hrec.get('obj_id') or 0)
+        # Engine IDs belong to this area process. A saved ID may predate
+        # the latest spawn or refer to a different object after a restart.
+        oid = int(live.get('id') or 0) if isinstance(live, dict) else 0
         if oid > 0 and daemon is not None and hasattr(daemon, '_sandbox_op'):
             try:
                 daemon._sandbox_op('remove_object', oid)
@@ -350,6 +359,9 @@ class HarvestersMixin:
         now_ts: float | None = None,
         reap_grace_sec: float = HARVESTER_DRY_REAP_SEC,
     ) -> list[str]:
+        if orbital_refuel.nested(self, daemon):
+            return []
+        batch = orbital_refuel.RefuelBatch(self, daemon)
         ts = float(time.time() if now_ts is None else now_ts)
         zid = str(getattr(getattr(daemon, 'zone', None), 'zone_id', '') or '').strip().lower()
         cmgr = getattr(daemon, 'conquest_mgr', None)
@@ -363,8 +375,11 @@ class HarvestersMixin:
         reaped: list[dict] = []
         changed = False
 
-        with self.lock:
-            self._load_unlocked()
+        from .. import mmo_ship_fleet as fleet_mod
+        # Match payroll and fleet purchases: fleet lock before shared storage.
+        with fleet_mod._fleet_lock(daemon), self.lock:
+            if not batch.begin():
+                return []
             kept = []
             for h in self.data['harvesters']:
                 if zid and str(h.get('zone_id') or '').lower() != zid:
@@ -379,13 +394,17 @@ class HarvestersMixin:
 
                 yield_qty = HARVESTER_BASE_YIELD
                 if zone_owner and hasattr(daemon, '_ensure_player'):
-                    prec_o = daemon._ensure_player(owner, refresh_from_disk=True)
+                    try:
+                        prec_o = batch.profile(owner)
+                    except (travel_profiles.Paused, vaults.OwnerConflict):
+                        kept.append(h)
+                        continue
                     pfid = conquest_mod.player_primary_faction(prec_o)
                     if pfid == zone_owner and factions_mod.censure_record(prec_o, pfid).get('status') not in ('probation', 'excommunicated'):
                         yield_qty = 2
 
                 while cycles_left > 0 and (ts - last_at) >= HARVESTER_CYCLE_SEC:
-                    in_hopper = sum(int(l.get('qty') or 0) for l in hopper)
+                    in_hopper = sum(int(lot.get('qty') or 0) for lot in hopper)
                     if in_hopper >= HARVESTER_HOPPER_CAP:
                         break
                     gain = min(yield_qty, HARVESTER_HOPPER_CAP - in_hopper)
@@ -400,9 +419,12 @@ class HarvestersMixin:
                     changed = True
 
                 if cycles_left <= 0 and daemon is not None and hasattr(daemon, '_ensure_player'):
-                    from .. import mmo_ship_fleet as fleet_mod
-                    refueled, fuel_spent = fleet_mod.try_orbital_refuel_harvester(daemon, owner, planet)
-                    if refueled:
+                    try:
+                        fuel_spent = batch.quote(owner, planet)
+                    except (travel_profiles.Paused, vaults.OwnerConflict):
+                        kept.append(h)
+                        continue
+                    if fuel_spent:
                         cycles_left = int(fleet_mod.ENGINEER_REFUEL_CYCLES)
                         h['fuel_cycles_left'] = cycles_left
                         h['dry_since'] = 0.0
@@ -441,13 +463,16 @@ class HarvestersMixin:
 
             if changed:
                 self.data['harvesters'] = kept
-                self._save_unlocked()
+                if not batch.commit():
+                    return []
 
         for rh in reaped:
             self._despawn_harvester_object(daemon, rh)
         return messages
 
     def collect_harvester(self, daemon, pname: str, harvester_id: str = '') -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         hq = str(harvester_id or '').strip().lower()
         pkey = str(pname or '').strip().lower()
         with self.lock:
@@ -503,6 +528,8 @@ class HarvestersMixin:
         return True, f"[HARVESTER] {pname} collected {moved_total} extracted units into crafting bag{extra}!"
 
     def pack_harvester(self, daemon, pname: str, harvester_id: str = '') -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'harvester')) is not None:
+            return blk
         hq = str(harvester_id or '').strip().lower()
         pkey = str(pname or '').strip().lower()
         removed = None

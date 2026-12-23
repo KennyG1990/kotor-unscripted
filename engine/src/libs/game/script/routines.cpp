@@ -132,6 +132,10 @@ void Routines::insert(
                 if (effect && spell) {
                     effect->setSaveFacingSpellId(spell->intValue);
                 }
+                auto serial = execution.findArg(ArgKind::SpellCastSerial);
+                if (effect && serial && serial->intValue > 0) {
+                    effect->setSaveFacingCastSerial(static_cast<uint32_t>(serial->intValue));
+                }
             }
             return result;
         });

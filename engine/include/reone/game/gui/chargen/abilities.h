@@ -54,6 +54,10 @@ public:
     bool accept();
     int points() const { return _points; }
 
+    static int pointCostFor(bool levelUp, const CreatureAttributes &attributes, Ability ability);
+    static bool canIncreaseAbility(bool levelUp, int points, const CreatureAttributes &attributes, Ability ability);
+    static bool canDecreaseAbility(bool levelUp, const CreatureAttributes &baseAttributes, const CreatureAttributes &attributes, Ability ability);
+
 private:
     struct Controls {
         std::shared_ptr<gui::Button> BTN_ACCEPT;

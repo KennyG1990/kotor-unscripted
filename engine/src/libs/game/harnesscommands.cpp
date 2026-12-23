@@ -2045,7 +2045,7 @@ void Game::consoleSetVitals(const ConsoleArgs &args) {
     // 1..maximum for hit points, 0..maximum for force points).
     if (hp) {
         int value = std::stoi(*hp);
-        actor->setCurrentHitPoints(std::clamp(value, 1, std::max(1, static_cast<int>(actor->maxHitPoints()))));
+        actor->setCurrentHitPoints(std::clamp(value, 1, std::max(1, static_cast<int>(actor->maxHitPoints()))) + actor->temporaryHitPoints());
     }
     if (fp) {
         actor->setCurrentForcePoints(std::stoi(*fp));

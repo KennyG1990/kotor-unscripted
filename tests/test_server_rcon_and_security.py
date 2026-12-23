@@ -847,7 +847,11 @@ class Sec2AdversarialHardeningTests(unittest.TestCase):
         evil_str = "\u2019; Start-Process calc.exe; \u2018test"
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(launcher_app.subprocess, 'run', side_effect=fake_ps_run), \
-                 mock.patch.object(launcher_app.os, 'name', 'nt'):
+                 mock.patch.object(launcher_app, 'os', wraps=launcher_app.os) as launcher_os:
+                # Changing global os.name also changes the concrete Path class on Linux.
+                import os as native_os
+                launcher_os.name = 'nt'
+                launcher_os.environ = dict(native_os.environ)
                 launcher_app.pick_folder_dialog(initial_dir=evil_str, title=evil_str)
                 desk = Path(td) / 'Desktop'
                 desk.mkdir()

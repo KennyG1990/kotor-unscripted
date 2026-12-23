@@ -3,11 +3,11 @@ id: FOE-1
 title: KotOR-Native Creature Trait Packages (Terentatek, Rakghoul, Tuk'ata, Kath Hound, Swarms) via an NPC Trait Op
 repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
-status: Todo
+status: In Progress
 labels: enhancement, combat, d20, world, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{src/libs/game/coopfree.cpp,src/libs/game/attack.cpp,src/libs/game/onhit.cpp,src/libs/game/object/creature.cpp,include/reone/game/types.h}; kotor-coop/kotor_player2/{mmo_director.py}; SW5e (sw5e.com), Monster Manual: Terentatek, Rakghoul, Hulking Rakghoul, Tuk'ata, Kath Hound, Gizka Swarm and Mynock Swarm, as inspiration
 commits: -
-validation: Pending
+validation: Passed (2026-12-19): build_force2.bat exit 0; focused GTests 41/41 (5 suites); full tests.exe 4389 passed / 13 skipped / 0 failed (640 suites); pytest 24/24; verify_foe1_live.py 4/4 passed + 4 captured 1280x720 PNGs inspected; run_friend_checks.py SMOKE_FREE 32/32, SMOKE_STORY 24/24, FRIEND_SEAT 9/9, CLEANUP_JUNC_EXISTS=False, STRAY_ENGINE=0; Independent Challenger R3 VERDICT: PASS
 ---
 
 # [FOE-1] KotOR-Native Creature Trait Packages
@@ -95,3 +95,12 @@ Survey corrections:
 ## Validation
 
 - Pending: C++ tests for `npc_trait` validation, natural-weapon on-hit (custom properties only) and Pack Tactics; a test of `CREATURE_TRAITS` wiring in `mmo_director.py`; a hidden-game probe of a kath pack and a terentatek against a test character, with log screenshots.
+
+## Progress
+
+- **2026-12-19 (`codex/galaxy-stability`, pre-review candidate):**
+  - Implemented `coopsandbox npc_trait <obj_id> <base64_json>` in `coopfree.cpp` with atomic target/schema validation (refusing players, party members, stand-ins, mercenaries, friendly/player-faction NPCs, dead targets, and creatures lacking hides/claws; supporting retail `0x1C030` claws in `rightWeapon`/`leftWeapon` and unconditionally retiring contaminated retail hides in `cArmour` for clean synthesized `foe1_hide`), added NPC-only `damage_immunity_pct` (`25|50`) + direct on-hit DC `10..40` (`Item::kDirectOnHitDCCostTable`), and blocked creature natural blueprints (`cWeaponL/R/B/cArmour`) in player `forge_item`.
+  - Updated `onhit.cpp`, `attack.cpp`, `creature.cpp`, and `regeneration.cpp` so custom-only on-hit properties trigger on natural claws (both `cWeapon*` and `0x1C030` hand claws) while vanilla claws remain ignored, Con ability drain refreshes non-stackingly (`kOnHitAbilityDrainSpellId`, Fortitude save facing creator), `ItemPoison` honors direct DC override and row-0 fallback, `ForcePower` `save_edge` applies when `isForcePowerSpell` matches, Pack Tactics checks same-faction non-incapacitated allies within 2.5 m of target, `no_heal` permanently blocks healing across `Creature::damage(<0)`, `tune_npc`, and `Regeneration::updateCreature` (while preserving Force regen), and non-party creature natural slots/items exempt from player GEARCHECK-1's 2-ward cap.
+  - Added `kotor_player2/world_director/creature_traits.py` (`CREATURE_TRAITS`, `compute_trait_dc`, `build_creature_trait_payload`) and wired `_apply_creature_traits` + `_tick_bloodied_traits` (`spawning.py`, `combat_loop.py`, re-exported via `catalog.py` & `mmo_director.py`), preserving out-of-range bloodied tracking (`missing_polls` + 30-tick `npc_status` probe).
+  - **Verification:** `build_force2.bat` exit `0`; focused GTests (`Foe1Test.*:C11bOnHit.*:CraftForgeTest.*:CoopDedicatedSessionTest.foe1_*:RegenerationTest.*`) `41/41` passed; full `tests.exe` `4,389` passed, `13` skipped, `0` failed (`640` suites); Python `pytest` (`test_foe1_creature_traits.py`, `test_gearcheck_immunity_cap.py`, `test_raid3_world_boss_legendary.py`, `test_spec_sheets.py`) `24/24` passed; live hidden-game `verify_foe1_live.py` `4/4` passed (`CLEANUP_JUNC_EXISTS: False`) with all 4 `1280x720` PNG screenshots visually inspected; `run_friend_checks.py` passed (`SMOKE_FREE 32/32`, `SMOKE_STORY 24/24`, `FRIEND_SEAT 9/9`, `CLEANUP_JUNC_EXISTS=False`, `STRAY_ENGINE=0`); Independent Challenger R1 -> R2 -> R3 concluded `VERDICT: PASS`.
+  - Ready on `codex/galaxy-stability` awaiting Ken's review before closing `FOE-1` -> `Done` and merging to `main`.

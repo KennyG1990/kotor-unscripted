@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import logging
 import os
 import threading
+import weakref
 from .. import cluster_store as store_mod
+from ..crafting_storage import CraftingConflict
 
 
 class CraftingStoreMixin:
@@ -20,9 +23,20 @@ class CraftingStoreMixin:
             if cluster_store is not None
             else store_mod.ClusterStore(self.server_dir, lock=self.lock, keep_open=False)
         )
-        self.data: dict = {}
+        self.data = self._empty_state(self.server_seed)
+        self._revision = None
+        self._paused = False
+        self._daemon = None
         self.sessions: dict[str, dict] = {}
         self._load()
+
+    def _transit_blocked(self, daemon, pname: str, service: str = 'crafting') -> tuple[bool, str] | None:
+        from ..mmo_server import admission
+        ref = getattr(self, '_daemon', None)
+        d = daemon if daemon is not None else (ref() if isinstance(ref, weakref.ReferenceType) else ref)
+        if d is not None and admission.service_blocked(d, pname):
+            return False, f'{pname}: hyperspace transit in progress - {service} unavailable until arrival.'
+        return None
 
     def _crafting_path(self) -> Path:
         return self.server_dir / 'crafting.json'
@@ -66,55 +80,53 @@ class CraftingStoreMixin:
                     pass
 
     def _load_unlocked(self) -> dict:
+        store = self.cluster_store
+        read = store.load_crafting_unlocked if store.lock is self.lock else store.load_crafting
+        self._revision = None
+        raw, revision = read(with_revision=True)
         state = self._empty_state(self.server_seed)
-        raw = (
-            self.cluster_store.load_crafting_unlocked()
-            if (self.cluster_store.lock is self.lock)
-            else self.cluster_store.load_crafting()
-        )
-        if isinstance(raw, dict):
-            if isinstance(raw.get('players'), dict):
-                state['players'] = raw['players']
-            if isinstance(raw.get('crafted_ledger'), dict):
-                state['crafted_ledger'] = raw['crafted_ledger']
-            if isinstance(raw.get('work_orders'), list):
-                state['work_orders'] = raw['work_orders']
-            if isinstance(raw.get('pending_deliveries'), dict):
-                state['pending_deliveries'] = raw['pending_deliveries']
-            if isinstance(raw.get('pending_payouts'), dict):
-                state['pending_payouts'] = raw['pending_payouts']
-            if isinstance(raw.get('harvesters'), list):
-                state['harvesters'] = raw['harvesters']
-            if isinstance(raw.get('harvester_vault'), dict):
-                state['harvester_vault'] = raw['harvester_vault']
-            try:
-                state['next_sub_id'] = max(1, int(raw.get('next_sub_id') or 1))
-            except (TypeError, ValueError):
-                pass
-            try:
-                state['next_craft_id'] = max(1, int(raw.get('next_craft_id') or 1))
-            except (TypeError, ValueError):
-                pass
-            try:
-                state['next_order_id'] = max(1, int(raw.get('next_order_id') or 1))
-            except (TypeError, ValueError):
-                pass
-            try:
-                state['next_harvester_id'] = max(1, int(raw.get('next_harvester_id') or 1))
-            except (TypeError, ValueError):
-                pass
+        if raw:
+            state.update(raw)
         self.data = state
+        self._revision = revision
+        self._paused = False
         return state
+
+    def _pause_unlocked(self):
+        self._revision = None
+        if not self._paused:
+            logging.getLogger(__name__).warning('Crafting paused. Check saved lockers and metadata before retrying.')
+            self._paused = True
+
+    def _load_background_unlocked(self) -> bool:
+        try:
+            self._load_unlocked()
+        except CraftingConflict:
+            self._pause_unlocked()
+            return False
+        return True
+
+    def _save_background_unlocked(self) -> bool:
+        try:
+            self._save_unlocked()
+        except CraftingConflict:
+            self._pause_unlocked()
+            return False
+        return True
 
     def _load(self) -> dict:
         with self.lock:
-            return self._load_unlocked()
+            # A damaged full snapshot must not prevent targeted bank recovery.
+            self._load_background_unlocked()
+            return self.data
 
     def _save_unlocked(self) -> None:
-        if self.cluster_store.lock is self.lock:
-            self.cluster_store.save_crafting_unlocked(self.data)
-        else:
-            self.cluster_store.save_crafting(self.data)
+        if self._revision is None:
+            raise CraftingConflict('Crafting unavailable. Reload before saving.')
+        store = self.cluster_store
+        save = store.save_crafting_unlocked if store.lock is self.lock else store.save_crafting
+        expected, self._revision = self._revision, None
+        self._revision = save(self.data, expected=expected)
 
     @staticmethod
     def _empty_crafter(name: str) -> dict:
@@ -143,8 +155,10 @@ class CraftingStoreMixin:
         else:
             tmpl = self._empty_crafter(rec.get('name') or name)
             for k, v in tmpl.items():
-                if k not in rec or not isinstance(rec[k], type(v)):
+                if k not in rec:
                     rec[k] = v
+                elif type(rec[k]) is not type(v):
+                    raise CraftingConflict('Invalid crafting stock. Check saved locker.')
         return rec
 
     def _alloc_sub_id_unlocked(self) -> str:

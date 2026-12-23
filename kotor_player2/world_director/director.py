@@ -33,6 +33,7 @@ class WorldDirectorMixin(
     # Placeables.2da appearances verified against test-install/data/2da.bif
     PLC_COMP_PANEL = 23      # PLC_CompPnl (1.69m x 0.40m x 1.44m tech console)
     PLC_FOOTLOCKER = 39      # PLC_FootLker (0.60m x 1.20m x 0.40m med/supply chest)
+    PLC_LARGE_LOCKER = 67    # PLC_LockerLg (0.35m x 0.45m x 1.95m upright wall locker)
     PLC_INFO_TERMINAL = 53   # PLC_InfoTerm (0.80m x 0.49m x 1.55m slim transit kiosk)
     PLC_RAKATAN_HOLO = 133   # PLC_RakatHol (1.00m x 1.00m x 0.50m wilderness rift relic)
     _SAFE_ZONE_STORY_AMBUSHER_TAGS = frozenset({

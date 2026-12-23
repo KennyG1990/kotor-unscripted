@@ -18,6 +18,8 @@
 #include "reone/game/object.h"
 
 #include "reone/game/effect/linkeffects.h"
+#include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/object/creature.h"
 
 #include <boost/algorithm/string.hpp>
 #include <exception>
@@ -420,6 +422,17 @@ std::vector<EffectInstance> Object::saveEffectSnapshot() const {
         }
     }
     return result;
+}
+
+void Object::expireLinkedChild(EffectId linkId, const Effect &child) {
+    // Preserve mutable counters (e.g. remaining damage resistance) on siblings.
+    auto it = _linkChildInstances.find(linkId);
+    if (it != _linkChildInstances.end()) {
+        auto &children = it->second;
+        children.erase(std::remove_if(children.begin(), children.end(), [&](const EffectInstance &entry) {
+            return entry.effect.get() == &child;
+        }), children.end());
+    }
 }
 
 EffectInstance *Object::findLinkedChildInstance(EffectId linkId, const Effect &child) {
@@ -1110,6 +1123,9 @@ bool Object::moveDropableItemTo(uint32_t itemId, Object &other) {
     } else {
         std::string tag = item->tag();
         item->setOwner(0);
+        if (this != &other && item->isAttuned()) {
+            item->setCraftAttuned(false);
+        }
         other.addItem(item);
         raisePartyItemEvents(_game, tag, item, this, &other);
     }
@@ -1134,6 +1150,9 @@ void Object::moveDropableItemsTo(Object &other) {
             } else {
                 std::string tag = item->tag();
                 item->setOwner(0);
+                if (this != &other && item->isAttuned()) {
+                    item->setCraftAttuned(false);
+                }
                 other.addItem(item);
                 raisePartyItemEvents(_game, tag, item, this, &other);
             }
@@ -1144,7 +1163,21 @@ void Object::moveDropableItemsTo(Object &other) {
 }
 
 void Object::applyEffect(const std::shared_ptr<Effect> &effect, DurationType durationType, float duration) {
-    if (!isRuntimeLive()) return;
+    if (!isRuntimeLive() || !effect) return;
+    // Only newly cast temporary effects enter the window. A save restore
+    // already contains the duration that was actually granted.
+    auto apply = [this](EffectInstance instance) {
+        if (instance.effect && instance.durationType() == DurationType::Temporary && instance.duration > 0.0f) {
+            if (auto *target = dyn_cast<Creature>(this)) {
+                auto creator = instance.boundCreator();
+                if (target->crowdControlDiminishes(creator ? creator->id() : 0)) {
+                    tactical_abilities::applyDiminishingEffect(*target, std::move(instance));
+                    return;
+                }
+            }
+        }
+        restoreEffect(std::move(instance));
+    };
     if (auto saved = std::dynamic_pointer_cast<SavedEffectValue>(effect)) {
         EffectInstance instance(saved->instance());
         if (instance.hasStableId()) {
@@ -1170,7 +1203,7 @@ void Object::applyEffect(const std::shared_ptr<Effect> &effect, DurationType dur
         // The save-facing instance remains authoritative. Supported retail
         // payloads execute through the canonical EffectInstance, while
         // unsupported values remain typed and queryable with a null payload.
-        restoreEffect(std::move(instance));
+        apply(std::move(instance));
         return;
     }
 
@@ -1186,7 +1219,7 @@ void Object::applyEffect(const std::shared_ptr<Effect> &effect, DurationType dur
         instance.expiryOrigin = EffectExpiryOrigin::RuntimeCountdown;
     }
     instance.exposed = 1;
-    restoreEffect(std::move(instance));
+    apply(std::move(instance));
 }
 
 bool Object::restoreEffect(EffectInstance effect) {
@@ -1230,6 +1263,32 @@ size_t Object::removeEffectsById(EffectId id) {
     return removed;
 }
 
+size_t Object::clampEffectsDurationBySpellFromCreator(int32_t spellId, uint32_t creatorId, float maxSeconds) {
+    if (spellId < 0 || maxSeconds < 0.0f) {
+        return 0;
+    }
+    size_t clamped = 0;
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (auto &applied : _effects) {
+        if (applied.spellId != targetId || applied.durationType() != DurationType::Temporary) {
+            continue;
+        }
+        if (creatorId != 0 && creatorId != kSavedEffectInvalidObjectId) {
+            auto bound = applied.boundCreator();
+            uint32_t effCreator = bound ? bound->id() : applied.creatorId;
+            if (effCreator != 0 && effCreator != kSavedEffectInvalidObjectId && effCreator != creatorId) {
+                continue;
+            }
+        }
+        const float currentRem = applied.remainingDuration.value_or(applied.duration);
+        const float nextRem = std::min(currentRem, maxSeconds);
+        applied.remainingDuration = nextRem;
+        applied.duration = std::min(applied.duration, maxSeconds);
+        ++clamped;
+    }
+    return clamped;
+}
+
 void Object::updateEffects(float dt) {
     // Periodic payloads (poison) run first. They may apply new effects to this
     // object, so each one sees a copy and removals are made by id afterwards.
@@ -1267,6 +1326,88 @@ void Object::updateEffects(float dt) {
             }
         } else {
             ++it;
+        }
+    }
+
+    if (auto *creature = dyn_cast<Creature>(this); creature && !creature->isDead() && dt > 0.0f) {
+        struct PendingRepeatSave {
+            EffectId id {kUnassignedEffectId};
+            int savingThrow {0};
+            int dc {0};
+            SavingThrowType saveType {SavingThrowType::None};
+            std::shared_ptr<Object> creator;
+            int attempts {0};
+        };
+        std::vector<PendingRepeatSave> pendingSaves;
+        for (auto &applied : _effects) {
+            auto &rep = applied.repeatSave;
+            if (rep.savingThrow < 1 || rep.savingThrow > 3 || rep.intervalSeconds <= 0.0f) {
+                continue;
+            }
+            rep.elapsedSeconds += dt;
+            int attempts = 0;
+            while (rep.elapsedSeconds >= rep.intervalSeconds) {
+                rep.elapsedSeconds -= rep.intervalSeconds;
+                ++attempts;
+                if (attempts >= 10) {
+                    rep.elapsedSeconds = 0.0f;
+                    break;
+                }
+            }
+            if (attempts > 0) {
+                auto creator = applied.boundCreator();
+                if (!creator && applied.creatorId != 0 && applied.creatorId != kSavedEffectInvalidObjectId) {
+                    creator = _game.getObjectById(applied.creatorId);
+                }
+                pendingSaves.push_back(PendingRepeatSave {
+                    applied.id,
+                    rep.savingThrow,
+                    rep.dc,
+                    rep.saveType,
+                    std::move(creator),
+                    attempts,
+                });
+            }
+        }
+        for (const auto &pending : pendingSaves) {
+            if (creature->isDead()) {
+                break;
+            }
+            const bool stillPresent = std::any_of(
+                _effects.begin(), _effects.end(),
+                [&pending](const EffectInstance &e) { return e.id == pending.id; });
+            if (!stillPresent) {
+                continue;
+            }
+            const Creature *versus = pending.creator ? dyn_cast<Creature>(pending.creator.get()) : nullptr;
+            for (int attempt = 0; attempt < pending.attempts && !creature->isDead(); ++attempt) {
+                bool saved = false;
+                try {
+                    saved = creature->rollSavingThrowVersus(
+                        pending.savingThrow,
+                        pending.dc,
+                        pending.saveType,
+                        versus,
+                        tactical_abilities::CcCategory::None);
+                } catch (const std::logic_error &) {
+                    const sw5e::Edge edge = creature->edgeFor(
+                        sw5e::RollKind::Save, versus, pending.savingThrow, pending.saveType);
+                    const auto d20 = creature->rollD20ForCombat(edge);
+                    saved = d20.kept >= pending.dc;
+                }
+                if (saved) {
+                    removeEffectsById(pending.id);
+                    _game.floatingText().addMessage(*creature, "SAVED!");
+                    if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                        coop->hostSendCombatLog(
+                            versus,
+                            creature,
+                            creature->name() + " shakes off condition (repeat save vs DC " +
+                                std::to_string(pending.dc) + ")");
+                    }
+                    break;
+                }
+            }
         }
     }
 }
@@ -1402,7 +1543,14 @@ void collectLinkChildren(
         // Children the target refused at apply do not count as applied.
         for (const auto &child : {nested->childEffect(), nested->parentEffect()}) {
             if (child && nested->accepts(link.id, *child)) {
-                collectLinkChildren(link, child, out);
+                if (auto left = nested->childSeconds(link.id, *child)) {
+                    EffectInstance limited(link);
+                    limited.duration = link.duration * 0.5f;
+                    limited.remainingDuration = *left;
+                    collectLinkChildren(limited, child, out);
+                } else {
+                    collectLinkChildren(link, child, out);
+                }
             }
         }
         return;
@@ -1421,6 +1569,7 @@ void collectLinkChildren(
     child.creatorId = link.creatorId;
     child.creator = link.creator;
     child.spellId = link.spellId;
+    child.sw5eDerived = child.sw5eDerived || link.sw5eDerived;
     out.push_back(std::move(child));
 }
 

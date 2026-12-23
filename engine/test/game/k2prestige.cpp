@@ -20,20 +20,27 @@
  * forms and the level-50 table.
  */
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include "../fixtures/resource.h"
 
 #include "reone/game/crafting.h"
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/feats.h"
 #include "reone/game/d20/forcepoints.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/prestige.h"
 #include "reone/game/d20/spell.h"
+#include "reone/game/d20/spells.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/experience.h"
 #include "reone/game/keymap.h"
 #include "reone/game/quickwheel.h"
 #include "reone/game/usersettings.h"
+#include "reone/graphics/options.h"
+#include "reone/resource/provider/textures.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/k2merge.h"
 #include "reone/resource/strings.h"
@@ -563,7 +570,7 @@ TEST(K2Forms, standalone_forms_injects_258_to_268_without_k2_merge) {
     resource::StandaloneFormsTwoDAs standalone(k1);
     auto spells = standalone.get("spells");
     ASSERT_NE(nullptr, spells);
-    EXPECT_EQ(312, spells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), spells->getRowCount());
     EXPECT_EQ("FORCE_FORM_I_SHII_CHO", spells->getString(forms::kShiiCho, "label"));
     EXPECT_EQ("FORCE_FORM_MASTERY", spells->getString(forms::kMastery, "label"));
     for (int f = forms::kShiiCho; f <= forms::kMastery; ++f) {
@@ -574,6 +581,11 @@ TEST(K2Forms, standalone_forms_injects_258_to_268_without_k2_merge) {
     EXPECT_EQ("SW_TACTICAL_ROLL", spells->getString(tactical_abilities::kTacticalRoll, "label"));
     EXPECT_EQ("SW_VOID_DRAIN", spells->getString(tactical_abilities::kVoidDrain, "label"));
     for (int a = tactical_abilities::kFirstAbility; a <= tactical_abilities::kLastAbility; ++a) {
+        EXPECT_EQ(1, spells->getInt(a, "usertype"));
+        EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
+        EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "spelldesc", -1)));
+    }
+    for (int a = tactical_abilities::kFirstCombat6Ability; a <= tactical_abilities::kLastCombat6Ability; ++a) {
         EXPECT_EQ(1, spells->getInt(a, "usertype"));
         EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
         EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "spelldesc", -1)));
@@ -601,7 +613,7 @@ TEST(K2Forms, kotor2_table_gets_wave2_rows_and_keeps_its_own_forms) {
     resource::StandaloneFormsTwoDAs wrapped(k2);
     auto spells = wrapped.get("spells");
     ASSERT_NE(nullptr, spells);
-    EXPECT_EQ(312, spells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), spells->getRowCount());
     for (int row : {0, forms::kShiiCho, forms::kMastery, 281}) {
         EXPECT_EQ("K2_SPELL_" + std::to_string(row), spells->getString(row, "label"));
         EXPECT_EQ(row, spells->getInt(row, "name", -1));
@@ -610,6 +622,138 @@ TEST(K2Forms, kotor2_table_gets_wave2_rows_and_keeps_its_own_forms) {
     EXPECT_EQ("SW_VOID_DRAIN", spells->getString(tactical_abilities::kVoidDrain, "label"));
     for (int a = tactical_abilities::kFirstAbility; a <= tactical_abilities::kLastAbility; ++a) {
         EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
+    }
+    for (int a = tactical_abilities::kFirstCombat6Ability; a <= tactical_abilities::kLastCombat6Ability; ++a) {
+        EXPECT_TRUE(resource::isOwnStrRef(spells->getInt(a, "name", -1)));
+    }
+}
+
+TEST(K2Forms, merged_k1_and_k2_tables_share_exact_own_spell_row_indices) {
+    struct MapTwoDAs : public resource::ITwoDAs {
+        void clear() override {}
+        std::shared_ptr<resource::TwoDA> get(const std::string &key) override {
+            auto it = tables.find(key);
+            return it != tables.end() ? it->second : nullptr;
+        }
+        std::map<std::string, std::shared_ptr<resource::TwoDA>> tables;
+    } k1Only, k2Only;
+
+    std::vector<std::string> cols {
+        "label", "name", "spelldesc", "iconresref", "usertype", "category",
+        "forcepoints", "pips", "prerequisites", "hostilesetting", "conjtime", "casttime"};
+    resource::TwoDA::Builder b1;
+    b1.columns(cols);
+    for (int i = 0; i < 140; ++i) {
+        b1.row({"SPELL_" + std::to_string(i), std::to_string(i), std::to_string(i), "", "1", "0x1101", "10", "1", "****", "0", "0", "0"});
+    }
+    k1Only.tables["spells"] = b1.build();
+
+    resource::TwoDA::Builder b2;
+    b2.columns(cols);
+    for (int i = 0; i < 282; ++i) {
+        std::string pfx = i < 140 ? "SPELL_" : "K2_SPELL_";
+        b2.row({pfx + std::to_string(i), std::to_string(i), std::to_string(i), "", "1", "0x1101", "10", "1", "****", "0", "0", "0"});
+    }
+    k2Only.tables["spells"] = b2.build();
+
+    resource::K2MergedTwoDAs merged(k1Only, k2Only);
+    resource::StandaloneFormsTwoDAs standaloneK1(k1Only);
+    resource::StandaloneFormsTwoDAs standaloneK2(k2Only);
+
+    auto mSpells = merged.get("spells");
+    auto s1Spells = standaloneK1.get("spells");
+    auto s2Spells = standaloneK2.get("spells");
+    ASSERT_NE(nullptr, mSpells);
+    ASSERT_NE(nullptr, s1Spells);
+    ASSERT_NE(nullptr, s2Spells);
+    EXPECT_EQ(resource::ownSpellEndRow(), mSpells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), s1Spells->getRowCount());
+    EXPECT_EQ(resource::ownSpellEndRow(), s2Spells->getRowCount());
+
+    for (const auto &def : resource::ownSpellRegistry()) {
+        EXPECT_EQ(def.rowId, merged.ownRowIndex("spells", def.label));
+        EXPECT_EQ(def.label, mSpells->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s1Spells->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s2Spells->getString(def.rowId, "label"));
+    }
+
+    // COMBAT-6 class improvement spell rows 341..343 stay aligned across merged/K1/K2 tables.
+    for (int row : {341, 342, 343}) {
+        EXPECT_EQ(1, mSpells->getInt(row, "usertype"));
+        EXPECT_EQ(1, s1Spells->getInt(row, "usertype"));
+        EXPECT_EQ(1, s2Spells->getInt(row, "usertype"));
+        EXPECT_TRUE(resource::isOwnStrRef(mSpells->getInt(row, "name", -1)));
+        EXPECT_TRUE(resource::isOwnStrRef(mSpells->getInt(row, "spelldesc", -1)));
+    }
+    EXPECT_EQ("SW_STEADY_AIM", mSpells->getString(341, "label"));
+    EXPECT_EQ("SW_CHANNEL_FORCE_POINTS", mSpells->getString(342, "label"));
+    EXPECT_EQ("SW_SECOND_WIND", mSpells->getString(343, "label"));
+    EXPECT_EQ("0x1801", mSpells->getString(341, "category"));
+    EXPECT_EQ("0x1801", mSpells->getString(342, "category"));
+    EXPECT_EQ("0x1401", mSpells->getString(343, "category"));
+    EXPECT_EQ("0x1801", s1Spells->getString(341, "category"));
+    EXPECT_EQ("0x1801", s1Spells->getString(342, "category"));
+    EXPECT_EQ("0x1401", s1Spells->getString(343, "category"));
+    EXPECT_EQ("0x1801", s2Spells->getString(341, "category"));
+    EXPECT_EQ("0x1801", s2Spells->getString(342, "category"));
+    EXPECT_EQ("0x1401", s2Spells->getString(343, "category"));
+    EXPECT_EQ(0, mSpells->getInt(341, "conjtime"));
+    EXPECT_EQ(0, mSpells->getInt(341, "casttime"));
+    EXPECT_EQ(0, mSpells->getInt(342, "conjtime"));
+    EXPECT_EQ(0, mSpells->getInt(342, "casttime"));
+    EXPECT_EQ(400, mSpells->getInt(343, "conjtime"));
+    EXPECT_EQ(1000, mSpells->getInt(343, "casttime"));
+
+    // COMBAT-3 maneuver feats 300..309 sync identically across merged/K1/K2 tables while keeping K2M_GREY intact.
+    std::vector<std::string> featCols {
+        "label", "name", "description", "icon", "constant", "allclassescanuse",
+        "sol_list", "jgd_list", "jcn_list", "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips"};
+    {
+        resource::TwoDA::Builder f1;
+        f1.columns(featCols);
+        for (int i = 0; i < 95; ++i) {
+            f1.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "-1", "****", "****", "1", "1", "1"});
+        }
+        k1Only.tables["feat"] = f1.build();
+        resource::TwoDA::Builder f2;
+        f2.columns(featCols);
+        for (int i = 0; i < 140; ++i) {
+            f2.row({"FEAT_" + std::to_string(i), "0", "0", "", "FEAT_" + std::to_string(i), "1", "-1", "-1", "-1", "****", "****", "1", "1", "1"});
+        }
+        k2Only.tables["feat"] = f2.build();
+    }
+    auto mFeats = merged.get("feat");
+    auto s1Feats = standaloneK1.get("feat");
+    auto s2Feats = standaloneK2.get("feat");
+    ASSERT_NE(nullptr, mFeats);
+    ASSERT_NE(nullptr, s1Feats);
+    ASSERT_NE(nullptr, s2Feats);
+    EXPECT_EQ(resource::ownFeatEndRow(), mFeats->getRowCount());
+    EXPECT_EQ(resource::ownFeatEndRow(), s1Feats->getRowCount());
+    EXPECT_EQ(resource::ownFeatEndRow(), s2Feats->getRowCount());
+    int greyRow = merged.ownRowIndex("feat", "K2M_GREY");
+    EXPECT_GE(greyRow, 0);
+    EXPECT_LT(greyRow, resource::kOwnFeatStartRow);
+    for (const auto &def : resource::ownFeatRegistry()) {
+        EXPECT_EQ(def.rowId, merged.ownRowIndex("feat", def.label));
+        EXPECT_EQ(def.label, mFeats->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s1Feats->getString(def.rowId, "label"));
+        EXPECT_EQ(def.label, s2Feats->getString(def.rowId, "label"));
+        if (def.rowId >= resource::kOwnFeatForce3StartRow &&
+            def.rowId < resource::kOwnFeatForce3StartRow + 7) {
+            EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
+            EXPECT_EQ("1", mFeats->getString(def.rowId, "jgd_list"));
+        } else if (def.rowId >= resource::kOwnFeatForce4StartRow &&
+                   def.rowId < resource::kOwnFeatForce4StartRow + 8) {
+            EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
+            EXPECT_EQ("1", mFeats->getString(def.rowId, "jcn_list"));
+        } else if (def.rowId >= resource::kOwnFeatProg1StartRow &&
+                   def.rowId < resource::kOwnFeatProg1StartRow + 3) {
+            EXPECT_EQ("", mFeats->getString(def.rowId, "sol_list"));
+        } else {
+            EXPECT_EQ("1", mFeats->getString(def.rowId, "sol_list"));
+        }
+        EXPECT_EQ(def.allClassesCanUse, mFeats->getString(def.rowId, "allclassescanuse"));
     }
 }
 
@@ -864,4 +1008,369 @@ TEST(Wave3Hotbar, quick_wheel_pins_persist_per_character_and_octant_math_works) 
     EXPECT_EQ(7, restored.stepSelection(-1));
     restored.close();
     EXPECT_FALSE(restored.isOpen());
+}
+
+TEST(Wave3Combat4, abilities_due_and_style_class_level_helpers) {
+    struct StubStrings : public resource::IStrings {
+        std::string getText(int) override { return ""; }
+        std::string getSound(int) override { return ""; }
+    } strings;
+
+    struct StubTwoDAs : public resource::ITwoDAs {
+        void clear() override {}
+        std::shared_ptr<resource::TwoDA> get(const std::string &key) override {
+            if (key == "classes") return classes;
+            if (key == "skills") return empty;
+            if (key == "save") return save;
+            if (key == "attack") return attack;
+            if (key == "feat") return empty;
+            return nullptr;
+        }
+        std::shared_ptr<resource::TwoDA> classes;
+        std::shared_ptr<resource::TwoDA> empty;
+        std::shared_ptr<resource::TwoDA> save;
+        std::shared_ptr<resource::TwoDA> attack;
+    } twoDas;
+
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+                   "primaryabil", "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain",
+                   "spellgaintable", "forcedie", "spellcaster"});
+        for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+            b.row({"1", "2", "10", "2", "14", "14", "12", "10", "10", "10", "STR", "sol", "save", "attack", "sol", "", "", "0", "0"});
+        }
+        twoDas.classes = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"label"});
+        twoDas.empty = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"level", "fortsave", "refsave", "willsave"});
+        b.row({"1", "0", "0", "0"});
+        twoDas.save = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"bab"});
+        b.row({"0"});
+        twoDas.attack = b.build();
+    }
+
+    Classes classes(strings, twoDas);
+    auto soldier = classes.get(ClassType::Soldier);
+    auto scout = classes.get(ClassType::Scout);
+    auto scoundrel = classes.get(ClassType::Scoundrel);
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto commando = classes.get(ClassType::Commando);
+    ASSERT_TRUE(soldier && scout && scoundrel && guardian && commando);
+
+    EXPECT_EQ(1, tactical_abilities::fightingStyleMinClassLevel(ClassType::Soldier));
+    EXPECT_EQ(1, tactical_abilities::fightingStyleMinClassLevel(ClassType::Commando));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleMinClassLevel(ClassType::Scout));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleMinClassLevel(ClassType::JediGuardian));
+    EXPECT_EQ(0, tactical_abilities::fightingStyleMinClassLevel(ClassType::Scoundrel));
+    EXPECT_EQ(0, tactical_abilities::fightingStyleMinClassLevel(ClassType::JediConsular));
+
+    EXPECT_EQ(tactical_abilities::kDuelistFeint, tactical_abilities::abilityFromName("duelist_feint"));
+    EXPECT_EQ(tactical_abilities::kDuelistFeint, tactical_abilities::abilityFromName("feint"));
+    EXPECT_EQ(tactical_abilities::kDefenseMark, tactical_abilities::abilityFromName("defense_mark"));
+    EXPECT_EQ(tactical_abilities::kEquilibriumMark, tactical_abilities::abilityFromName("equilibrium_mark"));
+    EXPECT_STREQ("Duelist Feint", tactical_abilities::abilityName(tactical_abilities::kDuelistFeint));
+    EXPECT_STREQ("Defense Mark", tactical_abilities::abilityName(tactical_abilities::kDefenseMark));
+    EXPECT_STREQ("Equilibrium Mark", tactical_abilities::abilityName(tactical_abilities::kEquilibriumMark));
+    EXPECT_FLOAT_EQ(3.0f, tactical_abilities::cooldownSeconds(tactical_abilities::kDuelistFeint));
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::cooldownSeconds(tactical_abilities::kDefenseMark));
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::cooldownSeconds(tactical_abilities::kEquilibriumMark));
+
+    CreatureAttributes attrs;
+    attrs.addClassLevels(soldier.get(), 1);
+    EXPECT_FALSE(tactical_abilities::hasAnyFightingStyle(attrs));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Soldier));
+    EXPECT_EQ(2, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Commando));
+    EXPECT_EQ(1, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Scout));
+    EXPECT_EQ(1, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::JediGuardian));
+    EXPECT_EQ(0, tactical_abilities::fightingStyleClassLevel(attrs, ClassType::Scoundrel));
+
+    auto dueNone = tactical_abilities::abilitiesDue(attrs, 50);
+    EXPECT_FALSE(hasAbility(dueNone, tactical_abilities::kDuelistFeint));
+    EXPECT_FALSE(hasAbility(dueNone, tactical_abilities::kDefenseMark));
+    EXPECT_FALSE(hasAbility(dueNone, tactical_abilities::kEquilibriumMark));
+
+    attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist));
+    EXPECT_TRUE(tactical_abilities::hasAnyFightingStyle(attrs));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kDuelistFeint));
+    attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kDefenseMark));
+    attrs.addFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(attrs, 50), tactical_abilities::kEquilibriumMark));
+}
+
+TEST(K2Forms, force2_powers_class_level_gates_and_costs) {
+    EXPECT_EQ(tactical_abilities::kRescue, tactical_abilities::abilityFromName("rescue"));
+    EXPECT_EQ(tactical_abilities::kShareLife, tactical_abilities::abilityFromName("share_life"));
+    EXPECT_EQ(tactical_abilities::kSenseShatterpoint, tactical_abilities::abilityFromName("sense_shatterpoint"));
+    EXPECT_EQ(tactical_abilities::kRevealShatterpoint, tactical_abilities::abilityFromName("reveal_shatterpoint"));
+    EXPECT_EQ(tactical_abilities::kBeaconOfHope, tactical_abilities::abilityFromName("beacon_of_hope"));
+    EXPECT_STREQ("Rescue", tactical_abilities::abilityName(tactical_abilities::kRescue));
+    EXPECT_STREQ("Share Life", tactical_abilities::abilityName(tactical_abilities::kShareLife));
+    EXPECT_STREQ("Sense Shatterpoint", tactical_abilities::abilityName(tactical_abilities::kSenseShatterpoint));
+    EXPECT_STREQ("Reveal Shatterpoint", tactical_abilities::abilityName(tactical_abilities::kRevealShatterpoint));
+    EXPECT_STREQ("Beacon of Hope", tactical_abilities::abilityName(tactical_abilities::kBeaconOfHope));
+    EXPECT_TRUE(tactical_abilities::isForceAbility(tactical_abilities::kRescue));
+    EXPECT_TRUE(tactical_abilities::isForceAbility(tactical_abilities::kBeaconOfHope));
+    EXPECT_TRUE(tactical_abilities::isForce2Spell(tactical_abilities::kShareLife));
+    EXPECT_FALSE(tactical_abilities::isForce2Spell(tactical_abilities::kEquilibriumMark));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kRescue, 10.0f));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kShareLife, 10.0f));
+    EXPECT_FLOAT_EQ(8.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kSenseShatterpoint, 10.0f));
+    EXPECT_FLOAT_EQ(17.5f, tactical_abilities::customAbilityCastRange(tactical_abilities::kRevealShatterpoint, 28.0f));
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::customAbilityCastRange(tactical_abilities::kBeaconOfHope, 0.0f));
+
+    // Verify vanilla power picker gates across Consular (3/5/9), Sentinel (3/6/11), Guardian (5/9/17).
+    testing::NiceMock<resource::MockStrings> strings;
+    ON_CALL(strings, getText(testing::_)).WillByDefault(testing::Invoke([](int s) { return std::to_string(s); }));
+    struct MapTwoDAs : public resource::ITwoDAs {
+        void clear() override {}
+        std::shared_ptr<resource::TwoDA> get(const std::string &key) override {
+            auto it = tables.find(key);
+            return it != tables.end() ? it->second : nullptr;
+        }
+        std::map<std::string, std::shared_ptr<resource::TwoDA>> tables;
+    } twoDas;
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+                   "primaryabil", "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain",
+                   "spellgaintable", "forcedie", "spellcaster", "armorclasscolumn"});
+        for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+            bool isForce = (i >= static_cast<int>(ClassType::JediGuardian) && i <= static_cast<int>(ClassType::JediSentinel)) ||
+                           (i >= static_cast<int>(ClassType::JediWeaponMaster) && i <= static_cast<int>(ClassType::SithAssassin));
+            std::string caster = isForce ? "1" : "0";
+            b.row({"1", "2", "10", "2", "12", "12", "12", "12", "12", "12", "WIS", "sol", "save", "attack", "sol", "", "", "8", caster, "SOL"});
+        }
+        twoDas.tables["classes"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"level", "fortsave", "refsave", "willsave"});
+        b.row({"1", "0", "0", "0"});
+        twoDas.tables["save"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"bab"});
+        b.row({"0"});
+        twoDas.tables["attack"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"SOL"});
+        b.row({"0"});
+        twoDas.tables["acbonus"] = b.build();
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"label"});
+        std::shared_ptr<resource::TwoDA> empty = b.build();
+        twoDas.tables["skills"] = empty;
+        twoDas.tables["feat"] = empty;
+    }
+    {
+        resource::TwoDA::Builder b;
+        b.columns({"label", "name", "spelldesc", "iconresref", "usertype", "category", "forcepoints", "pips",
+                   "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
+                   "goodevil", "guardian", "consular", "sentinel", "weapmstr", "jedimaster", "watchman", "marauder", "sithlord", "assassin"});
+        for (int i = 0; i < 140; ++i) {
+            b.row({"VAN_" + std::to_string(i), "0", "0", "", "-1", "0", "0", "1", "****", "0", "P", "0", "0",
+                   "-", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1", "-1"});
+        }
+        twoDas.tables["spells"] = b.build();
+    }
+    resource::StandaloneFormsTwoDAs standalone(twoDas);
+    Classes classes(strings, twoDas);
+    testing::NiceMock<resource::MockTextures> textures;
+    testing::NiceMock<resource::MockAudioClips> audioClips;
+    testing::NiceMock<resource::MockModels> models;
+    Spells spells(textures, audioClips, models, strings, standalone);
+    spells.init();
+
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto consular = classes.get(ClassType::JediConsular);
+    auto sentinel = classes.get(ClassType::JediSentinel);
+    auto master = classes.get(ClassType::JediMaster);
+    ASSERT_TRUE(guardian && consular && sentinel && master);
+
+    CreatureAttributes conAttrs;
+    conAttrs.addClassLevels(consular.get(), 1); // levelling to 2: locked for Rescue (needs 3)
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), conAttrs, *consular, {}));
+    conAttrs.addClassLevels(consular.get(), 1); // levelling to 3: Rescue & Sense unlocked
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), conAttrs, *consular, {}));
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint), conAttrs, *consular, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), conAttrs, *consular, {}));
+    conAttrs.addClassLevels(consular.get(), 2); // levelling to 5: Share Life & Beacon unlocked
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), conAttrs, *consular, {}));
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kBeaconOfHope), conAttrs, *consular, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), conAttrs, *consular, {}));
+    conAttrs.addClassLevels(consular.get(), 4); // levelling to 9: Reveal Shatterpoint unlocked
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), conAttrs, *consular, {}));
+    // Auto-abilities (300..326) must remain absent from power picker and FORCE-2 excluded from abilitiesDue.
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kForcePull), conAttrs, *consular, {}));
+    EXPECT_FALSE(hasAbility(tactical_abilities::abilitiesDue(conAttrs, 50), tactical_abilities::kRescue));
+
+    CreatureAttributes senAttrs;
+    senAttrs.addClassLevels(sentinel.get(), 4); // levelling to 5: Rescue OK, Share Life needs 6
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), senAttrs, *sentinel, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), senAttrs, *sentinel, {}));
+    senAttrs.addClassLevels(sentinel.get(), 1); // levelling to 6: Share Life OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), senAttrs, *sentinel, {}));
+    senAttrs.addClassLevels(sentinel.get(), 5); // levelling to 11: Reveal Shatterpoint OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), senAttrs, *sentinel, {}));
+
+    CreatureAttributes grdAttrs;
+    grdAttrs.addClassLevels(guardian.get(), 4); // levelling to 5: Rescue OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRescue), grdAttrs, *guardian, {}));
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kShareLife), grdAttrs, *guardian, {}));
+    grdAttrs.addClassLevels(guardian.get(), 11); // levelling to 16: Reveal needs 17
+    EXPECT_FALSE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), grdAttrs, *guardian, {}));
+    grdAttrs.addClassLevels(guardian.get(), 1); // levelling to 17: Reveal OK
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), grdAttrs, *guardian, {}));
+
+    CreatureAttributes mstAttrs;
+    mstAttrs.addClassLevels(master.get(), 8); // Jedi Master inherits Consular requirement (9)
+    EXPECT_TRUE(spells.isLevelUpCandidate(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint), mstAttrs, *master, {}));
+
+    // Check Force point costs & opposite-alignment surcharge (Share Life & Beacon are Light 'G').
+    resource::TwoDA::Builder fa;
+    fa.columns({"goodcost", "evilcost"});
+    for (int r = 0; r <= 10; ++r) {
+        fa.row({r <= 3 ? "2.0" : "1.0", r >= 7 ? "2.0" : "1.0"});
+    }
+    auto forceAdjust = fa.build();
+    ForcePowerPayer darkPayer {true, 10, 0, false, 1.0f};
+    ForcePowerPayer lightPayer {true, 90, 0, false, 1.0f};
+    EXPECT_EQ(15, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kRescue)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(15, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kSenseShatterpoint)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(30, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kRevealShatterpoint)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(20, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kShareLife)), lightPayer, forceAdjust.get()));
+    EXPECT_EQ(40, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kShareLife)), darkPayer, forceAdjust.get()));
+    EXPECT_EQ(40, computeForcePowerCost(*spells.get(static_cast<SpellType>(tactical_abilities::kBeaconOfHope)), darkPayer, forceAdjust.get()));
+}
+
+TEST(K2Forms, force3_guardian_aura_feat_gates_and_guard_grant) {
+    testing::NiceMock<resource::MockStrings> strings;
+    testing::NiceMock<resource::MockTwoDAs> twoDas;
+    testing::NiceMock<resource::MockResources> resources;
+    std::vector<std::shared_ptr<resource::TwoDA>> keep;
+    auto makeTable = [&](std::vector<std::string> cols, std::vector<std::vector<std::string>> rows) {
+        resource::TwoDA::Builder b;
+        b.columns(std::move(cols));
+        for (auto &r : rows) {
+            b.row(std::move(r));
+        }
+        auto t = std::shared_ptr<resource::TwoDA>(b.build());
+        keep.push_back(t);
+        return t;
+    };
+
+    std::vector<std::vector<std::string>> clsRows;
+    for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+        clsRows.push_back({"1", "2", "10", "2", "14", "12", "12", "10", "10", "10",
+                           "STR", "sol", "save", "attack", "jgd", "jgd", "", "4", "0", "SOL"});
+    }
+    auto classes2da = makeTable(
+        {"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+         "primaryabil", "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain",
+         "spellgaintable", "forcedie", "spellcaster", "armorclasscolumn"},
+        clsRows);
+    auto skills = makeTable({"sol_class", "sol_reco"}, {{"1", "1"}});
+    auto save = makeTable({"level", "fortsave", "refsave", "willsave"}, {{"1", "2", "2", "2"}});
+    auto attack = makeTable({"bab"}, {{"1"}});
+    auto acbonus = makeTable({"sol"}, {{"0"}});
+    auto featgain = makeTable({"level", "sol_reg", "jgd_reg"}, {{"1", "1", "1"}});
+
+    std::vector<std::string> featCols {
+        "label", "name", "description", "icon", "constant", "allclassescanuse",
+        "sol_list", "sct_list", "scd_list", "jgd_list", "prereqfeat1", "prereqfeat2",
+        "mincharlevel", "toolscategories", "pips", "usetype", "spellid"};
+    std::vector<resource::TwoDA::Row> featRows;
+    for (int i = 0; i < 60; ++i) {
+        featRows.push_back(resource::TwoDA::newRow(
+            std::to_string(i),
+            {"FEAT_" + std::to_string(i), "0", "0", "", "", "1", "1", "1", "1", "1", "****", "****", "1", "1", "1", "-1", "****"}));
+    }
+    resource::appendOwnFeatRows(featCols, featRows);
+    auto feat2da = std::make_shared<resource::TwoDA>(featCols, std::move(featRows));
+    keep.push_back(feat2da);
+
+    ON_CALL(strings, getText(testing::_)).WillByDefault(testing::Return("Force3Test"));
+    ON_CALL(twoDas, get(testing::_)).WillByDefault(testing::Invoke([&](const std::string &res) -> std::shared_ptr<resource::TwoDA> {
+        if (res == "classes") return classes2da;
+        if (res == "skills") return skills;
+        if (res == "save") return save;
+        if (res == "attack") return attack;
+        if (res == "acbonus") return acbonus;
+        if (res == "featgain") return featgain;
+        if (res == "feat") return feat2da;
+        return nullptr;
+    }));
+
+    Classes classes(strings, twoDas);
+    graphics::GraphicsOptions gfxOpts;
+    resource::Textures textures(gfxOpts, resources);
+    resource::Strings emptyStrings;
+    Feats feats(textures, emptyStrings, twoDas);
+    feats.init();
+
+    auto guardian = classes.get(ClassType::JediGuardian);
+    auto weapMstr = classes.get(ClassType::JediWeaponMaster);
+    auto marauder = classes.get(ClassType::SithMarauder);
+    auto consular = classes.get(ClassType::JediConsular);
+    auto soldier = classes.get(ClassType::Soldier);
+    ASSERT_TRUE(guardian && weapMstr && marauder && consular && soldier);
+
+    const FeatType vigor = static_cast<FeatType>(tactical_abilities::kFeatAuraVigor);
+    const FeatType prot = static_cast<FeatType>(tactical_abilities::kFeatAuraProtection);
+    const FeatType warding = static_cast<FeatType>(tactical_abilities::kFeatAuraWarding);
+    const FeatType pres = static_cast<FeatType>(tactical_abilities::kFeatAuraPresence);
+
+    // Non-Guardian classes never unlock Guardian Auras even at high level.
+    CreatureAttributes conAttrs;
+    conAttrs.addClassLevels(consular.get(), 10);
+    EXPECT_FALSE(feats.isLevelUpCandidate(vigor, conAttrs, *consular));
+    CreatureAttributes solAttrs;
+    solAttrs.addClassLevels(soldier.get(), 10);
+    EXPECT_FALSE(feats.isLevelUpCandidate(vigor, solAttrs, *soldier));
+
+    // Guardian line unlocks 1 aura at 3, 2 at 10, 3 at 18, including Weapon Master & Sith Marauder.
+    CreatureAttributes grd;
+    grd.addClassLevels(guardian.get(), 1); // levelling to Guardian 2 -> still locked
+    EXPECT_FALSE(feats.isLevelUpCandidate(vigor, grd, *guardian));
+    grd.addClassLevels(guardian.get(), 1); // levelling to Guardian 3 -> 1st aura unlocked
+    EXPECT_TRUE(feats.isLevelUpCandidate(vigor, grd, *guardian));
+    grd.addClassLevels(guardian.get(), 1);
+    grd.addFeat(vigor); // owns 1 at Guardian 3..9 -> 2nd locked until 10
+    EXPECT_FALSE(feats.isLevelUpCandidate(prot, grd, *guardian));
+
+    // Add 6 Sith Marauder levels (3 Guardian + 6 Marauder = 9, levelling Marauder -> 10!)
+    grd.addClassLevels(marauder.get(), 6);
+    EXPECT_TRUE(feats.isLevelUpCandidate(prot, grd, *marauder));
+    grd.addFeat(prot);
+    // Owns 2; levelling Weapon Master 7 -> total Guardian-line 17 (still max 2), then 8 -> 18 (unlocks 3rd!)
+    grd.addClassLevels(weapMstr.get(), 7);
+    EXPECT_FALSE(feats.isLevelUpCandidate(warding, grd, *weapMstr));
+    grd.addClassLevels(weapMstr.get(), 1); // levelling to 18th Guardian-line level -> 3rd unlocked
+    EXPECT_TRUE(feats.isLevelUpCandidate(warding, grd, *weapMstr));
+    grd.addFeat(warding);
+    EXPECT_FALSE(feats.isLevelUpCandidate(pres, grd, *weapMstr));
+
+    // Only Aura of Protection grants instant Guardian Guard (332) in abilitiesDue.
+    CreatureAttributes noProt;
+    noProt.addClassLevels(guardian.get(), 4);
+    noProt.addFeat(vigor);
+    EXPECT_FALSE(hasAbility(tactical_abilities::abilitiesDue(noProt, 50), tactical_abilities::kGuardianGuard));
+    EXPECT_TRUE(hasAbility(tactical_abilities::abilitiesDue(grd, 50), tactical_abilities::kGuardianGuard));
 }

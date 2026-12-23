@@ -87,6 +87,31 @@ bool validEventKind(uint8_t value) {
            value <= static_cast<uint8_t>(EventKind::SoundAt);
 }
 
+bool validTokenId(const std::string &token, bool allowEmpty) {
+    if (token.empty()) {
+        return allowEmpty;
+    }
+    if (token.size() > 32) {
+        return false;
+    }
+    for (char c : token) {
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int countU8Bits(uint8_t mask) {
+    int n = 0;
+    for (int b = 0; b < 8; ++b) {
+        if ((mask & static_cast<uint8_t>(1u << b)) != 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
 void writeEntity(ByteWriter &w, const EntityRecord &record) {
     const auto &s = record.state;
     uint16_t f = record.fields;
@@ -1844,6 +1869,22 @@ std::vector<uint8_t> encode(const CharacterSheet &m) {
             }
         }
     }
+    if (!m.originId.empty() || m.originSkillMask != 0) {
+        w.u8(2);
+        w.str(m.originId);
+        w.u8(m.originSkillMask);
+    }
+    if (m.destinyFlags != 0 || m.destinySkillMask != 0 || m.destinyAllSavesBonus != 0) {
+        w.u8(3);
+        w.u8(m.destinyFlags);
+        w.u8(m.destinySkillMask);
+        w.u8(m.destinyAllSavesBonus);
+    }
+    if (m.alignBoonFlags != 0 || m.alignMasterySpell != 0) {
+        w.u8(4);
+        w.u8(m.alignBoonFlags);
+        w.u16(m.alignMasterySpell);
+    }
     return w.take();
 }
 
@@ -1906,22 +1947,60 @@ bool decode(const std::vector<uint8_t> &bytes, CharacterSheet &out) {
         }
         out.equipment.push_back(std::move(entry));
     }
-    if (r.ok() && r.remaining() > 0) {
-        if (r.u8() != 1) {
-            return false;
-        }
-        uint8_t craftCount = r.u8();
-        if (!r.ok() || craftCount == 0 || craftCount > out.equipment.size()) {
-            return false;
-        }
-        for (uint8_t i = 0; i < craftCount; ++i) {
-            uint8_t idx = r.u8();
-            if (!r.ok() || idx >= out.equipment.size() || !out.equipment[idx].craft.empty()) {
+    bool sawCraft = false;
+    bool sawOrigin = false;
+    bool sawDestiny = false;
+    bool sawAlignBoon = false;
+    while (r.ok() && r.remaining() > 0) {
+        uint8_t tag = r.u8();
+        if (tag == 1 && !sawCraft) {
+            sawCraft = true;
+            uint8_t craftCount = r.u8();
+            if (!r.ok() || craftCount == 0 || craftCount > out.equipment.size()) {
                 return false;
             }
-            if (!readCraftMeta(r, out.equipment[idx].craft) || out.equipment[idx].craft.empty()) {
+            for (uint8_t i = 0; i < craftCount; ++i) {
+                uint8_t idx = r.u8();
+                if (!r.ok() || idx >= out.equipment.size() || !out.equipment[idx].craft.empty()) {
+                    return false;
+                }
+                if (!readCraftMeta(r, out.equipment[idx].craft) || out.equipment[idx].craft.empty()) {
+                    return false;
+                }
+            }
+        } else if (tag == 2 && !sawOrigin) {
+            sawOrigin = true;
+            out.originId = r.str();
+            out.originSkillMask = r.u8();
+            if (!r.ok() || !validTokenId(out.originId, true) ||
+                (out.originId.empty() && out.originSkillMask == 0) ||
+                (!out.originId.empty() && out.originSkillMask == 0)) {
                 return false;
             }
+        } else if (tag == 3 && !sawDestiny) {
+            sawDestiny = true;
+            out.destinyFlags = r.u8();
+            out.destinySkillMask = r.u8();
+            out.destinyAllSavesBonus = r.u8();
+            if (!r.ok() || (out.destinyFlags & ~0x0Fu) != 0 ||
+                out.destinyAllSavesBonus > 5 ||
+                (out.destinyFlags == 0 && out.destinySkillMask == 0 && out.destinyAllSavesBonus == 0)) {
+                return false;
+            }
+        } else if (tag == 4 && !sawAlignBoon) {
+            sawAlignBoon = true;
+            out.alignBoonFlags = r.u8();
+            out.alignMasterySpell = r.u16();
+            const uint8_t lightBoon = out.alignBoonFlags & 0x07u;
+            const uint8_t darkBoon = (out.alignBoonFlags >> 3) & 0x07u;
+            if (!r.ok() || (out.alignBoonFlags & ~0x3Fu) != 0 ||
+                lightBoon > 3u || darkBoon > 5u ||
+                (out.alignBoonFlags == 0 && out.alignMasterySpell == 0) ||
+                (out.alignMasterySpell != 0 && darkBoon != 5u)) {
+                return false;
+            }
+        } else {
+            return false;
         }
     }
     return finish(r);
@@ -2031,6 +2110,17 @@ std::vector<uint8_t> encode(const GuestCharacter &m) {
             w.u8(pool.amount);
         }
     }
+    if (m.exhaustionLevel > 0) {
+        // COND-1: preserve guest exhaustion across despawn/reconnects (tag 5).
+        w.u8(5);
+        w.u8(std::min<uint8_t>(m.exhaustionLevel, 6));
+    }
+    if (!m.originId.empty() && m.originSkillMask != 0) {
+        // ORIGIN-1: preserve host-assigned background & skill proficiency mask (tag 6).
+        w.u8(6);
+        w.str(m.originId);
+        w.u8(m.originSkillMask);
+    }
     return w.take();
 }
 
@@ -2121,6 +2211,8 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
         bool sawCraft = false;
         bool sawSpecies = false;
         bool sawPools = false;
+        bool sawExhaustion = false;
+        bool sawOrigin = false;
         while (r.ok() && r.remaining() > 0) {
             uint8_t tag = r.u8();
             if (tag == 2 && !sawCraft) {
@@ -2144,22 +2236,8 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
                 out.species.headResRef = r.str();
                 out.species.skinVariant = r.u8();
                 out.species.accentVariant = r.u8();
-                auto validSpeciesToken = [](const std::string &token, bool allowEmpty) {
-                    if (token.empty()) {
-                        return allowEmpty;
-                    }
-                    if (token.size() > 32) {
-                        return false;
-                    }
-                    for (char c : token) {
-                        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) {
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-                if (!r.ok() || !validSpeciesToken(out.species.speciesId, false) ||
-                    !validSpeciesToken(out.species.headResRef, true)) {
+                if (!r.ok() || !validTokenId(out.species.speciesId, false) ||
+                    !validTokenId(out.species.headResRef, true)) {
                     return false;
                 }
             } else if (tag == 4 && !sawPools) {
@@ -2180,6 +2258,21 @@ bool decode(const std::vector<uint8_t> &bytes, GuestCharacter &out) {
                         return false;
                     }
                     out.chargePools.push_back(std::move(pool));
+                }
+            } else if (tag == 5 && !sawExhaustion) {
+                sawExhaustion = true;
+                uint8_t lvl = r.u8();
+                if (!r.ok() || lvl == 0 || lvl > 6) {
+                    return false;
+                }
+                out.exhaustionLevel = lvl;
+            } else if (tag == 6 && !sawOrigin) {
+                sawOrigin = true;
+                out.originId = r.str();
+                out.originSkillMask = r.u8();
+                const int bits = countU8Bits(out.originSkillMask);
+                if (!r.ok() || !validTokenId(out.originId, false) || bits < 1 || bits > 2) {
+                    return false;
                 }
             } else {
                 return false;

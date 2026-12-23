@@ -252,3 +252,240 @@ TEST(Sw5eRules, pools_refill_by_rest_kind_and_never_overspend) {
     EXPECT_STREQ(restKindName(RestKind::Short), "short");
     EXPECT_FLOAT_EQ(kReactionWindowSeconds, 3.0f);
 }
+
+TEST(Sw5eRules, roll_hooks_evaluate_once_keep_worse_reroll_and_format_logs) {
+    D20Roll initial {16, 16, 0, Edge::None};
+    RollHookContext ctx;
+    ctx.kind = RollKind::Attack;
+    ctx.d20 = 16;
+    ctx.modifier = 5;
+    ctx.targetNumber = 22;
+    ctx.currentlyPassing = false;
+
+    // 1. No-op hook leaves initial die intact and matches plain describeD20.
+    int seenByPassThrough = 0;
+    std::vector<RegisteredRollHook> hooks {
+        {1, [&](const RollHookContext &c) {
+             ++seenByPassThrough;
+             EXPECT_EQ(c.d20, 16);
+             EXPECT_EQ(c.modifier, 5);
+             EXPECT_EQ(c.targetNumber, 22);
+             EXPECT_FALSE(c.currentlyPassing);
+             return RollHookDecision {};
+         }},
+        {2, [&](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::Reroll, 0, false, "lucky"};
+         }},
+        {3, [&](const RollHookContext &) {
+             ADD_FAILURE() << "Second acting hook must never fire after first hook acts";
+             return RollHookDecision {RollHookAction::AddBonus, 10, false, "extra"};
+         }},
+    };
+    auto worseReroll = applyRollHooks(hooks, initial, ctx, [](int, int) { return 5; });
+    EXPECT_EQ(seenByPassThrough, 1);
+    EXPECT_TRUE(worseReroll.hookApplied);
+    EXPECT_EQ(worseReroll.action, RollHookAction::Reroll);
+    EXPECT_EQ(worseReroll.originalKept, 16);
+    EXPECT_EQ(worseReroll.roll.kept, 5); // reroll stands even if worse than 16
+    EXPECT_EQ(worseReroll.appliedHookId, 2);
+    EXPECT_EQ(describeD20WithHook(worseReroll), "5 (lucky from 16)");
+
+    // 2. Empty hooks keep plain formatting.
+    auto plain = applyRollHooks({}, D20Roll {17, 4, 17, Edge::Advantage}, ctx);
+    EXPECT_FALSE(plain.hookApplied);
+    EXPECT_EQ(describeD20WithHook(plain), "17 (adv 4/17)");
+
+    // 3. A rerolled natural 1 stops immediately and never chains into another reroll hook.
+    int secondHookCalls = 0;
+    std::vector<RegisteredRollHook> chainAttempt {
+        {10, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::Reroll, 0, false, "reroll"};
+         }},
+        {11, [&](const RollHookContext &) {
+             ++secondHookCalls;
+             return RollHookDecision {RollHookAction::Reroll, 0, false, "chain"};
+         }},
+    };
+    auto nat1Reroll = applyRollHooks(chainAttempt, D20Roll {17, 4, 17, Edge::Advantage}, ctx, [](int, int) { return 1; });
+    EXPECT_EQ(secondHookCalls, 0);
+    EXPECT_EQ(nat1Reroll.roll.kept, 1);
+    EXPECT_EQ(describeD20WithHook(nat1Reroll), "1 (reroll from 17 (adv 4/17))");
+
+    // 4. AddBonus and TurnOutcome each stop further evaluation and format clearly.
+    std::vector<RegisteredRollHook> bonusHooks {
+        {20, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::AddBonus, 4, true, "guidance"};
+         }},
+        {21, [](const RollHookContext &) {
+             ADD_FAILURE() << "Hook after AddBonus should not run";
+             return RollHookDecision {};
+         }},
+    };
+    auto bonusRes = applyRollHooks(bonusHooks, D20Roll {12, 12, 0, Edge::None}, ctx);
+    EXPECT_TRUE(bonusRes.hookApplied);
+    EXPECT_TRUE(bonusRes.consumed);
+    EXPECT_EQ(bonusRes.bonus, 4);
+    EXPECT_EQ(describeD20WithHook(bonusRes), "12 +4 (guidance)");
+
+    std::vector<RegisteredRollHook> turnHooks {
+        {30, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::TurnOutcome, 0, false, "indomitable"};
+         }},
+    };
+    auto turnRes = applyRollHooks(turnHooks, D20Roll {8, 8, 0, Edge::None}, ctx);
+    EXPECT_TRUE(turnRes.turnedOutcome);
+    EXPECT_EQ(describeD20WithHook(turnRes), "8 (indomitable)");
+}
+
+TEST(Sw5eRules, superiority_tables_and_die_roll_bounds) {
+    // Levels below 2 yield no superiority pool or maneuvers; >=20 clamp at level-20 row.
+    for (int lvl = -1; lvl <= 1; ++lvl) {
+        EXPECT_EQ(superiorityDieCount(lvl), 0);
+        EXPECT_EQ(superiorityDieSides(lvl), 0);
+        EXPECT_EQ(maneuversKnownLimit(lvl), 0);
+        EXPECT_EQ(rollSuperiorityDie(lvl), 0);
+    }
+    struct Row {
+        int lvl;
+        int dice;
+        int sides;
+        int known;
+    };
+    const Row expected[] {
+        {2, 2, 4, 1}, {3, 2, 4, 2}, {4, 2, 4, 2},
+        {5, 3, 6, 4}, {6, 3, 6, 4}, {7, 3, 6, 5}, {8, 3, 6, 5},
+        {9, 4, 8, 6}, {10, 4, 8, 6}, {11, 4, 8, 7}, {12, 4, 8, 7},
+        {13, 5, 10, 9}, {14, 5, 10, 9}, {15, 5, 10, 10}, {16, 5, 10, 10},
+        {17, 6, 12, 11}, {18, 6, 12, 11}, {19, 6, 12, 12}, {20, 6, 12, 12},
+        {25, 6, 12, 12}, {50, 6, 12, 12},
+    };
+    for (const auto &row : expected) {
+        EXPECT_EQ(superiorityDieCount(row.lvl), row.dice) << "level=" << row.lvl;
+        EXPECT_EQ(superiorityDieSides(row.lvl), row.sides) << "level=" << row.lvl;
+        EXPECT_EQ(maneuversKnownLimit(row.lvl), row.known) << "level=" << row.lvl;
+        EXPECT_EQ(rollSuperiorityDie(row.lvl, [](int lo, int hi) {
+                      EXPECT_EQ(lo, 1);
+                      return hi;
+                  }),
+                  row.sides);
+    }
+}
+
+TEST(Sw5eRules, extra_die_lucky_hooks_keep_higher_or_lower_and_describe_both) {
+    RollHookContext ctx;
+    ctx.kind = RollKind::Save;
+    ctx.currentlyPassing = false;
+
+    std::vector<RegisteredRollHook> highHook {
+        {1, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::ExtraDieKeepHigher, 0, false, "Lucky"};
+         }},
+        {2, [](const RollHookContext &) {
+             ADD_FAILURE() << "Second hook must not run after ExtraDieKeepHigher";
+             return RollHookDecision {};
+         }},
+    };
+    auto keptHigher = applyRollHooks(highHook, D20Roll {4, 4, 0, Edge::None}, ctx, [](int, int) { return 17; });
+    EXPECT_TRUE(keptHigher.hookApplied);
+    EXPECT_EQ(4, keptHigher.originalKept);
+    EXPECT_EQ(17, keptHigher.extraDie);
+    EXPECT_EQ(17, keptHigher.roll.kept);
+    EXPECT_EQ("17 (Lucky 4/17)", describeD20WithHook(keptHigher));
+
+    auto keptOriginal = applyRollHooks(highHook, D20Roll {15, 15, 0, Edge::None}, ctx, [](int, int) { return 6; });
+    EXPECT_EQ(15, keptOriginal.roll.kept);
+    EXPECT_EQ("15 (Lucky 15/6)", describeD20WithHook(keptOriginal));
+
+    ctx.kind = RollKind::Attack;
+    ctx.criticalThreat = true;
+    std::vector<RegisteredRollHook> lowHook {
+        {3, [](const RollHookContext &) {
+             return RollHookDecision {RollHookAction::ExtraDieKeepLower, 0, false, "Lucky"};
+         }},
+    };
+    auto keptLower = applyRollHooks(lowHook, D20Roll {20, 20, 0, Edge::None}, ctx, [](int, int) { return 9; });
+    EXPECT_EQ(20, keptLower.originalKept);
+    EXPECT_EQ(9, keptLower.extraDie);
+    EXPECT_EQ(9, keptLower.roll.kept);
+    EXPECT_EQ("9 (Lucky 20/9)", describeD20WithHook(keptLower));
+}
+
+TEST(Sw5eRules, combat4_minimum_damage_die_threshold_table) {
+    EXPECT_EQ(1, minimumDamageDieThreshold(0));
+    EXPECT_EQ(1, minimumDamageDieThreshold(1));
+    EXPECT_EQ(1, minimumDamageDieThreshold(2));
+    EXPECT_EQ(1, minimumDamageDieThreshold(3));
+    EXPECT_EQ(2, minimumDamageDieThreshold(4));
+    EXPECT_EQ(2, minimumDamageDieThreshold(6));
+    EXPECT_EQ(3, minimumDamageDieThreshold(8));
+    EXPECT_EQ(4, minimumDamageDieThreshold(10));
+    EXPECT_EQ(5, minimumDamageDieThreshold(12));
+    EXPECT_EQ(9, minimumDamageDieThreshold(20));
+}
+
+TEST(Sw5eRules, force2_share_life_and_maximized_healing_math) {
+    EXPECT_EQ(4, rollShareLifeDamage([](int lo, int hi) {
+                  EXPECT_EQ(lo, 1);
+                  EXPECT_EQ(hi, 8);
+                  return lo;
+              }));
+    EXPECT_EQ(32, rollShareLifeDamage([](int, int hi) { return hi; }));
+
+    auto normal = computeShareLife(40, 14);
+    EXPECT_EQ(14, normal.selfDamage);
+    EXPECT_EQ(28, normal.allyHeal);
+    EXPECT_EQ(64, normal.maxAllyHeal);
+
+    auto capped = computeShareLife(10, 24);
+    EXPECT_EQ(9, capped.selfDamage); // stops at 1 HP
+    EXPECT_EQ(18, capped.allyHeal);
+    EXPECT_EQ(18, capped.maxAllyHeal); // capped by caster's max legal sacrifice (9) * 2
+
+    auto atOne = computeShareLife(1, 15);
+    EXPECT_EQ(0, atOne.selfDamage);
+    EXPECT_EQ(0, atOne.allyHeal);
+    EXPECT_EQ(0, atOne.maxAllyHeal);
+
+    EXPECT_EQ(0, maximizedHealAmount(0));
+    EXPECT_EQ(0, maximizedHealAmount(-5));
+    EXPECT_EQ(64, maximizedHealAmount(28, 64)); // explicit rolled max wins
+    EXPECT_EQ(18, maximizedHealAmount(18, 18)); // already maxed rolled heal stays capped
+    EXPECT_EQ(15, maximizedHealAmount(10));     // flat +50% rounded up
+    EXPECT_EQ(2, maximizedHealAmount(1));       // minimum +1 on flat heals
+}
+
+TEST(Sw5eRules, force3_guardian_aura_tables_and_math) {
+    EXPECT_EQ(0, guardianAurasKnownLimit(0));
+    EXPECT_EQ(0, guardianAurasKnownLimit(2));
+    EXPECT_EQ(1, guardianAurasKnownLimit(3));
+    EXPECT_EQ(1, guardianAurasKnownLimit(9));
+    EXPECT_EQ(2, guardianAurasKnownLimit(10));
+    EXPECT_EQ(2, guardianAurasKnownLimit(17));
+    EXPECT_EQ(3, guardianAurasKnownLimit(18));
+    EXPECT_EQ(3, guardianAurasKnownLimit(50));
+
+    EXPECT_FLOAT_EQ(0.0f, guardianAuraRadiusMeters(2));
+    EXPECT_FLOAT_EQ(3.0f, guardianAuraRadiusMeters(3));
+    EXPECT_FLOAT_EQ(3.0f, guardianAuraRadiusMeters(8));
+    EXPECT_FLOAT_EQ(4.5f, guardianAuraRadiusMeters(9));
+    EXPECT_FLOAT_EQ(4.5f, guardianAuraRadiusMeters(16));
+    EXPECT_FLOAT_EQ(9.0f, guardianAuraRadiusMeters(17));
+    EXPECT_FLOAT_EQ(9.0f, guardianAuraRadiusMeters(50));
+
+    EXPECT_EQ(0, guardianConquestDamage(2));
+    EXPECT_EQ(1, guardianConquestDamage(3));
+    EXPECT_EQ(5, guardianConquestDamage(10));
+    EXPECT_EQ(9, guardianConquestDamage(18));
+
+    EXPECT_EQ(1, guardianHatredDamageBonus(-2));
+    EXPECT_EQ(1, guardianHatredDamageBonus(0));
+    EXPECT_EQ(4, guardianHatredDamageBonus(4));
+
+    EXPECT_EQ(0, guardianPresenceSaveBonus(-1));
+    EXPECT_EQ(0, guardianPresenceSaveBonus(0));
+    EXPECT_EQ(5, guardianPresenceSaveBonus(5));
+
+    EXPECT_EQ(1, guardianVigorTempHp(-1, 0));
+    EXPECT_EQ(3, guardianVigorTempHp(3, 1));
+    EXPECT_EQ(5, guardianVigorTempHp(2, 5));
+}

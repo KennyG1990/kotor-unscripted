@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import math
+from .. import destiny as destiny_mod
 from .. import dynamic_quests as dq_mod
 from .. import mmo_comlink as comlink_mod
 from .. import mmo_crafting as craft_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
+from ..mmo_server import admission, profile_refresh, transit, travel_profiles
 from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import is_unique_item
@@ -28,6 +30,8 @@ class InteractionsMixin:
         return bool(oparty is not None and cparty is not None and oparty['id'] == cparty['id'])
 
     def _resolve_dq_click_target(self, pname: str, guest, qid: str, clients):
+        if admission.paused(self, pname):
+            return None, None, None
         prec_self = self._ensure_player(pname, mark_dirty=False)
         q_self = next(
             (x for x in (prec_self.get('active_dynamic_quests') or [])
@@ -41,6 +45,8 @@ class InteractionsMixin:
             owner_name = str(sp.get('owner') or '').strip()
             same_party = self._same_dq_party(owner_name, pname)
             if same_party:
+                if admission.paused(self, owner_name):
+                    return None, None, None
                 oprec = self._ensure_player(owner_name, mark_dirty=True)
                 oq = next(
                     (x for x in (oprec.get('active_dynamic_quests') or [])
@@ -59,6 +65,23 @@ class InteractionsMixin:
                 return None, None, None
         return pname, guest, q_self
 
+    @travel_profiles.guarded
+    def _ship_click(self, role, clients, ev):
+        entry = transit.traveller_for_click(clients, ev)
+        if not entry:
+            return None
+        name = entry['guest']['name']
+        if role == 'ebon_ramp':
+            if not self._may_prepare_ramp(name, entry, clients):
+                return None
+        elif not self._may_prepare_travel(name, entry):
+            return None
+        return entry
+
+    @travel_profiles.guarded
+    def _click_ship_info(self, name):
+        return self._ship_instance_for(name, refresh_owner=True)
+
     def _poll_interactions(self, clients, by_id, now, *, polled_events=None):
         if polled_events is None:
             try:
@@ -68,28 +91,84 @@ class InteractionsMixin:
             events = (res or {}).get('events') or ()
         else:
             events = polled_events or ()
+        attempted_drops = set()
         for ev in events:
             if not isinstance(ev, dict):
                 continue
             cid = ev.get('clientId')
             pname = str(ev.get('player') or '').strip()
             role = str(ev.get('role') or '').strip()
-            target_id = int(ev.get('targetId') or 0)
             if not pname or cid is None:
                 continue
-            guest = self._find_guest_by_name(clients, pname)
-            if guest is None:
+            if role in ('destiny_spend', 'destiny_enemy_consumed'):
+                entry = next((c for c in clients if c.get('id') == cid), None)
+                character = (entry or {}).get('guest') or {}
+                if (not entry or admission.held(self, admission.character(entry))
+                        or admission.service_blocked(self, admission.character(entry))
+                        or entry.get('name', character.get('name')) != pname
+                        or not character.get('id') or ev.get('actorId') != character['id']):
+                    continue
+                char_name = str(character.get('name') or pname)
+                if role == 'destiny_spend':
+                    mode = str(ev.get('action') or '').strip().lower()
+                    alive = str(ev.get('tag') or 'alive').strip().lower() != 'dead'
+                    try:
+                        dist_m = float(ev.get('distance') or 0.0)
+                    except (TypeError, ValueError):
+                        dist_m = 0.0
+                    self._handle_destiny_spend_event(
+                        char_name, entry, mode, target_alive=alive, ally_distance_m=dist_m
+                    )
+                    destiny_mod.sync_destiny_to_engine(self, char_name, entry)
+                else:
+                    prec = self._ensure_player(char_name, mark_dirty=True)
+                    if destiny_mod.consume_enemy_point(prec):
+                        self._dirty_players.add(char_name)
+                        self._save_players(names=[char_name])
+                        self._say_to_player(char_name, entry, f"[DESTINY] {char_name}: Enemy claimed its Destiny Advantage against you.")
+                    destiny_mod.sync_destiny_to_engine(self, char_name, entry)
+                continue
+            if role.startswith('event_chest_'):
+                manager = getattr(self, 'event_mgr', None)
+                event = manager.active_event if manager else None
+                if not event or not ev.get('targetId') or ev['targetId'] != event.get('chest_id'):
+                    continue
+                # The interaction identifies the connection, not its character name.
+                entry = next((c for c in clients if c.get('id') == cid), None)
+                character = (entry or {}).get('guest') or {}
+                if (not entry or admission.held(self, admission.character(entry))
+                        or admission.service_blocked(self, admission.character(entry))
+                        or entry.get('name', character.get('name')) != pname
+                        or not character.get('id') or ev.get('actorId') != character['id']):
+                    continue
+                self.interactions_handled += 1
+                manager.handle_chest_interact(self, entry, character.get('name'), role[len('event_chest_'):], now)
+                continue
+            target_id = int(ev.get('targetId') or 0)
+            if role in ('ebon_board', 'ebon_ramp', 'galaxy_map', 'shuttle_term'):
+                guest = self._ship_click(role, clients, ev)
+                if not guest:
+                    continue
+                pname = guest['guest']['name']
+            else:
+                guest = self._find_guest_by_name(clients, pname)
+                if guest is None:
+                    continue
+            if admission.held(self, admission.character(guest)) or admission.service_blocked(self, admission.character(guest)):
                 continue
             self.interactions_handled += 1
 
             if self.flashpoint is not None and role.startswith('fp_'):
-                if self.flashpoint.handle_interact(guest, int(cid), pname, role, target_id):
-                    continue
+                with profile_refresh.action(self, pname, guest):
+                    if self.flashpoint.handle_interact(guest, int(cid), pname, role, target_id):
+                        continue
 
             if role in ('ebon_board', 'local_transit', 'shuttle_term'):
                 if role == 'shuttle_term':
                     if self.zone.kind in ('flashpoint', 'raid'):
-                        sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                        sinfo = self._click_ship_info(pname)
+                        if not sinfo:
+                            continue
                         hull_name = sinfo.get('hull_name') or 'Ebon Hawk'
                         hull_short = sinfo.get('hull_short') or 'Ebon Hawk'
                         row_lbl = (
@@ -110,13 +189,15 @@ class InteractionsMixin:
                         callbacks = [
                             lambda g=guest, p=pname, cl=clients: self._board_ship(p, g, '', clients=cl),
                         ]
-                        self.send_remote_menu(int(cid), spec, callbacks)
+                        self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
                         continue
                     role = 'ebon_board' if self.zone.zone_id in sandbox_mod.PLANET_SPACEPORT.values() else 'local_transit'
 
                 local_zones = sandbox_mod.same_planet_zones(self.zone.zone_id)
                 if role == 'ebon_board':
-                    sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                    sinfo = self._click_ship_info(pname)
+                    if not sinfo:
+                        continue
                     hull_name = sinfo.get('hull_name') or 'Ebon Hawk'
                     hull_short = sinfo.get('hull_short') or 'Ebon Hawk'
                     if sinfo['mode'] == 'party' and not sinfo['is_captain']:
@@ -158,7 +239,7 @@ class InteractionsMixin:
                         'rows': rows,
                         'back': 'Close',
                     }
-                    self.send_remote_menu(int(cid), spec, callbacks)
+                    self.send_remote_menu(int(cid), spec, transit.ship_actions(self, guest, callbacks))
                 else:
                     if not local_zones:
                         sp_hint = sandbox_mod.PLANET_SPACEPORT.get(self.zone.planet, 'manm26aa')
@@ -181,7 +262,9 @@ class InteractionsMixin:
             elif role == 'galaxy_map':
                 self._open_galaxy_map_menu(int(cid), pname, guest, clients, page=1)
             elif role == 'ebon_ramp':
-                sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                sinfo = self._click_ship_info(pname)
+                if not sinfo:
+                    continue
                 hull_name = sinfo.get('hull_name') or 'Ebon Hawk'
                 hull_short = sinfo.get('hull_short') or 'Ebon Hawk'
                 dest_id = sinfo['ship_planet']
@@ -190,6 +273,8 @@ class InteractionsMixin:
                 if sinfo['mode'] == 'party' and sinfo['is_captain']:
                     aboard_n = sum(
                         1 for oc in clients
+                        if not admission.held(self, admission.character(oc))
+                        and not admission.service_blocked(self, admission.character(oc))
                         if self._ship_instance_for((oc.get('guest') or {}).get('name') or oc.get('name') or '')['phase_id'] == sinfo['phase_id']
                     )
                     row1 = f'1. Disembark Crew ({max(1, aboard_n)}): {dest_lbl}'[:62]
@@ -238,9 +323,9 @@ class InteractionsMixin:
                 self.send_remote_menu(
                     int(cid),
                     spec,
-                    [
+                    transit.ship_actions(self, guest, [
                         lambda g=guest, p=pname, cl=clients: self._disembark_ebon_hawk_crew(
-                            p, g, self._ship_instance_for(p, refresh_owner=True)['ship_planet'], cl
+                            p, g, None, cl
                         ),
                         lambda c=int(cid), p=pname, g=guest, cl=clients: self._open_galaxy_map_menu(c, p, g, cl, page=1),
                         lambda c=int(cid), p=pname, g=guest: comlink_mod.open_conquest_map_menu(self, c, p, g, page=0),
@@ -248,36 +333,47 @@ class InteractionsMixin:
                         lambda p=pname, g=guest, sa=row5_arg, cl=clients: self._say_to_player(
                             p, g, fleet_mod.shuttle_to_ship(self, g, p, sa, clients=cl)[1]
                         ),
-                    ],
+                    ]),
                 )
             elif role == 'kolto_tank':
-                gpos = (guest.get('guest') or {}).get('position') or self.districts.get('hub_plaza') or [0.0, 0.0, 0.0]
                 tref = str(int(cid))
+                rested_ok = True
                 try:
-                    self._sandbox_op('move', tref, f'{float(gpos[0]):.2f}', f'{float(gpos[1]):.2f}', f'{float(gpos[2]):.2f}', 9999)
+                    rres = self._sandbox_op('rest', tref)
+                    if isinstance(rres, dict) and rres.get('rested') is False:
+                        rested_ok = False
                 except RuntimeError:
-                    pass
-                spec = {
-                    'button': 'Kolto Station',
-                    'title': 'KOLTO BACTA STATION',
-                    'text': 'Your wounds are bathed in medicinal Kolto (+100% HP restored).\n\nSelect a medical or alignment service:',
-                    'rows': [
-                        '1. Requisition Medpac & Crystal (200 cr)',
+                    rested_ok = False
+                boons_on = bool(getattr(getattr(self, 'config', None), 'alignment_boons', False))
+                service_label = 'medical service' if boons_on else 'medical or alignment service'
+                rows = ['1. Requisition Medpac & Crystal (200 cr)']
+                callbacks = [lambda p=pname, g=guest: self._buy_kolto_crystal(p, g)]
+                if not boons_on:
+                    rows.extend([
                         '2. Pledge Light Side (Safe Until PvP Toggled)',
                         '3. Embrace Dark Side (Safe Until PvP Toggled)',
                         '4. Stand Neutral (Defensive Only)',
-                    ],
+                    ])
+                    callbacks.extend([
+                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'light'),
+                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'dark'),
+                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'neutral'),
+                    ])
+                spec = {
+                    'button': 'Kolto Station',
+                    'title': 'KOLTO BACTA STATION',
+                    'text': (
+                        f'Your wounds are bathed in medicinal Kolto (+100% HP & rested abilities restored).\n\nSelect a {service_label}:'
+                        if rested_ok else
+                        f'Kolto sensors detect active combat - full rest unavailable right now.\n\nSelect a {service_label}:'
+                    ),
+                    'rows': rows,
                     'back': 'Close',
                 }
                 self.send_remote_menu(
                     int(cid),
                     spec,
-                    [
-                        lambda p=pname, g=guest: self._buy_kolto_crystal(p, g),
-                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'light'),
-                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'dark'),
-                        lambda p=pname, g=guest: self._handle_align_command(p, g, 'neutral'),
-                    ],
+                    callbacks,
                 )
             elif role == 'ops_board':
                 comlink_mod.open_main_comlink(self, int(cid), pname, guest)
@@ -315,7 +411,8 @@ class InteractionsMixin:
             elif role.startswith('pv_'):
                 vendors_mod.open_player_vendor_menu(self, int(cid), pname, guest, vendor_id=role[3:])
             elif role.startswith('craft_node_'):
-                craft_mod.handle_node_harvest(self, int(cid), pname, guest, role)
+                with profile_refresh.action(self, pname, guest):
+                    craft_mod.handle_node_harvest(self, int(cid), pname, guest, role)
             elif role.startswith('craft_harv_'):
                 craft_mod.open_harvester_menu(self, int(cid), pname, guest, role[len('craft_harv_'):])
             elif role == 'craft_bench':
@@ -378,8 +475,12 @@ class InteractionsMixin:
                     drop_lbl = str(meta.get('drop_label') or q.get('required_item_label') or drop_tpl)
                     tref_o = str(int((q_guest or {}).get('id'))) if (isinstance(q_guest, dict) and q_guest.get('id') is not None) else q_owner
                     if drop_tpl and not is_unique_item(drop_tpl):
-                        if not self._give_item_to_guest(tref_o, drop_tpl):
-                            self._say(f"{q_owner}: inventory full — could not pick up {drop_lbl}.")
+                        pickup = (q_owner, qid)
+                        if pickup in attempted_drops:
+                            continue
+                        attempted_drops.add(pickup)
+                        if not self._give_item_to_guest(tref_o, drop_tpl, expected_name=q_owner):
+                            self._say(f"{q_owner}: could not confirm {drop_lbl}. Check your inventory before retrying.")
                             continue
                     meta['drop_claimed'] = True
                     try:
@@ -495,10 +596,9 @@ class InteractionsMixin:
                 comlink_mod.open_field_quartermaster_menu(self, int(cid), pname, guest)
             elif role == 'rift_holo':
                 self._handle_claim_command(pname, guest, now)
-            elif role.startswith('event_chest_') and hasattr(self, 'event_mgr') and self.event_mgr is not None:
-                self.event_mgr.handle_chest_interact(self, guest, pname, role[len('event_chest_'):], now)
             elif role.startswith('merc_') and hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
-                self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)
+                with profile_refresh.action(self, pname, guest):
+                    self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)
             elif role == 'player' and target_id > 0:
                 target_c = next(
                     (c for c in clients if int((c.get('guest') or {}).get('id') or 0) == target_id),
@@ -552,7 +652,7 @@ class InteractionsMixin:
         tpl, label = self.rng.choice(loot_table)
         if is_unique_item(tpl):
             return False
-        if self._give_item_to_guest(tref, tpl):
+        if self._give_item_to_guest(tref, tpl, expected_name=gname):
             rec['has_loot'] = False
             rec['next_refill_at'] = now + float(self.config.chest_respawn_sec)
             self._say(f"[CHEST] {gname} looted {label} ({tpl}) from {rec['tag']}.")

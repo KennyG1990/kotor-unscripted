@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 
+#include "../conditionlayout.h"
 #include "../coopchat.h"
 
 #include "reone/gui/control/button.h"
@@ -450,7 +451,7 @@ private:
     };
     std::vector<CoopPortrait> _coopPortraits;
     bool coopOverlaysShown() const;
-    void renderCoopNameTags();
+    void renderCoopNameTags(std::vector<conditionlayout::Box> *bounds);
     float mmoSidePanelTopY(float panelX, float panelW, float scale, float screenHeight) const;
     void renderMmoHudOverlays();
     void renderQuickWheel();

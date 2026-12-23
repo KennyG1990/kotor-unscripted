@@ -239,6 +239,8 @@ const char *argKindToString(ArgKind kind) {
         return "ItemActivator";
     case ArgKind::SpellCastItem:
         return "SpellCastItem";
+    case ArgKind::SpellCastSerial:
+        return "SpellCastSerial";
     }
 
     throw std::logic_error("Unsupported arg kind: " +
@@ -391,6 +393,9 @@ Argument Argument::fromString(std::string str) {
     if (kind == "SpellCastItem") {
         return {ArgKind::SpellCastItem, Variable::ofObject(std::stoul(value))};
     }
+    if (kind == "SpellCastSerial") {
+        return {ArgKind::SpellCastSerial, Variable::ofInt(std::stoi(value))};
+    }
     if (kind == "ItemActivator") {
         return {ArgKind::ItemActivator, Variable::ofObject(std::stoul(value))};
     }
@@ -438,6 +443,7 @@ void Argument::verify() {
     case ArgKind::SpellForcePointCost:
     case ArgKind::SpellMetaMagic:
     case ArgKind::SpellCasterLevel:
+    case ArgKind::SpellCastSerial:
     case ArgKind::InventoryDisturbType: {
         if (var.type != VariableType::Int) {
             throw std::invalid_argument(toString() + ": expected an integer");

@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 
+from . import games, install_repair
 from .build import legal_level_choice, level_line
 from .profile import SKILLS, side, validate_build
 
@@ -648,6 +649,23 @@ class GameBridge:
         self.k2_merge=bool(k2_merge)
         self.no_story=bool(no_story)
         self.engine=None
+        self._host_data=None
+
+    def _game_binding(self, *, starting=False, demo=False):
+        """Bind both seats to the same installation even if the launcher preference changes."""
+        install_repair.require_clear(self.root, 'k1')
+        if starting or self._host_data is None:
+            folder = self.root/'test-install' if demo else games.copied_game_dir(self.root, 'k1')[0]
+            identity = None
+        else:
+            folder, identity = self._host_data
+        install_repair._directory(self.root, folder)
+        if identity is not None and (not folder.is_dir() or not os.path.samestat(identity, folder.stat())):
+            raise RuntimeError('The game installation changed. Restart the host before connecting.')
+        reason = games.check_game_source('k1', folder)
+        if reason:
+            raise RuntimeError(f'Isolated game data is missing or incomplete. {reason}')
+        return folder, folder.stat() if identity is None else identity
 
     def connect(self):
         record=self.root/'local/live-demo-current.json'
@@ -655,6 +673,7 @@ class GameBridge:
             state=json.loads(record.read_text())
             if process_running(state.get('host_pid')):
                 # The demo host is the upstream engine; its guest must be the same build.
+                binding = self._game_binding(starting=True, demo=True)
                 self.engine=upstream_engine_set(self.root)
                 verify_engine(self.root/'play/host/engine.exe')
                 if process_running(state.get('worker_pid')):
@@ -665,6 +684,7 @@ class GameBridge:
                     wait_for(lambda:process_running(state['worker_pid']),lambda alive:not alive,timeout=20)
                 self.host_pid=state['host_pid']
                 self.host=Channel(state['host_control'])
+                self._host_data=binding
                 name=state.get('guest_name','SimulatedFriend')
                 self.profile.configure({'name':name})
                 runtime=self.root/'local/player2'/name/'guest'
@@ -681,19 +701,21 @@ class GameBridge:
     def launch_host(self,for_companion=False):
         """for_companion: the seat is the companion's, who joins from this PC, so the game need not be
         reachable from anywhere else. Started with Player2 off it is for a friend, and listens as it always has."""
-        self.engine=engine_set(self.root)
+        binding=self._game_binding(starting=True)
+        chosen=engine_set(self.root)
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
             probe.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
             probe.bind(('0.0.0.0',self.host_port))
-        runtime=self.engine['host']
+        runtime=chosen['host']
         if self.host_runtime:
             copy_runtime(runtime,self.host_runtime)
             runtime=self.host_runtime
         local=not self.visible or (bool(for_companion) and self.this_pc_only)
-        self.host_proc,self.host=start_engine(runtime/'engine.exe',self.root/'test-install',runtime,
+        self.host_proc,self.host=start_engine(runtime/'engine.exe',binding[0],runtime,
             'HostPlayer',available_port(),host_port=self.host_port,visible=self.visible,
-            sha256=self.engine['sha256'],host_args=with_seats(self.engine['host_args'],getattr(self,'party_seats',None) if self.engine.get('guest_dir')=='guest-fork' else None),
+            sha256=chosen['sha256'],host_args=with_seats(chosen['host_args'],getattr(self,'party_seats',None) if chosen.get('guest_dir')=='guest-fork' else None),
             this_pc_only=local,hud=self.hud,k2_dir=self.k2_dir,k2_merge=self.k2_merge,no_story=self.no_story)
+        self.engine,self._host_data=chosen,binding
         self.host_local=local
         self.host_pid=self.host_proc.pid
 
@@ -718,10 +740,11 @@ class GameBridge:
         return self._start_guest(runtime)
 
     def _start_guest(self,runtime):
+        game_folder, _ = self._game_binding()
         profile=self.profile.snapshot()
         engine=self.engine or engine_set(self.root)
         copy_runtime(engine['join'],runtime)
-        self.guest_proc,self.guest=start_engine(runtime/'engine.exe',self.root/'test-install',runtime,
+        self.guest_proc,self.guest=start_engine(runtime/'engine.exe',game_folder,runtime,
                                                profile['name'],available_port(),sha256=engine['sha256'])
         self.guest.cmd(f'coopjoin 127.0.0.1:{self.host_port}')
         net=wait_for(self.guest.state,lambda x:x.get('state') in ('joined','rejected','disconnected') or x.get('progress')=='failed')
@@ -751,7 +774,7 @@ class GameBridge:
                 cls_list=cs.get('classes') if isinstance(cs,dict) else None
                 if isinstance(cls_list,list) and cls_list:
                     c1=cls_list[0]
-                    fields['LBL_CLASS1']=dict(visible=True,text=str(c1.get('name') or c1.get('class') or build['class_name'].title()))
+                    fields['LBL_CLASS1']=dict(visible=True,text=str(c1.get('name') or c1.get('class') or profile['build']['class_name'].title()))
                     fields['LBL_LEVEL1']=dict(visible=True,text=str(c1.get('level') or cs.get('level') or net['sheet']['level']))
                     if len(cls_list)>1:
                         c2=cls_list[1]
@@ -1908,6 +1931,18 @@ class GameBridge:
             self.last_place=None
         return self.last_place
 
+    def mark_checkpoint(self, mark, previous, serial):
+        """Write only if the same session and mark are still current."""
+        if not self.host or type(serial) is not int or serial < 0:
+            return False
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,48}', mark) or not re.fullmatch(r'[A-Za-z0-9._-]{0,48}', previous):
+            return False
+        try:
+            reply = self.host.cmd(f"companiontag {mark} {serial} {previous or '-'}")
+            return reply.get('ok') is True and 'companiontag ' + mark in (reply.get('output') or [])
+        except (RuntimeError, OSError, ValueError):
+            return False
+
     def mark_save(self,mark):
         """Have the game carry a mark in the saves made from now on, so that one loaded says which point of which
         journey it was made at. False for an engine that cannot."""
@@ -2319,3 +2354,4 @@ class GameBridge:
         first=getattr(self,'first',None)
         if first is not None:
             self.host,self.engine,self.host_local,self.host_pid=first.host,first.engine,first.host_local,first.host_pid
+            self._host_data=first._host_data

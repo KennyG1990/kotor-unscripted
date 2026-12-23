@@ -29,6 +29,7 @@ import random
 import time
 
 from . import boss_checks as checks_mod, flashpoint as flashpoint_mod, mmo_raids as raids_mod
+from .mmo_server import admission
 
 
 KRAYT_ZONE_ID = 'tat_m18aa'
@@ -519,18 +520,24 @@ class KraytHuntManager:
 
     def _finish_kill(self, daemon, hunt, clients, now) -> None:
         winners = []
+        saved_names = []
         by_name = {self._client_name(c): c for c in clients or ()}
         last_by_id = getattr(self, '_last_by_id', {}) or {}
         for pname in sorted(hunt['participants']):
+            if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+                continue
             c = by_name.get(pname)
             if c is None:
                 continue
             obj = last_by_id.get(self._client_gid(c)) or {}
             level = int(obj.get('level') or (c.get('guest') or {}).get('level') or 0)
             reward = raids_mod.award_krayt_hunt_rewards(daemon, c, pname, level=level, rng=self.rng)
+            if not reward:
+                continue
+            saved_names.append(pname)
             winners.append(f"{pname}{' (' + reward['catalyst_name'] + ')' if reward.get('catalyst_name') else ''}")
-        if winners and hasattr(daemon, '_save_players'):
-            daemon._save_players(names=[w.split(' (')[0] for w in winners])
+        if saved_names and hasattr(daemon, '_save_players'):
+            daemon._save_players(names=saved_names)
         self.hunts_completed += 1
         self._remove(daemon, hunt)
         self.hunt = None

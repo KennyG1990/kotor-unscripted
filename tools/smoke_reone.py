@@ -242,9 +242,24 @@ def main():
                       dict(name=host_guest.get('name') if host_guest else None, controlled=controlled, party=party_ids))
             initial = before['pos']
             command = f'coopmove {initial[0] + 2:.3f} {initial[1]:.3f} 0'
+            def host_busy_rejects():
+                clients = host.state('netstatus').get('clients', [])
+                return clients[0].get('rejects', {}).get('busy', 0) if clients else 0
+            pre_busy = host_busy_rejects()
+            retried_busy = False
+            def pump_move():
+                nonlocal retried_busy
+                if not retried_busy and host_busy_rejects() > pre_busy:
+                    # KotOR's Endar Spire tutorial (end_trask01 entry 45) can fire right after
+                    # equipauto, briefly putting the host in Conversation so MoveTo is legitimately
+                    # rejected as Busy. Let the tutorial dialogue settle back to gameplay and retry once.
+                    gameplay(host)
+                    guest.cmd(command)
+                    retried_busy = True
             guest.cmd(command)
             after = wait_for(lambda: object_by_id(guest, controlled),
-                             lambda x: x is not None and distance(x['pos'], initial) > 0.5, timeout=25)
+                             lambda x: x is not None and distance(x['pos'], initial) > 0.5,
+                             timeout=25, pump=pump_move)
             check('guest-driven companion actually moves', distance(after['pos'], initial) > 0.5,
                   dict(before=initial, after=after['pos']))
             # A nearby target can be beyond the walkmesh edge. Test real movement

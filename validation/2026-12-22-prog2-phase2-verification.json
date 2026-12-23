@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-22",
+  "spec": "PROG-2 (#202)",
+  "status": "VERIFIED",
+  "phase_2_scope": [
+    "engine/{include/reone/game/d20/sw5erules.h,include/reone/game/d20/tacticalabilities.h,include/reone/resource/k2merge.h,src/libs/resource/k2merge.cpp}: kOwnSpellProg2StartRow (344..345) runtime Destiny action-bar rows SW_CALL_ON_DESTINY (344) and SW_DESTINY_CHANNEL_FORCE (345), excluded from level-up picker",
+    "engine/{include/reone/net/protocol.h,src/libs/net/protocol.cpp,src/libs/game/coopprogress.cpp}: backwards-compatible host->client CharacterSheet Tag 3 Destiny state/reward replication with invalid bit & range validation",
+    "engine/{include/reone/game/object/creature.h,src/libs/game/object/creature.cpp,src/libs/game/attack.cpp,include/reone/game/effect/damage.h,src/libs/game/effect/damage.cpp,src/libs/game/d20/tacticalabilities.cpp}: Self Advantage, Enemy Disadvantage, Enemy Point, 1.5m Ally Hit Intercept damage redirect, +10 FP Channel Force, Final Destiny cooldown, non-stacking Education skill proficiency mask, and non-stacking edgeFor integration",
+    "engine/{include/reone/game/coopsession.h,src/libs/game/coopfree.cpp,src/libs/game/coopsession.cpp,src/libs/game/coopcommand.cpp,src/libs/game/action/castspellatobject.cpp,src/libs/game/companionbrainrunner.cpp,src/libs/game/gui/actionbar.cpp,src/libs/game/gui/selectoverlay.cpp,src/libs/game/object/module.cpp}: coopsandbox destiny command, host authority & anti-spoof join/companion guards, vault-safe writeAttributes/hostApplyDestinyToGuest omitting Destiny rows from GuestCharacter::spells, transient window snapshot/restore across reconnect, poll_events spend/enemy consumption reporting, and netstatus maxFp/forceUser telemetry",
+    "kotor_player2/{destiny.py,mmo_progression.py,mmo_chat/interactions.py,mmo_server/daemon_arrivals.py,mmo_server/daemon_core.py}: sync_destiny_to_engine, idempotent fulfillment engine reward sync, arrival re-sync, poll_events spend/enemy consumption handlers, and netstatus Force telemetry check",
+    "engine/test/{game/coopnet.cpp,net/roundtrip.cpp,resource/k2merge.cpp} & tests/test_destiny.py: C++ wire compatibility, k2merge row bounds, combat hooks, reconnect window preservation, vault export invariance, Force telemetry, and Python integration tests"
+  ],
+  "automated_tests": {
+    "pytest_command": "python -m pytest tests/test_destiny.py tests/test_story_director.py tests/test_origins.py tests/test_dynamic_quests_and_origins.py tests/test_mmo_economy_and_comlink.py tests/test_spec_sheets.py -q",
+    "pytest_passed": 42,
+    "pytest_failed": 0,
+    "pytest_skipped": 0,
+    "pytest_duration_sec": 13.84,
+    "gtest_primary_command": "tests.exe --gtest_filter=K2Merge.*:NetRoundTrip.*:CoopDedicatedSessionTest.*:Combat6.*:SkillRules.*:K2Prestige.*",
+    "gtest_primary_passed": 114,
+    "gtest_primary_failed": 0,
+    "gtest_primary_duration_ms": 2736,
+    "gtest_destiny_combat6_prog1_command": "tests.exe --gtest_filter=*prog2*:*Prog2*:*destiny*:*Destiny*:*Combat6*:*Prog1*",
+    "gtest_destiny_combat6_prog1_passed": 24,
+    "gtest_destiny_combat6_prog1_failed": 0,
+    "gtest_companion_hud_command": "tests.exe --gtest_filter=CoopCompanionCombatTest.*:K1HUD.*",
+    "gtest_companion_hud_passed": 23,
+    "gtest_companion_hud_failed": 0
+  },
+  "friend_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "exit_code": 0
+    }
+  },
+  "live_hidden_game_verification": {
+    "module": "tar_m03aa",
+    "summary": "9/9 passed",
+    "stray_procs": 0,
+    "cleanup_junc_exists": false,
+    "inert_and_anti_spoof": {
+      "configured": false,
+      "call_cast_before_destiny": "destiny_inactive",
+      "spells_344_345_absent": true
+    },
+    "lv4_champion_modmenu_pick": {
+      "destiny_id": "champion",
+      "has_call_spell": true,
+      "has_fp_spell": false,
+      "sheet_has_344": true,
+      "sheet_lacks_345": true
+    },
+    "spend_self_advantage": {
+      "deed_awarded_point": true,
+      "window_remaining_sec": 5.6,
+      "self_adv_active": true,
+      "second_spend_reason": "window_active",
+      "point_cleared_via_poll_events": true,
+      "consumed_on_attack": true
+    },
+    "spend_enemy_disadvantage": {
+      "target_destiny_disadv": true,
+      "point_cleared_via_poll_events": true
+    },
+    "spend_ally_intercept": {
+      "beyond_reach_reason": "ally_out_of_reach",
+      "point_kept_on_fail": true,
+      "guard_target_id": 205,
+      "ally_hp_before_after": [9, 9],
+      "protector_hp_before_after": [52, 27],
+      "guard_cleared_after_redirect": true
+    },
+    "spend_force_points": {
+      "promoted_class": "JediGuardian",
+      "netstatus_force_user": true,
+      "netstatus_max_fp": 13,
+      "has_fp_spell": true,
+      "fp_before_after": [0, 10],
+      "point_cleared_via_poll_events": true
+    },
+    "away_deed_enemy_point": {
+      "enemy_point_active": true,
+      "consumed_by_taunt_attack": true,
+      "python_enemy_point_cleared": true
+    },
+    "mid_window_enet_reconnect": {
+      "saw_departed": true,
+      "reconnect_elapsed_sec": 0.55,
+      "point_after_rejoin": false,
+      "self_adv_after_rejoin": true,
+      "window_remaining_sec": 5.43,
+      "double_spend_reason": "window_active"
+    },
+    "final_destiny_and_fulfil_reboot": {
+      "final_kept_point_after_spend": true,
+      "champion_cha_before_after_reboot": [10, 12, 12],
+      "engine_reward_applied": true,
+      "held_profiles_after_reboot": [],
+      "reboot_sheet_has_344_and_345": true,
+      "cluster_db_integrity_check": "ok"
+    },
+    "render_captures": [
+      {
+        "screen": "CHOOSE DESTINY (1/2)",
+        "resolution": [1280, 720],
+        "non_black": true,
+        "visual_inspection": "PASS - centered title, 5 bordered rows cleanly formatted, 44-char wrapped description box, Back footer button"
+      },
+      {
+        "screen": "Live Taris Combat HUD (Destiny Intercept)",
+        "resolution": [1280, 720],
+        "non_black": true,
+        "visual_inspection": "PASS - magenta floating DESTINY INTERCEPT! text, Combat & [Server] [DESTINY] log entries, ally HP preserved at 9/9"
+      }
+    ]
+  },
+  "challenger_review": {
+    "round": 1,
+    "verdict": "PASS",
+    "blocking_findings": 0,
+    "independent_gtest_primary_passed": 114,
+    "independent_gtest_destiny_combat6_prog1_passed": 24,
+    "independent_gtest_companion_hud_passed": 23,
+    "independent_pytest_passed": 42,
+    "non_blocking_notes": [
+      "LOW: CoopSession::hostSyncGuest (coopfree.cpp:956-968) duplicates transient field writes already helperized in snapshotDestinyTransient().",
+      "LOW: destiny._player_tref (destiny.py:642-646) falls back to character name when guest_entry is None; all live MMO callers pass guest_entry with clientId."
+    ]
+  }
+}

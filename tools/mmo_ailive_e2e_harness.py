@@ -50,52 +50,14 @@ from kotor_player2 import (  # noqa: E402
     sandbox_server as sbx_srv,
     story_director as story_mod,
 )
-from kotor_player2.profile import ProfileStore  # noqa: E402
 import mmo_dynamic_quests_e2e_harness as dq_h  # noqa: E402
 import mmo_systematic_overhaul_harness as msys  # noqa: E402
+from hidden_clients import _spawn_profile_client  # noqa: E402
 
 ARTIFACT_DIR = Path(os.environ.get('KOTOR_ARTIFACT_DIR') or (ROOT / 'local' / 'artifacts'))
 VALIDATION_JSON = ROOT / 'validation' / '2026-12-07-ailive-1-2-3-e2e.json'
 SHOT_NEGOTIATE = ARTIFACT_DIR / 'ailive-negotiation-table.png'
 SHOT_INFLUENCE = ARTIFACT_DIR / 'ailive-influence-book.png'
-
-
-def _spawn_profile_client(
-    cdir: Path,
-    iso_game_dir: Path,
-    name: str,
-    class_name: str,
-    gender: str,
-    addr: str,
-    log_base: Path,
-    prof_path: Path,
-    cluster,
-    procs: list,
-    log_files: list,
-    channels: list,
-):
-    proc, ch = msys._launch_client_with_retry(
-        cdir,
-        iso_game_dir,
-        name,
-        addr,
-        ['--width', '1920', '--height', '1080'],
-        log_base,
-        cluster,
-        procs,
-        log_files,
-        channels,
-    )
-    eng_mod.wait_for(ch.state, lambda s: s.get('state') == 'joined', timeout=35)
-    if not (ch.state().get('guest') or {}).get('sent'):
-        prof = ProfileStore(prof_path)
-        prio = list(prof.snapshot()['build']['skill_priority'])
-        prof.configure({
-            'name': name,
-            'build': {'class_name': class_name, 'gender': gender, 'skill_priority': prio},
-        })
-        eng_mod.create_guest(ch, prof.snapshot())
-    return proc, ch
 
 
 def _wait_next_menu(cluster, daemon, ch: eng_mod.Channel, prev_opened: int, timeout: float = 15.0) -> str:

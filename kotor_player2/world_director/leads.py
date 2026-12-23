@@ -17,6 +17,7 @@ from .. import factions as factions_mod
 from .. import leads as leads_mod
 from .. import sandbox as sandbox_mod
 from .. import story_director as story_mod
+from ..mmo_server import admission
 
 LEAD_TICK_SEC = 4.0
 MESSENGER_START_M = (6.0, 9.0)   # an envoy or courier appears this far off and walks up
@@ -80,7 +81,7 @@ class LeadsMixin:
         for c in clients or ():
             g = c.get('guest') or {}
             pname = g.get('name') or c.get('name')
-            if not pname:
+            if not pname or admission.service_blocked(self, pname):
                 continue
             try:
                 self._consider_leads_for(pname, c, now)
@@ -88,6 +89,8 @@ class LeadsMixin:
                 self._lead_log(kind='error', player=pname, error=f'{type(err).__name__}: {err}'[:160])
 
     def _consider_leads_for(self, pname: str, guest: dict, now: float):
+        if admission.service_blocked(self, pname):
+            return None
         st = self._lead_state()
         st['first_seen'].setdefault(pname, now)
         if pname in (getattr(self, '_pending_greetings', None) or {}):
@@ -432,7 +435,10 @@ class LeadsMixin:
         st = self._lead_state()
         now = self._lead_clock()
         st['first_seen'][pname] = now
-        prec = self._ensure_player(pname, mark_dirty=True)
+        prec = self._ensure_player(pname)
+        # A read-only arrival must not create an empty book after the profile checkpoint.
+        if 'lead_book' not in prec:
+            return 0
         changed = 0
         for lead in leads_mod.open_leads(prec):
             t = lead.get('target') or {}

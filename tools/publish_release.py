@@ -232,6 +232,17 @@ def _run_git(repo_dir: Path, *args: str, check: bool = True):
     )
 
 
+def _candidate_commit(repo_dir, *, require_main):
+    head = _run_git(repo_dir, 'rev-parse', 'HEAD').stdout.strip()
+    if not re.fullmatch(r'[0-9a-f]{40}', head):
+        raise ValueError('Expected a full checkout commit.')
+    if require_main:
+        main = _run_git(repo_dir, 'rev-parse', '--verify', 'refs/heads/main').stdout.strip()
+        if main != head:
+            raise ValueError('Release checkout and local main must point to the same commit.')
+    return head
+
+
 def publish(args) -> int:
     tag = validate_tag(args.tag)
     repo = validate_repo(args.repo)
@@ -260,6 +271,12 @@ def publish(args) -> int:
         print(f"  3. GitHub Release REST API: upsert {tag} (make_latest={'false' if args.prerelease else 'true'}) + upload {setup_exe.name}, {zip_file.name}, {sources_dir.name}/*")
         return 0
 
+    head_sha = _candidate_commit(repo_dir, require_main=not args.skip_push)
+
+    def require_same_checkout():
+        if _candidate_commit(repo_dir, require_main=not args.skip_push) != head_sha:
+            raise ValueError('Checkout changed during release preparation. Recheck the candidate.')
+
     token = resolve_github_token()
 
     if not args.skip_push:
@@ -278,8 +295,6 @@ def publish(args) -> int:
                         f"Remote origin/main ({remote_sha}) has commits not merged into local main."
                     )
 
-    head_sha = _run_git(repo_dir, 'rev-parse', 'HEAD').stdout.strip()
-
     if not args.skip_package:
         print(f"[1/3] Building package & Setup EXE for {tag} (commit {head_sha[:7]})...")
         pkg_cmd = [
@@ -290,13 +305,22 @@ def publish(args) -> int:
             '--lab-commit', head_sha,
             '--out', str(out_dir),
         ]
+        require_same_checkout()
         subprocess.run(pkg_cmd, cwd=str(repo_dir), check=True)
 
+    if __name__ == '__main__' and not __package__:
+        from package_pair import check_pair
+    else:
+        from tools.package_pair import check_pair
+
     assets = collect_release_assets(out_dir, tag)
+    check_pair(setup_exe, zip_file, tag, head_sha)
+    require_same_checkout()
 
     if not args.skip_push:
         print(f"[2/3] Tagging {tag} on main and pushing to origin...")
-        _run_git(repo_dir, 'tag', '-f', tag, 'main')
+        _run_git(repo_dir, 'tag', '-f', tag, head_sha)
+        require_same_checkout()
         _run_git(repo_dir, 'push', 'origin', 'main', f'refs/tags/{tag}', '--force-with-lease')
 
     print(f"[3/3] Publishing GitHub Release {tag} to {repo} ({len(assets)} assets)...")

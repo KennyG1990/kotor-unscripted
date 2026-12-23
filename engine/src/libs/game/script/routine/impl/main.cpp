@@ -22,9 +22,13 @@
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/effect/linkeffects.h"
+#include "reone/game/effect/poison.h"
 #include "reone/resource/k2merge.h"
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/prestige.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/action/attackobject.h"
 #include "reone/game/action/interactobject.h"
 #include "reone/game/action/unlockobject.h"
@@ -1427,6 +1431,21 @@ static Variable GetRacialType(const std::vector<Variable> &args, const RoutineCo
     return Variable::ofInt(static_cast<int>(creature->racialType()));
 }
 
+static bool isForcedMovementSpell(const RoutineContext &ctx) {
+    auto spell = ctx.execution.findArg(ArgKind::SpellId);
+    if (!spell) {
+        return false;
+    }
+    switch (static_cast<SpellType>(spell->intValue)) {
+    case SpellType::ForcePush:
+    case SpellType::ForceWave:
+    case SpellType::ForceWhirlwind:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static Variable FortitudeSave(const std::vector<Variable> &args, const RoutineContext &ctx) {
     // Load
     auto oCreature = getObject(args, 0, ctx);
@@ -1438,9 +1457,32 @@ static Variable FortitudeSave(const std::vector<Variable> &args, const RoutineCo
     auto creature = checkCreature(oCreature);
     auto saveType = static_cast<SavingThrowType>(nSaveType);
 
+    const uint32_t castSerial = [&]() -> uint32_t {
+        if (const Variable *serial = ctx.execution.findArg(ArgKind::SpellCastSerial);
+            serial && serial->intValue > 0) {
+            return static_cast<uint32_t>(serial->intValue);
+        }
+        return 0u;
+    }();
+    const int32_t spellId = [&]() -> int32_t {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
+            return sp->intValue;
+        }
+        return -1;
+    }();
+
     // Execute: 1 if the save succeeds, 0 if it fails. Immunity to the save
     // type (return value 2) is not modelled yet.
-    return Variable::ofInt(creature->rollSavingThrowVersus(1, nDC, saveType, asCreature(oSaveVersus).get()) ? 1 : 0);
+    const bool saved = creature->rollSavingThrowVersus(
+                               1,
+                               nDC,
+                               saveType,
+                               asCreature(oSaveVersus).get(),
+                               tactical_abilities::CcCategory::None,
+                               isForcedMovementSpell(ctx),
+                               castSerial,
+                               spellId);
+    return Variable::ofInt(saved ? 1 : 0);
 }
 
 static Variable ReflexSave(const std::vector<Variable> &args, const RoutineContext &ctx) {
@@ -1453,10 +1495,32 @@ static Variable ReflexSave(const std::vector<Variable> &args, const RoutineConte
     // Transform
     auto creature = checkCreature(oCreature);
     auto saveType = static_cast<SavingThrowType>(nSaveType);
+    const uint32_t castSerial = [&]() -> uint32_t {
+        if (const Variable *serial = ctx.execution.findArg(ArgKind::SpellCastSerial);
+            serial && serial->intValue > 0) {
+            return static_cast<uint32_t>(serial->intValue);
+        }
+        return 0u;
+    }();
+    const int32_t spellId = [&]() -> int32_t {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
+            return sp->intValue;
+        }
+        return -1;
+    }();
 
     // Execute: 1 if the save succeeds, 0 if it fails. Immunity to the save
     // type (return value 2) is not modelled yet.
-    return Variable::ofInt(creature->rollSavingThrowVersus(2, nDC, saveType, asCreature(oSaveVersus).get()) ? 1 : 0);
+    const bool saved = creature->rollSavingThrowVersus(
+                               2,
+                               nDC,
+                               saveType,
+                               asCreature(oSaveVersus).get(),
+                               tactical_abilities::CcCategory::None,
+                               isForcedMovementSpell(ctx),
+                               castSerial,
+                               spellId);
+    return Variable::ofInt(saved ? 1 : 0);
 }
 
 static Variable WillSave(const std::vector<Variable> &args, const RoutineContext &ctx) {
@@ -1469,10 +1533,32 @@ static Variable WillSave(const std::vector<Variable> &args, const RoutineContext
     // Transform
     auto creature = checkCreature(oCreature);
     auto saveType = static_cast<SavingThrowType>(nSaveType);
+    const uint32_t castSerial = [&]() -> uint32_t {
+        if (const Variable *serial = ctx.execution.findArg(ArgKind::SpellCastSerial);
+            serial && serial->intValue > 0) {
+            return static_cast<uint32_t>(serial->intValue);
+        }
+        return 0u;
+    }();
+    const int32_t spellId = [&]() -> int32_t {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
+            return sp->intValue;
+        }
+        return -1;
+    }();
 
     // Execute: 1 if the save succeeds, 0 if it fails. Immunity to the save
     // type (return value 2) is not modelled yet.
-    return Variable::ofInt(creature->rollSavingThrowVersus(3, nDC, saveType, asCreature(oSaveVersus).get()) ? 1 : 0);
+    const bool saved = creature->rollSavingThrowVersus(
+                               3,
+                               nDC,
+                               saveType,
+                               asCreature(oSaveVersus).get(),
+                               tactical_abilities::CcCategory::None,
+                               isForcedMovementSpell(ctx),
+                               castSerial,
+                               spellId);
+    return Variable::ofInt(saved ? 1 : 0);
 }
 
 // K2 behaviour (design note k2_merge): the caster's save DC for the power it
@@ -2782,6 +2868,23 @@ static Variable YardsToMeters(const std::vector<Variable> &args, const RoutineCo
     return Variable::ofFloat(fYards * 0.9144f);
 }
 
+static bool scalePoisonDurations(Effect &effect, float minSeconds, float factor) {
+    if (auto *poison = dynamic_cast<PoisonEffect *>(&effect)) {
+        return poison->scaleDurationIfAtLeast(minSeconds, factor);
+    }
+    if (auto *link = dynamic_cast<LinkEffectsEffect *>(&effect)) {
+        bool scaled = false;
+        if (link->childEffect()) {
+            scaled |= scalePoisonDurations(*link->childEffect(), minSeconds, factor);
+        }
+        if (link->parentEffect()) {
+            scaled |= scalePoisonDurations(*link->parentEffect(), minSeconds, factor);
+        }
+        return scaled;
+    }
+    return false;
+}
+
 static Variable ApplyEffectToObject(const std::vector<Variable> &args, const RoutineContext &ctx) {
     // Load
     auto nDurationType = getInt(args, 0);
@@ -2793,6 +2896,35 @@ static Variable ApplyEffectToObject(const std::vector<Variable> &args, const Rou
     auto durationType = static_cast<DurationType>(nDurationType);
 
     // Execute
+    // FORCE-4: Extended doubles durations >= 30 s BEFORE Force Mastery scaling
+    // so 20 s Force Mastery buffs are never mistaken for >= 30 s powers.
+    const uint32_t castSerial = [&]() -> uint32_t {
+        if (const Variable *serial = ctx.execution.findArg(ArgKind::SpellCastSerial);
+            serial && serial->intValue > 0) {
+            return static_cast<uint32_t>(serial->intValue);
+        }
+        return 0u;
+    }();
+    const int32_t castSpellId = [&]() -> int32_t {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
+            return sp->intValue;
+        }
+        return -1;
+    }();
+    if (castSerial != 0 && eEffect && eEffect->saveFacingCastSerial() == 0) {
+        eEffect->setSaveFacingCastSerial(castSerial);
+    }
+    if (castSerial != 0 && castSpellId >= 0) {
+        if (auto caster = asCreature(getCaller(ctx));
+            caster && caster->isEmpowerExtendedCast(castSerial, castSpellId)) {
+            if (durationType == DurationType::Temporary && fDuration >= sw5e::kExtendedMinDurationSeconds) {
+                fDuration *= 2.0f;
+                caster->markEmpowerExtendedApplied(castSerial);
+            } else if (eEffect && scalePoisonDurations(*eEffect, sw5e::kExtendedMinDurationSeconds, 2.0f)) {
+                caster->markEmpowerExtendedApplied(castSerial);
+            }
+        }
+    }
     // K1 Force scripts never query IsFormActive: Force Mastery doubles friendly/self Force buff durations.
     if (!ctx.execution.isK2Script && durationType == DurationType::Temporary && fDuration > 0.0f) {
         if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
@@ -3679,8 +3811,39 @@ static Variable GetReflexAdjustedDamage(const std::vector<Variable> &args, const
     if (!creature) {
         return Variable::ofInt(nDamage);
     }
-    bool saved = creature->rollSavingThrowVersus(2, nDC, static_cast<SavingThrowType>(nSaveType), asCreature(oSaveVersus).get());
+    const uint32_t castSerial = [&]() -> uint32_t {
+        if (const Variable *serial = ctx.execution.findArg(ArgKind::SpellCastSerial);
+            serial && serial->intValue > 0) {
+            return static_cast<uint32_t>(serial->intValue);
+        }
+        return 0u;
+    }();
+    const int32_t spellId = [&]() -> int32_t {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
+            return sp->intValue;
+        }
+        return -1;
+    }();
+    bool saved = creature->rollSavingThrowVersus(
+        2,
+        nDC,
+        static_cast<SavingThrowType>(nSaveType),
+        asCreature(oSaveVersus).get(),
+        tactical_abilities::CcCategory::None,
+        isForcedMovementSpell(ctx),
+        castSerial,
+        spellId);
     bool evasion = k2feats::hasEvasion([&creature](FeatType feat) { return creature->hasEffectiveFeat(feat); });
+    if (saved && !evasion) {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId);
+            sp && tactical_abilities::isForcePowerSpell(ctx.game, static_cast<uint32_t>(sp->intValue))) {
+            creature->recordSpellSaveHalved(static_cast<uint32_t>(sp->intValue));
+        }
+    } else {
+        if (const Variable *sp = ctx.execution.findArg(ArgKind::SpellId)) {
+            creature->clearSpellSaveHalved(static_cast<uint32_t>(sp->intValue));
+        }
+    }
     return Variable::ofInt(k2feats::reflexAdjustedDamage(nDamage, saved, evasion));
 }
 

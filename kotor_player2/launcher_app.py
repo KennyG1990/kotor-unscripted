@@ -7,8 +7,10 @@ Serves `launcher_ui.html`, the 16-slide convention hype deck (`/slides/*`), and 
 - Guided OpenRouter encrypted key-locker setup, Player2 one-click launch, and live Companion TTS voice test
 - Desktop shortcut creation and launching `tools/companion.py --play`
 """
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import date
+from functools import wraps
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +30,7 @@ import urllib.request
 import webbrowser
 
 from . import backend
+from .mmo_server.status_file import read_snapshot
 from . import budget as mod_budget
 from . import diagnostics as diag_mod
 from . import engine as engine_mod
@@ -35,7 +38,7 @@ from . import epilogue
 from . import games
 from . import github_updater
 from . import hype_deck
-from . import install
+from . import install_repair
 from . import join_code as join_code_mod
 from . import mmo_directory as dir_mod
 from . import network_access
@@ -45,7 +48,10 @@ from . import preflight
 from . import retire
 from . import sandbox as sandbox_mod
 from . import sandbox_server as sandbox_srv
+from . import server_guard
+from .mmo_server import held_recovery
 from . import settings as mod_settings
+from .society_sim import society_sim_availability
 from .locker import Locker, LockerError
 from .profile import ProfileStore
 
@@ -200,6 +206,21 @@ def create_desktop_shortcut(root):
         return False, f'Could not create shortcut: {error}'
 
 
+def _serialize_game_launch(method):
+    """Keep the running check, spawn and registration together for the shared game slot."""
+    @wraps(method)
+    def launch(self, *args, **kwargs):
+        # Preflight also takes the state lock. Keep status and heartbeat requests responsive.
+        with self._game_launch_lock:
+            with self._lock:
+                if self.copy_job['state'] == 'running':
+                    raise ValueError('Wait for the game copy or repair to finish before launching.')
+            for game_id in games.GAME_PROFILES:
+                install_repair.require_clear(self.root, game_id)
+            return method(self, *args, **kwargs)
+    return launch
+
+
 class LauncherState:
     """Thread-safe state controller for the Launcher HTTP server."""
 
@@ -212,6 +233,8 @@ class LauncherState:
                  sandbox_server_dir=None, sandbox_loopback_only=False):
         self.root = Path(root).resolve()
         self._lock = threading.Lock()
+        self._game_launch_lock = threading.RLock()
+        self._closing_children = []
         self._client_factory = client_factory
         self._balance_fn = balance_fn
         self._voice_client_factory = voice_client_factory
@@ -226,11 +249,17 @@ class LauncherState:
         self._coop_control_fn = coop_control_fn
         self.updater = updater if updater is not None else github_updater.GitHubUpdateManager(self.root)
         self.network_manager = network_manager if network_manager is not None else network_access.NetworkAccessManager()
+        self._access_lease = server_guard.AccessLease(self.root)
+        if isinstance(self.network_manager, network_access.NetworkAccessManager):
+            self.network_manager.launcher_lease = self._access_lease
         self._local_rcon_fn = local_rcon_fn
         self.csrf_token = secrets.token_hex(24)
         self._last_github_check = None
         self._last_github_check_ts = 0.0
         self.sandbox_server_proc = None
+        self._server_run = None
+        self._stop_pending = None
+        self._stop_warning = ""
         self._sandbox_loopback_only = bool(sandbox_loopback_only)
         if sandbox_server_dir is not None:
             self._custom_sandbox_server_dir = Path(sandbox_server_dir).resolve()
@@ -261,6 +290,8 @@ class LauncherState:
             logs=[],
         )
         self.last_preflight = None
+        self._preflight_revision = 0
+        self._configuring_ai = False
         self.game_proc = None
         self.game_client_name = ''
         self.game_client_profile_dir = None
@@ -290,13 +321,15 @@ class LauncherState:
 
     def has_active_children(self) -> bool:
         with self._lock:
+            self._closing_children = [p for p in self._closing_children if p.poll() is None]
+            closing = bool(self._closing_children)
             copy_running = self.copy_job.get('state') == 'running'
             srv_alive = self.sandbox_server_proc is not None and self.sandbox_server_proc.poll() is None
             game_alive = self.game_proc is not None and self.game_proc.poll() is None
             coop_host_alive = self.coop_host_proc is not None and self.coop_host_proc.poll() is None
             coop_join_alive = self.coop_join_proc is not None and self.coop_join_proc.poll() is None
             coop_relay_alive = self.coop_relay_proc is not None and self.coop_relay_proc.poll() is None
-        return bool(copy_running or srv_alive or game_alive or coop_host_alive or coop_join_alive or coop_relay_alive)
+        return bool(closing or copy_running or srv_alive or game_alive or coop_host_alive or coop_join_alive or coop_relay_alive)
 
     def _preflight_kwargs(self, *, deep_ai=False, game_id=None):
         kw = dict(game_id=game_id or self.selected_game, deep_ai=deep_ai)
@@ -308,11 +341,60 @@ class LauncherState:
             kw['voice_client_factory'] = self._voice_client_factory
         return kw
 
-    def refresh_preflight(self, *, deep_ai=False, game_id=None):
-        report = preflight.run_preflight(self.root, **self._preflight_kwargs(deep_ai=deep_ai, game_id=game_id))
+    def _begin_preflight(self, game_id):
+        """Caller holds _lock. Polls can display progress without a second service call."""
+        self._preflight_revision += 1
+        previous = self.last_preflight
+        if previous is not None:
+            self.last_preflight = dict(
+                game_id=game_id, revision=self._preflight_revision, pending=True,
+                deep_ai=False, all_passed=False, thumbs_up=False,
+                game_installed=previous['game_installed'] and previous['game_id'] == game_id,
+                checks=[dict(id='ai_service', status='pending', label='Checking AI connection', summary='Please wait.')],
+            )
+        return self._preflight_revision
+
+    def refresh_preflight(self, *, deep_ai=False, game_id=None, expected_revision=None):
+        # Never lock across a service call or retry a prompt that may cost credits.
         with self._lock:
-            self.last_preflight = report
-        return report
+            outdated = expected_revision is not None and (
+                type(expected_revision) is not int or expected_revision != self._preflight_revision)
+            if deep_ai and (self._configuring_ai or outdated):
+                return dict(superseded=True)
+            revision = self._begin_preflight(game_id or self.selected_game)
+
+        def current():
+            with self._lock:
+                return revision == self._preflight_revision
+
+        try:
+            report = preflight.run_preflight(self.root, prompt_current=current,
+                                             **self._preflight_kwargs(deep_ai=deep_ai, game_id=game_id))
+        except Exception:
+            with self._lock:
+                if revision == self._preflight_revision:
+                    self.last_preflight = None
+            raise
+        with self._lock:
+            # A launch or installation still needs its own checks. Only the
+            # newest request can publish its result to the shared UI.
+            if revision != self._preflight_revision:
+                return dict(report, revision=revision, superseded=True)
+            self.last_preflight = dict(report, revision=revision)
+            return self.last_preflight
+
+    def _initial_preflight(self, selected):
+        # Passive first polls must never supersede an explicit live check.
+        with self._lock:
+            revision = self._preflight_revision
+        report = preflight.run_preflight(self.root, **self._preflight_kwargs(game_id=selected))
+        with self._lock:
+            if self.last_preflight is not None:
+                return self.last_preflight
+            initial = dict(report, revision=revision, passive=True)
+            if revision == self._preflight_revision:
+                self.last_preflight = initial
+            return initial
 
     def _read_companion_panel_url(self):
         srv = self.root / 'local' / 'player2' / 'server.json'
@@ -459,7 +541,7 @@ class LauncherState:
             running = proc is not None and proc.poll() is None
             selected = self.selected_game
         if pf is None:
-            pf = self.refresh_preflight(deep_ai=False, game_id=selected)
+            pf = self._initial_preflight(selected)
         use_or, or_model, or_key = openrouter_setup.chosen(self.root)
         layers, efforts, usd_cap = backend.openrouter_layers_and_efforts(self.root)
         spend = openrouter_catalog.spend_summary(self.root)
@@ -518,6 +600,16 @@ class LauncherState:
         )
 
     def start_copy(self, source_folder, *, game_id='k1', repair=False):
+        with self._game_launch_lock:
+            if self.has_active_children():
+                if self.copy_job['state'] == 'running':
+                    return dict(started=False, message='Game data copy is already in progress.')
+                raise ValueError('Close the game and server before starting a copy or repair.')
+            with server_guard.reserve(self.root):
+                pass  # Immediate rejection. The worker acquires again for the entire switch.
+            return self._start_copy(source_folder, game_id=game_id, repair=repair)
+
+    def _start_copy(self, source_folder, *, game_id='k1', repair=False):
         spec = games.profile_for(game_id)
         if not spec['enabled']:
             raise ValueError(f'{spec["short_title"]} support is Coming Soon.')
@@ -528,7 +620,8 @@ class LauncherState:
         reason = games.check_game_source(game_id, src)
         if reason:
             raise ValueError(reason)
-        dest = self.root / spec['install_subdir']
+        install_repair.require_clear(self.root, game_id)
+        dest = install_repair.destination(self.root, game_id)
         with self._lock:
             if self.copy_job['state'] == 'running':
                 return dict(started=False, message='Game data copy is already in progress.')
@@ -551,19 +644,6 @@ class LauncherState:
 
         def worker():
             try:
-                if dest.exists() and (repair or games.check_game_source(game_id, dest) is not None):
-                    # Preserve any player saves inside test-install/saves before repairing game data!
-                    saved_backup = None
-                    saves_dir = dest / 'saves'
-                    if saves_dir.is_dir() and any(saves_dir.iterdir()):
-                        saved_backup = self.root / 'local' / 'saves-repair-backup'
-                        if saved_backup.exists():
-                            shutil.rmtree(saved_backup)
-                        shutil.copytree(saves_dir, saved_backup)
-                    shutil.rmtree(dest)
-                else:
-                    saved_backup = None
-
                 def log_line(msg):
                     with self._lock:
                         self.copy_job['logs'].append(str(msg))
@@ -582,23 +662,15 @@ class LauncherState:
                             mb_per_sec=round(mb_s, 1),
                         )
 
-                install.copy_game(
-                    src,
-                    dest,
-                    progress=log_line,
-                    on_progress=on_prog,
-                    validator=lambda p: games.check_game_source(game_id, p),
-                )
-                if saved_backup and saved_backup.is_dir():
-                    target_saves = dest / 'saves'
-                    target_saves.mkdir(exist_ok=True)
-                    for item in saved_backup.iterdir():
-                        shutil.move(str(item), str(target_saves / item.name))
-                    shutil.rmtree(saved_backup, ignore_errors=True)
+                with server_guard.reserve(self.root):
+                    install_repair.copy_verified(self.root, game_id, src, dest, log_line, on_prog)
                 with self._lock:
                     self.copy_job['phase'] = 'verifying'
                     self.copy_job['logs'].append('Running 5-point post-install & AI verification...')
-                self.refresh_preflight(deep_ai=True, game_id=game_id)
+                try:
+                    self.refresh_preflight(deep_ai=False, game_id=game_id)
+                except Exception as error:
+                    raise ValueError(f'Game data installed. Post-install verification failed: {error}') from error
                 with self._lock:
                     self.copy_job['state'] = 'done'
                     self.copy_job['phase'] = 'done'
@@ -612,6 +684,20 @@ class LauncherState:
         return dict(started=True, message=f'Copying and SHA-256 verifying {spec["short_title"]} game data...')
 
     def configure_ai(self, payload):
+        with self._lock:
+            if self._configuring_ai:
+                raise ValueError('An AI configuration change is already in progress.')
+            self._configuring_ai = True
+            revision = self._begin_preflight(self.selected_game)
+        try:
+            return self._configure_ai(payload)
+        finally:
+            with self._lock:
+                self._configuring_ai = False
+                if revision == self._preflight_revision:
+                    self.last_preflight = None
+
+    def _configure_ai(self, payload):
         provider = str(payload.get('provider') or 'player2').strip().lower()
         if provider == 'player2':
             openrouter_setup.write_choice(self.root, False)
@@ -679,10 +765,11 @@ class LauncherState:
             self.root, True, model,
             layers=layers_arg, efforts=efforts_arg, usd_hour_cap=cap_arg,
         )
-        pf = self.refresh_preflight(deep_ai=True)
+        pf = self.refresh_preflight(deep_ai=False)
         chosen_label = model or 'Account Default'
-        return dict(ok=True, message=f'OpenRouter verified & active ({chosen_label}).', preflight=pf)
+        return dict(ok=True, message=f'OpenRouter key checked. Saved {chosen_label}.', preflight=pf)
 
+    @_serialize_game_launch
     def launch_game(self, *, allow_unverified_ai=False):
         with self._lock:
             if self.game_proc is not None and self.game_proc.poll() is None:
@@ -719,11 +806,12 @@ class LauncherState:
             out_handle.close()
         with self._lock:
             self.game_proc = proc
-            self.game_client_name = player_name
-            safe_folder = ''.join(c if c.isalnum() or c in '-_' else '_' for c in player_name)
-            self.game_client_profile_dir = self.root / 'local' / 'sandbox-client' / safe_folder
+            # A companion game has no Persistent Galaxy client profile.
+            self.game_client_name = ''
+            self.game_client_profile_dir = None
         return dict(ok=True, pid=proc.pid, message='Launching KotOR: Unscripted! Stepping aboard...')
 
+    @_serialize_game_launch
     def launch_sandbox(self, *, player_name='', class_key='guardian', zone_id=sandbox_mod.DEFAULT_HUB_ZONE_ID, bot_count=16):
         with self._lock:
             if self.game_proc is not None and self.game_proc.poll() is None:
@@ -810,6 +898,10 @@ class LauncherState:
         cfg_path.write_text(json.dumps(asdict(cleaned), indent=2, allow_nan=False) + '\n', encoding='utf-8')
         return cleaned, cfg_path
 
+    def _server_storage_warning(self, exit_code):
+        return (held_recovery.exit_warning(exit_code) or self._stop_warning
+                or held_recovery.warning(self.sandbox_server_dir))
+
     def sandbox_server_snapshot(self):
         from dataclasses import asdict
         with self._lock:
@@ -817,13 +909,7 @@ class LauncherState:
         srv_running = srv_proc is not None and srv_proc.poll() is None
         exit_code = srv_proc.poll() if (srv_proc is not None and not srv_running) else None
         cfg = self._load_sandbox_cfg()
-        status_file = self.sandbox_server_dir / 'server-status.json'
-        live_status = {}
-        if srv_running and status_file.is_file():
-            try:
-                live_status = json.loads(status_file.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                live_status = {}
+        live_status = read_snapshot(self.sandbox_server_dir) if srv_running else {}
         log_tail = []
         srv_log = self.sandbox_server_dir / 'launcher-server.log'
         if srv_log.is_file():
@@ -855,9 +941,11 @@ class LauncherState:
             cli_parts.append('--species-traits')
         if getattr(cfg, 'alignment_boons', False):
             cli_parts.append('--alignment-boons')
+        if getattr(cfg, 'society_sim_enabled', False):
+            cli_parts.append('--society-sim')
         if cfg.password:
             cli_parts.append('--password <REDACTED>')
-        if exit_code not in (None, 0):
+        if exit_code not in (None, 0, held_recovery.SAVED, held_recovery.FAILED):
             exit_key = (getattr(srv_proc, 'pid', 0), exit_code)
             if self._last_captured_exit != exit_key:
                 self._last_captured_exit = exit_key
@@ -898,7 +986,8 @@ class LauncherState:
             github_update=self._last_github_check,
             local_sha=local_sha,
             log_tail=[diag_mod.scrub_sensitive_text(ln, extra_secrets=(cfg.password,)) for ln in log_tail],
-            storage_warning=self.storage_redirect_note,
+            storage_warning=' '.join(filter(None, (self.storage_redirect_note,
+                                                     self._server_storage_warning(exit_code)))),
             diagnostics=dict(
                 has_crash_report=bool(latest_diag.get('md_path') or latest_diag.get('json_path')),
                 latest_report_path=diag_mod.scrub_sensitive_text(str(latest_diag.get('md_path') or '')),
@@ -911,6 +1000,7 @@ class LauncherState:
                 from_env=bool(tok_cfg.get('from_env')),
             ),
             config=public_cfg,
+            society_sim=society_sim_availability(getattr(cfg, 'society_sim_binary', ''), root=self.root),
             status=live_status,
             active_shards=list(live_status.get('active_shards') or []),
             cli_preview=' '.join(cli_parts),
@@ -946,11 +1036,25 @@ class LauncherState:
             client_factory=self._sandbox_client_factory,
         )
 
+    @_serialize_game_launch
     def start_sandbox_server(self, payload):
         with self._lock:
-            if self.sandbox_server_proc is not None and self.sandbox_server_proc.poll() is None:
-                return dict(ok=True, already_running=True, server=self.sandbox_server_snapshot(),
-                            message='Dedicated Sandbox Server is already running.')
+            previous = self.sandbox_server_proc
+            exit_code = previous.poll() if previous is not None else None
+        if previous is not None and exit_code is None:
+            return dict(ok=True, already_running=True, server=self.sandbox_server_snapshot(),
+                        message='Dedicated Sandbox Server is already running.')
+        with server_guard.reserve(self.root) as guard:
+            if self._stop_pending is not None:
+                self._finish_server_stop(self._stop_pending, exit_code)
+            elif previous is not None and held_recovery.exit_warning(exit_code):
+                self._stop_warning = held_recovery.exit_warning(exit_code)
+            # Recheck after acquiring across launchers. A prior repair may have crashed.
+            for game_id in games.GAME_PROFILES:
+                install_repair.require_clear(self.root, game_id)
+            return self._start_guarded_server(payload, guard)
+
+    def _start_guarded_server(self, payload, guard):
         cfg = self._load_sandbox_cfg()
         next_mode = sandbox_mod.normalize_galaxy_mode((payload or {}).get('galaxy_mode', cfg.galaxy_mode) if isinstance(payload, dict) else cfg.galaxy_mode)
         self._require_core_install(galaxy_mode=next_mode)
@@ -966,7 +1070,7 @@ class LauncherState:
             'enemy_scaling_per_player', 'credit_multiplier', 'loot_drop_multiplier',
             'vendor_price_multiplier', 'starting_level', 'starting_credits',
             'death_credit_penalty_pct', 'pvp_enabled', 'enforce_raid_attunement',
-            'enforce_raid_level_gate', 'gear_attunement_enabled', 'species_traits', 'alignment_boons', 'motd',
+            'enforce_raid_level_gate', 'gear_attunement_enabled', 'species_traits', 'alignment_boons', 'society_sim_enabled', 'motd',
             'public_host', 'public_listing', 'directory_url', 'idle_shard_ttl_sec', 'single_port_mux',
             'auto_update_enabled', 'github_repo', 'github_branch', 'github_remote_url',
             'ai_provider', 'primary_model', 'fallback_models', 'temperature', 'usd_hour_cap',
@@ -979,6 +1083,7 @@ class LauncherState:
             cfg.zone_id = '301nar' if next_mode == 'k2' else sandbox_mod.DEFAULT_HUB_ZONE_ID
         cfg, cfg_path = self._save_sandbox_cfg(cfg)
 
+        (self.sandbox_server_dir / 'stop-server').unlink(missing_ok=True)
         stale_rcon = self.sandbox_server_dir / 'rcon.json'
         if stale_rcon.exists():
             try:
@@ -989,7 +1094,9 @@ class LauncherState:
         bundled_py = self.root / 'python' / 'python.exe'
         py_exe = bundled_py if bundled_py.is_file() else Path(sys.executable)
         script = self.root / 'tools' / 'sandbox_server.py'
-        cmd = [str(py_exe), str(script), '--config', str(cfg_path)]
+        self._access_lease.starting(cfg.port)
+        run = server_guard.ServerRun(self.sandbox_server_dir, cfg.port)
+        cmd = [str(py_exe), str(script), '--config', str(cfg_path), '--launcher-guard', run.name]
         if self._custom_sandbox_server_dir is not None:
             cmd += ['--state-dir', str(self.sandbox_server_dir)]
         if self._sandbox_loopback_only:
@@ -1004,6 +1111,7 @@ class LauncherState:
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(self.root),
+                    stdin=guard,
                     stdout=out_handle,
                     stderr=subprocess.STDOUT,
                     close_fds=True,
@@ -1013,6 +1121,7 @@ class LauncherState:
                 out_handle.close()
         with self._lock:
             self.sandbox_server_proc = proc
+            self._server_run = run
         return dict(
             ok=True,
             pid=getattr(proc, 'pid', 0),
@@ -1022,61 +1131,63 @@ class LauncherState:
         )
 
     def stop_sandbox_server(self):
-        with self._lock:
+        with self._game_launch_lock:
             proc = self.sandbox_server_proc
+            run = self._server_run
+            try:
+                exit_code = proc.poll() if proc is not None else None
+                if proc is not None and exit_code is None:
+                    if run is None:
+                        raise server_guard.Unavailable('Cannot identify this server launch.')
+                    run.request_stop(self.network_manager)
+                    exit_code = proc.wait(timeout=15)
+                with server_guard.reserve(self.root):
+                    if proc is None:
+                        return dict(ok=True, message='No server is running in this launcher.')
+                    self._finish_server_stop(proc, exit_code)
+                    warning = self._stop_warning
+            except (server_guard.Unavailable, OSError, subprocess.SubprocessError) as error:
+                if proc is not None and run is not None and self._stop_pending is None:
+                    self._stop_pending = proc
+                    threading.Thread(target=self._await_server_exit, args=(proc,),
+                                     name='launcher-stop-cleanup', daemon=True).start()
+                message = ('Server shutdown is unconfirmed. Wait for all areas to close before '
+                           'starting another server or repairing. Check local storage access.')
+                return dict(ok=False, message=message, error=str(error))
+        return dict(ok=not warning, server=self.sandbox_server_snapshot(),
+                    message=warning or 'Dedicated Sandbox Server stopped.')
+
+    def _await_server_exit(self, proc):
+        # The Stop button disappears when the coordinator exits. Finish late
+        # cleanup without relying on another click or blocking the HTTP server.
+        while True:
+            time.sleep(1)
+            with self._game_launch_lock:
+                if self._stop_pending is not proc:
+                    return
+                try:
+                    exit_code = proc.poll()
+                    if exit_code is None:
+                        continue
+                    with server_guard.reserve(self.root):
+                        self._finish_server_stop(proc, exit_code)
+                    return
+                except (server_guard.Unavailable, OSError, subprocess.SubprocessError):
+                    continue
+
+    def _finish_server_stop(self, proc, exit_code=None):
+        if self.sandbox_server_proc is not proc:
+            return
+        run = self._server_run
+        with self._lock:
+            self._stop_warning = held_recovery.exit_warning(exit_code)
+            if exit_code and not self._stop_warning:
+                self._stop_warning = 'Server exited with an error. Check the local server log.'
             self.sandbox_server_proc = None
-        shard_pids = []
-        status_file = self.sandbox_server_dir / 'server-status.json'
-        if status_file.is_file():
-            try:
-                snap = json.loads(status_file.read_text(encoding='utf-8'))
-                for sh in (snap.get('active_shards') or ()):
-                    pid = int((sh or {}).get('pid') or 0)
-                    if pid > 0:
-                        shard_pids.append(pid)
-            except (OSError, ValueError, TypeError):
-                pass
-        stop_file = self.sandbox_server_dir / 'stop-server'
-        self.sandbox_server_dir.mkdir(parents=True, exist_ok=True)
-        stop_file.touch(exist_ok=True)
-        forced_kill = False
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.wait(timeout=15)
-            except Exception:
-                forced_kill = True
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=5)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=3)
-                    except Exception:
-                        pass
-        if forced_kill and os.name == 'nt' and shard_pids:
-            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-            for spid in shard_pids:
-                try:
-                    subprocess.run(
-                        ['taskkill', '/F', '/PID', str(int(spid))],
-                        capture_output=True, timeout=5, creationflags=flags,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    pass
-        rcon_file = self.sandbox_server_dir / 'rcon.json'
-        if rcon_file.exists():
-            try:
-                rcon_file.unlink()
-            except OSError:
-                pass
-        cfg = self._load_sandbox_cfg()
-        if getattr(self.network_manager, 'upnp_active', False):
-            try:
-                self.network_manager.disable_access(cfg.port)
-            except Exception:
-                pass
-        return dict(ok=True, server=self.sandbox_server_snapshot(), message='Dedicated Sandbox Server stopped.')
+            self._server_run = None
+            self._stop_pending = None
+        if run is not None:
+            run.finish(self.network_manager)
 
     def send_sandbox_rcon(self, command: str):
         cmd_line = str(command or '').strip()
@@ -1124,7 +1235,7 @@ class LauncherState:
             clean_reason = ' '.join(str(reason or 'Admin restart').split())[:140]
             return self.send_sandbox_rcon(f'restart {clean_reason}')
         if srv_running:
-            self.stop_sandbox_server()
+            raise ValueError('Restart blocked. Wait for server controls to confirm a save checkpoint.')
         res = self.start_sandbox_server({})
         res['output_text'] = res.get('message', 'Dedicated Server restarted.')
         return res
@@ -1175,7 +1286,7 @@ class LauncherState:
             raise ValueError('Use Update & Restart Server while Dedicated Server is running.')
 
         if srv_running and restart_server:
-            self.stop_sandbox_server()
+            raise ValueError('Update blocked. The running server cannot confirm a save checkpoint through this path.')
         upd = dict(self.updater.apply_update())
         self._last_github_check_ts = 0.0
         chk = self.check_github_update(force=True)
@@ -1228,17 +1339,23 @@ class LauncherState:
         )
 
     def configure_network_access(self, payload: dict):
+        with self._game_launch_lock:
+            return self._configure_network_access(payload)
+
+    def _configure_network_access(self, payload):
         body = payload if isinstance(payload, dict) else {}
         action = str(body.get('action') or 'status').strip().lower()
         cfg = self._load_sandbox_cfg()
         if action == 'open':
             cfg.single_port_mux = True
             self._save_sandbox_cfg(cfg)
-            res = self.network_manager.enable_one_click_access(
-                cfg.port,
-                open_upnp=bool(body.get('open_upnp', True)),
-                open_firewall=bool(body.get('open_firewall', False)),
-            )
+            upnp = bool(body.get('open_upnp', True))
+            with self._access_lease.opening(cfg.port) if upnp else nullcontext():
+                res = self.network_manager.enable_one_click_access(
+                    cfg.port,
+                    open_upnp=upnp,
+                    open_firewall=bool(body.get('open_firewall', False)),
+                )
         elif action == 'close':
             res = self.network_manager.disable_access(
                 cfg.port,
@@ -1480,6 +1597,7 @@ class LauncherState:
             'error_message': err_msg,
         }
 
+    @_serialize_game_launch
     def connect_sandbox_client(self, payload):
         with self._lock:
             if self.game_proc is not None and self.game_proc.poll() is None:
@@ -1848,6 +1966,7 @@ class LauncherState:
             rejoin=rejoin_info,
         )
 
+    @_serialize_game_launch
     def start_coop_host(self, payload: dict) -> dict:
         body = payload if isinstance(payload, dict) else {}
         cfg = self._load_coop_join_cfg()
@@ -1864,21 +1983,22 @@ class LauncherState:
             validated_srv, _, _ = join_code_mod.validate_coop_server(str(raw_srv or ''))
 
         with self._lock:
-            if self.coop_host_proc is not None and self.coop_host_proc.poll() is None:
-                snap = self.coop_status_snapshot()
-                return dict(
-                    ok=True,
-                    already_running=True,
-                    code=snap['host']['code'],
-                    coop_server=snap['host']['coop_server'],
-                    coop_mode=snap['host']['coop_mode'],
-                    max_players=snap['host']['max_players'],
-                    relay_only=snap['host']['relay_only'],
-                    online=snap['host']['online'],
-                    state=snap['host']['state'],
-                    status=snap,
-                    message='Friends Co-Op host is already running.',
-                )
+            running = self.coop_host_proc is not None and self.coop_host_proc.poll() is None
+        if running:
+            snap = self.coop_status_snapshot()
+            return dict(
+                ok=True,
+                already_running=True,
+                code=snap['host']['code'],
+                coop_server=snap['host']['coop_server'],
+                coop_mode=snap['host']['coop_mode'],
+                max_players=snap['host']['max_players'],
+                relay_only=snap['host']['relay_only'],
+                online=snap['host']['online'],
+                state=snap['host']['state'],
+                status=snap,
+                message='Friends Co-Op host is already running.',
+            )
 
         self._require_core_install(galaxy_mode='k1')
         if use_local_relay:
@@ -2003,6 +2123,7 @@ class LauncherState:
             message=msg,
         )
 
+    @_serialize_game_launch
     def start_coop_join(self, payload: dict) -> dict:
         body = payload if isinstance(payload, dict) else {}
         cfg = self._load_coop_join_cfg()
@@ -2027,19 +2148,20 @@ class LauncherState:
         password = join_code_mod._sanitize_password(body.get('password') or '')
 
         with self._lock:
-            if self.coop_join_proc is not None and self.coop_join_proc.poll() is None:
-                snap = self.coop_status_snapshot()
-                return dict(
-                    ok=True,
-                    already_running=True,
-                    code=display_code,
-                    coop_server=snap['join']['coop_server'],
-                    coop_mode=snap['join']['coop_mode'],
-                    player_name=snap['join']['player_name'],
-                    relay_only=snap['join']['relay_only'],
-                    status=snap,
-                    message='Friends Co-Op client is already running.',
-                )
+            running = self.coop_join_proc is not None and self.coop_join_proc.poll() is None
+        if running:
+            snap = self.coop_status_snapshot()
+            return dict(
+                ok=True,
+                already_running=True,
+                code=display_code,
+                coop_server=snap['join']['coop_server'],
+                coop_mode=snap['join']['coop_mode'],
+                player_name=snap['join']['player_name'],
+                relay_only=snap['join']['relay_only'],
+                status=snap,
+                message='Friends Co-Op client is already running.',
+            )
 
         self._require_core_install(galaxy_mode='k1')
         eset = engine_mod.engine_set(self.root)
@@ -2156,6 +2278,7 @@ class LauncherState:
             host_proc = self.coop_host_proc if which in ('all', 'host') else None
             join_proc = self.coop_join_proc if which in ('all', 'join') else None
             relay_proc = self.coop_relay_proc if which in ('all', 'relay') else None
+            self._closing_children.extend(p for p in (host_proc, join_proc, relay_proc) if p is not None)
             if which in ('all', 'host'):
                 self.coop_host_proc = None
                 self.coop_host_control_port = 0
@@ -2478,10 +2601,14 @@ def make_launcher_server(state, port=0):
 
             try:
                 if route == '/api/verify':
-                    deep = bool(body.get('deep', True))
+                    deep = body.get('deep') is True
                     gid = str(body.get('game_id') or state.selected_game)
-                    report = state.refresh_preflight(deep_ai=deep, game_id=gid)
-                    self._send_json(dict(ok=True, preflight=report))
+                    report = state.refresh_preflight(deep_ai=deep, game_id=gid,
+                                                     expected_revision=body.get('expected_revision'))
+                    if report.get('superseded'):
+                        self._send_json(dict(ok=False, superseded=True))
+                    else:
+                        self._send_json(dict(ok=True, preflight=report))
                     return
                 if route == '/api/browse-folder':
                     chosen = state._folder_picker(initial_dir=str(body.get('initial_dir') or ''))

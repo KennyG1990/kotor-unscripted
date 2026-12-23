@@ -1,5 +1,6 @@
 """Unit & Adversarial Negative Tests for Sanitized Crash Diagnostics & Mini PC UAC Fallback."""
 import io
+import os
 import json
 from pathlib import Path
 import sys
@@ -79,7 +80,8 @@ def test_diagnostic_bundle_collects_system_info_and_redacts_secrets(tmp_path):
     (root / 'play' / 'fork' / 'host').mkdir(parents=True)
     for dll in diag_mod.CORE_AND_VC_DLLS:
         (root / 'play' / 'fork' / 'host' / dll).write_text('dll', encoding='utf-8')
-    (root / 'play' / 'fork' / 'host' / 'engine.exe').write_bytes(b'MZ')
+    binary = 'engine.exe' if os.name == 'nt' else 'engine'
+    (root / 'play' / 'fork' / 'host' / binary).write_bytes(b'MZ')
     (root / 'play' / 'fork' / 'engine.json').write_text(json.dumps({'sha256': 'abcd1234abcd1234', 'source_commit': 'f857a4d'}), encoding='utf-8')
     (root / 'test-install').mkdir()
     (root / 'test-install' / 'chitin.key').write_bytes(b'KEY')
@@ -107,7 +109,11 @@ def test_diagnostic_bundle_collects_system_info_and_redacts_secrets(tmp_path):
     assert si['cpu'] == 'Intel N100 Test CPU'
     assert si['k1_installed'] is True
     assert si['engine_exe_present'] is True
-    assert all(si['dlls'].values())
+    if os.name == 'nt':
+        assert set(si['dlls']) == set(diag_mod.CORE_AND_VC_DLLS)
+        assert all(si['dlls'].values())
+    else:
+        assert si['dlls'] == {}
 
     md = bundle['markdown']
     assert 'MiniPcPass99' not in md
@@ -178,7 +184,7 @@ def test_default_spawn_shard_surfaces_engine_log_tail_on_early_exit(tmp_path, mo
     root = tmp_path / 'root'
     host_dir = root / 'play' / 'fork' / 'host'
     host_dir.mkdir(parents=True)
-    fake_exe = host_dir / 'engine.exe'
+    fake_exe = host_dir / ('engine.exe' if os.name == 'nt' else 'engine')
     fake_exe.write_bytes(b'FAKE_ENGINE_BYTES')
     import hashlib
     sha = hashlib.sha256(b'FAKE_ENGINE_BYTES').hexdigest()
@@ -411,6 +417,19 @@ def test_sec2_diag_token_dpapi_at_rest_and_zip_scrubs_rcon_locker_and_diag_secre
             body = zf.read(member).decode('utf-8', errors='replace')
             for sec in (diag_secret, rcon_secret, locker_secret):
                 assert sec not in body, f'Secret {sec} leaked into {member}'
+
+
+def test_labelled_key_is_scrubbed_in_other_files_without_a_locker(tmp_path):
+    state = tmp_path / 'state'
+    state.mkdir()
+    synthetic = 'synthetic-value-only-12345'
+    log = f'orkey={synthetic} status=connected'
+    (state / 'launcher-server.log').write_text(log, encoding='utf-8')
+    known = diag_mod._collect_known_secrets(tmp_path, state)
+    assert synthetic in known
+    assert synthetic not in diag_mod.scrub_sensitive_text(log)
+    assert diag_mod.scrub_sensitive_text(f'Note {synthetic}', extra_secrets=known) == 'Note <REDACTED>'
+    assert 'status=connected' in diag_mod.scrub_sensitive_text(log)
 
 
 def test_scrub_sensitive_text_blocks_kv_headers_rejoin_and_userinfo_secrets(tmp_path):

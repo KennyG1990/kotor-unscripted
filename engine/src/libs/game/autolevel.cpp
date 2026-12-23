@@ -10,6 +10,7 @@
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/skills.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/game.h"
 #include "reone/game/object/creature.h"
 #include "reone/game/party.h"
@@ -128,6 +129,7 @@ CreatureAttributes applyAutoLevelPicks(
     // The level-up screen's finish: the class level, then what it grants.
     result.addClassLevels(&clazz, 1);
     clazz.grantFeatsUpToLevel(result, result.getClassLevel(clazz.type()));
+    tactical_abilities::grantNonForceClassCapstoneIfDue(result);
     return result;
 }
 
@@ -149,8 +151,14 @@ int autoLevelCreature(Game &game, Creature &creature, int targetLevel) {
         }
         auto picks = autoLevelPicks(services.feats, services.spells, *clazz, creature.attributes(), creature.goodEvil() < 50);
         creature.attributes() = applyAutoLevelPicks(*clazz, creature.attributes(), picks);
+        if (services.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+            for (int sid : tactical_abilities::abilitiesDue(creature.attributes(), creature.goodEvil())) {
+                creature.attributes().addSpell(static_cast<SpellType>(sid));
+            }
+        }
         creature.setMaxHitPoints(creature.hitPoints() + clazz->hitdie());
         creature.addBaseForcePoints(clazz->forcePointsPerLevel());
+        creature.syncSuperiorityPool();
         ++added;
     }
     return added;
@@ -169,7 +177,7 @@ int autoLevelPartyCompanions(Game &game) {
         // One level at a time, while the experience allows another.
         while (creature->isLevelUpPending() &&
                autoLevelCreature(game, *creature, creature->attributes().getAggregateLevel() + 1) == 1) {
-            creature->setCurrentHitPoints(std::min(creature->currentHitPoints(), creature->maxHitPoints()));
+            creature->setCurrentHitPoints(std::min(creature->currentHitPoints(), creature->maxHitPoints() + creature->temporaryHitPoints()));
         }
         int now = creature->attributes().getAggregateLevel();
         if (now > before) {

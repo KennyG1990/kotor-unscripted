@@ -110,6 +110,8 @@ class WorkOrdersMixin:
         k2_available: bool = True,
         gadget_id: str | None = None,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(daemon, pname, 'work order')) is not None:
+            return False, blk[1], None
         fkey = str(frame_key or '').strip().lower()
         frame = CHASSIS_FRAMES.get(fkey)
         if frame is None:
@@ -248,6 +250,8 @@ class WorkOrdersMixin:
         pname: str,
         order_id: str,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'work order')) is not None:
+            return blk
         oid = str(order_id or '').strip().lower()
         tref = econ._target_ref(guest_entry, pname)
         with self.lock:
@@ -314,6 +318,8 @@ class WorkOrdersMixin:
         seed: int | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(None, pname, 'work order')) is not None:
+            return False, blk[1], None
         oid = str(order_id or '').strip().lower()
         ts = float(time.time() if now_ts is None else now_ts)
         with self.lock:
@@ -428,6 +434,8 @@ class WorkOrdersMixin:
         guest_entry: dict | None,
         pname: str,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'work order')) is not None:
+            return blk
         pkey = pname.lower()
         tref = econ._target_ref(guest_entry, pname)
         delivered_names: list[str] = []
@@ -508,6 +516,8 @@ class WorkOrdersMixin:
         pname: str,
         recipe_key: str,
     ) -> tuple[bool, str, dict | None]:
+        if (blk := self._transit_blocked(daemon, pname, 'crafting')) is not None:
+            return False, blk[1], None
         rkey = str(recipe_key or '').strip().lower()
         spec = CONSUMABLE_RECIPES.get(rkey)
         if spec is None:

@@ -117,6 +117,44 @@ class SmoothInstallProgressTests(unittest.TestCase):
 
 
 class PreflightGateTests(unittest.TestCase):
+    def test_active_installation_owns_every_player2_check(self):
+        import io
+        import os
+        from unittest.mock import patch
+        from kotor_player2.player2 import Player2Client
+        from kotor_player2.voice import VoiceClient
+
+        calls = []
+        reply = dict(choices=[dict(message=dict(content='{"ready":true,"line":"Ready."}'))])
+
+        class LocalApp:
+            def open(self, request, timeout):
+                endpoint = request.full_url.split('/v1/')[-1]
+                calls.append((endpoint, request.get_header('Player2-game-key')))
+                payload = {'health': dict(client_version='test'), 'joules': dict(joules=345),
+                           'tts/voices': [], 'chat/completions': reply}[endpoint]
+                return io.BytesIO(json.dumps(payload).encode('utf-8'))
+
+        app = LocalApp()
+        with tempfile.TemporaryDirectory() as tmp, patch('urllib.request.build_opener', return_value=app), \
+                patch.object(os, 'environ', dict(os.environ, KOTOR_PLAYER2_BACKEND='player2',
+                                                 APPDATA=tmp, KOTOR_PLAYER2_AI_PROFILE='')):
+            root = _make_fake_mod_root(Path(tmp) / 'mod', with_game=True)
+            game = json.loads((root / 'player2-game.json').read_text(encoding='utf-8'))['game_client_id']
+            for deep in (False, True):
+                with self.subTest(deep=deep):
+                    calls.clear()
+                    result = preflight.run_preflight(
+                        root, deep_ai=deep,
+                        client_factory=lambda gid, root: Player2Client(gid, root=root, opener=app),
+                        voice_client_factory=lambda: VoiceClient(opener=app),
+                    )
+                    expected = ['health', 'joules', 'tts/voices'] + (['chat/completions'] if deep else [])
+                    self.assertEqual([path for path, _ in calls], expected)
+                    self.assertTrue(all(gid == game for _, gid in calls))
+                    self.assertEqual(result['checks'][-1]['joules'], 345)
+                    self.assertTrue(result['thumbs_up'])
+
     def test_all_five_checks_give_thumbs_up_when_healthy_and_deep_verified(self):
         class HealthyClient:
             last_model = 'openai/gpt-oss-120b'

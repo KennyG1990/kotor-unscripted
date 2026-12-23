@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import time
 
+from .mmo_server import admission, bank_credits, bank_state, item_receipt, rewards, transit, travel_profiles, weekly_claims
+
 from . import (
     conquest as conquest_mod,
     destiny as destiny_mod,
@@ -44,16 +46,18 @@ def _tier_range_label(tier: int, game_id: str) -> str:
 
 
 def open_main_comlink(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     prec = daemon._ensure_player(pname)
     lvl = daemon._effective_level(guest_entry)
     party = daemon._party_of(pname)
     p_txt = f"Party #{party['id']} ({len(party['members'])}p)" if party else 'Solo'
-    bank_cr = int(prec.get('bank_credits') or 0)
+    bank_label = 'REVIEW' if 'bank_pending' in prec or not bank_state.readable(prec) else f"{prec.get('bank_credits', 0)} cr"
     spec = {
         'button': 'Galactic Comlink',
         'title': _clip(f'COMLINK // {daemon.zone.label}', 40),
         'text': _clip(
-            f'{pname} Lv{lvl} | {p_txt} | Bank: {bank_cr} cr\n'
+            f'{pname} Lv{lvl} | {p_txt} | Bank: {bank_label}\n'
             f'Select a system module below:',
             2000,
         ),
@@ -209,8 +213,17 @@ def open_sell_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 
 
 
 
+@travel_profiles.guarded
 def open_bank_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = bank_credits.read(daemon, pname)
+    if 'bank_pending' in prec or not bank_state.readable(prec):
+        message = ('A bank transfer needs review. Do not repeat it. Contact the host.'
+                   if 'bank_pending' in prec else 'Saved vault data needs review. Contact the host.')
+        spec = dict(button='Galactic Comlink', title='GALACTIC VAULT BANK',
+                    text=message,
+                    rows=['1. < Back to Comlink Hub'], back='Close')
+        return daemon.send_remote_menu(int(cid), spec, [
+            lambda: open_main_comlink(daemon, cid, pname, guest_entry)])
     bank_cr = int(prec.get('bank_credits') or 0)
     bitems = list(prec.get('bank_items') or ())
     try:
@@ -270,6 +283,8 @@ def open_bank_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
 
 
 def open_character_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     lvl = daemon._effective_level(guest_entry)
     cost = econ.respec_cost_for_level(lvl)
     spec = {
@@ -301,13 +316,14 @@ def open_character_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool
     )
 
 
+@travel_profiles.guarded
 def open_ship_hangar_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Open paginated Starship Hangar selector, Orbital Shuttle & Fleet Ops link (`SHIP-1`/`SHIP-2`)."""
     hulls = daemon._available_ship_hulls()
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
     unlocked = set(daemon._player_unlocked_ships(prec))
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
 
     chunk_size = 3
     total_pages = max(1, (len(hulls) + chunk_size - 1) // chunk_size)
@@ -368,11 +384,12 @@ def open_ship_hangar_menu(daemon, cid: int, pname: str, guest_entry: dict, page:
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
 def open_ship_fleet_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Fleet Staging, Crew Roster, Fuel Escrow, Deck Homestead Bays & Salvage Ops (`SHIP-2`)."""
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     orbit = fleet_mod.staged_orbit_for(prec, active.key)
     orbit_lbl = orbit or 'Docked Port'
     crew_cnt = sum(1 for e in prec['ship_crew'].values() if isinstance(e, dict) and int(e.get('rank') or 0) > 0)
@@ -431,10 +448,11 @@ def open_ship_fleet_menu(daemon, cid: int, pname: str, guest_entry: dict) -> boo
     )
 
 
+@travel_profiles.guarded
 def open_ship_staging_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     jump_cost, j_note = fleet_mod.effective_jump_cost(daemon, pname, active.key, prec=prec)
     gmode = str(getattr(getattr(daemon, 'config', None), 'galaxy_mode', 'k1') or 'k1').lower()
     ports = []
@@ -485,8 +503,9 @@ def open_ship_staging_menu(daemon, cid: int, pname: str, guest_entry: dict, page
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
 def open_ship_crew_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
     role_keys = tuple(fleet_mod.CREW_ROLES.keys())
     chunk_size = 2
@@ -539,10 +558,11 @@ def open_ship_crew_menu(daemon, cid: int, pname: str, guest_entry: dict, page: i
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
 def open_ship_upgrades_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fleet_mod.ensure_fleet_fields(prec)
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     bay_keys = tuple(fleet_mod.DECK_BAYS.keys())
     chunk_size = 3
     total_pages = max(1, (len(bay_keys) + chunk_size - 1) // chunk_size)
@@ -615,8 +635,9 @@ def open_world_combat_menu(daemon, cid: int, pname: str, guest_entry: dict) -> b
     )
 
 
+@travel_profiles.guarded
 def open_raid_attunement_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     cmgr = getattr(daemon, 'craft_mgr', None)
     held_keys = {}
     if cmgr is not None:
@@ -625,7 +646,7 @@ def open_raid_attunement_menu(daemon, cid: int, pname: str, guest_entry: dict) -
             held_keys = dict(cmgr._ensure_crafter_unlocked(pname)['transponder_keys'])
     lines = []
     for rk, rspec in raids_mod.RAID_ATTUNEMENT_SPECS.items():
-        ev = raids_mod.ensure_attunement_persisted(daemon, pname, rk)
+        ev = raids_mod.ensure_attunement_persisted(daemon, pname, rk, profile=prec)
         tag = '[OPEN]' if ev['unlocked'] else '[LOCK]'
         kcnt = int(held_keys.get(rk) or 0)
         kt = f' (Key x{kcnt})' if kcnt > 0 else ''
@@ -666,6 +687,8 @@ def open_faction_leads_menu(daemon, cid: int, pname: str, guest_entry: dict, pag
 
     GUIDE-3: places are named in words a player can follow ("Anchorhead Hunting Lodge on Tatooine"), never zone ids.
     """
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     gmode = getattr(getattr(daemon, 'config', None), 'galaxy_mode', 'k1') or 'k1'
     prec = daemon._ensure_player(pname)
     msgs = leads_mod.message_rows(prec, limit=4)
@@ -715,8 +738,9 @@ def open_faction_leads_menu(daemon, cid: int, pname: str, guest_entry: dict, pag
 
 
 
+@travel_profiles.guarded
 def open_story_and_destiny_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     ch = story_mod.ensure_chronicle(prec)
     dest_tag = destiny_mod.format_destiny_tag(prec) or f'None (Choose at Lv{destiny_mod.DESTINY_UNLOCK_LEVEL}+)'
     nems = story_mod.active_nemeses(prec)
@@ -747,8 +771,9 @@ def open_story_and_destiny_menu(daemon, cid: int, pname: str, guest_entry: dict)
     )
 
 
+@travel_profiles.guarded
 def open_factions_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     rep_map = prec.get('reputation') or {}
     affs = set(prec.get('affiliations') or ())
     lines = []
@@ -859,7 +884,57 @@ def open_influence_book_menu(daemon, cid: int, pname: str, guest_entry: dict, pa
 
 
 
+def _party_action(daemon, cid, pname, entry, party):
+    """Freeze both the original session and the party displayed to that player."""
+    original = transit.snapshot(entry)
+    members = tuple(party['members']) if party else ()
+    leader = party.get('leader') if party else None
+    pid = party.get('id') if party else None
+
+    def current():
+        clients = daemon._latest_clients()
+        live = [c for c in clients if transit.same_session(original, c)]
+        if (len(live) != 1 or original['id'] != cid or original['guest'].get('name') != pname
+                or not live[0].get('welcomed') or not live[0]['guest'].get('id')
+                or daemon._party_of(pname) is not party):
+            return None
+        if party and (party.get('id') != pid or party.get('leader') != leader or tuple(party['members']) != members):
+            return None
+        if any(c is not live[0] and str(c.get('name') or (c.get('guest') or {}).get('name')) == str(cid)
+               for c in clients):
+            return None
+        return live[0], clients
+
+    def leave():
+        state = current()
+        if not state:
+            return False
+        guest, clients = state
+        return daemon._handle_party_command(pname, guest, 'leave', clients)
+
+    def back():
+        if not current():
+            return False
+        return open_social_menu(daemon, cid, pname, original)
+
+    def open_party():
+        state = current()
+        if not state:
+            return False
+        guest, clients = state
+        if not party:
+            return daemon._handle_party_command(pname, guest, 'create', clients)
+        spec = dict(button='Strike Party', title=f'STRIKE PARTY #{pid}',
+                    text=f"Leader: {leader}\nMembers: {', '.join(members)}\nLeaving aboard a ship can separate you from the crew.",
+                    rows=['1. Back to Party, Jobs & Factions', '2. Leave Strike Party'], back='Close')
+        return daemon.send_remote_menu(cid, spec, [back, leave], menu_kind='strike_party')
+
+    return open_party
+
+
 def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     party = daemon._party_of(pname)
     p_txt = f"Party #{party['id']}: {', '.join(party['members'])}" if party else 'Solo'
     g = daemon.guild_mgr.guild_of(pname) if hasattr(daemon, 'guild_mgr') else None
@@ -869,7 +944,7 @@ def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
         'title': 'PARTY, GUILD & FACTIONS',
         'text': _clip(f'{p_txt}\n{g_txt}\nUse /w <p> <msg> or !g <msg> for private chat.', 2000),
         'rows': [
-            '1. Form / View Strike Party',
+            '1. View Strike Party' if party else '1. Form Strike Party',
             '2. Open Bounty & Job Board',
             '3. Weekly Bounties & Titles (>View)',
             '4. Hired Mercenary Squad (>Roster)',
@@ -881,9 +956,7 @@ def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
         int(cid),
         spec,
         [
-            lambda c=int(cid), p=pname, g=guest_entry: (
-                daemon._handle_party_command(p, g, 'create' if daemon._party_of(p) is None else 'status', daemon._latest_clients()),
-            ),
+            _party_action(daemon, int(cid), pname, guest_entry, party),
             lambda c=int(cid), p=pname, g=guest_entry: daemon._open_job_board_menu(c, p, g),
             lambda c=int(cid), p=pname, g=guest_entry: open_bounties_and_titles_menu(daemon, c, p, g),
             lambda c=int(cid), p=pname, g=guest_entry: open_mercenary_menu(daemon, c, p, g, page=0),
@@ -894,6 +967,8 @@ def open_social_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
 
 def open_lieutenant_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Open opt-in Signature Lieutenant management & budget-guarded Player2 menu (`MERC-2`)."""
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     mgr = getattr(daemon, 'merc_mgr', None)
     if mgr is None:
         return False
@@ -906,17 +981,23 @@ def open_lieutenant_menu(daemon, cid: int, pname: str, guest_entry: dict) -> boo
     cur_p = str(prof.get('preset') or 'vanguard')
     nxt_p = presets[(presets.index(cur_p) + 1) % len(presets)] if cur_p in presets else 'vanguard'
 
+    is_droid_lt = merc_mod.is_droid_merc(preset_key=cur_p)
     lines = [
         f"Lieutenant: {prof['name']} ({prof.get('title') or cur_p})",
         f"State: {'ACTIVE' if active else 'Quarters (Opt-In)'} | Cost: 0 cr/hr",
         f"LLM Budget: {spent:g}/{daily:g}J | {snap.get('last_minute', 0)}/{snap.get('minute_limit', 6)}/min",
-        f"Persona: {_clip_words(prof['personality'], 84)}",
     ]
+    if active and active.get('protocol_names'):
+        lines.append(f"Protocols: {', '.join(active['protocol_names'])}")
+    lines.append(f"Persona: {_clip_words(prof['personality'], 84)}")
+
+    summon_lbl = (
+        f"1. Dismiss {prof['name']} to Quarters"
+        if active else
+        (f"1. Fit & Summon {prof['name']} ({cur_p.title()})" if is_droid_lt else f"1. Summon {prof['name']} ({cur_p.title()})")
+    )
     rows = [
-        settings_page._clip_utf8(
-            f"1. Dismiss {prof['name']} to Quarters" if active else f"1. Summon {prof['name']} ({cur_p.title()})",
-            62,
-        ),
+        settings_page._clip_utf8(summon_lbl, 62),
         settings_page._clip_utf8(f"2. Switch Preset -> {nxt_p.title()}", 62),
         '3. Quick Tactical Check-In',
         '4. Print Persona & Joule Budget',
@@ -926,8 +1007,15 @@ def open_lieutenant_menu(daemon, cid: int, pname: str, guest_entry: dict) -> boo
     def _toggle_summon():
         if mgr.lieutenant_for_owner(pname) is not None:
             _, msg = mgr.dismiss_lieutenant(daemon, pname)
-        else:
-            _, msg, _ = mgr.summon_lieutenant(daemon, guest_entry, pname, cur_p)
+            daemon._say_to_player(pname, guest_entry, msg)
+            open_lieutenant_menu(daemon, int(cid), pname, guest_entry)
+            return
+        if is_droid_lt:
+            open_droid_protocol_menu(
+                daemon, int(cid), pname, guest_entry, '', lieutenant_preset=cur_p,
+            )
+            return
+        _, msg, _ = mgr.summon_lieutenant(daemon, guest_entry, pname, cur_p)
         daemon._say_to_player(pname, guest_entry, msg)
         open_lieutenant_menu(daemon, int(cid), pname, guest_entry)
 
@@ -968,23 +1056,54 @@ def open_droid_protocol_menu(
     selected: tuple[str, ...] = (),
     page: int = 0,
     return_page: int = 0,
+    lieutenant_preset: str = '',
 ) -> bool:
-    """Open 2-slot Droid Protocol fitting page before hiring a droid merc (`DROID-1`)."""
+    """Open 2-slot Droid Protocol fitting page before hiring a droid merc or summoning T3-V9 (`DROID-1`)."""
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     mgr = getattr(daemon, 'merc_mgr', None)
-    spec = merc_mod.resolve_merc_spec(spec_key)
-    if mgr is None or spec is None or not merc_mod.is_droid_merc(spec):
-        return open_mercenary_menu(daemon, cid, pname, guest_entry, page=return_page)
-
+    if mgr is None:
+        return False
+    lt_preset = mgr._clean_lt_preset(lieutenant_preset) if str(lieutenant_preset or '').strip() else ''
     k2_ok = merc_mod.has_k2_content(daemon)
-    _, _, resolved_sel = merc_mod.validate_droid_protocols(
-        selected,
-        spec=spec,
-        k2_available=k2_ok,
-    )
+
+    if lt_preset:
+        if not merc_mod.is_droid_merc(preset_key=lt_preset):
+            return open_lieutenant_menu(daemon, int(cid), pname, guest_entry)
+        prof = mgr.get_or_init_lieutenant_profile(daemon, pname, preset_key=lt_preset)
+        _, _, resolved_sel = merc_mod.validate_droid_protocols(
+            selected,
+            preset_key=lt_preset,
+            k2_available=k2_ok,
+        )
+        base_cost = 0
+        base_upkeep = 0
+        chassis_name = str(prof['name'])
+        chassis_role = str(prof.get('title') or 'Droid Lieutenant')
+        confirm_verb = 'Summon'
+        cancel_label = '< Cancel to Lieutenant'
+        sk_arg = ''
+    else:
+        spec = merc_mod.resolve_merc_spec(spec_key)
+        if spec is None or not merc_mod.is_droid_merc(spec):
+            return open_mercenary_menu(daemon, cid, pname, guest_entry, page=return_page)
+        _, _, resolved_sel = merc_mod.validate_droid_protocols(
+            selected,
+            spec=spec,
+            k2_available=k2_ok,
+        )
+        base_cost = int(spec.hire_cost)
+        base_upkeep = int(spec.upkeep_per_hr)
+        chassis_name = spec.name
+        chassis_role = spec.role.title()
+        confirm_verb = 'Hire'
+        cancel_label = '< Cancel to Mercenary Squads'
+        sk_arg = spec.key
+
     sel_keys = tuple(p.key for p in resolved_sel)
     extra_cost, extra_upkeep = merc_mod.protocol_cost_and_upkeep(resolved_sel)
-    total_cost = int(spec.hire_cost) + extra_cost
-    total_upkeep = int(spec.upkeep_per_hr) + extra_upkeep
+    total_cost = base_cost + extra_cost
+    total_upkeep = base_upkeep + extra_upkeep
     fitted_lbl = ' + '.join(p.name for p in resolved_sel) if resolved_sel else 'None (Base Chassis)'
 
     def _next_selection(toggle_key: str) -> tuple[str, ...]:
@@ -1002,13 +1121,28 @@ def open_droid_protocol_menu(
         out.append(toggle_key)
         return tuple(out)
 
+    def _confirm_action(c=int(cid), p=pname, g=guest_entry, sk=sk_arg, sl=sel_keys, rp=return_page, lp=lt_preset):
+        if lp:
+            daemon._say_to_player(p, g, mgr.summon_lieutenant(daemon, g, p, lp, protocols=sl)[1])
+            open_lieutenant_menu(daemon, c, p, g)
+        else:
+            daemon._say_to_player(p, g, mgr.hire_merc(daemon, g, p, sk, protocols=sl)[1])
+            open_mercenary_menu(daemon, c, p, g, page=rp)
+
+    def _cancel_action(c=int(cid), p=pname, g=guest_entry, rp=return_page, lp=lt_preset):
+        if lp:
+            open_lieutenant_menu(daemon, c, p, g)
+        else:
+            open_mercenary_menu(daemon, c, p, g, page=rp)
+
     pg = int(page) % 2
-    short_nm = spec.name.split()[-1] if len(spec.name) > 16 else spec.name
+    short_nm = chassis_name.split()[-1] if len(chassis_name) > 16 else chassis_name
     hire_row = f"{total_cost}cr"
+    total_lbl = 'Total Summon' if lt_preset else 'Total Hire'
     lines = [
-        f"Chassis: {spec.name} ({spec.role.title()})",
+        f"Chassis: {chassis_name} ({chassis_role})",
         f"Slots ({len(sel_keys)}/{merc_mod.DROID_PROTOCOL_SLOTS}): {fitted_lbl}",
-        f"Total Hire: {total_cost} cr | Upkeep: {total_upkeep} cr/hr",
+        f"{total_lbl}: {total_cost} cr | Upkeep: {total_upkeep} cr/hr",
     ]
     rows: list[str] = []
     actions = []
@@ -1019,44 +1153,42 @@ def open_droid_protocol_menu(
             mark = '[ON] ' if pspec.key in sel_keys else ''
             rows.append(_clip(f"{idx}. {mark}{pspec.name} (+{pspec.ac_bonus} Def, {pspec.hire_cost}cr)", 64))
             actions.append(
-                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=spec.key, rp=return_page:
-                open_droid_protocol_menu(daemon, c, p, g, sk, selected=_next_selection(pk), page=0, return_page=rp)
+                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=sk_arg, rp=return_page, lp=lt_preset:
+                open_droid_protocol_menu(
+                    daemon, c, p, g, sk, selected=_next_selection(pk), page=0, return_page=rp, lieutenant_preset=lp,
+                )
             )
         rows.append('4. Next: Systems & Cancel (2/2) >')
         actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page:
-            open_droid_protocol_menu(daemon, c, p, g, sk, selected=sl, page=1, return_page=rp)
-        )
-        rows.append(_clip(f"5. Hire {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
-        actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page: (
-                daemon._say_to_player(p, g, mgr.hire_merc(daemon, g, p, sk, protocols=sl)[1]),
-                open_mercenary_menu(daemon, c, p, g, page=rp),
+            lambda c=int(cid), p=pname, g=guest_entry, sk=sk_arg, sl=sel_keys, rp=return_page, lp=lt_preset:
+            open_droid_protocol_menu(
+                daemon, c, p, g, sk, selected=sl, page=1, return_page=rp, lieutenant_preset=lp,
             )
         )
+        rows.append(_clip(f"5. {confirm_verb} {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
+        actions.append(_confirm_action)
     else:
         systems = [p for p in merc_mod.available_droid_protocols(daemon) if p.category != 'plating']
         for idx, pspec in enumerate(systems, 1):
             mark = '[ON] ' if pspec.key in sel_keys else ''
             rows.append(_clip(f"{idx}. {mark}{pspec.name} ({pspec.summary}, {pspec.hire_cost}cr)", 64))
             actions.append(
-                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=spec.key, rp=return_page:
-                open_droid_protocol_menu(daemon, c, p, g, sk, selected=_next_selection(pk), page=1, return_page=rp)
+                lambda pk=pspec.key, c=int(cid), p=pname, g=guest_entry, sk=sk_arg, rp=return_page, lp=lt_preset:
+                open_droid_protocol_menu(
+                    daemon, c, p, g, sk, selected=_next_selection(pk), page=1, return_page=rp, lieutenant_preset=lp,
+                )
             )
         rows.append(_clip(f"{len(rows) + 1}. < Back: Dura Plating (1/2)", 64))
         actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page:
-            open_droid_protocol_menu(daemon, c, p, g, sk, selected=sl, page=0, return_page=rp)
-        )
-        rows.append(_clip(f"{len(rows) + 1}. Hire {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
-        actions.append(
-            lambda c=int(cid), p=pname, g=guest_entry, sk=spec.key, sl=sel_keys, rp=return_page: (
-                daemon._say_to_player(p, g, mgr.hire_merc(daemon, g, p, sk, protocols=sl)[1]),
-                open_mercenary_menu(daemon, c, p, g, page=rp),
+            lambda c=int(cid), p=pname, g=guest_entry, sk=sk_arg, sl=sel_keys, rp=return_page, lp=lt_preset:
+            open_droid_protocol_menu(
+                daemon, c, p, g, sk, selected=sl, page=0, return_page=rp, lieutenant_preset=lp,
             )
         )
-        rows.append(_clip(f"{len(rows) + 1}. < Cancel to Mercenary Squads", 64))
-        actions.append(lambda c=int(cid), p=pname, g=guest_entry, rp=return_page: open_mercenary_menu(daemon, c, p, g, page=rp))
+        rows.append(_clip(f"{len(rows) + 1}. {confirm_verb} {short_nm} ({hire_row}, {len(sel_keys)}/2)", 64))
+        actions.append(_confirm_action)
+        rows.append(_clip(f"{len(rows) + 1}. {cancel_label}", 64))
+        actions.append(_cancel_action)
 
     menu_spec = settings_page._validate_spec({
         'button': 'Fit Protocols',
@@ -1070,6 +1202,8 @@ def open_droid_protocol_menu(
 
 def open_mercenary_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Paginated Mercenary Hiring & Guild Wars 4-Slot Squad Roster menu (`MERC-1`/`MERC-2`)."""
+    if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+        return False
     mgr = getattr(daemon, 'merc_mgr', None)
     if mgr is None:
         return False
@@ -1127,14 +1261,18 @@ def open_mercenary_menu(daemon, cid: int, pname: str, guest_entry: dict, page: i
     return daemon.send_remote_menu(int(cid), menu_spec, actions)
 
 
+@travel_profiles.guarded
 def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Weekly Rotating Bounties & Streak Tracker (`BOUNTY-1`)."""
     bmgr = getattr(daemon, 'bounty_mgr', None)
     if bmgr is None:
         return False
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
-    wb = bmgr.ensure_state(prec)
-    contracts = bmgr.contracts_for_daemon(daemon)
+    weekly_claims.retry_menu_reload(daemon, pname)
+    prec = travel_profiles.read(daemon, pname)
+    now = time.time()
+    wb = bmgr.ensure_state(prec, ts=now)
+    contracts = bmgr.contracts_for_daemon(daemon, ts=now)
+    history = weekly_claims.statuses(daemon, pname, wb['week_key'])
     prog = wb.get('progress') or {}
     claimed = set(wb.get('claimed') or ())
     streak = int(wb.get('bounty_streak') or 0)
@@ -1144,7 +1282,7 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
     ]
     for c in contracts:
         cur = int(prog.get(c['slot'], 0))
-        tag = 'CLAIMED' if c['slot'] in claimed else ('READY' if cur >= c['target'] else f"{cur}/{c['target']}")
+        tag = weekly_claims.label(history, claimed, c, cur)
         lines.append(f"[{tag}] {c['title']} ({c['credits']}cr)")
     ev_active = bool(getattr(getattr(daemon, 'event_mgr', None), 'active_event', None))
     spec = settings_page._validate_spec({
@@ -1159,14 +1297,23 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
         ],
         'back': 'Close',
     })
+    original = transit.snapshot(guest_entry)
+
+    def claim_ready():
+        if original['id'] != int(cid) or not rewards.claimant(daemon, original, pname):
+            return
+        _, message = bmgr.claim_completed(daemon, original, pname)
+        name = rewards.claimant(daemon, original, pname)
+        if name:
+            item_receipt.notify(daemon, original, name, message)
+            if rewards.claimant(daemon, original, name):
+                open_bounties_and_titles_menu(daemon, cid, name, original)
+
     return daemon.send_remote_menu(
         int(cid),
         spec,
         [
-            lambda c=int(cid), p=pname, g=guest_entry: (
-                daemon._say_to_player(p, g, bmgr.claim_completed(daemon, g, p)[1]),
-                open_bounties_and_titles_menu(daemon, c, p, g),
-            ),
+            claim_ready,
             lambda c=int(cid), p=pname, g=guest_entry: open_titles_menu(daemon, c, p, g, page=0),
             lambda p=pname, g=guest_entry: daemon._say_to_player(
                 p, g, daemon.event_mgr.status_summary(daemon) if hasattr(daemon, 'event_mgr') and daemon.event_mgr else 'Events offline.'
@@ -1176,12 +1323,13 @@ def open_bounties_and_titles_menu(daemon, cid: int, pname: str, guest_entry: dic
     )
 
 
+@travel_profiles.guarded
 def open_titles_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Strict whitelisted player Title selector (`BOUNTY-1`)."""
     bmgr = getattr(daemon, 'bounty_mgr', None)
     if bmgr is None:
         return False
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     bmgr.evaluate_title_unlocks(prec)
     unlocked = list(prec.get('unlocked_titles') or ())
     specs = [bounties_mod.TITLE_BY_ID[tid] for tid in unlocked if tid in bounties_mod.TITLE_BY_ID]
@@ -1277,12 +1425,13 @@ def taunt_nearest_hostile(daemon, guest_entry: dict, speaker: str) -> tuple[bool
     return True, msg
 
 
+@travel_profiles.guarded
 def open_conquest_beacon_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
     """Open native `ModMenuScreen` Control Beacon interface for `daemon.zone.zone_id`."""
     cmgr = getattr(daemon, 'conquest_mgr', None)
     if cmgr is None:
         return False
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     fid = conquest_mod.player_primary_faction(prec)
     snap = cmgr.get_territory(daemon.zone.zone_id)
     held = cmgr.held_counts()
@@ -1371,12 +1520,13 @@ def open_conquest_beacon_menu(daemon, cid: int, pname: str, guest_entry: dict) -
     )
 
 
+@travel_profiles.guarded
 def open_field_quartermaster_menu(daemon, cid: int, pname: str, guest_entry: dict, page: int = 0) -> bool:
     """Open Warfront Field Quartermaster supply menu with Conquest tariffs & rival refusal."""
     cmgr = getattr(daemon, 'conquest_mgr', None)
     snap = cmgr.get_territory(daemon.zone.zone_id) if cmgr is not None else None
     zone_owner = str((snap or {}).get('owner') or '').strip().lower()
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    prec = travel_profiles.read(daemon, pname)
     pfid = conquest_mod.player_primary_faction(prec)
     cen = factions_mod.censure_record(prec, pfid) if pfid else {'status': 'good_standing'}
     on_prob = cen.get('status') in ('probation', 'excommunicated')

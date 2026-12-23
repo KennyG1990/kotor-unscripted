@@ -3,6 +3,8 @@
   python tools/package.py                    # dist/KotOR-Unscripted-<version>/ and its zip
   python tools/package.py --no-python        # without the bundled Python; players then need their own
 
+Use a fresh --out directory to repeat a version. An earlier folder may contain player saves.
+
 What goes in: the engine fork's build (play/fork, without saves or logs), the Microsoft C++ runtime it needs (copied
 beside it, so players need not install it), the companion program, the first-run setup, the guided OpenRouter setup
 and its key locker, launchers, the player's readme, the Python it runs on, and every licence and notice (LICENSES/,
@@ -14,8 +16,8 @@ dist/<package>-sources/, to be attached to the same GitHub release (Ken, 2026-11
 download cache, the archives the engine was built from; the build stops if one is missing.
 
 The game's Player2 Game Client ID goes in, as player2-game.json (Ken, 2026-11-22: "publish a player 2 game record.
-Allow it to use this"). It is read from --game-client-id, else from the lab's own private profile, and is never
-committed. A new player's profile takes it on first run (tools/companion.py).
+Allow it to use this"). An explicit ID overrides the local registration, then the lab profile.
+The registration file stays outside source control.
 
 What never goes in: game files (the player's own KotOR is copied on first run), saves, logs, tests, the lab's private
 local/ folder, or any key.
@@ -24,15 +26,19 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
-from uuid import UUID
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from kotor_player2.registration import project_game_id, valid_game_id  # noqa: E402
+
 NAME = 'KotOR-Unscripted'
 ENGINE_SOURCE = ROOT / 'engine'                      # integrated GPL-3.0 engine source tree: licences and notices
 # The Python bundled with the package: python.org's official embeddable build of the version the mod is tested on,
@@ -162,16 +168,10 @@ def forbidden(path):
 
 
 def game_client_id(given=None):
-    """The game's Player2 Game Client ID: the one given, else the lab's own (local/player2/profile.json)."""
-    if not given:
-        try:
-            given = json.loads((ROOT / 'local/player2/profile.json').read_text(encoding='utf-8')).get('game_client_id')
-        except (OSError, ValueError, AttributeError):
-            given = None
-    try:
-        return str(UUID(str(given)))
-    except ValueError:
-        raise SystemExit('No Player2 Game Client ID: give --game-client-id, or set it in the lab\'s profile.') from None
+    selected = project_game_id(ROOT) if given is None else valid_game_id(given)
+    if not selected:
+        raise SystemExit('Supply a valid --game-client-id or configure the lab registration.')
+    return selected
 
 
 def vc_runtime_folder(given=None):
@@ -347,16 +347,39 @@ def _resolve_release_tag(given=None):
     return 'v0.6.0-rc1'
 
 
+def reserve_output(out_dir, version):
+    # A portable package may already be someone's installation. Even a failed
+    # previous build is kept for inspection. Never clear or reuse its files.
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', version) or version.endswith('.'):
+        raise SystemExit('Use a single version label such as v1.2.3 or a commit hash.')
+    target = Path(out_dir) / f'{NAME}-{version}'
+    sources = target.with_name(target.name + '-sources')
+    archive = target.with_name(target.name + '.zip')
+    for path in (target, sources, archive, setup_exe_path(out_dir, version)):
+        if os.path.lexists(path):
+            raise SystemExit(f'Existing output preserved: {path}. Choose a fresh --out directory.')
+    # Exclusive creation also covers another build starting after the checks.
+    target.mkdir(parents=True)
+    sources.mkdir()
+    return target, sources, archive
+
+
+def write_archive(target, archive):
+    with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED) as packed:
+        packed.write(target, target.name)
+        for path in sorted(target.rglob('*')):
+            packed.write(path, path.relative_to(target.parent))
+
+
 def build(out_dir, python_zip=None, licences=(), version=None, *, game_id=None, vc_folder=None, launcher_exe=True,
           lab_commit=None, release_tag=None):
+    game_id = game_client_id(game_id)
     manifest = json.loads((ROOT / 'play/fork/engine.json').read_text(encoding='utf-8'))
     engine = ROOT / 'play/fork/host/engine.exe'
     if hashlib.sha256(engine.read_bytes()).hexdigest() != manifest['sha256']:
         raise SystemExit('play/fork/host/engine.exe does not match play/fork/engine.json; stage the build first.')
     version = version or manifest.get('source_commit', 'dev')[:7]
-    target = Path(out_dir) / f'{NAME}-{version}'
-    if target.exists():
-        shutil.rmtree(target)
+    target, sources, archive = reserve_output(out_dir, version)
     copied = []
     for tree in TREES:
         for path in sorted((ROOT / tree).rglob('*')):
@@ -405,9 +428,6 @@ def build(out_dir, python_zip=None, licences=(), version=None, *, game_id=None, 
             lines = pth.read_text(encoding='utf-8').splitlines()
             if '..' not in lines:
                 pth.write_text('\n'.join(lines + ['..', 'import site']) + '\n', encoding='utf-8')
-    sources = Path(out_dir) / f'{NAME}-{version}-sources'
-    if sources.exists():
-        shutil.rmtree(sources)
     gather_licences(target, licences, python_bundled=bool(python_zip), vc_bundled=vc_bundled, sources=sources)
     (target / 'Play KotOR Unscripted.cmd').write_text(LAUNCHER.replace('\n', '\r\n'), encoding='utf-8')
     (target / 'Set up OpenRouter.cmd').write_text(OPENROUTER_LAUNCHER.replace('\n', '\r\n'), encoding='utf-8')
@@ -428,18 +448,18 @@ def build(out_dir, python_zip=None, licences=(), version=None, *, game_id=None, 
     for path in target.rglob('*'):
         if path.is_file() and forbidden(path):
             raise SystemExit(f'Refused: {path.relative_to(target)} must never be in a package.')
-    archive = shutil.make_archive(str(target), 'zip', target.parent, target.name)
+    write_archive(target, archive)
     if compiled_stub is not None:
         make_self_extracting_setup(compiled_stub, archive, setup_exe_path(out_dir, version))
     size = sum(p.stat().st_size for p in target.rglob('*') if p.is_file())
-    return target, Path(archive), len(copied), size, sources
+    return target, archive, len(copied), size, sources
 
 
 def main(argv=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--out', default=str(ROOT / 'dist'))
+    parser.add_argument('--out', default=str(ROOT / 'dist'), help='use a fresh directory when rebuilding a version')
     parser.add_argument('--python', default=str(PYTHON_EMBED) if PYTHON_EMBED.is_file() else None,
                         help=f'the Python embeddable zip to bundle (default: {PYTHON_EMBED.name} when it is there)')
     parser.add_argument('--no-python', action='store_true', help='leave Python out; players must have it installed')
@@ -447,7 +467,7 @@ def main(argv=None):
                         '(default: found in Visual Studio 2022)')
     parser.add_argument('--no-vc-runtime', action='store_true', help='leave the C++ runtime out; players install it')
     parser.add_argument('--no-launcher-exe', action='store_true', help='skip compiling native KotOR Unscripted.exe')
-    parser.add_argument('--game-client-id', help='the Player2 Game Client ID to ship (default: the lab\'s own)')
+    parser.add_argument('--game-client-id', help='the Player2 Game Client ID to ship (default: registration file, then lab profile)')
     parser.add_argument('--licence', action='append', default=[], help='another licence file to include (repeat)')
     parser.add_argument('--version')
     parser.add_argument('--lab-commit', help='explicit 40-char commit sha of kotor-unscripted to record in build-version.json')
@@ -464,7 +484,7 @@ def main(argv=None):
     print(f'Zip: {archive} ({archive.stat().st_size / 1024 ** 2:.0f} MB)')
     ver = target.name.removeprefix(NAME + '-')
     setup_exe = setup_exe_path(args.out, ver)
-    if setup_exe.is_file():
+    if not args.no_launcher_exe and setup_exe.is_file():
         print(f'Installer EXE: {setup_exe} ({setup_exe.stat().st_size / 1024 ** 2:.1f} MB)')
     print(f'Attach to the same release: {sources} ({", ".join(p.name for p in sorted(sources.iterdir()))})')
     return 0

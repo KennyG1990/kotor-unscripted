@@ -76,6 +76,8 @@ TECH_PRIMER_SPELLS = {
     92: ('Adhesive Grenade', 'freeze'),
     93: ('CryoBan Grenade', 'freeze'),
     95: ('Ion Grenade', 'shock'),
+    313: ('Distracting Blow', 'stagger'),
+    314: ('Trip Attack', 'stagger'),
 }
 
 TECH_DETONATOR_SPELLS = {
@@ -245,7 +247,7 @@ HUB_NPCS = (
          class_slot=0, alignment=50, armor_tpl='g_a_class6001', weapon_tpl='g_w_blstrrfl001'),
 )
 
-FORCE_PRIMER_SPELLS = frozenset({9, 23, 26, 27, 29, 31, 32, 38, 45, 46, 47, 50})
+FORCE_PRIMER_SPELLS = frozenset({9, 23, 26, 27, 29, 31, 32, 38, 45, 46, 47, 50, 329, 330})
 
 PRIMER_SPELL_LABELS = {
     9: 'FORCE CHOKE',
@@ -260,6 +262,8 @@ PRIMER_SPELL_LABELS = {
     46: 'FORCE STUN',
     47: 'STASIS',
     50: 'FORCE WOUND',
+    329: 'SENSE SHATTERPOINT',
+    330: 'REVEAL SHATTERPOINT',
 }
 
 SABER_DETONATOR_SPELLS = frozenset({4, 49})
@@ -267,3 +271,5 @@ SABER_DETONATOR_SPELLS = frozenset({4, 49})
 LIGHTNING_DETONATOR_SPELLS = frozenset({11, 25, 35, 43})
 
 RELIC_CRYSTAL_LOOT = ('g_w_sbrcrstl18', 'Mantle of the Force')
+
+from .creature_traits import CREATURE_TRAITS  # noqa: E402,F401

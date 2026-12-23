@@ -8,10 +8,14 @@ Contracts:
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import datetime as _dt
 import math
 import random
+import time
+
+from .mmo_server import admission, rewards, weekly_claims
 
 
 def _safe_int(val, default: int = 0) -> int:
@@ -244,6 +248,8 @@ class WeeklyBountyManager:
         step = _parse_pos_int(delta)
         if not pname or step <= 0:
             return 0
+        if admission.service_blocked(daemon, pname):
+            return 0
         prec = daemon._ensure_player(pname, mark_dirty=True)
         wb = self.ensure_state(prec, ts=ts)
         contracts = {c['slot']: c for c in self.contracts_for_daemon(daemon, ts=ts)}
@@ -265,7 +271,26 @@ class WeeklyBountyManager:
         *,
         ts: float | None = None,
     ) -> tuple[bool, str]:
-        prec = daemon._ensure_player(pname, mark_dirty=True)
+        raw_name = (
+            ((guest_entry or {}).get('guest') or {}).get('name')
+            or (guest_entry or {}).get('name')
+            or pname
+        )
+        if admission.service_blocked(daemon, pname) or admission.service_blocked(daemon, raw_name):
+            return False, f"[BOUNTY] {pname or raw_name}: hyperspace transit in progress - bounties unavailable until arrival."
+        if guest_entry is not None:
+            pname = rewards.claimant(daemon, guest_entry, pname)
+            if not pname:
+                return False, 'Weekly claim cancelled. Reopen the menu with the active character.'
+        ts = time.time() if ts is None else ts
+        if pname in daemon._weekly_refresh_required:
+            return False, 'Weekly progress needs review. Reopen the menu.'
+        live = daemon._ensure_player(pname)
+        try:
+            prec = deepcopy(live)
+            original = weekly_claims.snapshot(prec)
+        except (TypeError, ValueError, RecursionError):
+            return weekly_claims.report(daemon, 'Weekly profile unavailable. Review character progress.')
         wb = self.ensure_state(prec, ts=ts)
         contracts = self.contracts_for_daemon(daemon, ts=ts)
         sq = str(slot_query or '').strip().lower()
@@ -286,12 +311,33 @@ class WeeklyBountyManager:
                 return False, f"[BOUNTY] {pname}: all weekly contracts for {wb['week_key']} are already claimed."
             return False, f"[BOUNTY] {pname}: no completed weekly bounties ready to claim yet."
 
+        try:
+            ticket = weekly_claims.reserve(
+                daemon, pname, wb['week_key'], [c['slot'] for c in ready], claimed_set, live, original,
+            )
+        except weekly_claims.StaleProfile:
+            return weekly_claims.recover(daemon, pname, 'Weekly profile changed. Reopen the menu.')
+        except Exception:
+            return weekly_claims.report(daemon, 'Weekly claim unavailable. Reopen the menu.')
+        if not ticket.slots:
+            return False, 'Weekly reward already claimed or held for review.'
+        try:
+            return self._deliver(daemon, guest_entry, prec, wb, ticket, contracts)
+        except Exception:
+            # Delivery may have reached the host. Never remove a reservation on error.
+            return weekly_claims.recover(daemon, pname, 'Weekly reward needs operator review. No automatic retry.', ticket=ticket)
+
+    def _deliver(self, daemon, guest_entry, prec, wb, ticket, contracts):
+        pname = ticket.name
+        claimed_set = set(wb['claimed'])
         mult = self.streak_multiplier(int(wb.get('bounty_streak') or 0))
         total_cr = 0
         total_xp = 0
         total_cores = 0
         claimed_names = []
-        for c in ready:
+        for c in contracts:
+            if c['slot'] not in ticket.slots:
+                continue
             wb['claimed'].append(c['slot'])
             claimed_set.add(c['slot'])
             prec['weekly_bounties_claimed'] = int(prec.get('weekly_bounties_claimed') or 0) + 1
@@ -300,13 +346,15 @@ class WeeklyBountyManager:
             total_cores += max(1, int(round(c['salvage_cores'] * mult)))
             claimed_names.append(c['title'])
 
-        if guest_entry is not None and hasattr(daemon, '_grant_xp_and_credits'):
-            daemon._grant_xp_and_credits(guest_entry, total_xp, total_cr)
+        if guest_entry is not None:
+            award = rewards.grant(daemon, guest_entry, total_xp, total_cr, expected=pname, pending=prec)
         else:
+            award = rewards.Reward(total_xp, total_cr)
             prec['xp_granted'] = int(prec.get('xp_granted') or 0) + total_xp
             prec['credits_granted'] = int(prec.get('credits_granted') or 0) + total_cr
-        if getattr(daemon, 'craft_mgr', None) is not None and total_cores > 0:
-            daemon.craft_mgr.grant_salvage_core(pname, 'salvage_core_t1', total_cores)
+        delivered, _ = daemon.craft_mgr.grant_salvage_core(pname, 'salvage_core_t1', total_cores)
+        if not delivered:
+            raise RuntimeError('Weekly salvage delivery failed')
 
         streak_note = ''
         if len(claimed_set) >= len(contracts) and wb['week_key'] not in wb['completed_weeks']:
@@ -316,14 +364,14 @@ class WeeklyBountyManager:
             streak_note = f" | Weekly Streak: {wb['bounty_streak']}/{MAX_STREAK_WEEKS} (+{int(wb['bounty_streak'] * 10)}%)"
 
         newly_titles = self.evaluate_title_unlocks(prec)
-        daemon._save_players(names=[pname])
+        weekly_claims.finish(daemon, ticket, prec, award.confirmed)
         t_note = ''
         if newly_titles:
             labels = ', '.join(TITLE_BY_ID[t].label for t in newly_titles if t in TITLE_BY_ID)
             t_note = f" | Unlocked Title: {labels}"
         return (
             True,
-            f"[WEEKLY BOUNTY] {pname} claimed {', '.join(claimed_names)}: +{total_cr} cr, +{total_xp} XP, +{total_cores} Salvage Cores{streak_note}{t_note}!",
+            f"[WEEKLY BOUNTY] {award.summary}, +{total_cores} Salvage Cores. {pname} claimed {', '.join(claimed_names)}{streak_note}{t_note}!",
         )
 
     @staticmethod
@@ -334,6 +382,8 @@ class WeeklyBountyManager:
         return ''
 
     def sync_engine_title(self, daemon, pname: str, guest_entry: dict | None = None) -> None:
+        if admission.service_blocked(daemon, pname):
+            return
         prec = daemon._ensure_player(pname)
         label = self.active_title_label(prec)
         cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
@@ -345,6 +395,8 @@ class WeeklyBountyManager:
                 pass
 
     def set_active_title(self, daemon, pname: str, query: str, guest_entry: dict | None = None) -> tuple[bool, str]:
+        if admission.service_blocked(daemon, pname):
+            return False, f"[TITLE] {pname}: hyperspace transit in progress - titles unavailable until arrival."
         prec = daemon._ensure_player(pname, mark_dirty=True)
         self.evaluate_title_unlocks(prec)
         q = str(query or '').strip()
@@ -373,21 +425,26 @@ class WeeklyBountyManager:
         return True, f"[TITLE] {pname} equipped title [{matched.label}]."
 
     def format_weekly_lines(self, daemon, pname: str, *, ts: float | None = None) -> list[str]:
+        if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+            return [f"[WEEKLY BOUNTIES] {pname}: character sync in progress - bounties unavailable until arrival."]
         prec = daemon._ensure_player(pname)
         wb = self.ensure_state(prec, ts=ts)
         contracts = self.contracts_for_daemon(daemon, ts=ts)
         streak = int(wb.get('bounty_streak') or 0)
         mult = self.streak_multiplier(streak)
+        history = weekly_claims.statuses(daemon, pname, wb['week_key'])
         lines = [f"[WEEKLY BOUNTIES {wb['week_key']}] Streak: {streak}/{MAX_STREAK_WEEKS} (x{mult:.2f} rewards):"]
         claimed = set(wb.get('claimed') or ())
         prog = wb.get('progress') or {}
         for idx, c in enumerate(contracts, 1):
             cur = int(prog.get(c['slot'], 0))
-            st = 'CLAIMED' if c['slot'] in claimed else ('READY (claim it)' if cur >= c['target'] else f"{cur}/{c['target']}")
+            st = weekly_claims.label(history, claimed, c, cur)
             lines.append(f"  {idx}. [{c['slot'].upper()}] {c['title']}: {st} (+{c['credits']}cr, +{c['salvage_cores']} Cores)")
         return lines
 
     def format_title_summary(self, daemon, pname: str) -> str:
+        if admission.held(daemon, pname) or admission.service_blocked(daemon, pname):
+            return f"[TITLES] {pname}: character sync in progress - titles unavailable until arrival."
         prec = daemon._ensure_player(pname)
         self.evaluate_title_unlocks(prec)
         unlocked = list(prec.get('unlocked_titles') or ())

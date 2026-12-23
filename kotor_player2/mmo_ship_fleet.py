@@ -6,6 +6,7 @@ import threading
 import time
 
 from . import sandbox as sandbox_mod
+from .mmo_server import admission, travel_profiles
 
 JUMP_BASE_COST = 500
 JUMP_COOLDOWN_SEC = 60.0
@@ -379,6 +380,12 @@ def _refund_credits(daemon, guest_entry: dict | None, pname: str, amount: int) -
         pass
 
 
+def _transit_blocked(daemon, pname: str, label: str = 'FLEET') -> tuple[bool, str] | None:
+    if daemon is not None and admission.service_blocked(daemon, pname):
+        return False, f"[{label}] {pname}: hyperspace transit in progress - service unavailable until arrival."
+    return None
+
+
 def stage_ship(
     daemon,
     guest_entry: dict | None,
@@ -389,6 +396,8 @@ def stage_ship(
     now_ts: float | None = None,
     cooldown_sec: float = JUMP_COOLDOWN_SEC,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'STAGE')) is not None:
+        return blk
     hull = sandbox_mod.resolve_ship_hull(hull_query) if hull_query else daemon._active_ship_hull_for(pname, refresh_owner=True)
     if hull is None:
         return False, f"[STAGE] {pname}: unknown ship hull '{hull_query}'."
@@ -460,11 +469,18 @@ def shuttle_to_ship(
     *,
     clients=None,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'SHUTTLE')) is not None:
+        return blk
     cur_z = str(getattr(getattr(daemon, 'zone', None), 'zone_id', '') or '').strip().lower()
     if not sandbox_mod.is_ship_zone(cur_z) and cur_z not in sandbox_mod.PLANET_SPACEPORT.values():
         return False, f"[SHUTTLE] {pname}: shuttle docking requires your Ebon Hawk or a planetary Spaceport."
 
-    prec = daemon._ensure_player(pname, refresh_from_disk=True)
+    if not daemon._may_prepare_travel(pname, guest_entry):
+        return False, f"[SHUTTLE] {pname}: travel unavailable. Please retry."
+    try:
+        prec = travel_profiles.read(daemon, pname)
+    except travel_profiles.Paused:
+        return False, '[SHUTTLE] Travel paused. Check character progress.'
     ensure_fleet_fields(prec)
     q = str(hull_query or '').strip()
 
@@ -480,7 +496,7 @@ def shuttle_to_ship(
         return (ok, f"[SHUTTLE] {pname} docking with {hull.name}.") if ok else (False, f"[SHUTTLE] {pname}: unable to dock with {hull.name}.")
 
     # No query while on Ebon Hawk: pick active non-Ebon flagship, else first staged/owned capital hull
-    active = daemon._active_ship_hull_for(pname, refresh_owner=True)
+    active = daemon._active_ship_hull_for(pname)
     target_hull = active if active.key != 'ship_ebon_hawk' else None
     if target_hull is None:
         owned = owned_non_ebon_hulls(daemon, prec)
@@ -500,6 +516,8 @@ def hire_or_promote_crew(
     *,
     now_ts: float | None = None,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'CREW')) is not None:
+        return blk
     role = resolve_crew_role(role_query)
     if role is None:
         return False, f"[CREW] {pname}: unknown crew role '{role_query}' (captain, engineer, armorer, medic, quartermaster)."
@@ -545,6 +563,8 @@ def hire_or_promote_crew(
 
 
 def fire_crew(daemon, pname: str, role_query: str) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'CREW')) is not None:
+        return blk
     role = resolve_crew_role(role_query)
     if role is None:
         return False, f"[CREW] {pname}: unknown crew role '{role_query}'."
@@ -560,6 +580,8 @@ def fire_crew(daemon, pname: str, role_query: str) -> tuple[bool, str]:
 
 
 def deposit_fuel_escrow(daemon, guest_entry: dict | None, pname: str, amount_raw) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'ESCROW')) is not None:
+        return blk
     if isinstance(amount_raw, bool) or amount_raw is None:
         return False, f"[ESCROW] {pname}: specify a valid credit amount."
     try:
@@ -621,13 +643,23 @@ def process_crew_payroll(
     *,
     now_ts: float | None = None,
     payroll_interval_sec: float = PAYROLL_INTERVAL_SEC,
+    guest: dict | None = None,
 ) -> list[str]:
+    if admission.service_blocked(daemon, pname):
+        return []
     now = _safe_float(time.time() if now_ts is None else now_ts, time.time())
     notes: list[str] = []
     changed = False
     interval = max(1.0, _safe_float(payroll_interval_sec, PAYROLL_INTERVAL_SEC))
     with _fleet_lock(daemon):
-        prec = daemon._ensure_player(pname, refresh_from_disk=True)
+        try:
+            prec = travel_profiles.read(daemon, pname)
+        except travel_profiles.Paused:
+            return []
+        if guest is not None and not admission.service_blocked(daemon, pname):
+            # A fresh escrow read also reloads the level from the last save.
+            from .mmo_progression import effective_level
+            prec['last_level'] = effective_level(guest, prec, daemon.config.galaxy_mode)
         ensure_fleet_fields(prec)
         for role, entry in prec['ship_crew'].items():
             if not isinstance(entry, dict):
@@ -657,45 +689,43 @@ def process_crew_payroll(
                 notes.append(f"[CREW PAUSED] {pname}: {CREW_ROLES[role]['short']} R{rk} paused (fund the fuel escrow).")
         if changed:
             daemon._dirty_players.add(pname)
-            daemon._save_players(names=[pname])
+            try:
+                travel_profiles.save(daemon, [pname])
+            except travel_profiles.Paused:
+                return []
     return notes
 
 
-def try_orbital_refuel_harvester(daemon, owner: str, planet: str) -> tuple[bool, int]:
-    """Use active Chief Engineer + ship_fuel_escrow to refuel dry CRAFT-7 harvesters on orbited planet."""
+def orbital_refuel_cost(daemon, prec: dict, planet: str) -> int:
+    """Quote the eligible price on a private profile copy. The crafting batch owns the debit."""
     from . import mmo_crafting as craft_mod
     from . import mmo_economy as econ
 
-    if daemon is None or not owner or not planet:
-        return False, 0
-    with _fleet_lock(daemon):
-        prec = daemon._ensure_player(owner, refresh_from_disk=True)
-        ensure_fleet_fields(prec)
-        eng_rk = crew_rank(prec, 'engineer', active_only=True)
-        if eng_rk <= 0:
-            return False, 0
-        # Require an owned capital hull staged above this exact planet
-        target_p = str(planet).strip().lower()
-        unlocked = set(daemon._player_unlocked_ships(prec))
-        has_orbit = any(
-            h_key in unlocked
-            and sp_id in sandbox_mod.ZONE_BY_ID
-            and sandbox_mod.ZONE_BY_ID[sp_id].planet.lower() == target_p
-            for h_key, sp_id in prec['ship_staging'].items()
-            if h_key != 'ship_ebon_hawk'
-        )
-        if not has_orbit:
-            return False, 0
-        v_mult = max(0.25, _safe_float(econ._daemon_price_multiplier(daemon), 1.0))
-        base_full = float(craft_mod.harvester_fuel_cost_for(v_mult, use_techparts=False))
-        disc = ENGINEER_FUEL_DISCOUNT.get(eng_rk, 0.0)
-        cost = max(120, int(round(base_full * (float(ENGINEER_REFUEL_CYCLES) / float(craft_mod.HARVESTER_FUEL_CYCLES)) * (1.0 - disc))))
-        if prec['ship_fuel_escrow'] < cost:
-            return False, 0
-        prec['ship_fuel_escrow'] -= cost
-        daemon._dirty_players.add(owner)
-        daemon._save_players(names=[owner])
-        return True, cost
+    if not planet:
+        return 0
+    ensure_fleet_fields(prec)
+    eng_rk = crew_rank(prec, 'engineer', active_only=True)
+    if eng_rk <= 0:
+        return 0
+    # Require an owned capital hull staged above this exact planet
+    target_p = str(planet).strip().lower()
+    unlocked = set(daemon._player_unlocked_ships(prec))
+    has_orbit = any(
+        h_key in unlocked
+        and sp_id in sandbox_mod.ZONE_BY_ID
+        and sandbox_mod.ZONE_BY_ID[sp_id].planet.lower() == target_p
+        for h_key, sp_id in prec['ship_staging'].items()
+        if h_key != 'ship_ebon_hawk'
+    )
+    if not has_orbit:
+        return 0
+    v_mult = max(0.25, _safe_float(econ._daemon_price_multiplier(daemon), 1.0))
+    base_full = float(craft_mod.harvester_fuel_cost_for(v_mult, use_techparts=False))
+    disc = ENGINEER_FUEL_DISCOUNT.get(eng_rk, 0.0)
+    cost = max(120, int(round(base_full * (float(ENGINEER_REFUEL_CYCLES) / float(craft_mod.HARVESTER_FUEL_CYCLES)) * (1.0 - disc))))
+    if prec['ship_fuel_escrow'] < cost:
+        return 0
+    return cost
 
 
 def shipboard_crafting_quality_bonus(daemon, pname: str) -> int:
@@ -746,6 +776,8 @@ def upgrade_deck_bay(
     hull_query: str,
     bay_query: str,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'DECK UPGRADE')) is not None:
+        return blk
     hull = sandbox_mod.resolve_ship_hull(hull_query) if hull_query else daemon._active_ship_hull_for(pname, refresh_owner=True)
     if hull is None:
         return False, f"[DECK UPGRADE] {pname}: unknown ship hull '{hull_query}'."
@@ -819,6 +851,8 @@ def start_salvage_mission(
     *,
     now_ts: float | None = None,
 ) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'MISSION')) is not None:
+        return blk
     fam = str(family_query or 'ore').strip().lower()
     if fam not in MISSION_FAMILIES:
         return False, f"[MISSION] {pname}: material family must be ore, crystal, fiber, or bio."
@@ -872,6 +906,8 @@ def start_salvage_mission(
 
 
 def claim_salvage_missions(daemon, pname: str, *, now_ts: float | None = None) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, pname, 'MISSION')) is not None:
+        return blk
     from . import mmo_crafting as craft_mod
 
     now = _safe_float(time.time() if now_ts is None else now_ts, time.time())

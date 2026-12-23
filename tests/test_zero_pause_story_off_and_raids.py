@@ -126,8 +126,8 @@ class _FakeDaemon:
     def _grant_xp_and_credits(self, c, xp, credits):
         pass
 
-    def _give_item_to_guest(self, tref, tpl):
-        pass
+    def _give_item_to_guest(self, tref, tpl, *, expected_name=None):
+        return True
 
     def _save_players(self):
         pass

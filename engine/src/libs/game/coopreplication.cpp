@@ -234,6 +234,13 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
         object._maxHitPoints = state.maxHp;
         object._dead = state.dead;
     }
+    if ((fields & (kFieldFlags | kFieldVitals)) != 0 && object.type() == ObjectType::Creature) {
+        auto &creature = static_cast<Creature &>(object);
+        creature.setDestroyable(
+            creature.isDestroyable(),
+            creature.isRaiseable(),
+            object._dead && (state.flags & kFlagSelectable) != 0);
+    }
     if (fields & kFieldOpenLock) {
         object._open = state.open;
         if (auto *door = dynamic_cast<Door *>(&object)) {
@@ -274,9 +281,17 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
         auto &creature = static_cast<Creature &>(object);
         const auto &look = state.look;
         if (!look.playerName.empty() || !look.speciesId.empty()) {
-            int wantStage = darkSideStageFromGoodEvil(look.goodEvil);
-            if (creature.goodEvil() != look.goodEvil || creature.darkSideStage() != wantStage) {
-                creature.setGoodEvil(look.goodEvil);
+            const bool geChanged = creature.goodEvil() != look.goodEvil;
+            int wantDark = darkSideStageFromGoodEvil(look.goodEvil);
+            int wantLight = lightSideStageFromGoodEvil(look.goodEvil);
+            if (geChanged ||
+                creature.darkSideStage() != wantDark ||
+                creature.lightSideStage() != wantLight) {
+                creature.setGoodEvilQuiet(look.goodEvil);
+                if (geChanged && game.alignmentBoonsEnabled()) {
+                    creature.syncAlignmentBoonAbilities();
+                    creature.recalculateForcePoints();
+                }
             }
         }
         if (!look.speciesId.empty()) {
@@ -334,12 +349,37 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
             door.applyRestingState();
         }
     }
-    if (fields & kFieldAnim) {
+    bool restoreClearedAnim = false;
+    if (!(fields & kFieldAnim) && (fields & (kFieldWeapons | kFieldLook)) &&
+        object.type() == ObjectType::Creature && !state.anim.empty()) {
+        if (auto model = modelOf(object); model && !replicatedChannel(*model)) {
+            restoreClearedAnim = true;
+        }
+    }
+    if ((fields & kFieldAnim) || restoreClearedAnim) {
         auto model = modelOf(object);
         if (model && !state.anim.empty()) {
             scene::AnimationProperties properties;
             properties.flags = state.animFlags;
             properties.speed = state.animSpeed;
+            float targetTime = std::max(0.0f, state.animTime);
+            if (auto animPtr = model->model().getAnimation(state.anim)) {
+                float len = animPtr->length();
+                if (len > 0.0f) {
+                    const bool isLoop = (properties.flags & scene::AnimationFlags::loop) != 0;
+                    const bool isBlend = (properties.flags & scene::AnimationFlags::blend) != 0;
+                    if (isLoop) {
+                        targetTime = std::fmod(targetTime, len);
+                        if (targetTime >= len) {
+                            targetTime = 0.0f;
+                        }
+                    } else if (isBlend || restoreClearedAnim) {
+                        targetTime = std::clamp(targetTime, 0.0f, std::max(0.0f, len - 0.001f));
+                    }
+                } else {
+                    targetTime = 0.0f;
+                }
+            }
             const auto *cur = replicatedChannel(*model);
             bool same = !forceAnimRestart && cur && cur->anim &&
                         cur->anim->name() == state.anim &&
@@ -347,9 +387,9 @@ void CoopReplication::apply(Game &game, Object &object, const EntityState &state
                         std::fabs(cur->properties.speed - properties.speed) <= 0.01f;
             if (!same) {
                 model->playAnimation(state.anim, nullptr, properties);
-                model->setAnimationTime(state.animTime);
-            } else if (std::abs(cur->time - state.animTime) > 0.18f) {
-                model->setAnimationTime(state.animTime);
+                model->setAnimationTime(targetTime);
+            } else if (std::abs(cur->time - targetTime) > 0.18f) {
+                model->setAnimationTime(targetTime);
             }
         }
     }

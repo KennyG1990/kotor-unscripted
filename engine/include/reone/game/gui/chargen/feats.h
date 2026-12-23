@@ -60,6 +60,25 @@ public:
     /** Selects the first selectable grid entry, for scripted captures. */
     void selectFirstEntryForCapture();
 
+    /** Re-evaluates selected feat legality and updates display availability. */
+    static void syncFeatSelectionAvailability(
+        const IFeats &feats,
+        const CreatureAttributes &baseEligibility,
+        const CreatureClass &clazz,
+        int points,
+        std::set<FeatType> &selectedFeats,
+        std::vector<FeatDisplayEntry> &displayEntries);
+
+    /** Toggles or picks `feat` while enforcing multi-pick caps and prerequisites. */
+    static void applyFeatSelectionToggle(
+        const IFeats &feats,
+        const CreatureAttributes &baseEligibility,
+        const CreatureClass &clazz,
+        int points,
+        FeatType feat,
+        std::set<FeatType> &selectedFeats,
+        std::vector<FeatDisplayEntry> &displayEntries);
+
 private:
     struct Controls {
         std::shared_ptr<gui::Button> BTN_ACCEPT;

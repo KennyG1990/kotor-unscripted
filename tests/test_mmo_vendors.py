@@ -34,6 +34,7 @@ class _VendorFakeHost:
         self.moved_calls: list[tuple[int, float, float, float]] = []
         self.nearby_extra: list[dict] = list(nearby_creatures or [])
         self.chat_inbox: list[str] = []
+        self.vendor_receipts = {}
         self.fail_next_grant_credits = False
         self.fail_next_grant_items = False
         self.skip_grant_resrefs: set[str] = set()
@@ -55,6 +56,7 @@ class _VendorFakeHost:
                 'name': name,
                 'guest': {
                     'id': 100 + cid,
+                    'xp': 0,
                     'name': name,
                     'level': level,
                     'credits': credits,
@@ -144,13 +146,22 @@ class _VendorFakeHost:
                     'equipped': False,
                     'slot': 255,
                 })
-                return {'ok': True, 'output': [json.dumps({'ok': True})]}
+                return dict(ok=True, output=[json.dumps(dict(ok=True, resref=spec['resref'], craftId=spec['craft_id']))])
+            if op == 'vault_export':
+                pn = parts[2]
+                data = json.dumps([self.wallets[pn], self.bags[pn]]).encode()
+                record = dict(name=pn, token='123', b64=base64.b64encode(data).decode())
+                return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
+            if op in ('vendor_credits', 'vendor_item') or (op == 'inventory' and parts[3:] == ['vendor']):
+                from vendor_host import vendor_command
+                return vendor_command(self, parts)
             if op == 'inventory':
                 c = self._find_client(parts[2])
                 if not c:
                     raise RuntimeError('no such player')
                 pn = c['name']
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])})]}
+                result = dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]))
+                return dict(ok=True, output=[json.dumps(result)])
             if op == 'grant':
                 c = self._find_client(parts[2])
                 if not c:
@@ -165,8 +176,9 @@ class _VendorFakeHost:
                     self.fail_next_grant_items = False
                     raise RuntimeError('simulated item grant failure')
                 if cr_delta != 0:
-                    self.wallets[pn] = max(0, self.wallets[pn] + cr_delta)
+                    self.wallets[pn] = min(10000000, max(0, self.wallets[pn] + cr_delta))
                     c['guest']['credits'] = self.wallets[pn]
+                c['guest']['xp'] += max(0, int(parts[3]))
                 added, skipped = [], []
                 if csv_items not in ('', '-'):
                     for rr in [x.strip().lower() for x in csv_items.split(',') if x.strip()]:
@@ -175,7 +187,7 @@ class _VendorFakeHost:
                             continue
                         self.bags[pn].append({'resref': rr, 'name': rr, 'stack': 1, 'equipped': False, 'slot': 255})
                         added.append(rr)
-                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': added, 'skipped': skipped})]}
+                return {'ok': True, 'output': [json.dumps({'ok': True, 'guest': pn, 'xp': c['guest']['xp'], 'credits': self.wallets[pn], 'items': added, 'skipped': skipped})]}
             if op == 'take_item':
                 c = self._find_client(parts[2])
                 if not c:

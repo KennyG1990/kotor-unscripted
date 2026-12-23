@@ -58,15 +58,30 @@ class _FakeDaemon:
         self.port = port
         self.redirects = []
         self.vault_imports = []
+        self.players = {}
         self.boss = None
         self.camps = ()
         self.patrols = ()
         self.events = []
-        self.host = None
+        self.host = mock.Mock()
+        self.host.state.return_value = {'clients': [{'id': 2, 'guest': {'name': 'Hero'}, 'address': '127.0.0.1:50000'}]}
         self.hub_legends = {}
         self.roaming_bots = {}
         self.quest_broker = None
         self.quest_actors = ()
+
+    def _ensure_player(self, name, mark_dirty=False):
+        return {}
+
+    def _save_players(self, names, write_vaults):
+        assert write_vaults and names == ['Hero']
+
+    def _sandbox_op(self, op, name, *args):
+        if op == 'vault_export':
+            return dict(ok=True, players=[dict(name=name, token='123', b64='AAAA')])
+        assert op == 'vault_import' and args == ('123', 'AAAA')
+        self.vault_imports.append(name)
+        return dict(ok=True, name=name, token=args[0])
 
     def sync_vault_snapshots(self):
         return None
@@ -77,7 +92,10 @@ class _FakeDaemon:
     def expect_player_phase(self, name: str, phase: int):
         return None
 
-    def redirect_guest(self, tref: str, target: str) -> bool:
+    def redirect_guest(self, tref: str, target: str, *, prepared_name=None, session=None,
+                       check_destination=None) -> bool:
+        if check_destination:
+            check_destination()
         self.redirects.append((tref, target))
         return True
 
@@ -130,10 +148,10 @@ class CombinedGalaxyUnitTests(unittest.TestCase):
             real_k2 = Path(tmp) / 'games' / 'k2'
             _make_fake_install(real_k2, exe_name='swkotor2.exe', ini_name='swkotor2.ini', modules=('301nar',))
             cmd_k1_with_k2 = sbx_clu.build_dedicated_args(exe, k1_dir, cfg_k1, 29001, k1_dir=k1_dir, k2_dir=real_k2)
-            self.assertEqual('k2', cmd_k1_with_k2[cmd_k1_with_k2.index('--hud') + 1])
-            self.assertEqual('1', cmd_k1_with_k2[cmd_k1_with_k2.index('--k2merge') + 1])
-            self.assertIn('--k2game', cmd_k1_with_k2)
-            self.assertIn('--coop-require-k2', cmd_k1_with_k2)
+            self.assertEqual('k1', cmd_k1_with_k2[cmd_k1_with_k2.index('--hud') + 1])
+            self.assertNotIn('--k2merge', cmd_k1_with_k2)
+            self.assertNotIn('--k2game', cmd_k1_with_k2)
+            self.assertNotIn('--coop-require-k2', cmd_k1_with_k2)
 
         cfg_comb_k1 = sbx_srv.SandboxServerConfig(galaxy_mode='combined', zone_id='tar_m02aa', port=27020).clean()
         cmd_comb_k1 = sbx_clu.build_dedicated_args(exe, k1_dir, cfg_comb_k1, 29002, k1_dir=k1_dir, k2_dir=k2_dir)
@@ -197,10 +215,15 @@ class CombinedGalaxyUnitTests(unittest.TestCase):
             comb_clu.shards['301nar'] = {'daemon': dst_k2, 'port': 27201, 'last_occupied_at': 0.0}
             guest = {'id': 2, 'guest': {'name': 'Hero'}, 'address': '127.0.0.1:50000'}
 
+            self.assertFalse(comb_clu.request_player_transfer(src_k1, guest, '301nar'))
+            self.assertFalse(src_k1.redirects or dst_k2.vault_imports)
+            dst_k2.host.state.return_value = dict(clients=[])
             self.assertTrue(comb_clu.request_player_transfer(src_k1, guest, '301nar'))
             self.assertEqual([('2', ':27201|game=k2')], src_k1.redirects)
             self.assertIn('Hero', dst_k2.vault_imports)
 
+            src_k1.host.state.return_value = dict(clients=[])
+            dst_k2.host.state.return_value = dict(clients=[guest])
             self.assertTrue(comb_clu.request_player_transfer(dst_k2, guest, 'tar_m02aa'))
             self.assertEqual([('2', ':27200|game=k1')], dst_k2.redirects)
 

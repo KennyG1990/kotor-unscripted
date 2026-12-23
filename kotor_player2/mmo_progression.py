@@ -21,6 +21,7 @@ from . import (
     story_director as story_mod,
 )
 from .mmo_director import is_unique_item
+from .mmo_server import admission, alignment, item_receipt, rewards
 
 
 D20_LEVEL_THRESHOLDS = tuple(lvl * (lvl - 1) * 500 for lvl in range(1, 21))
@@ -37,10 +38,28 @@ def d20_level_from_xp(xp, *, max_level: int = 20):
     return level
 
 
+def effective_level(guest, profile, galaxy_mode):
+    """Compute the displayed level. Only gameplay updates the saved record."""
+    max_lvl = 50 if galaxy_mode in ('k2', 'combined') else 20
+    class_lvl_sum = sum(
+        int(c.get('level') or 0)
+        for c in (guest.get('classes') or ())
+        if isinstance(c, dict)
+    )
+    return max(
+        int(guest.get('level') or 1),
+        class_lvl_sum,
+        d20_level_from_xp(int(guest.get('xp') or 0), max_level=max_lvl),
+        d20_level_from_xp(int(profile.get('xp_granted') or 0), max_level=max_lvl),
+    )
+
+
 class ProgressionAndQuestsMixin:
     """XP/credit rewards, class/prestige promotion, Force trials, factions, quests, and bounties."""
 
     def _promote_player_class(self, speaker, guest_entry, target_cls_key: str) -> dict:
+        if admission.service_blocked(self, speaker):
+            return dict(promoted=False, reason='transit_blocked')
         raw = str(target_cls_key or '').strip().lower()
         raw = sandbox_mod.LEGACY_CLASS_ALIASES.get(raw, raw)
         spec = sandbox_mod.ADVANCED_CLASS_SPECS.get(raw)
@@ -117,6 +136,8 @@ class ProgressionAndQuestsMixin:
         return dict(promoted=True, advanced_class=spec['key'], class_id=spec['class_id'], title=composed)
 
     def _promote_prestige_class(self, speaker: str, guest_entry, prestige_key: str) -> dict:
+        if admission.service_blocked(self, speaker):
+            return dict(promoted=False, reason='transit_blocked')
         if self.config.galaxy_mode == 'k1':
             self._say(f"{speaker}: Prestige classes require Combined or KotOR II server ruleset.")
             return dict(promoted=False, reason='k1_mode_disallowed')
@@ -222,44 +243,17 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(int(cid), spec, callbacks)
 
     def _grant_xp_and_credits(self, guest_entry, xp_delta, credit_delta):
-        guest = guest_entry.get('guest') or {}
-        cid = guest_entry.get('id')
-        gname = guest.get('name') or guest_entry.get('name')
-        tref = str(int(cid)) if cid is not None else gname
-        prec = self._ensure_player(gname, mark_dirty=True)
+        return rewards.grant(self, guest_entry, xp_delta, credit_delta).xp
 
-        bonuses = factions_mod.passive_bonuses_for_player(prec)
-        scaled_xp = (
-            int(round(max(0, xp_delta) * self.config.xp_multiplier * bonuses['xp_mult']))
-            if xp_delta > 0 else 0
-        )
-        credit_mult = float(getattr(self.config, 'credit_multiplier', 1.0))
-        cr_delta = (
-            int(round(max(0, credit_delta) * credit_mult * bonuses['credit_mult']))
-            if credit_delta > 0 else 0
-        )
-        if (scaled_xp > 0 or cr_delta > 0) and tref:
-            try:
-                res = self._sandbox_op('grant', tref, scaled_xp, cr_delta, '-')
-                if scaled_xp > 0:
-                    prec['xp_granted'] += scaled_xp
-                if cr_delta > 0:
-                    prec['credits_granted'] += cr_delta
-                    if 'credits' in res:
-                        prec['server_credits'] = int(res['credits'])
-                    else:
-                        prec['server_credits'] = int(prec.get('server_credits') or 0) + cr_delta
-            except RuntimeError as err:
-                self.last_give_error = f'{tref} grant: {err}'
-        return scaled_xp
-
-    def _give_item_to_guest(self, client_or_name, tpl):
-        try:
-            res = self._sandbox_op('grant', client_or_name, 0, 0, tpl)
-            return bool(res.get('ok', True))
-        except RuntimeError as err:
-            self.last_give_error = f'{client_or_name} {tpl}: {err}'
-            return False
+    def _give_item_to_guest(self, client_or_name, tpl, *, expected_name=None):
+        problem = item_receipt.deliver(self, client_or_name, tpl, expected_name)
+        if problem is None:
+            return True
+        self.last_give_error = problem
+        report = getattr(self, 'report_item_error', None)
+        if report is not None:
+            report(problem)
+        return False
 
     def _find_guest_by_name(self, clients, name):
         for c in clients or ():
@@ -283,24 +277,17 @@ class ProgressionAndQuestsMixin:
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name') or 'Traveller'
         prec = self._ensure_player(gname)
-        max_lvl = 50 if self.config.galaxy_mode in ('k2', 'combined') else 20
-        class_lvl_sum = sum(
-            int(c.get('level') or 0)
-            for c in (g.get('classes') or ())
-            if isinstance(c, dict)
-        )
-        lvl = max(
-            int(g.get('level') or 1),
-            class_lvl_sum,
-            d20_level_from_xp(int(g.get('xp') or 0), max_level=max_lvl),
-            d20_level_from_xp(int(prec.get('xp_granted') or 0), max_level=max_lvl),
-        )
+        lvl = effective_level(g, prec, self.config.galaxy_mode)
+        if admission.service_blocked(self, gname):
+            return max(lvl, int(prec.get('last_level') or 1))
         prec['last_level'] = lvl
         return lvl
 
     def _handle_trial_request(self, guest_entry, side):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(accepted=False, reason='transit_blocked')
         prec = self._ensure_player(gname)
         lvl = self._effective_level(guest_entry)
         req_lvl = self.config.jedi_unlock_level
@@ -390,6 +377,8 @@ class ProgressionAndQuestsMixin:
         cid = guest_entry.get('id')
         gname = g.get('name') or guest_entry.get('name')
         target_ref = str(int(cid)) if cid is not None else gname
+        if admission.paused(self, gname):
+            return
         side = trial['side']
         fid = 'jedi_order' if side == 'jedi' else 'sith_academy'
         spec = factions_mod.FACTION_BY_ID[fid]
@@ -414,8 +403,6 @@ class ProgressionAndQuestsMixin:
         else:
             prec['alignment'] = min(15, int(prec.get('alignment', 50)))
         try:
-            self._sandbox_op('set_alignment', target_ref, int(prec['alignment']))
-            self._synced_align[gname] = int(prec['alignment'])
             pvp_order = self._pvp_order_of(prec)
             self._sandbox_op('pvp', 'order', target_ref, pvp_order)
             self._synced_order[gname] = pvp_order
@@ -427,7 +414,7 @@ class ProgressionAndQuestsMixin:
         self._give_item_to_guest(target_ref, saber)
         self._give_item_to_guest(target_ref, robe)
         rank_title, _ = self._sync_faction_rank_and_perks(guest_entry, spec, prec)
-        self._save_players()
+        alignment.commit(self, gname, guest_entry, prec)
         self._say(f"[ASCENSION] {gname} passed the Trial and awakened as a {rank_title} ({spec.name})!")
 
     def _default_player_faction(self, prec: dict, raw_faction: str = ''):
@@ -444,6 +431,8 @@ class ProgressionAndQuestsMixin:
     def _start_faction_induction(self, guest_entry, faction_id: str) -> dict:
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(started=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         fid = str(faction_id or '').strip().lower()
         spec = factions_mod.FACTION_BY_ID.get(fid)
@@ -515,6 +504,8 @@ class ProgressionAndQuestsMixin:
         cid = (guest_entry or {}).get('id')
         gname = g.get('name') or (guest_entry or {}).get('name')
         tref = str(int(cid)) if cid is not None else gname
+        if admission.paused(self, gname):
+            return
         fid = spec.faction_id
         affs = list(prec.get('affiliations') or [])
         if fid not in affs:
@@ -564,11 +555,6 @@ class ProgressionAndQuestsMixin:
             except RuntimeError:
                 pass
 
-        try:
-            self._sandbox_op('set_alignment', tref, int(prec['alignment']))
-            self._synced_align[gname] = int(prec['alignment'])
-        except RuntimeError:
-            pass
         rank_title, _ = self._sync_faction_rank_and_perks(guest_entry, spec, prec)
         cls_key = prec.get('advanced_class') or prec.get('class_key') or 'soldier'
         cls_spec = sandbox_mod.ADVANCED_CLASS_SPECS.get(cls_key) or sandbox_mod.CLASS_BY_KEY.get(cls_key)
@@ -585,8 +571,10 @@ class ProgressionAndQuestsMixin:
             summary=f"Passed lore induction and swore into {spec.name} as {rank_title}.",
             rng=self.rng,
         )
+        if (prec.get('destiny') or {}).get('id'):
+            destiny_mod.sync_destiny_to_engine(self, gname, guest_entry)
         self._dirty_players.add(gname)
-        self._save_players()
+        alignment.commit(self, gname, guest_entry, prec)
         hq_lbl = factions_mod.hq_zone_for_mode(fid, self.config.galaxy_mode)
         tail = f' "{oath_line}"' if oath_line else ''
         self._say(f"[AFFILIATION] {gname} completed Lore Induction and swore into {spec.name} as {rank_title} ({composed_title}, {rep_map.get(fid, 100)} rep, HQ: {hq_lbl})!{tail}")
@@ -595,6 +583,8 @@ class ProgressionAndQuestsMixin:
     def _leave_faction(self, guest_entry, raw_faction: str):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(left=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         spec = self._default_player_faction(prec, raw_faction)
         affs = list(prec.get('affiliations') or [])
@@ -637,6 +627,8 @@ class ProgressionAndQuestsMixin:
             summary=f"Walked away from {spec.name} and severed rank ties.",
             rng=self.rng,
         )
+        if (prec.get('destiny') or {}).get('id'):
+            destiny_mod.sync_destiny_to_engine(self, gname, guest_entry)
         self._dirty_players.add(gname)
         self._save_players()
         self._say(f"[DEFECTED] {gname} left {spec.name} (standing reduced to {rep_map[fid]}).")
@@ -645,12 +637,14 @@ class ProgressionAndQuestsMixin:
     def _assign_or_turn_in_faction_quest(self, guest_entry, raw_faction: str = ''):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(assigned=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         fq = prec.get('active_faction_quest')
         if isinstance(fq, dict):
             spec = factions_mod.FACTION_BY_ID.get(fq.get('faction_id', ''))
             if spec and int(fq.get('progress', 0)) >= int(fq.get('target', 3)):
-                xp_got = self._grant_xp_and_credits(guest_entry, int(fq.get('xp_reward', 650)), int(fq.get('credit_reward', 350)))
+                award = rewards.grant(self, guest_entry, int(fq.get('xp_reward', 650)), int(fq.get('credit_reward', 350)))
                 rep_gain = int(fq.get('rep_reward', 125))
                 rep_res = factions_mod.apply_reputation_delta(prec, spec.faction_id, rep_gain)
                 rep_map = dict(prec.get('reputation') or {})
@@ -663,7 +657,7 @@ class ProgressionAndQuestsMixin:
                     if rep_res.get('rival_changes')
                     else ''
                 )
-                self._say(f"[FACTION QUEST COMPLETE] {gname}: +{rep_gain} {spec.name} rep ({rep_map[spec.faction_id]}), {xp_got} XP, Rank {rank_title}{rc_txt}!")
+                self._say(f"[FACTION QUEST COMPLETE] {gname}: +{rep_gain} {spec.name} rep ({rep_map[spec.faction_id]}), {award.summary}, Rank {rank_title}{rc_txt}!")
                 return dict(completed=True, faction=spec.faction_id, rep=rep_map[spec.faction_id], rank=rank_title)
             self._say(f"{gname}, active faction contract ({(spec.name if spec else fq.get('faction_id'))}): {fq.get('title')} ({fq.get('progress', 0)}/{fq.get('target', 3)}).")
             return dict(assigned=False, quest=fq)
@@ -703,6 +697,8 @@ class ProgressionAndQuestsMixin:
     def _handle_hidden_quest(self, guest_entry, raw_faction: str = ''):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(accepted=False, reason='transit_blocked')
         prec = self._ensure_player(gname, mark_dirty=True)
         spec = self._default_player_faction(prec, raw_faction)
         if spec is None:
@@ -755,13 +751,15 @@ class ProgressionAndQuestsMixin:
         g = guest_entry.get('guest') or {}
         cid = guest_entry.get('id')
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(completed=False, reason='transit_blocked')
         tref = str(int(cid)) if cid is not None else gname
         fid = hidden_spawn['faction_id']
         spec = factions_mod.FACTION_BY_ID[fid]
         hq = spec.hidden_quest
         prec = self._ensure_player(gname, mark_dirty=True)
 
-        xp_got = self._grant_xp_and_credits(guest_entry, 900, 500)
+        award = rewards.grant(self, guest_entry, 900, 500)
         factions_mod.apply_reputation_delta(prec, fid, 200)
         rep_map = dict(prec.get('reputation') or {})
         for tpl in hq.reward_items:
@@ -782,13 +780,15 @@ class ProgressionAndQuestsMixin:
         rank_title, _ = self._sync_faction_rank_and_perks(guest_entry, spec, prec)
         self._save_players()
         self._say(
-            f"[SECRET VICTORY] {gname} completed '{hq.title}' ({xp_got} XP, +200 {spec.name} rep -> {rank_title})! Earned {hq.perk_label or 'Relic Cache'}!"
+            f"[SECRET VICTORY] {gname} completed '{hq.title}' ({award.summary}, +200 {spec.name} rep -> {rank_title})! Earned {hq.perk_label or 'Relic Cache'}!"
         )
 
     def _dispatch_grounded_npc_dialogue(self, guest_entry, npc_rec: dict, speech: str) -> dict:
         """Run NPC speech through canonical dossier + async (or offline fast-path) PDVA sync."""
         g = (guest_entry or {}).get('guest') or {}
         gname = g.get('name') or (guest_entry or {}).get('name') or 'Traveller'
+        if admission.service_blocked(self, gname):
+            return dict(ok=False, reply='', applied_action='none', rejected_reason='transit_blocked')
         self._set_conversation_partner(gname, npc_rec, time.monotonic())
         dossier = story_mod.build_npc_ground_truth_dossier(
             self, npc_rec, gname, guest_entry, speech,
@@ -803,12 +803,16 @@ class ProgressionAndQuestsMixin:
             and hasattr(router, 'submit_async')
             and hasattr(router, 'run_grounded_npc_turn')
         ):
+            def _run_live(d=dossier, s=speech, fb=fallback):
+                story_mod.enrich_dossier_with_live_ai(d, router, s)
+                return router.run_grounded_npc_turn(
+                    d, s, fallback=fb, compiled_prompt=str(d.get('compiled_prompt') or ''),
+                )
+
             queued, status = router.submit_async(
                 gname,
                 f"npc:{npc_rec.get('name') or 'npc'}",
-                lambda d=dossier, s=speech, fb=fallback: router.run_grounded_npc_turn(
-                    d, s, fallback=fb, compiled_prompt=str(d.get('compiled_prompt') or ''),
-                ),
+                _run_live,
                 lambda res, nr=npc_rec, pn=gname, ge=guest_entry, d=dossier: story_mod.validate_and_apply_pdva(
                     self, nr, pn, ge, res, d,
                 ),
@@ -893,6 +897,8 @@ class ProgressionAndQuestsMixin:
 
         if censure_st in ('warning', 'probation'):
             def _do_penance(p=pname, g=guest_entry, f=fid, s=spec, c=int(cid), nr=npc_rec):
+                if admission.service_blocked(self, p):
+                    return
                 pr = self._ensure_player(p, mark_dirty=True)
                 ok_p, msg_p = factions_mod.complete_atonement_penance(pr, f)
                 self._save_players()
@@ -965,7 +971,7 @@ class ProgressionAndQuestsMixin:
         full_step = max(ask_v, int(session.get('fair_value') or ask_v))
         tref = str(int(cid)) if cid is not None else pname
 
-        def _submit(amt: int, speech_txt: str = ''):
+        def _submit(amt: int, tone_kind: str = 'transactional'):
             fresh = guest_entry
             try:
                 net_res = self.host.state('netstatus') or {}
@@ -976,8 +982,13 @@ class ProgressionAndQuestsMixin:
                 credits_held, _ = econ.inspect_inventory(self, fresh, pname)
             except RuntimeError:
                 credits_held = int(((fresh or {}).get('guest') or {}).get('credits') or 0)
+            explicit = ailive_dec_mod.explicit_tone(
+                tone_kind,
+                bribe=1 if tone_kind == 'transactional' else 0,
+                respect=1 if tone_kind == 'respectful' else 0,
+            )
             res = ailive_neg_mod.step_negotiation_round(
-                session, card, offer_credits=amt, speech=speech_txt, player_credits=credits_held,
+                session, card, offer_credits=amt, tone=explicit, player_credits=credits_held,
             )
             if res.get('status') == 'agreed':
                 try:
@@ -999,7 +1010,7 @@ class ProgressionAndQuestsMixin:
                 self._open_npc_negotiation_menu(cid, pname, fresh, npc_rec, spec)
 
         def _press():
-            tone = ailive_dec_mod.read_player_tone('With respect, show honor on these terms!')
+            tone = ailive_dec_mod.explicit_tone('respectful', respect=2)
             band = ailive_dec_mod.compute_dnd_band(card, pname, tone, player_level=self._effective_level(guest_entry))
             if band['outcome'] in ('favorable', 'pass'):
                 session['min_tolerance'] = max(20, int(round(session['min_tolerance'] * 0.90)))
@@ -1025,9 +1036,9 @@ class ProgressionAndQuestsMixin:
             int(cid),
             menu_spec,
             [
-                lambda a=low_step: _submit(a, 'Take this offer.'),
-                lambda a=fair_step: _submit(a, 'Let us strike a fair deal.'),
-                lambda a=full_step: _submit(a, 'Agreed in full.'),
+                lambda a=low_step: _submit(a, 'transactional'),
+                lambda a=fair_step: _submit(a, 'transactional'),
+                lambda a=full_step: _submit(a, 'respectful'),
                 _press,
                 _walk,
             ],
@@ -1036,6 +1047,8 @@ class ProgressionAndQuestsMixin:
     def _talk_to_hq_npc(self, guest_entry, legend_rec, speech=''):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return None
         fid = legend_rec.get('faction_id')
         role = legend_rec.get('role')
         prec = self._ensure_player(gname)
@@ -1510,6 +1523,8 @@ class ProgressionAndQuestsMixin:
         return made
 
     def _advance_dynamic_quest_stage(self, pname: str, guest_entry: dict, quest: dict, *, detail: str = '', amount: int = 1):
+        if admission.paused(self, pname):
+            return False, False
         changed, all_done = dq_mod.advance_stage(quest, detail=detail, amount=amount)
         self._dirty_players.add(pname)
         if all_done:
@@ -1522,10 +1537,12 @@ class ProgressionAndQuestsMixin:
             st_now = dq_mod.current_stage(quest) or {}
             self._say(f"[QUEST STEP] {pname} — '{quest['title']}': {st_now.get('label') or 'Next stage'}")
         self._sync_player_dynamic_journals(pname, guest_entry=guest_entry, notify=changed)
-        self._save_players()
+        self._schedule_tick_player_save(pname)
         return changed, False
 
     def _handle_dynamic_quest_turnin(self, pname: str, guest_entry: dict, quest: dict, *, resolution: str = 'standard') -> tuple[bool, str]:
+        if admission.paused(self, pname):
+            return False, "Resolve the pending save before turning in this contract."
         if not isinstance(quest, dict) or quest.get('completed'):
             return False, f"{pname}: contract is already closed."
         st = dq_mod.current_stage(quest)
@@ -1556,6 +1573,8 @@ class ProgressionAndQuestsMixin:
         qid = str(quest.get('qid') or '')
 
         def _attack():
+            if admission.paused(self, pname):
+                return
             meta['thief_attacked'] = True
             quest['resolution_method'] = 'combat'
             sp = self.dq_spawns.get(qid)
@@ -1573,6 +1592,8 @@ class ProgressionAndQuestsMixin:
             )
 
         def _persuade():
+            if admission.paused(self, pname):
+                return
             prec = self._ensure_player(pname, mark_dirty=True)
             prec['alignment'] = min(100, int(prec.get('alignment', 50)) + 4)
             quest['resolution_method'] = 'persuaded'
@@ -1581,12 +1602,16 @@ class ProgressionAndQuestsMixin:
                 planet=self.zone.planet, faction_id=quest.get('faction_id', ''),
                 summary=f"Persuaded {tname} to drop stolen gear without bloodshed.", rng=self.rng,
             )
+            if (prec.get('destiny') or {}).get('id'):
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
             self._dispatch_quest_beat_voice(
                 pname, guest_entry, quest, tname, 'challenger_or_thief', 'confront_persuade', npc_id=target_oid,
             )
             self._advance_dynamic_quest_stage(pname, guest_entry, quest, detail=f"Persuaded {tname} to yield stolen gear.")
 
         def _buyoff():
+            if admission.paused(self, pname):
+                return
             tref = str(int(cid))
             prec = self._ensure_player(pname, mark_dirty=True)
             try:
@@ -1608,6 +1633,8 @@ class ProgressionAndQuestsMixin:
                 planet=self.zone.planet, faction_id=quest.get('faction_id', ''),
                 summary=f"Bought off {tname} for 100 cr.", rng=self.rng,
             )
+            if (prec.get('destiny') or {}).get('id'):
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
             self._dispatch_quest_beat_voice(
                 pname, guest_entry, quest, tname, 'challenger_or_thief', 'confront_buyoff', npc_id=target_oid,
             )
@@ -1639,6 +1666,8 @@ class ProgressionAndQuestsMixin:
             actions = []
             for label, passes, feedback in choices[:4]:
                 def _pick(ok_pass=passes, fb=feedback):
+                    if admission.paused(self, pname):
+                        return
                     self._say(fb)
                     if ok_pass:
                         self._advance_dynamic_quest_stage(pname, guest_entry, quest, detail=fb)
@@ -1656,6 +1685,10 @@ class ProgressionAndQuestsMixin:
         if role == 'mediation_verdict':
             disps = list(quest.get('disputants') or ('Party A', 'Party B'))
             def _rule(mode, align_d, deed_k):
+                if admission.paused(self, pname):
+                    return
+                if mode == 'bribed':
+                    quest['credit_reward'] = int(quest.get('credit_reward', 200)) + 150
                 prec = self._ensure_player(pname, mark_dirty=True)
                 prec['alignment'] = max(0, min(100, int(prec.get('alignment', 50)) + align_d))
                 quest['alignment_delta'] = align_d
@@ -1664,6 +1697,8 @@ class ProgressionAndQuestsMixin:
                     faction_id=quest.get('faction_id', ''), alignment_delta=align_d,
                     summary=f"Ruled '{mode}' between {disps[0]} and {disps[1]}.", rng=self.rng,
                 )
+                if (prec.get('destiny') or {}).get('id'):
+                    destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
                 self._handle_dynamic_quest_turnin(pname, guest_entry, quest, resolution=mode)
             menu_spec = {
                 'button': 'Mediate',
@@ -1679,12 +1714,14 @@ class ProgressionAndQuestsMixin:
             self.send_remote_menu(int(cid), menu_spec, [
                 lambda: _rule('peace_brokered', 8, 'peace_brokered'),
                 lambda: _rule('partisan_ruling', 0, 'meaningful_quest'),
-                lambda: (setattr(quest, '__setitem__', ('credit_reward', int(quest.get('credit_reward', 200)) + 150)) if False else quest.__setitem__('credit_reward', int(quest.get('credit_reward', 200)) + 150), _rule('bribed', -10, 'bribed'))[1],
+                lambda: _rule('bribed', -10, 'bribed'),
             ])
             return
 
         # Default: Dark Force Nexus purification vs siphon
         def _nexus_pick(cleanse: bool):
+            if admission.paused(self, pname):
+                return
             prec = self._ensure_player(pname, mark_dirty=True)
             ad = 10 if cleanse else -10
             dk = 'light_cleanse' if cleanse else 'dark_siphon'
@@ -1697,6 +1734,8 @@ class ProgressionAndQuestsMixin:
                 faction_id=quest.get('faction_id', ''), alignment_delta=ad,
                 summary=f"{'Cleansed' if cleanse else 'Siphoned'} Force Nexus on {self.zone.planet}.", rng=self.rng,
             )
+            if (prec.get('destiny') or {}).get('id'):
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
             self._advance_dynamic_quest_stage(pname, guest_entry, quest, detail=f"Nexus {'cleansed' if cleanse else 'siphoned'}.")
 
         menu_spec = {
@@ -1712,6 +1751,8 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(int(cid), menu_spec, [lambda: _nexus_pick(True), lambda: _nexus_pick(False)])
 
     def _accept_dynamic_quest(self, pname: str, guest_entry: dict, quest: dict):
+        if admission.service_blocked(self, pname):
+            return False
         prec = self._ensure_player(pname, mark_dirty=True)
         quests = list(prec.get('active_dynamic_quests') or [])
         orig_qid = str(quest.get('qid') or quest.get('id') or '')
@@ -1760,6 +1801,7 @@ class ProgressionAndQuestsMixin:
             if fd.get('ok'):
                 self._dirty_players.add(pname)
                 self._save_players(names=[pname])
+                destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
                 self._say(f"[FINAL DESTINY] {pname}: Climactic confrontation active - Destiny Point stays unspent this fight!")
         if hasattr(self, '_leads_on_progress') and not qcopy.get('faction_induction_id'):
             self._leads_on_progress(pname, guest_entry, quest=qcopy)
@@ -1789,7 +1831,7 @@ class ProgressionAndQuestsMixin:
         return True
 
     def _complete_dynamic_quest(self, pname: str, guest_entry: dict, quest: dict, resolution: str = 'standard'):
-        if quest.get('completed'):
+        if quest.get('completed') or admission.paused(self, pname):
             return False
         prec = self._ensure_player(pname, mark_dirty=True)
         cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
@@ -1837,11 +1879,13 @@ class ProgressionAndQuestsMixin:
             if rep_amt > 0:
                 rep_amt = int(round(rep_amt * 1.20))
 
-        xp_got = 0
+        award = rewards.Reward(xp_amt, cr_amt)
+        item_note = ', No Bonus Gear'
         if guest_entry is not None:
-            xp_got = self._grant_xp_and_credits(guest_entry, xp_amt, cr_amt)
+            award = rewards.grant(self, guest_entry, xp_amt, cr_amt, expected=pname)
             if grant_item and item_tpl and not is_unique_item(item_tpl):
-                self._give_item_to_guest(tref, item_tpl)
+                delivered = self._give_item_to_guest(tref, item_tpl, expected_name=pname)
+                item_note = f', Item={item_tpl}' if delivered else ', Gear delivery unconfirmed'
             if resolution != 'false_accuse' and getattr(self, 'craft_mgr', None) is not None:
                 self.craft_mgr.grant_salvage_core(pname, 'salvage_core_t1', 1)
                 planet = getattr(self.zone, 'planet', 'Dantooine') or 'Dantooine'
@@ -1870,12 +1914,6 @@ class ProgressionAndQuestsMixin:
         cur_align = int(prec.get('alignment', 50))
         new_align = max(0, min(100, cur_align + align_d))
         prec['alignment'] = new_align
-        if guest_entry is not None and align_d != 0:
-            try:
-                self._sandbox_op('set_alignment', tref, new_align)
-                self._synced_align[pname] = new_align
-            except RuntimeError:
-                pass
 
         quest['completed'] = True
         prec['quests_completed'] = int(prec.get('quests_completed') or 0) + 1
@@ -1914,15 +1952,19 @@ class ProgressionAndQuestsMixin:
         if ful and ful.get('applied_now') and ful.get('destiny') is not None:
             dspec = ful['destiny']
             self._say(f"[DESTINY FULFILLED] {pname}: {dspec.name} ({dspec.reward_summary})!")
+        if (prec.get('destiny') or {}).get('id'):
+            destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
         self._dirty_players.add(pname)
         self._despawn_dynamic_quest_props(str(quest.get('qid') or quest.get('id') or ''))
         self._sync_player_dynamic_journals(pname, guest_entry=guest_entry, notify=True)
-        self._save_players()
+        if guest_entry is not None and align_d and not (ind_fid and ind_fid in factions_mod.FACTION_BY_ID):
+            alignment.commit(self, pname, guest_entry, prec)
+        else:
+            self._save_players()
         tag_lbl = '[BOTCHED ARBITRATION]' if resolution == 'false_accuse' else '[CONTRACT COMPLETE]'
-        item_note = f", Item={item_tpl}" if grant_item else ', No Bonus Gear'
         self._say(
             f"{tag_lbl} {pname} resolved '{quest.get('title')}': "
-            f"+{xp_got or xp_amt} XP, +{cr_amt} cr{item_note}, {rep_amt:+d} Rep({fid or 'Local'}), "
+            f"{award.summary}{item_note}, {rep_amt:+d} Rep({fid or 'Local'}), "
             f"{inf_amt:+d} Influence, Opinion({patron})={opinions[patron]}, Align={new_align}."
         )
         self._dispatch_quest_beat_voice(
@@ -1964,6 +2006,8 @@ class ProgressionAndQuestsMixin:
         return f'{num}. {title}{tail}'
 
     def _open_job_board_menu(self, cid: int, pname: str, guest_entry: dict, *, refresh: bool = False):
+        if admission.held(self, pname) or admission.service_blocked(self, pname):
+            return False
         if hasattr(self, '_lead_note_for_npc') and isinstance(getattr(self, 'quest_broker', None), dict):
             self._lead_note_for_npc(pname, self.quest_broker, guest_entry)
         prec = self._ensure_player(pname)
@@ -2028,6 +2072,8 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(cid, spec, actions)
 
     def _apply_starting_world(self, pname: str, guest_entry: dict, raw_zone: str, *, allow_already_chosen: bool = False):
+        if admission.service_blocked(self, pname):
+            return False
         prec = self._ensure_player(pname, mark_dirty=True)
         if prec.get('origin_chosen') and not allow_already_chosen:
             return False
@@ -2068,17 +2114,73 @@ class ProgressionAndQuestsMixin:
         return True
 
     def _apply_background(self, pname: str, guest_entry: dict, raw_bg: str, *, skill_pick: str = '', allow_change: bool = False):
+        if admission.service_blocked(self, pname):
+            return {'ok': False, 'reason': 'transit_blocked', 'message': ''}
         prec = self._ensure_player(pname, mark_dirty=True)
         res = origins_mod.apply_background(prec, raw_bg, skill_pick=skill_pick, allow_change=allow_change)
         if res.get('ok'):
             self._dirty_players.add(pname)
             self._save_players()
+            res['engine_sync'] = origins_mod.sync_origin_to_engine(self, pname, guest_entry)
             self._say(f"[BACKGROUND] {pname}: {res['message']}")
         elif res.get('message'):
             self._say(f"[BACKGROUND] {pname}: {res['message']}")
         return res
 
+    def _open_background_skill_pick_menu(self, cid: int, pname: str, guest_entry: dict, background_id: str, page: int = 0):
+        if admission.service_blocked(self, pname):
+            return False
+        spec_bg = origins_mod.resolve_background(background_id)
+        if spec_bg is None:
+            return False
+        if spec_bg.background_id == 'insurgent':
+            candidates = ['stealth', 'computeruse']
+        else:
+            candidates = [sk for sk in origins_mod.KOTOR_SKILLS if sk not in spec_bg.skills]
+        page_size = 4
+        total_pages = max(1, (len(candidates) + page_size - 1) // page_size)
+        cur_page = int(page) % total_pages
+        chunk = candidates[cur_page * page_size:(cur_page + 1) * page_size]
+        rows = []
+        actions = []
+        for idx, sk in enumerate(chunk, 1):
+            label = origins_mod.SKILL_LABELS.get(sk, sk)
+            rows.append(f"{idx}. {label} (+Proficiency)"[:64])
+            actions.append(
+                lambda p=pname, g=guest_entry, bid=spec_bg.background_id, pick=sk: self._apply_background(
+                    p, g, bid, skill_pick=pick
+                )
+            )
+        if total_pages > 1:
+            next_page = (cur_page + 1) % total_pages
+            rows.append(f"{len(rows) + 1}. More Skills ({next_page + 1}/{total_pages})"[:64])
+            actions.append(
+                lambda c=cid, p=pname, g=guest_entry, bid=spec_bg.background_id, np=next_page:
+                self._open_background_skill_pick_menu(c, p, g, bid, page=np)
+            )
+        if len(rows) < 5:
+            rows.append(f"{len(rows) + 1}. < Back to Backgrounds"[:64])
+            actions.append(
+                lambda c=cid, p=pname, g=guest_entry: self._open_background_menu(c, p, g, page=0)
+            )
+        base_txt = ' + '.join(origins_mod.SKILL_LABELS.get(s, s) for s in spec_bg.skills[:1]) if spec_bg.background_id == 'insurgent' else ' + '.join(origins_mod.SKILL_LABELS.get(s, s) for s in spec_bg.skills)
+        desc_lines = [
+            f"Background: {spec_bg.name} ({spec_bg.feature})",
+            f"Included: {base_txt}.",
+            "Choose your second proficient skill (+2 at Lv1 to +6 at Lv17+):",
+        ]
+        spec = settings_page._validate_spec({
+            'button': 'Origin Skill',
+            'title': f"{spec_bg.name.upper()}: PICK SKILL ({cur_page + 1}/{total_pages})"[:40],
+            'text': settings_page._wrap_desc(desc_lines, width=44)[:1990],
+            'rows': rows,
+            'back': 'Later',
+        })
+        return self.send_remote_menu(cid, spec, actions)
+
     def _open_background_menu(self, cid: int, pname: str, guest_entry: dict, page: int = 0):
+        if admission.service_blocked(self, pname):
+            return False
         prec = self._ensure_player(pname, mark_dirty=True)
         origins_mod.ensure_origin_fields(prec)
         if not prec.get('background_offered'):
@@ -2097,7 +2199,15 @@ class ProgressionAndQuestsMixin:
             if bg.needs_free_pick:
                 sk_txt = f"{sk_txt} + Pick"
             rows.append(f"{idx}. {bg.name} ({sk_txt})"[:64])
-            actions.append(lambda p=pname, g=guest_entry, bid=bg.background_id: self._apply_background(p, g, bid))
+            if bg.needs_free_pick or bg.background_id == 'insurgent':
+                actions.append(
+                    lambda c=cid, p=pname, g=guest_entry, bid=bg.background_id:
+                    self._open_background_skill_pick_menu(c, p, g, bid, page=0)
+                )
+            else:
+                actions.append(
+                    lambda p=pname, g=guest_entry, bid=bg.background_id: self._apply_background(p, g, bid)
+                )
         next_page = (cur_page + 1) % total_pages
         rows.append(f"{len(chunk) + 1}. More Backgrounds ({next_page + 1}/{total_pages})"[:64])
         actions.append(lambda c=cid, p=pname, g=guest_entry, np=next_page: self._open_background_menu(c, p, g, page=np))
@@ -2118,6 +2228,8 @@ class ProgressionAndQuestsMixin:
         return bool(self._open_background_menu(cid, pname, guest_entry, page=0))
 
     def _choose_destiny(self, pname: str, guest_entry: dict | None, destiny_id: str, *, secret: bool = False) -> dict:
+        if admission.service_blocked(self, pname):
+            return {'ok': False, 'reason': 'transit_blocked', 'message': ''}
         prec = self._ensure_player(pname, mark_dirty=True)
         lvl = self._effective_level(guest_entry) if guest_entry is not None else max(1, int(prec.get('last_level') or 1))
         if secret:
@@ -2127,6 +2239,7 @@ class ProgressionAndQuestsMixin:
         if res.get('ok'):
             self._dirty_players.add(pname)
             self._save_players(names=[pname])
+            res['engine_sync'] = destiny_mod.sync_destiny_to_engine(self, pname, guest_entry)
         if res.get('message'):
             if guest_entry is not None:
                 self._say_to_player(pname, guest_entry, f"[DESTINY] {pname}: {res['message']}")
@@ -2263,6 +2376,8 @@ class ProgressionAndQuestsMixin:
         self.send_remote_menu(cid, spec, actions)
 
     def _resolve_murder_verdict(self, pname: str, guest_entry: dict, quest: dict, suspect_idx: int, mode: str = 'accuse'):
+        if admission.paused(self, pname):
+            return False
         if quest.get('completed'):
             self._say(f"{pname}: case '{quest.get('title')}' is already closed.")
             return False
@@ -2354,10 +2469,12 @@ class ProgressionAndQuestsMixin:
     def _assign_or_turn_in_bounty(self, guest_entry):
         g = guest_entry.get('guest') or {}
         gname = g.get('name') or guest_entry.get('name')
+        if admission.service_blocked(self, gname):
+            return dict(assigned=False, reason='transit_blocked')
         prec = self._ensure_player(gname)
         q = prec.get('active_quest')
         if q and q.get('kills', 0) >= q.get('target', 3):
-            xp_got = self._grant_xp_and_credits(guest_entry, 650, 300)
+            award = rewards.grant(self, guest_entry, 650, 300)
             prec['quests_completed'] += 1
             prec['active_quest'] = None
             if not prec.get('composed_title'):
@@ -2368,7 +2485,7 @@ class ProgressionAndQuestsMixin:
                 elif prec['faction'] == 'sith' and prec['quests_completed'] >= 4:
                     prec['rank'] = 'Sith Marauder'
             self._save_players()
-            self._say(f"[BOUNTY COMPLETE] {gname} earned {xp_got} XP, 300 cr — Rank: {prec['rank']}!")
+            self._say(f"[BOUNTY COMPLETE] {gname} {award.summary} — Rank: {prec['rank']}!")
             return dict(completed=True, rank=prec['rank'])
         if q:
             self._say(f"{gname}, bounty active: {q['title']} ({q['kills']}/{q['target']} kills).")

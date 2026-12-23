@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from .. import dynamic_quests as dq_mod
+from ..mmo_server import admission, profile_refresh
 
 
 # The only `!` lines the server answers: chat channels between players, and the replies the game's own menu
@@ -156,6 +157,8 @@ class ChatDispatchMixin:
 
         now = time.monotonic()
         for speaker, guest, msg in parsed_entries:
+            if admission.held(self, speaker) or admission.service_blocked(self, speaker):
+                continue
             mlow = msg.lower()
             if mlow.startswith('/w '):
                 msg = '!w ' + msg[3:]
@@ -236,6 +239,10 @@ class ChatDispatchMixin:
                     continue
                 is_bound = hasattr(actions, 'player_name') and hasattr(actions, 'created_at')
                 if is_bound:
+                    # The native client sends a row index. A click already in this batch
+                    # cannot have been made on a party menu we just opened.
+                    if getattr(actions, 'menu_kind', '') == 'strike_party' and actions.created_at >= now:
+                        continue
                     if actions.player_name and actions.player_name.lower() != speaker.lower():
                         # Bound to another player (e.g. stale reused cid) -> drop mismatching cid entry
                         if isinstance(menu_key, int):
@@ -277,7 +284,8 @@ class ChatDispatchMixin:
                 if 0 <= pick_idx < len(actions):
                     fn = actions[pick_idx]
                     if callable(fn):
-                        fn()
+                        with profile_refresh.action(self, speaker, guest):
+                            fn()
                 continue
 
             if vlow == '!_startzone':
@@ -418,10 +426,10 @@ class ChatDispatchMixin:
             cid = guest.get('id')
             tref = str(int(cid)) if cid is not None else speaker
             try:
-                self._sandbox_op(
-                    'move', tref,
-                    f'{float(gpos[0]):.2f}', f'{float(gpos[1]):.2f}', f'{float(gpos[2]):.2f}', 9999,
-                )
+                res = self._sandbox_op('rest', tref)
+                if isinstance(res, dict) and res.get('rested') is False:
+                    self._say(f"{speaker}: you can't rest while in combat or with enemies nearby!")
+                    return
                 self._give_item_to_guest(tref, 'g_i_medeqpmnt01')
                 self._rest_cd[speaker] = now + 30.0
                 self._say(f"[REST] {speaker} recovered full vitality at hub_plaza and packed a spare Medpac.")

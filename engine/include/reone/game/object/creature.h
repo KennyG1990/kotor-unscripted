@@ -22,7 +22,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <deque>
+#include <limits>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -40,8 +43,10 @@
 #include "reone/system/timer.h"
 
 #include "../d20/attributes.h"
+#include "../d20/empower.h"
 #include "../d20/itemattributes.h"
 #include "../d20/sw5erules.h"
+#include "../d20/tacticalabilities.h"
 #include "../object.h"
 #include <unordered_map>
 
@@ -215,6 +220,8 @@ public:
     void setWalkRate(int rate) { _walkRate = rate; }
     float creaturePersonalSpace() const { return _creaturePersonalSpace; }
     CreatureSize size() const { return _size; }
+    void setSize(CreatureSize size) { _size = size; }
+    bool isLargeOrSmaller() const { return static_cast<int>(_size) <= static_cast<int>(CreatureSize::Large); }
     CreatureAttributes &attributes() { return _attributes; }
     const CreatureAttributes &attributes() const { return _attributes; }
     ItemAttributes &itemAttributes() { return _itemAttributes; }
@@ -505,6 +512,7 @@ public:
      * an equipped item's properties or model changed (an upgrade assembled).
      */
     void refreshEquippedItems();
+    void syncUnarmouredImplantProperties();
 
     std::shared_ptr<Item> getEquippedItem(int slot) const;
     CreatureWieldType getWieldType() const;
@@ -782,35 +790,89 @@ public:
 
     /**
      * What spell costs this creature in force points (spells.2da forcepoints,
-     * forceadjust.2da; under Force Body, only its force point share).
+     * forceadjust.2da; under Force Body, only its force point share),
+     * including any qualifying armed FORCE-4 empower surcharge.
      */
     int forcePowerCost(const Spell &spell) const;
+    int forcePowerCostForMask(const Spell &spell, uint8_t appliedMask) const;
     /** Under Force Body, the share of a cost paid in force points (and again in hit points). */
     int forceBodyShare(int cost) const;
     bool canAffordForcePower(const Spell &spell) const;
+    bool canAffordForcePowerForMask(const Spell &spell, uint8_t appliedMask) const;
     /** Pays for a power at the start of its cast; never fails, clamps at 0. */
     void spendForcePoints(const Spell &spell);
+    void spendForcePointsForMask(const Spell &spell, uint8_t appliedMask);
     /**
      * The cast of \p spell has begun: its force point cost is recorded as the
      * charge stands now, whether or not this cast pays it (an item or cheat
      * cast does not). GetSpellForcePointCost reads the recorded cost.
      */
     void recordSpellForcePointCost(const Spell &spell);
+    void recordSpellForcePointCostForMask(const Spell &spell, uint8_t appliedMask);
     /** The cost recorded by the last cast of \p spell, if that was the last cast recorded. */
     std::optional<int> recordedSpellForcePointCost(SpellType spell) const;
 
     // COMBAT-2: the one place an attack or save roll's edge is decided.
     // No edge unless something grants one, so plain rolls are unchanged.
-    sw5e::Edge edgeFor(sw5e::RollKind kind, const Object *opponent = nullptr) const;
+    struct EdgeSources {
+        bool advantage {false};
+        bool disadvantage {false};
+    };
+    EdgeSources edgeSourcesFor(
+        sw5e::RollKind kind,
+        const Object *opponent = nullptr,
+        int savingThrow = 0,
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        bool isFearSave = false) const;
+    sw5e::Edge edgeFor(
+        sw5e::RollKind kind,
+        const Object *opponent = nullptr,
+        int savingThrow = 0,
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        bool isFearSave = false) const;
     void grantEdge(sw5e::RollKind kind, sw5e::Edge edge, float seconds);
     void clearEdgeGrants() { _edgeGrants.clear(); }
     const std::vector<sw5e::EdgeGrant> &edgeGrants() const { return _edgeGrants; }
+
+    // COMBAT-2: single re-roll / bonus-die / turn-outcome hook registration.
+    int registerRollHook(sw5e::RollHookFn hook);
+    bool unregisterRollHook(int hookId);
+    void clearRollHooks();
+    size_t rollHookCount() const { return _rollHooks.size(); }
+    sw5e::RollHookResult applyRollHooks(
+        sw5e::RollKind kind,
+        const sw5e::D20Roll &initialRoll,
+        const Object *opponent = nullptr,
+        int savingThrow = 0,
+        int modifier = 0,
+        int targetNumber = 0,
+        bool currentlyPassing = false,
+        bool criticalThreat = false,
+        bool hostileRoll = true,
+        bool suppressStyleReroll = false,
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        bool isFearSave = false) const;
+
+    // COMBAT-2: single-slot caster concentration.
+    void beginConcentration(
+        int32_t spellId,
+        std::vector<uint32_t> targetIds = {},
+        bool lingering = false,
+        bool refocusedAvailable = false);
+    void addConcentrationTarget(uint32_t targetId);
+    void endConcentration(const char *reason = nullptr);
+    bool isConcentrating() const { return _concentration.spellId >= 0; }
+    int32_t concentrationSpellId() const { return _concentration.spellId; }
+    const std::vector<uint32_t> &concentrationTargetIds() const { return _concentration.targetIds; }
+    bool concentrationLingering() const { return _concentration.lingering; }
+    bool concentrationRefocusedAvailable() const { return _concentration.refocusedAvailable; }
+    bool checkConcentrationOnDamage(int damage);
 
     // COMBAT-2: one reaction per 3 s round. Refused while spent, while
     // debilitated (stunned), when dead, when the trigger was itself a
     // reaction, and for a dead or plot-flagged trigger.
     bool reactionReady() const;
-    bool tryConsumeReaction(const Object *trigger = nullptr, bool triggerFromReaction = false);
+    bool tryConsumeReaction(const Object *trigger = nullptr, bool triggerFromReaction = false) const;
     float reactionCooldown() const { return _reactionCooldown; }
 
     // COND-1 slowed levels (SW5e): every live slowed source adds its levels,
@@ -818,7 +880,7 @@ public:
     // bonuses; level 4 roots. Each source keeps its own duration. Returns
     // false, applying nothing, for a plot-flagged or dead creature.
     int slowedLevel() const;
-    bool applySlowedLevels(int levels, float seconds);
+    bool applySlowedLevels(int levels, float seconds, const std::shared_ptr<Object> &source = nullptr);
     static float slowedSpeedCut(int level);
 
     // COND-1 Shocked (SW5e Player's Handbook): no reactions, and an instant
@@ -829,8 +891,35 @@ public:
     float shockedSecondsLeft() const { return _shockedSeconds; }
     bool applyShocked(float seconds);
     void onInstantAbilityUsed();
-    bool attackRoundForfeitPending() const { return _attackRoundForfeit; }
+    bool attackRoundForfeitPending() const { return _attackRoundForfeit || _commanderAttackForfeit; }
     bool consumeAttackRoundForfeit() const;
+    void setCommanderAttackForfeit(bool forfeit = true) { _commanderAttackForfeit = forfeit; }
+
+    // COND-1 Exhaustion (SW5e Player's Handbook, 6 cumulative levels) & Restrained:
+    // L1 skill dis, L2 +1 slowed level, L3 attack/save dis, L4 max HP halved,
+    // L5 4 slowed levels, L6 downed (co-op allies) or death. Long Rest -1 level.
+    static constexpr int kMaxExhaustionLevel = 6;
+    int exhaustionLevel() const { return _exhaustionLevel; }
+    int exhaustionSlowedLevels() const;
+    bool applyExhaustionLevels(int levels);
+    bool removeExhaustionLevels(int levels);
+    void clearExhaustion();
+    void restoreExhaustionLevel(int level);
+    bool applyRestrained(
+        float seconds,
+        const std::shared_ptr<Object> &source = nullptr,
+        int32_t spellId = -1,
+        const RepeatSaveSpec *repeatSave = nullptr);
+
+    // COND-1 crowd-control diminishing returns. On the Persistent Galaxy (sandbox) host,
+    // a boss-like creature, or a guest player hit by another guest player,
+    // takes each category in full, then for half, then not at all until 18 s
+    // pass with none landing. Story and friend co-op keep vanilla durations.
+    bool crowdControlDiminishes(uint32_t sourceId) const;
+    /** Count one landed `category` (tactical_abilities::CcCategory) and return what it lasts. */
+    float diminishCrowdControl(int category, float baseSec);
+    int ccRecentCount(int category) const;
+    float ccWindowLeft(int category) const;
 
     // COMBAT-2: the rest signal and the pools it refills. The short-rest
     // count only runs for a creature that has a pool.
@@ -839,14 +928,186 @@ public:
     int restCount(sw5e::RestKind kind) const { return kind == sw5e::RestKind::Short ? _shortRests : _longRests; }
     bool hostileWithin(float meters) const;
     void setChargePool(const std::string &id, int max, sw5e::RestKind refill, int refillAmount);
-    bool spendCharge(const std::string &id, int count = 1);
+
+    /** COMBAT-3: Superiority pool sync, save DCs, armed maneuvers, and reactions. */
+    void syncSuperiorityPool();
+    int superiorityMartialLevel() const;
+    int maneuverAbilityModifier(bool physical) const;
+    int maneuverSaveDC(bool physical) const;
+
+    void armManeuver(int spellId, float seconds);
+    int armedManeuver() const { return _armedManeuverSeconds > 0.0f ? _armedManeuverSpellId : 0; }
+    int consumeArmedManeuver();
+
+    bool isReactionManeuverReady(int spellId) const {
+        return _reactionManeuverSpellId > 0 && _reactionManeuverSpellId == spellId;
+    }
+    int readyReactionManeuver() const {
+        return _reactionManeuverSpellId;
+    }
+    void setReactionManeuverReady(int spellId);
+    void clearReactionManeuver();
+
+    void markDistracted(uint32_t byCreatureId, float seconds);
+    bool isCurrentlyDistracted() const { return _distractedSeconds > 0.0f && _distractedById != 0; }
+    bool isDistractedFor(const Creature &attacker) const;
+    bool consumeDistractedFor(const Creature &attacker) const;
+
+    void recordLandedManeuver(int spellId, uint32_t targetId);
+    int lastLandedManeuverSpellId() const { return _lastLandedManeuverTtl > 0.0f ? _lastLandedManeuverSpellId : 0; }
+    uint32_t lastLandedManeuverTargetId() const { return _lastLandedManeuverTtl > 0.0f ? _lastLandedManeuverTargetId : 0; }
+
+    /** COMBAT-3: Parry reaction reduction; runs after immunity/resistance/reduction. */
+    int tryApplyParryReaction(int incomingDamage, const Object *attacker);
+    bool spendCharge(const std::string &id, int count = 1) const;
     bool removeChargePool(const std::string &id);
     const sw5e::ChargePool *chargePool(const std::string &id) const;
+
+    /** COMBAT-5: SW5e Luck, Inspiring Leader, and Fanatic bonus attack state. */
+    void syncCombat5Pools();
+    void resetCombat5State();
+    float luckLockoutRemaining() const { return _luckLockoutSeconds; }
+    bool isLuckLocked() const { return _luckLockoutSeconds > 0.0f; }
+    void startLuckLockout(float seconds) const { _luckLockoutSeconds = std::max(_luckLockoutSeconds, std::max(0.0f, seconds)); }
+    bool inspiringLeaderReceivedSinceRest() const { return _inspiringLeaderReceivedSinceRest; }
+    void setInspiringLeaderReceivedSinceRest(bool used) { _inspiringLeaderReceivedSinceRest = used; }
+    bool critKillBonusAttackReady() const { return _critKillBonusAttackCooldown <= 0.0f; }
+    bool tryConsumeCritKillBonusAttack();
+    void setForcedNextD20(int d20) const { _forcedNextD20 = (d20 >= 1 && d20 <= 20) ? d20 : 0; }
+    int forcedNextD20() const { return _forcedNextD20; }
+    sw5e::D20Roll rollD20ForCombat(sw5e::Edge edge) const;
     const std::vector<sw5e::ChargePool> &chargePools() const { return _chargePools; }
     /** Restore pools as saved: invalid entries are dropped, current is clamped to max. */
     void setChargePools(const std::vector<sw5e::ChargePool> &pools);
     /** The pools a saved creature record carries (its optional COOPChargePools list), unvalidated. */
     static std::vector<sw5e::ChargePool> chargePoolsFromSave(const resource::Gff &gff);
+
+    /** COMBAT-4: SW5e Fighting Styles & Masteries state and equipment helpers. */
+    bool isSingleWeaponWield() const;
+    bool isTwoHandedMeleeWeapon(const Item *weapon) const;
+    sw5e::ArmorWeight equippedArmorWeight() const;
+    bool isWearingMediumOrHeavyArmor() const;
+    bool isWearingLightOrNoArmor() const;
+    void setStyleMark(sw5e::StyleMarkKind kind, uint32_t targetId, float seconds);
+    void clearStyleMark();
+    bool isStyleMarkActive(sw5e::StyleMarkKind kind, const Object *opponent = nullptr) const;
+    int defenseStyleMarkReduction(const Object *attacker) const;
+    int equilibriumMarkBonus(const Object *opponent) const;
+    bool hasForcedMovementSaveAdvantage() const;
+    void setDuelistFeint(uint32_t targetId, float seconds);
+    bool duelistFeintActiveFor(const Object *opponent) const;
+    bool consumeDuelistFeintFor(const Object *opponent) const;
+    bool duelistRerollReady() const { return !isDead() && !isDebilitated() && _duelistRerollCooldown <= 0.0f; }
+    bool tryConsumeDuelistReroll() const;
+    bool gwmRepeatReady() const { return !isDead() && !isDebilitated() && _gwmRepeatCooldown <= 0.0f; }
+    bool tryConsumeGwmRepeat();
+    void validateStyleStateForEquipment();
+    void resetCombat4State();
+
+    /** PROG-1: Non-Force Level 30-50 Class Capstones & SW5e Ability Capstone Feats. */
+    bool canUseFoeSlayer() const;
+    int tryConsumeFoeSlayerBonus() const;
+    void syncProg1Pools();
+    void resetProg1State();
+
+    /** COMBAT-6: Weapon-Focus timed riders & Class Improvements (Steady Aim, Channel, Second Wind). */
+    void syncCombat6Pools();
+    void resetCombat6State();
+    void setNextIncomingAttackAdvantage(float seconds);
+    bool hasNextIncomingAttackAdvantage() const { return !isDead() && _nextIncomingAttackAdvantageSeconds > 0.0f; }
+    float nextIncomingAttackAdvantageSeconds() const { return _nextIncomingAttackAdvantageSeconds; }
+    bool consumeNextIncomingAttackAdvantage() const;
+    void setNextAttackDisadvantage(float seconds);
+    bool hasNextAttackDisadvantage() const { return !isDead() && _nextAttackDisadvantageSeconds > 0.0f; }
+    float nextAttackDisadvantageSeconds() const { return _nextAttackDisadvantageSeconds; }
+    bool consumeNextAttackDisadvantage() const;
+    void recordVoluntaryMovement();
+    bool movedRecentlyForSteadyAim() const { return _recentMoveBlockSeconds > 0.0f; }
+    float recentMoveBlockSeconds() const { return _recentMoveBlockSeconds; }
+    void activateSteadyAim(float seconds);
+    bool hasSteadyAimAdvantage() const { return !isDead() && _steadyAimAdvSeconds > 0.0f; }
+    bool consumeSteadyAimAdvantage() const;
+    bool isSteadyAimRooted() const { return !isDead() && _steadyAimRootSeconds > 0.0f; }
+    float steadyAimRootSeconds() const { return _steadyAimRootSeconds; }
+
+    /** FOE-1: Creature trait package flags and healing-block timer. */
+    void setPackTactics(bool value) { _packTactics = value; }
+    bool hasPackTactics() const { return _packTactics; }
+    void setPermanentHealBlock(bool value) { _permanentHealBlock = value; }
+    bool permanentHealBlock() const { return _permanentHealBlock; }
+    void applyHealBlock(float seconds) {
+        _healBlockSeconds = std::max(_healBlockSeconds, std::max(0.0f, seconds));
+    }
+    bool isHealBlocked() const { return _permanentHealBlock || _healBlockSeconds > 0.0f; }
+    void setHalfDamageWhenBloodied(bool value) { _halfDamageWhenBloodied = value; }
+    bool halfDamageWhenBloodied() const { return _halfDamageWhenBloodied; }
+
+    /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
+    struct ShatterpointTarget {
+        uint32_t id {0};
+        sw5e::ShatterpointKind kind {sw5e::ShatterpointKind::None};
+        int remainingAttacks {0};
+    };
+    struct ShatterpointState {
+        sw5e::ShatterpointKind kind {sw5e::ShatterpointKind::None};
+        uint32_t targetId {0};
+        std::vector<ShatterpointTarget> targets;
+        int remainingAttacks {0};
+        float seconds {0.0f};
+        bool lingering {false};
+    };
+    void setShatterpoint(sw5e::ShatterpointKind kind, uint32_t targetId, int remainingAttacks, float seconds);
+    void addShatterpointTarget(uint32_t targetId, sw5e::ShatterpointKind kind, int remainingAttacks);
+    void clearShatterpoint();
+    const ShatterpointState &shatterpointState() const { return _shatterpoint; }
+    bool hasShatterpointAdvantageOn(const Object *opponent) const;
+    bool hasRevealShatterpointDebuffOn(const Creature &attacker) const;
+    bool consumeShatterpointAttackOn(const Object *opponent) const;
+    bool hasBeaconOfHope() const;
+    void resetForce2State();
+
+    /** FORCE-4: SW5e Force-Empowered Casting toggle mask & active cast tracking. */
+    uint8_t armedEmpowerMask() const { return _armedEmpowerMask; }
+    bool isEmpowerArmed(empower::Option opt) const { return (_armedEmpowerMask & empower::bit(opt)) != 0; }
+    void setArmedEmpowerMask(uint8_t mask, bool broadcast = true);
+    bool toggleEmpowerOption(empower::Option opt, bool bypassOwnership = false);
+    void disarmEmpowerMask(uint8_t mask);
+    uint32_t beginEmpowerCast(int32_t spellId, uint8_t appliedMask, uint32_t primaryTargetId);
+    bool isEmpowerExtendedCast(uint32_t castSerial, int32_t spellId) const;
+    void markEmpowerExtendedApplied(uint32_t castSerial);
+    bool wasEmpowerExtendedApplied(uint32_t castSerial) const;
+    bool tryConsumeHeightenedDisadvantage(uint32_t castSerial, int32_t spellId, uint32_t targetId) const;
+    bool tryConsumeSeekingReroll(uint32_t castSerial, int32_t spellId) const;
+    bool resolveSpellAttackRoll(
+        const Creature &target,
+        int attackBonus,
+        uint32_t castSerial = 0,
+        int32_t spellId = -1) const;
+    void resetForce4State();
+
+    /** FORCE-3: SW5e Guardian Auras & Guardian Guard state. */
+    uint32_t guardianGuardTargetId() const { return _guardianGuardTargetId; }
+    void setGuardianGuardTarget(uint32_t targetId) { _guardianGuardTargetId = targetId; }
+    bool hasAuraOfConviction() const;
+    int auraHatredBonus() const;
+    int auraPresenceBonus() const;
+    bool hasAuraOfWarding() const;
+    bool hasActiveGuardianAura() const;
+    int tryConsumeAuraHatredBonus() const;
+    float protectionRedirectCooldown() const { return _protectionRedirectCooldown; }
+    void markProtectionRedirected() const { _protectionRedirectCooldown = sw5e::kRoundSeconds; }
+    int consumeConquestAuraDelta(int rawDamage) const;
+    void recordSpellSaveHalved(uint32_t spellId) const;
+    bool consumeSpellSaveHalved(uint32_t spellId) const;
+    void clearSpellSaveHalved(uint32_t spellId) const;
+    void forceGuardianAuraPulse();
+    bool hasGuardianAuraMember(uint32_t id) const { return _guardianAuraMembers.count(id) > 0; }
+    void setGuardianAuraMembers(std::set<uint32_t> members) { _guardianAuraMembers = std::move(members); }
+    void clearGuardianAuraMembers() { _guardianAuraMembers.clear(); }
+    void setGuardianAuraProjected(bool on) { _guardianAuraProjected = on; }
+    bool guardianAuraProjected() const { return _guardianAuraProjected; }
+    void clearGuardianAuraVisual();
+    void resetForce3State();
 
     // Wave 2 COMBAT-1 & FORCE-1 state
     float abilityCooldownRemaining(int spellId) const;
@@ -889,12 +1150,72 @@ public:
     /** Shift GoodEvil by delta, kept within 0..100. */
     void adjustGoodEvil(int delta);
     void setGoodEvil(int value);
+    void setGoodEvilQuiet(int value);
     int darkSideStage() const;
+    int lightSideStage() const;
+
+    /** ALIGN-1: SW5e Tier V Alignment Boon lifetime state & sync. */
+    sw5e::LightTier5Boon lightTier5Boon() const { return _lightTier5Boon; }
+    sw5e::DarkTier5Boon darkTier5Boon() const { return _darkTier5Boon; }
+    uint16_t alignMasterySpell() const { return _alignMasterySpell; }
+    void setAlignmentTier5Boons(
+        sw5e::LightTier5Boon lightBoon,
+        sw5e::DarkTier5Boon darkBoon,
+        uint16_t masterySpell = 0);
+    bool hasActiveLightTier5Boon(sw5e::LightTier5Boon boon) const;
+    bool hasActiveDarkTier5Boon(sw5e::DarkTier5Boon boon) const;
+    bool ensureTier5AlignmentBoonRolled();
+    void syncAlignmentBoonAbilities();
 
     const SpeciesLook &speciesLook() const { return _speciesLook; }
     void setSpeciesLook(const SpeciesLook &look);
     void clearSpeciesLook();
     void refreshSpeciesAndDarkSideVisuals();
+
+    /** ORIGIN-1 / RACE-5: SW5e background & species skill proficiencies (non-stacking bitmasks over SkillType 0..7). */
+    const std::string &originId() const { return _originId; }
+    uint8_t originSkillMask() const { return _originSkillMask; }
+    void setOrigin(const std::string &originId, uint8_t skillMask);
+    void clearOrigin();
+    uint8_t speciesSkillMask() const { return _speciesSkillMask; }
+    void setSpeciesSkillMask(uint8_t skillMask) { _speciesSkillMask = skillMask; }
+    uint8_t effectiveSkillProficiencyMask() const { return static_cast<uint8_t>(_originSkillMask | _speciesSkillMask | _destinySkillMask); }
+    bool hasSkillProficiency(SkillType skill) const;
+
+    /** PROG-2: SW5e Destiny & Destiny Points runtime state (host-authoritative). */
+    bool destinyConfigured() const { return _destinyConfigured; }
+    bool hasDestinyPoint() const { return _destinyConfigured && _destinyPoint; }
+    bool hasDestinyEnemyPoint() const { return _destinyConfigured && _destinyEnemyPoint; }
+    bool destinyFinal() const { return _destinyConfigured && _destinyFinal; }
+    float destinyWindowRemaining() const { return _destinyWindowSeconds; }
+    float destinyFinalCooldownRemaining() const { return _destinyFinalCooldownSeconds; }
+    float destinySelfAdvantageRemaining() const { return _destinySelfAdvantageSeconds; }
+    float destinyDisadvantageRemaining() const { return _destinyDisadvantageSeconds; }
+    bool hasDestinySelfAdvantage() const { return !isDead() && _destinySelfAdvantageSeconds > 0.0f; }
+    bool hasDestinyDisadvantage() const { return !isDead() && _destinyDisadvantageSeconds > 0.0f; }
+    uint32_t destinyGuardTargetId() const { return _destinyGuardTargetId; }
+    float destinyGuardSeconds() const { return _destinyGuardSeconds; }
+    uint8_t destinySkillMask() const { return _destinySkillMask; }
+    int destinyAllSavesBonus() const { return _destinyAllSavesBonus; }
+    void setDestinyState(bool configured, bool point, bool enemyPoint, bool finalActive);
+    void restoreDestinyTransientState(
+        float windowSec,
+        float finalCooldownSec,
+        float selfAdvSec,
+        uint32_t guardTargetId,
+        float guardSec);
+    void clearDestinyState();
+    void commitDestinySpend(float windowSec, float finalCooldownSec);
+    void activateDestinySelfAdvantage(float seconds);
+    bool consumeDestinySelfAdvantage() const;
+    void activateDestinyDisadvantage(float seconds);
+    bool consumeDestinyDisadvantage() const;
+    bool consumeDestinyEnemyPoint() const;
+    void activateDestinyGuard(uint32_t targetId, float seconds);
+    void consumeDestinyGuard();
+    void addDestinySkillProficiency(uint8_t skillMask);
+    void setDestinySkillMask(uint8_t mask) { _destinySkillMask = mask; }
+    void setDestinyAllSavesBonus(int bonus);
 
     /** GetDamageDealtByType: damage of one DAMAGE_TYPE_* bit in the last damage event. */
     int lastDamageOfType(int damageTypeBit) const;
@@ -994,10 +1315,23 @@ public:
     int getFortitudeSave(SavingThrowType savingThrowType = SavingThrowType::All) const;
     // savingThrow: 1 = Fortitude, 2 = Reflex, 3 = Will (nwscript SAVING_THROW_*).
     int getSavingThrow(int savingThrow, SavingThrowType savingThrowType = SavingThrowType::All) const;
-    bool rollSavingThrow(int savingThrow, int difficultyClass, SavingThrowType savingThrowType = SavingThrowType::All) const;
+    bool rollSavingThrow(
+        int savingThrow,
+        int difficultyClass,
+        SavingThrowType savingThrowType = SavingThrowType::All,
+        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None,
+        bool forcedMovement = false) const;
     /// A save against a Force power (or anything) cast by `versus`, whose
     /// active form can lower it (Force Mastery).
-    bool rollSavingThrowVersus(int savingThrow, int difficultyClass, SavingThrowType savingThrowType, const Creature *versus) const;
+    bool rollSavingThrowVersus(
+        int savingThrow,
+        int difficultyClass,
+        SavingThrowType savingThrowType,
+        const Creature *versus,
+        tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None,
+        bool forcedMovement = false,
+        uint32_t castSerial = 0,
+        int32_t castSpellId = -1) const;
     /// RAID-3: spends a Legendary Resistance charge on a failed save against
     /// an enemy `versus`, so the save succeeds. Nothing is spent, and false is
     /// returned, with no charge left or for a missing or friendly source.
@@ -1151,6 +1485,24 @@ private:
     int _replicaTextureVariation {-1}; /**< co-op stand-in look; runtime only */
     bool _alignmentVisualsEnabled {false};
     SpeciesLook _speciesLook;
+    std::string _originId;
+    uint8_t _originSkillMask {0};
+    uint8_t _speciesSkillMask {0};
+    uint8_t _destinySkillMask {0};
+    int _destinyAllSavesBonus {0};
+    bool _destinyConfigured {false};
+    bool _destinyPoint {false};
+    mutable bool _destinyEnemyPoint {false};
+    bool _destinyFinal {false};
+    float _destinyWindowSeconds {0.0f};
+    float _destinyFinalCooldownSeconds {0.0f};
+    mutable float _destinySelfAdvantageSeconds {0.0f};
+    mutable float _destinyDisadvantageSeconds {0.0f};
+    uint32_t _destinyGuardTargetId {0};
+    float _destinyGuardSeconds {0.0f};
+    sw5e::LightTier5Boon _lightTier5Boon {sw5e::LightTier5Boon::None};
+    sw5e::DarkTier5Boon _darkTier5Boon {sw5e::DarkTier5Boon::None};
+    uint16_t _alignMasterySpell {0};
     std::vector<std::pair<scene::MeshSceneNode *, graphics::Texture *>> _originalMeshTextures;
     std::vector<std::shared_ptr<graphics::Texture>> _speciesVisualTextures;
     // Serializable
@@ -1428,27 +1780,96 @@ private:
     void setKnockdownPhase(KnockdownPhase phase);
     void updateFormAuraVisual(float dt);
     void clearFormAuraVisual();
+    void updateGuardianAuraVisual(float dt);
     void updateEnemyFormAI(float dt);
     void updateTacticalAbilityTimers(float dt);
+    void updateConcentrationState();
     void updateForceBlades(float dt);
 
     std::unordered_map<int, float> _abilityCooldowns;
     std::vector<sw5e::EdgeGrant> _edgeGrants;
-    float _reactionCooldown {0.0f};
+    mutable std::vector<sw5e::RegisteredRollHook> _rollHooks;
+    mutable int _nextRollHookId {1};
+    struct ConcentrationSlot {
+        int32_t spellId {-1};
+        std::vector<uint32_t> targetIds;
+        bool observedActiveEffect {false};
+        bool lingering {false};
+        bool refocusedAvailable {false};
+    } _concentration;
+    struct ActiveEmpowerCast {
+        uint32_t serial {0};
+        int32_t spellId {-1};
+        uint8_t appliedMask {0};
+        uint32_t primaryTargetId {0};
+        bool heightenedConsumed {false};
+        bool seekingConsumed {false};
+        bool extendedApplied {false};
+    };
+    uint8_t _armedEmpowerMask {0};
+    uint32_t _nextEmpowerCastSerial {1};
+    mutable std::vector<ActiveEmpowerCast> _activeEmpowerCasts;
+    mutable float _reactionCooldown {0.0f};
+    mutable float _luckLockoutSeconds {0.0f};
+    bool _inspiringLeaderReceivedSinceRest {false};
+    float _critKillBonusAttackCooldown {0.0f};
+    mutable int _forcedNextD20 {0};
+    sw5e::StyleMarkKind _styleMarkKind {sw5e::StyleMarkKind::None};
+    uint32_t _styleMarkTargetId {0};
+    float _styleMarkSeconds {0.0f};
+    mutable uint32_t _duelistFeintTargetId {0};
+    mutable float _duelistFeintSeconds {0.0f};
+    mutable float _duelistRerollCooldown {0.0f};
+    float _gwmRepeatCooldown {0.0f};
+    mutable float _foeSlayerCooldown {0.0f};
+    mutable float _nextIncomingAttackAdvantageSeconds {0.0f};
+    mutable float _nextAttackDisadvantageSeconds {0.0f};
+    mutable float _steadyAimAdvSeconds {0.0f};
+    float _steadyAimRootSeconds {0.0f};
+    float _recentMoveBlockSeconds {0.0f};
+    bool _packTactics {false};
+    bool _permanentHealBlock {false};
+    float _healBlockSeconds {0.0f};
+    bool _halfDamageWhenBloodied {false};
+    mutable ShatterpointState _shatterpoint;
+    uint32_t _guardianGuardTargetId {0};
+    float _guardianAuraTimer {0.0f};
+    bool _guardianAuraProjected {false};
+    float _guardianAuraPhase {0.0f};
+    bool _guardianAuraVisualActive {false};
+    std::set<uint32_t> _guardianAuraMembers;
+    mutable float _hatredAuraCooldown {0.0f};
+    mutable float _protectionRedirectCooldown {0.0f};
+    mutable float _conquestAuraCooldown {0.0f};
+    mutable int _conquestAuraMaxDmgThisRound {0};
+    mutable uint32_t _lastSpellSaveHalvedId {std::numeric_limits<uint32_t>::max()};
+    mutable uint64_t _lastSpellSaveHalvedTick {0};
     float _shockedSeconds {0.0f};           // COND-1
     mutable bool _attackRoundForfeit {false}; // COND-1: a Shocked instant ability spent the next attack round
+    int _exhaustionLevel {0};               // COND-1: SW5e Exhaustion 0..6
     float _shortRestSeconds {0.0f};
+    mutable bool _commanderAttackForfeit {false}; // COMBAT-3: Commander's Strike next-attack forfeit
+    int _armedManeuverSpellId {0};                // COMBAT-3: armed hit-rider maneuver
+    float _armedManeuverSeconds {0.0f};
+    int _reactionManeuverSpellId {0};             // COMBAT-3: readied Riposte / Return Fire / Parry (persists until triggered)
+    mutable uint32_t _distractedById {0};         // COMBAT-3: Distracting Blow mark
+    mutable float _distractedSeconds {0.0f};
+    int _lastLandedManeuverSpellId {0};           // COMBAT-3: recent landed hit-rider maneuver for step_bundle primer bridge
+    uint32_t _lastLandedManeuverTargetId {0};
+    float _lastLandedManeuverTtl {0.0f};
     float _shortRestScan {0.0f};
     bool _shortRestQuiet {false};
     int _shortRests {0};
     int _longRests {0};
-    std::vector<sw5e::ChargePool> _chargePools;
+    mutable std::vector<sw5e::ChargePool> _chargePools;
     int _sunderPenalty {0};
     float _sunderTimer {0.0f};
     uint32_t _tauntTargetId {0};
     float _tauntTimer {0.0f};
     int _bossTauntCount {0};
     float _bossTauntWindowTimer {0.0f};
+    std::array<int, 4> _ccRecentCount {};   // COND-1, per tactical_abilities::CcCategory
+    std::array<float, 4> _ccWindowTimer {};
     float _tutaminisTimer {0.0f};
     int _tutaminisFpBudget {0};
     float _darkRegenTimer {0.0f};

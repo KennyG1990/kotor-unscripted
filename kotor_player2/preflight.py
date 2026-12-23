@@ -19,6 +19,7 @@ from . import games
 from . import openrouter_setup
 from .budget import joules_balance
 from .player2 import Player2Client, Player2Error, shipped_game_id
+from .registration import UNREGISTERED, project_game_id
 from .profile import ProfileStore
 from .voice import VoiceClient, VoiceError
 
@@ -38,18 +39,8 @@ PLAYER2_URL = 'https://player2.game'
 
 
 def resolve_game_client_id(root):
-    """Resolve the active Player2 Game Client ID from `local/player2/profile.json` or shipped `player2-game.json`."""
-    root = Path(root)
-    profile_path = root / 'local' / 'player2' / 'profile.json'
-    if profile_path.is_file():
-        try:
-            data = json.loads(profile_path.read_text(encoding='utf-8'))
-            gid = str(data.get('game_client_id') or '').strip()
-            if gid:
-                return gid
-        except (OSError, ValueError, AttributeError):
-            pass
-    return shipped_game_id(root) or '00000000-0000-0000-0000-000000000000'
+    # OpenRouter can run without a Player2 game. Player2 itself rejects the nil ID.
+    return project_game_id(root) or UNREGISTERED
 
 
 def ensure_shipped_id_saved(root):
@@ -63,7 +54,7 @@ def ensure_shipped_id_saved(root):
     store = ProfileStore(private / 'profile.json')
     if not store.snapshot().get('game_client_id'):
         store.configure({'game_client_id': shipped})
-    return store.snapshot().get('game_client_id') or shipped
+    return shipped
 
 
 def find_player2_executable(env=None):
@@ -294,8 +285,8 @@ def check_workspace(root):
     )
 
 
-def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_fn=joules_balance,
-                     voice_client_factory=VoiceClient):
+def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_fn=None,
+                     voice_client_factory=VoiceClient, prompt_current=None):
     """Gate 5: Verify Player2 or OpenRouter reachability, auth, credits/joules, and optional live LLM smoke ping."""
     root = Path(root)
     active_provider = backend.provider(root)
@@ -305,7 +296,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
 
     base_info = dict(
         id='ai_service',
-        label='Live AI Brain & Voice Service',
+        label='AI connection and voice',
         provider=active_provider,
         openrouter_model=or_model,
         openrouter_key_hint=or_key_hint,
@@ -341,7 +332,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
     # Check Joule balance & TTS voice catalog when Player2 is reachable
     if active_provider == 'player2':
         try:
-            bal = balance_fn()
+            bal = joules_balance(root) if balance_fn is None else balance_fn()
             if isinstance(bal, (int, float)):
                 base_info['joules'] = float(bal)
         except Exception:
@@ -368,10 +359,14 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
             status=status,
             latency_ms=health_ms,
             summary=summary,
-            detail='Click "Run Deep AI Smoke Test" to verify a live structured character reply before launching.',
+            detail='Use "Test AI reply" for a live prompt. This may use credits.',
         )
 
-    # Deep live LLM structured JSON completion smoke test (~40 tokens, < 0.2 joules)
+    # An explicit test may have been superseded during health or voice discovery.
+    if prompt_current is not None and not prompt_current():
+        return dict(base_info, status='warn', summary='Replaced by a newer check.', detail='No prompt sent.')
+
+    # Only the optional live check asks the model to generate a reply.
     messages = [
         dict(
             role='system',
@@ -420,7 +415,7 @@ def check_ai_service(root, *, deep=False, client_factory=Player2Client, balance_
 
 
 def run_preflight(root, *, game_id='k1', deep_ai=False, client_factory=Player2Client,
-                  balance_fn=joules_balance, voice_client_factory=VoiceClient):
+                  balance_fn=None, voice_client_factory=VoiceClient, prompt_current=None):
     """Execute all 5 post-install & pre-launch gates and compute overall readiness (`thumbs_up`)."""
     root = Path(root)
     ensure_shipped_id_saved(root)
@@ -431,7 +426,7 @@ def run_preflight(root, *, game_id='k1', deep_ai=False, client_factory=Player2Cl
         check_workspace(root),
         check_ai_service(
             root, deep=deep_ai, client_factory=client_factory,
-            balance_fn=balance_fn, voice_client_factory=voice_client_factory,
+            balance_fn=balance_fn, voice_client_factory=voice_client_factory, prompt_current=prompt_current,
         ),
     ]
     game_installed = checks[2]['status'] == 'pass'

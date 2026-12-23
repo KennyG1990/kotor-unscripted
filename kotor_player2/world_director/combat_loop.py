@@ -7,6 +7,7 @@ from .. import dynamic_quests as dq_mod
 from .. import factions as factions_mod
 from .. import mmo_crafting as craft_mod
 from .. import mmo_raids as raids_mod
+from ..mmo_server import admission, item_receipt
 from .. import world_news as news_mod
 
 from .catalog import MOB_LOOT_TABLE
@@ -42,6 +43,9 @@ class CombatLoopMixin:
                     continue
                 recipients.append(mc)
                 seen_names.add(mname)
+        recipients = [c for c in recipients if not admission.paused(self, admission.character(c))]
+        if not recipients:
+            return
         for c in recipients:
             cid = c.get('id')
             gname = (c.get('guest') or {}).get('name') or c.get('name')
@@ -87,11 +91,11 @@ class CombatLoopMixin:
             drop_count = min(3, drop_count)
             for _ in range(drop_count):
                 tpl, label = self.rng.choice(MOB_LOOT_TABLE)
-                if not is_unique_item(tpl) and self._give_item_to_guest(tref, tpl):
+                if not is_unique_item(tpl) and self._give_item_to_guest(tref, tpl, expected_name=gname):
                     prec['drops_received'] = int(prec.get('drops_received') or 0) + 1
                     self.mob_drops_granted += 1
                     self._say(f"[LOOT] {gname} recovered {label} from {camp['name']}!")
-        self._save_players()
+        self._save_combat_rewards(recipients)
         self._leads_on_kill(camp, recipients)
         if hasattr(self, 'conquest_mgr') and conquest_mod.is_contestable_zone(
             self.zone.zone_id, getattr(self.config, 'galaxy_mode', 'k1')
@@ -108,11 +112,47 @@ class CombatLoopMixin:
                         self.broadcast_world_event(cres['message'])
                     break
 
+    def _tick_bloodied_traits(self, by_id):
+        tracked = getattr(self, '_bloodied_tracked', None)
+        if not tracked or not by_id:
+            return
+        for cid, entry in list(tracked.items()):
+            obj = by_id.get(cid)
+            if obj is None:
+                misses = int(entry.get('missing_polls', 0)) + 1
+                entry['missing_polls'] = misses
+                if misses < 30:
+                    continue
+                try:
+                    obj = self._sandbox_op('npc_status', int(cid))
+                except RuntimeError:
+                    tracked.pop(cid, None)
+                    continue
+                if not isinstance(obj, dict) or obj.get('dead') or (obj.get('hp') is not None and int(obj.get('hp')) <= 0):
+                    tracked.pop(cid, None)
+                    continue
+            entry['missing_polls'] = 0
+            if obj.get('dead') or (obj.get('hp') is not None and int(obj.get('hp')) <= 0):
+                tracked.pop(cid, None)
+                continue
+            if entry.get('bloodied'):
+                continue
+            hp = obj.get('hp')
+            maxhp = obj.get('maxhp')
+            if hp is not None and maxhp is not None and int(maxhp) > 0 and int(hp) * 2 < int(maxhp):
+                halved = max(0.25, round(float(entry.get('base_dmg_mult', 1.0)) * 0.5, 3))
+                try:
+                    self._sandbox_op('tune_npc', int(cid), '-', '-', '-', '-', '-', '-', f'{halved:.3f}')
+                except RuntimeError:
+                    continue
+                entry['bloodied'] = True
+
     def _update_combat_and_spawns(self, net, dump, now, *, guest_actions=None):
         by_id = {x.get('id'): x for x in (dump.get('nearby') or []) if isinstance(x, dict) and x.get('id')}
         clients = net.get('clients') or []
         self._sync_guest_party_and_pvp(clients, now)
         self._poll_hostile_combat_barks(by_id, clients, now)
+        self._tick_bloodied_traits(by_id)
         living_guests = [
             c for c in clients
             if (c.get('guest') or {}).get('hp', 0) > 0
@@ -396,6 +436,13 @@ class CombatLoopMixin:
                     if math.dist(((c.get('guest') or {}).get('position') or slot_pos)[:2], slot_pos[:2]) <= 45.0
                 ]
                 self._on_mob_killed(camp, minfo, near, living_guests)
+                if getattr(self, 'society_sim', None) is not None:
+                    death_pos = (by_id.get(mid) or {}).get('pos') or slot_pos
+                    try:
+                        self.society_sim.on_mob_killed(self, mid, pos=death_pos, now=now)
+                    except Exception as err:
+                        if hasattr(self, '_log_admin'):
+                            self._log_admin(f'[SOCIETY-SIM] Kill hook error ignored: {err}')
                 if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None:
                     for nc in (near or living_guests):
                         nname = (nc.get('guest') or {}).get('name') or nc.get('name')
@@ -427,6 +474,12 @@ class CombatLoopMixin:
                     near,
                     living_guests,
                 )
+                if getattr(self, 'society_sim', None) is not None:
+                    try:
+                        self.society_sim.on_mob_killed(self, pmid, pos=ref_pos, now=now)
+                    except Exception as err:
+                        if hasattr(self, '_log_admin'):
+                            self._log_admin(f'[SOCIETY-SIM] Kill hook error ignored: {err}')
         self._respawn_due_patrols(now, living_guests=living_guests)
         self._tick_patrols(now, by_id)
         self._maintain_ambient_and_hq_npcs(now, by_id)
@@ -447,6 +500,8 @@ class CombatLoopMixin:
             tr = self.trials[gname]
             obj = by_id.get(tr['champion_id'])
             if obj is None or obj.get('dead'):
+                if admission.paused(self, gname):
+                    continue
                 del self.trials[gname]
                 guest = self._find_guest_by_name(clients, gname)
                 if guest:
@@ -498,8 +553,10 @@ class CombatLoopMixin:
                 continue
             obj = by_id.get(champ_id)
             if obj is None or obj.get('dead'):
-                self.dq_spawns.pop(qid, None)
                 owner = str(sp.get('owner') or '').strip()
+                if owner and admission.paused(self, owner):
+                    continue
+                self.dq_spawns.pop(qid, None)
                 ordered_clients = list(clients)
                 if owner:
                     ordered_clients.sort(
@@ -507,7 +564,7 @@ class CombatLoopMixin:
                     )
                 for c in ordered_clients:
                     gn = (c.get('guest') or {}).get('name') or c.get('name')
-                    if not gn:
+                    if not gn or admission.paused(self, gn):
                         continue
                     if owner and not self._same_dq_party(owner, gn):
                         continue
@@ -524,7 +581,8 @@ class CombatLoopMixin:
                         if was_completed and owner:
                             for ac in ordered_clients:
                                 aname = (ac.get('guest') or {}).get('name') or ac.get('name')
-                                if not aname or aname == target_owner or not self._same_dq_party(target_owner, aname):
+                                if (not aname or aname == target_owner or admission.paused(self, aname)
+                                        or not self._same_dq_party(target_owner, aname)):
                                     continue
                                 self._grant_xp_and_credits(ac, 150, 75)
                                 self._say_to_player(aname, ac, f"[CONTRACT ASSIST] Helped {target_owner} finish '{qm.get('title')}': +150 XP, +75 cr!")
@@ -548,7 +606,6 @@ class CombatLoopMixin:
                     self.boss_kills += 1
                     raid_heroes = list(living_guests or clients)
                     raid_names = {((c.get('guest') or {}).get('name') or c.get('name')) for c in raid_heroes}
-                    last_wb = None
                     for c in raid_heroes:
                         cname = (c.get('guest') or {}).get('name') or c.get('name')
                         party = self._party_of(cname)
@@ -564,17 +621,19 @@ class CombatLoopMixin:
                         self._grant_xp_and_credits(
                             c, int(round(self.boss['xp'] * synergy)), int(round(self.boss['credits'] * synergy)),
                         )
-                        last_wb = raids_mod.award_world_boss_rewards(self, c, cname, rng=self.rng)
-                        if last_wb and cname and hasattr(self, '_say_private'):
-                            self._say_private(cname, c, f"{self.boss['name']} falls. You take {last_wb.get('label')}, "
-                                                        f"{last_wb.get('trophy')} and a schematic.")
+                        reward = raids_mod.award_world_boss_rewards(self, c, cname, rng=self.rng)
+                        if reward and cname:
+                            notice = f"{self.boss['name']} falls. You earned {reward['trophy']}."
+                            if reward.get('item'):
+                                notice += f" You received {reward['label']}."
+                            elif reward.get('unconfirmed_items'):
+                                notice += " Gear delivery unconfirmed. Check your inventory."
+                            item_receipt.notify(self, c, cname, notice)
                         if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None and cname:
                             self.bounty_mgr.record_progress(self, cname, 'elite', 1)
                     self._save_players()
-                    lbl = last_wb['label'] if last_wb else 'Chassis & Schematic'
-                    tr_lbl = last_wb['trophy'] if last_wb else 'Trophy'
                     self._boss_news('fallen', f"{self.boss['name']} was brought down in the {news_mod.place_of(self.zone.zone_id)}",
-                                    admin_line=f"[WORLD BOSS SLAIN] {self.boss['name']} defeated! Heroes looted: {lbl}, {tr_lbl} & Schematic!")
+                                    admin_line=f"[WORLD BOSS SLAIN] {self.boss['name']} defeated!")
                     if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
                         self.merc_mgr.on_boss_slain(self, self.boss['name'], raid_heroes, now=now)
                 else:

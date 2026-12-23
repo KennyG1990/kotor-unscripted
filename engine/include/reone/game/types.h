@@ -1168,9 +1168,12 @@ enum class ItemProperty {
     LimitUseByPc = 62,
     DampenSound = 63,
     Doorcutting = 64,
-    Doorsabering = 65
+    Doorsabering = 65,
 
     // END TSL
+
+    // Mod-owned GEAR-2 / FOE-1: paramTable 0 = specific save (0..3), 1 = SavingThrowType; costValue 1 = adv, 2 = dis
+    SaveEdge = 200
 };
 
 enum class PersistentZone {

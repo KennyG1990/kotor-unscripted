@@ -28,6 +28,20 @@ package = tool('package')
 companion = tool('companion')
 
 
+class PackageBoundary(unittest.TestCase):
+    def test_multiplayer_runtime_ships_without_test_clients(self):
+        def included(relative):
+            path = Path(relative)
+            return relative in package.FILES or any(path.is_relative_to(root) for root in package.TREES)
+
+        for name in ('tools/launcher.py', 'tools/sandbox_client.py', 'tools/sandbox_server.py',
+                     'play/fork/host/engine.exe', 'play/fork/join/engine.exe'):
+            self.assertTrue(included(name), name)
+        for name in ('tests/test_package.py', 'tools/hidden_clients.py', 'tools/mmo_crafting_live_probe.py',
+                     'tools/vendor_purchase_hidden_check.py', 'tools/mmo_conquest_headless_harness.py'):
+            self.assertFalse(included(name), name)
+
+
 class TheGameClientId(unittest.TestCase):
     def test_given_or_refused(self):
         self.assertEqual(package.game_client_id(GAME.upper()), GAME)
@@ -37,7 +51,7 @@ class TheGameClientId(unittest.TestCase):
         with self.assertRaises(SystemExit):
             package.game_client_id('not-an-id')
 
-    def test_a_new_profile_takes_the_shipped_id_and_a_set_one_is_kept(self):
+    def test_registration_overrides_the_profile_without_changing_saved_identity(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(shipped_game_id(root), '')
             (Path(root) / 'player2-game.json').write_text(json.dumps(dict(game_client_id=GAME)), encoding='utf-8')
@@ -45,8 +59,10 @@ class TheGameClientId(unittest.TestCase):
             store = ProfileStore(Path(root) / 'local' / 'p.json')
             self.assertEqual(companion.take_shipped_id(store, Path(root)), GAME)
             other = 'fedcba98-7654-3210-fedc-ba9876543210'
+            store = ProfileStore(store.path)
             store.configure({'game_client_id': other})
-            self.assertEqual(companion.take_shipped_id(store, Path(root)), other)
+            self.assertEqual(companion.take_shipped_id(store, Path(root)), GAME)
+            self.assertEqual(ProfileStore(store.path).snapshot()['game_client_id'], other)
 
     def test_a_broken_file_is_no_id(self):
         with tempfile.TemporaryDirectory() as root:

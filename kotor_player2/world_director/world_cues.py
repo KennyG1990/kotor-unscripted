@@ -13,6 +13,7 @@ import time
 from .. import leads as leads_mod
 from .. import story_director as story_mod
 from .. import world_news as news_mod
+from ..mmo_server import admission
 
 END_PHASES = news_mod.END_WORDS
 AFTERMATH_SEC = 90.0          # locals say an event is over for this long, then stop talking of it
@@ -84,7 +85,20 @@ class WorldCuesMixin:
         self._cue_log(kind='news', at=round(now, 2), id=item['id'], phase=item['phase'], zone=zid, what=item['what'])
         if item['phase'] not in END_PHASES:
             self._next_tremor_at = {}          # a change of phase is felt at once
-        self._word_news_remarks(item)
+        if not str(item.get('id') or '').startswith('freight:'):
+            self._word_news_remarks(item)
+        hub_sim = getattr(self, 'hub_memory_sim', None)
+        if hub_sim is not None:
+            try:
+                hub_sim.on_world_event(self, kind=kind, phase=phase, pos=pos, key=item['id'])
+            except Exception:
+                pass
+        caravan_sim = getattr(self, 'caravan_sim', None)
+        if caravan_sim is not None and not str(item.get('id') or '').startswith('freight:'):
+            try:
+                caravan_sim.on_world_event(zid, kind=kind, phase=phase, key=item['id'])
+            except Exception:
+                pass
         return item
 
     def end_world_event(self, key: str) -> None:
@@ -122,6 +136,11 @@ class WorldCuesMixin:
     def _tick_world_cues(self, now: float, clients) -> None:
         zid = getattr(getattr(self, 'zone', None), 'zone_id', '')
         items = self._news().felt_in(zid, self._news_clock())
+        if items and getattr(self, 'hub_memory_sim', None) is not None:
+            try:
+                self.hub_memory_sim.sync_world_news(self, items)
+            except Exception:
+                pass
         if not items or not clients:
             return
         if not hasattr(self, '_next_tremor_at'):
@@ -129,7 +148,7 @@ class WorldCuesMixin:
         for c in clients:
             g = c.get('guest') or {}
             pname = str(g.get('name') or c.get('name') or '')
-            if not pname:
+            if not pname or admission.service_blocked(self, pname):
                 continue
             felt = [(news_mod.tremor_for(i, zid, g.get('position')), i) for i in items]
             felt = [f for f in felt if f[0]]
@@ -207,7 +226,7 @@ class WorldCuesMixin:
         return 'Port Control'
 
     def _maybe_event_call(self, pname: str, client: dict, item: dict, now: float) -> bool:
-        if item.get('phase') in END_PHASES:
+        if admission.service_blocked(self, pname) or item.get('phase') in END_PHASES:
             return False
         if item.get('zone_id') != self.zone.zone_id:
             lvl = self._effective_level(client) if hasattr(self, '_effective_level') else 1
@@ -280,7 +299,8 @@ class WorldCuesMixin:
 
         router = getattr(self, 'ai_router', None)
         if (router is not None and getattr(router, 'has_live_backend', lambda: False)()
-                and hasattr(router, 'voice_news') and hasattr(router, 'submit_async')):
+                and hasattr(router, 'voice_news') and hasattr(router, 'submit_async')
+                and not str(item.get('id') or '').startswith('freight:')):
             packet = dict(mode='call', kind=item['kind'], phase=item['phase'], what=item['what'], place=item['place'],
                           planet=item['planet'], name=item.get('name'), route=route, first_step=first_step,
                           here=here, contact=contact, player=pname)

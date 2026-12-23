@@ -55,11 +55,14 @@ def _build_player_relation(ctx: dict) -> str:
     aff = ', '.join(pl.get('affiliations') or ()) or 'Unaligned'
     deeds = '; '.join((rel.get('deeds') or pl.get('recent_deeds') or ())[-2:]) or 'none'
     came = f" They {pl['came_because']}." if pl.get('came_because') else ''
+    tone_part = ''
+    if not (bool(ctx.get('live_tone_pending')) and tone.get('source') == 'lexical_fallback'):
+        tone_part = f"tone={tone.get('tone', 'neutral')},"
     return (
         f"ADDRESSEE: {pname} (Lv {pl.get('level', 1)} {pl.get('class_key', 'spacer')}, "
         f"{pl.get('alignment_band', 'gray')}, factions={aff}). "
         f"Relation(trust={rel.get('trust', 0)},fear={rel.get('fear', 0)},debt={rel.get('debt', 0)}, "
-        f"tone={tone.get('tone', 'neutral')},deeds={deeds}).{came}"
+        f"{tone_part}deeds={deeds}).{came}"
     )
 
 
@@ -207,6 +210,21 @@ def _build_receipts(ctx: dict) -> str:
     return 'PRIOR REJECTIONS (respect these limits): ' + '; '.join(lines)
 
 
+def _need_sim_witness_context(ctx: dict) -> tuple[bool, str]:
+    if str(ctx.get('sim_witness_context') or '').strip():
+        return (True, '')
+    return (False, 'no_sim_witness')
+
+
+def _build_sim_witness_context(ctx: dict) -> str:
+    txt = ' '.join(str(ctx.get('sim_witness_context') or '').split())
+    prefix = 'WITNESSED CHRONICLE: '
+    budget = 220 - len(prefix)
+    if len(txt) > budget:
+        txt = txt[: budget - 3].rstrip() + '...'
+    return f'{prefix}{txt}'
+
+
 DEFAULT_PROMPT_BLOCKS: tuple[PromptBlock, ...] = (
     PromptBlock('identity', lambda _ctx: (True, ''), _build_identity, required=True, priority=100),
     PromptBlock('player_relation', lambda _ctx: (True, ''), _build_player_relation, required=True, priority=95),
@@ -214,6 +232,7 @@ DEFAULT_PROMPT_BLOCKS: tuple[PromptBlock, ...] = (
     PromptBlock('area_knowledge', _need_area_card, _build_area_card, required=False, priority=85),
     PromptBlock('world_news', _need_world_news, _build_world_news, required=False, priority=83),
     PromptBlock('negotiation_band', _need_negotiation, _build_negotiation, required=False, priority=80),
+    PromptBlock('sim_witness_context', _need_sim_witness_context, _build_sim_witness_context, required=False, priority=78),
     PromptBlock('faction_induction', _need_can_induct, _build_induction, required=False, priority=75),
     PromptBlock('active_contracts', _need_active_contract, _build_contracts, required=False, priority=70),
     PromptBlock('frontier_conquest', _need_frontier_commander, _build_conquest, required=False, priority=65),

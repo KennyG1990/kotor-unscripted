@@ -460,6 +460,7 @@ void CharacterGeneration::finish() {
         _character.attributes.addClassLevels(clazz.get(), 1);
         // Feats the class hands out at the new class level (feat.2da <prefix>_granted).
         clazz->grantFeatsUpToLevel(_character.attributes, _character.attributes.getClassLevel(classType));
+        tactical_abilities::grantNonForceClassCapstoneIfDue(_character.attributes);
         std::shared_ptr<Creature> partyLeader(levelUpMember());
         if (!partyLeader) {
             _game.openInGame();
@@ -472,6 +473,9 @@ void CharacterGeneration::finish() {
             partyLeader->hitPoints() + clazz->hitdie());
         // Spellcaster classes add their force die per level (classes.2da forcedie).
         partyLeader->addBaseForcePoints(clazz->forcePointsPerLevel());
+        partyLeader->syncSuperiorityPool();
+        partyLeader->syncAlignmentBoonAbilities();
+        partyLeader->recalculateForcePoints();
         _game.openInGame();
     } else {
         if (auto *coop = _game.coop(); coop && coop->clientNeedsGuest()) {
@@ -510,6 +514,7 @@ void CharacterGeneration::finish() {
                 // the developer shortcut.
                 player->setImmortal(_game.options().game.immortalPlayer);
                 player->setAutoCombat(_game.options().game.autoCombat);
+                grantDueForms(_character.attributes, 50);
                 player->attributes() = _character.attributes;
                 // Retail saves mark the player character IsPC; its force
                 // points follow the player progression (design note c03_stats).
@@ -520,6 +525,7 @@ void CharacterGeneration::finish() {
                     player->setSpeciesLook(_character.species);
                 }
                 player->initializeGeneratedVitality();
+                player->syncSuperiorityPool();
 
                 player->setOnHeartbeat("k_hen_heartbt01");
                 player->setOnSpawn("k_hen_spawn01");

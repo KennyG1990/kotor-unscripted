@@ -97,12 +97,13 @@ class TheirStateAtEachPoint(unittest.TestCase):
         self.assertTrue(self.timeline.keep(1, 130, dict(trust=27, played=40.0)))
         self.assertEqual((self.timeline.count(), self.timeline.at([(1, None)], 130)[0]['trust']), (2, 27))
 
-    def test_old_states_are_thinned_to_the_last_of_each_minute(self):
-        for second in range(0, 600):
+    def test_old_states_keep_the_precise_save_second(self):
+        for second in range(600):
             self.timeline.keep(1, second, dict(n=second))
-        self.timeline._thin(1, 600 + 1800 + 600)              # all of it is older than the fine stretch now
-        self.assertEqual(self.timeline.count(), 10)
-        self.assertEqual(self.timeline.at([(1, None)], 125)[0]['n'], 119)
+        for second in range(3600, 3801):
+            self.timeline.keep(1, second, dict(n=second))
+        for second in range(600):
+            self.assertEqual(self.timeline.at([(1, None)], second), (dict(n=second), second))
 
     def test_their_own_character_is_kept_when_it_changes_and_seen_the_same_way(self):
         self.assertTrue(self.timeline.keep_body(1, 100, 'Dessa', b'level one'))
@@ -229,6 +230,20 @@ class InAGame(unittest.TestCase):
 
     def regard(self):
         return self.profile.snapshot()['bond']['regard']
+
+    def test_load_restores_trust_before_another_change_in_the_same_minute(self):
+        self.at(600)
+        self.profile.move_bond('trust', 6, 'Helped.')
+        saved = self.profile.snapshot()
+        self.assertEqual(saved['bond']['trust'], 31)
+        self.at(610)
+        self.profile.move_bond('trust', -3, 'Left.')
+        timeline = self.profile.timeline
+        for second in range(3000, 3201):
+            timeline.keep(self.controller.record.branch, second, dict(saved, future=second))
+        self.at(600, looks=2)
+        self.assertEqual(self.trust(), 31)
+        self.assertNotIn('future', self.profile.snapshot())
 
     def test_ten_hours_with_no_save_then_a_crash_they_are_as_they_were_at_the_save(self):
         self.controller._goal_given(dict(STAND), WHY, 'It came to you.', {})

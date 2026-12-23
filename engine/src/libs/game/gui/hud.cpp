@@ -910,8 +910,14 @@ void HUD::render() {
     }
     _select.render();
     _actionBar.render(_gui->scale());
-    _game.floatingText().render();
-    renderCoopNameTags();
+    auto &text = _game.floatingText();
+    std::vector<conditionlayout::Box> occupied;
+    auto *bounds = text.hasConditions() ? &occupied : nullptr;
+    text.render(bounds);
+    renderCoopNameTags(bounds);
+    if (bounds) {
+        text.renderConditions(occupied);
+    }
     renderMmoHudOverlays();
     renderQuickWheel();
     renderCoopChat();

@@ -343,6 +343,25 @@ int darkSideStageFromGoodEvil(int goodEvil) {
     return 0;
 }
 
+int lightSideStageFromGoodEvil(int goodEvil) {
+    if (goodEvil >= 100) {
+        return 5;
+    }
+    if (goodEvil >= 90) {
+        return 4;
+    }
+    if (goodEvil >= 80) {
+        return 3;
+    }
+    if (goodEvil >= 70) {
+        return 2;
+    }
+    if (goodEvil >= 60) {
+        return 1;
+    }
+    return 0;
+}
+
 std::vector<std::string> resolveAuthoredHeadDarkCandidates(const std::string &headModelLower, int stage) {
     std::vector<std::string> out;
     if (stage <= 0 || headModelLower.empty()) {

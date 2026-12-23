@@ -314,8 +314,18 @@ void Game::endCoopSession() {
     if (!_coop) {
         return;
     }
-    bool client = _coop->isClient();
+    const bool client = _coop->isClient();
+    const bool hadAlignBoons = _alignmentBoonsEnabled;
     _coop.reset();
+    _alignmentBoonsEnabled = false;
+    if (hadAlignBoons && !client) {
+        for (const auto &member : _party.members()) {
+            if (member.creature) {
+                member.creature->syncAlignmentBoonAbilities();
+                member.creature->recalculateForcePoints();
+            }
+        }
+    }
     info("Co-op: session closed");
     if (client && _module) {
         // The world was the host's: nothing of it is ours to keep playing.
@@ -1709,6 +1719,8 @@ void Game::initCoopConsole() {
         state.maxForce = member->maxForcePoints();
         state.xp = member->xp();
         state.stealthed = member->isStealthed();
+        state.origin = member->originId();
+        state.originSkillMask = member->originSkillMask();
         _console.printLine(coopOwnSheetJson(_services.game.feats, _services.game.spells, member->attributes(), state));
     });
     _console.registerCommand("cooplevelupchoose", "co-op client: ask the host for the next level with these choices, checked by the host against the game's rules: cooplevelupchoose c<class>|a<ability>|s<skill>:<ranks>,...|f<feat>,...|p<power>,...", [=](const ConsoleArgs &args) {
@@ -2337,6 +2349,7 @@ void Game::initCoopConsole() {
         out["dark_side_mode"] = static_cast<int>(spec->darkSideMode);
         out["skin_variant"] = look.skinVariant;
         out["dark_side_stage"] = actor->darkSideStage();
+        out["light_side_stage"] = actor->lightSideStage();
         out["good_evil"] = actor->goodEvil();
         _console.printLine(boost::json::serialize(out));
     });
@@ -2505,7 +2518,7 @@ void Game::initCoopConsole() {
 
 std::string coopBuildVersion(const std::filesystem::path &executable) {
     (void)executable;
-    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp2";
+    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp12";
     std::string cleanTag;
     if (const char *envTag = std::getenv("REONE_COOP_BUILD_ID")) {
         for (const unsigned char *p = reinterpret_cast<const unsigned char *>(envTag); *p && cleanTag.size() < 40; ++p) {

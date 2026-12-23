@@ -6,6 +6,7 @@ import time
 from .. import conquest as conquest_mod
 from .. import factions as factions_mod
 from .. import sandbox as sandbox_mod
+from ..mmo_server import admission, alignment, party_changes, party_delivery, party_identity, party_restore, ship_delivery
 
 
 class PartyAndPvpMixin:
@@ -107,7 +108,7 @@ class PartyAndPvpMixin:
 
     def _party_of(self, gname):
         for p in self.parties.values():
-            if gname in p.get('members', ()):
+            if gname in p.get('members', ()) and p['id'] not in self._paused_parties:
                 return p
         return None
 
@@ -145,51 +146,14 @@ class PartyAndPvpMixin:
             prec = self._ensure_player(gname)
             do_force = force or (gname in force_set)
 
-            align = max(0, min(100, int(prec.get('alignment', 50))))
-            raw_live_align = g.get('alignment')
-            if (
-                gname in self._synced_align
-                and not do_force
-                and align == self._synced_align[gname]
-                and isinstance(raw_live_align, (int, float))
-                and not isinstance(raw_live_align, bool)
-            ):
-                live_align = max(0, min(100, int(raw_live_align)))
-                if live_align != self._synced_align[gname]:
-                    prec['alignment'] = live_align
-                    align = live_align
-                    self._synced_align[gname] = live_align
-                    self._dirty_players.add(gname)
-                    self._save_players(names=[gname])
-            if do_force or self._synced_align.get(gname) != align:
-                try:
-                    self._sandbox_op('set_alignment', tref, align)
-                    self._synced_align[gname] = align
-                except RuntimeError:
-                    pass
-
-            party = self._party_of(gname)
-            pid = int(party['id']) if party else 0
-            if hasattr(self, 'ops_mgr'):
-                pid = self.ops_mgr.effective_cpp_party_id(self, gname, pid)
-            if do_force or self._synced_party.get(gname) != pid:
-                try:
-                    if pid > 0:
-                        self._sandbox_op('party', 'set', pid, tref)
-                    else:
-                        self._sandbox_op('party', 'clear', tref)
-                    self._synced_party[gname] = pid
-                except RuntimeError:
-                    pass
+            alignment.sync(self, gname, c, prec, force=do_force)
+            if admission.held(self, gname):
+                continue
+            party_delivery.publish(self, gname, c, force=do_force)
 
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 phase_id = int(self._ship_instance_for(gname)['phase_id'])
-                if do_force or self._synced_phase.get(gname) != phase_id:
-                    try:
-                        self._sandbox_op('phase', 'set', tref, phase_id)
-                        self._synced_phase[gname] = phase_id
-                    except RuntimeError:
-                        pass
+                ship_delivery.publish(self, gname, c, phase_id, force=do_force)
 
             gpos = g.get('position') or self.districts.get('hub_plaza') or [0.0, 0.0, 0.0]
             sanc = self._is_in_sanctuary(gname, gpos, now)
@@ -244,43 +208,30 @@ class PartyAndPvpMixin:
 
     def _leave_party_by_name(self, gname, *, clients=None, silent=False, evicting=False):
         party = self._party_of(gname)
+        if not evicting and party_restore.paused(self, self.players.get(gname, {})):
+            return None
         if not party:
-            if not evicting:
-                prec = self.players.get(gname)
-                if isinstance(prec, dict) and (prec.get('party_id') or prec.get('party_leader')):
-                    prec['party_id'] = 0
-                    prec['party_leader'] = ''
-                    self._dirty_players.add(gname)
-                    self._save_players()
+            # An absent local party cannot establish a saved departure.
+            return None
+        if not evicting and not party_changes.commit(self, party, gname):
+            self._say('[PARTY] Change paused. Gather the party in one area and check saved progress.')
             return None
         pid = party['id']
         members = party['members']
         if gname in members:
             members.remove(gname)
-        tref = gname
-        if clients is not None:
-            ge = self._find_guest_by_name(clients, gname)
-            if ge and ge.get('id') is not None:
-                tref = str(int(ge['id']))
-        try:
-            self._sandbox_op('party', 'clear', tref)
-        except RuntimeError:
-            pass
-        self._synced_party[gname] = 0
         if not members:
             self.parties.pop(pid, None)
+            for target, invited in list(self.party_invites.items()):
+                if invited == pid:
+                    self.party_invites.pop(target)
         elif (not evicting) and party['leader'] == gname:
             party['leader'] = members[0]
-        if not evicting:
-            prec = self._ensure_player(gname, mark_dirty=True)
-            prec['party_id'] = 0
-            prec['party_leader'] = ''
-            for mname in members:
-                mp = self.players.get(mname)
-                if isinstance(mp, dict):
-                    mp['party_leader'] = party['leader']
-                    self._dirty_players.add(mname)
-            self._save_players()
+        if evicting:
+            party_delivery.forget(self, gname)
+        else:
+            row = self._find_guest_by_name(clients, gname)
+            party_delivery.publish(self, gname, row, force=True)
         if not silent:
             if members:
                 self._say(f"[PARTY] {gname} left Party #{pid} (Leader: {party['leader']}).")
@@ -329,13 +280,22 @@ class PartyAndPvpMixin:
             zone=self.zone.label,
         )
 
+    def _form_party(self, speaker, guest_entry):
+        party = party_identity.create(self, speaker)
+        if party is None:
+            self._say(f"{speaker}: Party creation paused. Check your saved party status.")
+            return None
+        party_delivery.publish(self, speaker, guest_entry, force=True)
+        return party
+
     def _handle_party_command(self, speaker, guest_entry, arg, clients):
         parts = str(arg or '').strip().split()
         sub = parts[0].lower() if parts else 'status'
         rest = ' '.join(parts[1:]).strip()
-        cid = guest_entry.get('id')
-        tref = str(int(cid)) if cid is not None else speaker
 
+        if party_restore.paused(self, self.players.get(speaker, {})):
+            self._say('[PARTY] Saved party needs operator review.')
+            return None
         if sub in ('status', 'info'):
             party = self._party_of(speaker)
             if not party:
@@ -349,20 +309,10 @@ class PartyAndPvpMixin:
             if cur:
                 self._say(f"{speaker}: already in Party #{cur['id']} ({', '.join(cur['members'])}).")
                 return cur
-            pid = self._next_party_id
-            self._next_party_id += 1
-            party = dict(id=pid, leader=speaker, members=[speaker])
-            self.parties[pid] = party
-            self.party_invites.pop(speaker, None)
-            prec = self._ensure_player(speaker, mark_dirty=True)
-            prec['party_id'] = pid
-            prec['party_leader'] = speaker
-            self._save_players()
-            try:
-                self._sandbox_op('party', 'set', pid, tref)
-                self._synced_party[speaker] = pid
-            except RuntimeError:
-                pass
+            party = self._form_party(speaker, guest_entry)
+            if not party:
+                return None
+            pid = party['id']
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 self._sync_guest_party_and_pvp(clients, time.monotonic(), force_names=(speaker,))
             self._say(f"[PARTY] {speaker} formed Party #{pid}!")
@@ -395,23 +345,13 @@ class PartyAndPvpMixin:
             if tname == speaker:
                 self._say(f"{speaker}: you cannot invite yourself.")
                 return None
-            if self._party_of(tname):
+            if self._party_of(tname) or party_restore.paused(self, self.players.get(tname, {})):
                 self._say(f"{speaker}: {tname} is already in a custom party.")
                 return None
             if not party:
-                pid = self._next_party_id
-                self._next_party_id += 1
-                party = dict(id=pid, leader=speaker, members=[speaker])
-                self.parties[pid] = party
-                prec = self._ensure_player(speaker, mark_dirty=True)
-                prec['party_id'] = pid
-                prec['party_leader'] = speaker
-                self._save_players()
-                try:
-                    self._sandbox_op('party', 'set', pid, tref)
-                    self._synced_party[speaker] = pid
-                except RuntimeError:
-                    pass
+                party = self._form_party(speaker, guest_entry)
+                if not party:
+                    return None
             self.party_invites[tname] = party['id']
             self._say(f"[PARTY] {speaker} invited {tname} to Party #{party['id']}.")
             return party
@@ -436,23 +376,15 @@ class PartyAndPvpMixin:
                 self.party_invites.pop(speaker, None)
                 self._say(f"{speaker}: Party #{pid} is now full (4/4).")
                 return None
-            self.party_invites.pop(speaker, None)
             prev_dest = None
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 prev_dest = self._ship_instance_for(party['leader'])['ship_planet']
+            if not party_changes.commit(self, party, speaker, joining=True, destination=prev_dest):
+                self._say('[PARTY] Join paused. Check the full roster and saved progress.')
+                return None
+            self.party_invites.pop(speaker, None)
             party['members'].append(speaker)
-            prec = self._ensure_player(speaker, mark_dirty=True)
-            prec['party_id'] = pid
-            prec['party_leader'] = party['leader']
-            if prev_dest:
-                prec['ship_planet'] = prev_dest
-            self._save_players()
-            try:
-                self._sandbox_op('party', 'set', pid, tref)
-                self._sandbox_op('pvp', 'peace', tref)
-                self._synced_party[speaker] = pid
-            except RuntimeError:
-                pass
+            party_delivery.publish(self, speaker, guest_entry, joining=True)
             if sandbox_mod.is_ship_zone(self.zone.zone_id):
                 self._sync_guest_party_and_pvp(clients, time.monotonic(), force_names=tuple(party['members']))
             if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
@@ -470,7 +402,8 @@ class PartyAndPvpMixin:
             )
             pid = self._leave_party_by_name(speaker, clients=clients, silent=False)
             if pid is None:
-                self._say(f"{speaker}: you are not in a custom party.")
+                if not prev_party:
+                    self._say(f"{speaker}: you are not in a custom party.")
             else:
                 if prev_dest:
                     prec = self._ensure_player(speaker, mark_dirty=True)
@@ -502,7 +435,8 @@ class PartyAndPvpMixin:
                 if sandbox_mod.is_ship_zone(self.zone.zone_id)
                 else ''
             )
-            self._leave_party_by_name(target_member, clients=clients, silent=True)
+            if self._leave_party_by_name(target_member, clients=clients, silent=True) is None:
+                return None
             if prev_dest:
                 mp = self._ensure_player(target_member, mark_dirty=True)
                 mp['ship_planet'] = prev_dest
@@ -577,15 +511,21 @@ class PartyAndPvpMixin:
         return healed
 
     def _handle_align_command(self, speaker, guest_entry, arg):
+        if admission.paused(self, speaker):
+            self._say_private(speaker, guest_entry, "Alignment unchanged. Resolve the pending save first.")
+            return None
         prec = self._ensure_player(speaker)
-        cid = guest_entry.get('id')
-        tref = str(int(cid)) if cid is not None else speaker
         raw = str(arg or '').strip().lower()
         if not raw:
             val = int(prec.get('alignment', 50))
             band = self._alignment_band(val)
             self._say(f"[ALIGNMENT] {speaker}: {band} ({val}/100) — Sworn Jedi vs Sith fight open-world PvP; unaffiliated players only join alignment PvP by choice.")
             return val
+        if bool(getattr(getattr(self, 'config', None), 'alignment_boons', False)):
+            self._say(
+                f"[ALIGNMENT] {speaker}: manual !align is disabled while Force Alignment Boons are enabled."
+            )
+            return None
         if raw in ('light', 'l', 'jedi'):
             val = 85
         elif raw in ('dark', 'd', 'sith'):
@@ -602,12 +542,7 @@ class PartyAndPvpMixin:
         self._dirty_players.add(speaker)
         if hasattr(self, 'bounty_mgr') and self.bounty_mgr is not None:
             self.bounty_mgr.evaluate_title_unlocks(prec)
-        try:
-            self._sandbox_op('set_alignment', tref, val)
-            self._synced_align[speaker] = val
-        except RuntimeError:
-            pass
-        self._save_players()
+        alignment.commit(self, speaker, guest_entry, prec)
         band = self._alignment_band(val)
         order_now = self._pvp_order_of(prec)
         if order_now != 'none':

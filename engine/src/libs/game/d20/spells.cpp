@@ -258,7 +258,11 @@ void Spells::init() {
         spell->castTime = castTime;
         spell->itemTargeting = itemTargeting;
         spell->hostile = hostile;
-        int rangeRow = getSpellRangeRow(spells->getString(row, "range"));
+        std::string rangeStr = spells->getString(row, "range");
+        if (!rangeStr.empty()) {
+            spell->rangeLetter = static_cast<char>(std::toupper(static_cast<unsigned char>(rangeStr[0])));
+        }
+        int rangeRow = getSpellRangeRow(rangeStr);
         if (ranges && rangeRow >= 0 && rangeRow < ranges->getRowCount()) {
             spell->range = ranges->getFloat(rangeRow, "primaryrange", 0.0f);
         }

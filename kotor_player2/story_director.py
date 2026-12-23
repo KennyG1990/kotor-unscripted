@@ -735,7 +735,7 @@ def _contract_where(daemon, q: dict) -> str:
 
 
 def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entry: dict, speech: str,
-                                   *, check_inventory_fn=None) -> dict:
+                                   *, check_inventory_fn=None, embed_fn=None, tone_override=None) -> dict:
     """Compile exact, canonical server ground truth for LLM + PDVA validation."""
     prec = daemon._ensure_player(pname)
     ch = ensure_chronicle(prec)
@@ -838,11 +838,28 @@ def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entr
     card = area_mod.build_area_card(daemon, from_pos=listener or npc_rec.get('pos'))
     dossier['area_card'] = card
     dossier['area_text'] = area_mod.format_area_card(card)
-    tone = dec_mod.read_player_tone(speech)
+    tone = dict(tone_override) if isinstance(tone_override, dict) else dec_mod.read_player_tone(speech)
     dossier['tone'] = tone
+    npc_key = cards_mod.sanitize_npc_key(npc_rec.get('tag') or f"{fid or 'ind'}_{npc_name}")
+    dossier['npc_key'] = npc_key
+    hub_sim = getattr(daemon, 'hub_memory_sim', None)
+    if hub_sim is not None and str(npc_role or '').strip().lower() != 'secret':
+        try:
+            sim_ctx = hub_sim.query_dialogue_context(
+                npc_key,
+                question=str(speech or ''),
+                player_name=pname,
+                max_chars=200,
+                npc_role=npc_role,
+                daemon=daemon,
+            )
+            if isinstance(sim_ctx, dict) and sim_ctx.get('summary'):
+                dossier['sim_witness_context'] = str(sim_ctx['summary'])
+                dossier['sim_witness_meta'] = sim_ctx
+        except Exception:
+            pass
     npc_cards = getattr(daemon, 'npc_cards', None)
     if npc_cards is not None:
-        npc_key = cards_mod.sanitize_npc_key(npc_rec.get('tag') or f"{fid or 'ind'}_{npc_name}")
         card = npc_cards.load_or_mint(
             npc_key,
             name=npc_name,
@@ -850,19 +867,60 @@ def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entr
             faction_id=fid,
             zone_id=dossier['zone_id'],
         )
-        recalled = cards_mod.NpcRoleRag().retrieve(card, speech, top_k=3)
+        rag = cards_mod.NpcRoleRag(embed_fn=embed_fn)
+        recalled = rag.retrieve(card, speech, top_k=3)
         dnd_band = dec_mod.compute_dnd_band(card, pname, tone, player_level=lvl)
         cmgr = getattr(daemon, 'conquest_mgr', None)
         terr_snap = cmgr.get_territory(dossier['zone_id']) if cmgr is not None else None
         dossier['npc_key'] = npc_key
         dossier['npc_card'] = card
         dossier['recalled_memories'] = recalled
+        dossier['rag_embed_calls'] = rag.embed_calls
         dossier['dnd_band'] = dnd_band
         dossier['can_adjust_tariff'] = npc_role in ('quartermaster', 'leader', 'commander')
         dossier['is_contestable_zone'] = bool(terr_snap)
         dossier['zone_owner'] = str((terr_snap or {}).get('owner') or '')
         dossier['zone_challenger'] = str((terr_snap or {}).get('challenger') or '')
         dossier['capture_progress'] = _safe_float((terr_snap or {}).get('progress'), 0.0, minimum=0.0)
+        compiled = compiler_mod.compile_npc_prompt(dossier, max_chars=2200)
+        dossier['compiled_prompt'] = compiled['system_prompt']
+        dossier['prompt_telemetry'] = {
+            'included_blocks': compiled['included_blocks'],
+            'skipped_reasons': compiled['skipped_reasons'],
+            'char_count': compiled['char_count'],
+            'est_tokens': compiled['est_tokens'],
+        }
+    return dossier
+
+
+def enrich_dossier_with_live_ai(dossier: dict, router, speech: str, *, read_tone: bool = False) -> dict:
+    """Refresh semantic memory recall (`NpcRoleRag` + embedder) and optional pre-turn ToneRead on worker thread."""
+    if not isinstance(dossier, dict) or router is None:
+        return dossier
+    has_live = callable(getattr(router, 'has_live_backend', None)) and router.has_live_backend()
+    if not has_live:
+        return dossier
+    has_room = True if not callable(getattr(router, 'has_hourly_room', None)) else router.has_hourly_room('npc')
+    if not has_room:
+        return dossier
+    text = str(speech or '').strip()
+    if read_tone and text and callable(getattr(router, 'classify_player_tone', None)):
+        dossier['tone'] = router.classify_player_tone(text, fallback=dossier.get('tone'))
+        dossier['live_tone_pending'] = False
+    else:
+        dossier['live_tone_pending'] = True
+    card = dossier.get('npc_card')
+    if isinstance(card, dict):
+        has_mem = bool(card.get('mem_prose') or card.get('world_memories') or card.get('ledger'))
+        embed_fn = getattr(router, 'embed', None)
+        if text and has_mem and callable(embed_fn):
+            rag = cards_mod.NpcRoleRag(embed_fn=embed_fn)
+            dossier['recalled_memories'] = rag.retrieve(card, text, top_k=3)
+            dossier['rag_embed_calls'] = int(rag.embed_calls)
+        pl = dossier.get('player') or {}
+        pname = str(pl.get('name') or 'Traveller')
+        lvl = _safe_int(pl.get('level'), 1, minimum=1)
+        dossier['dnd_band'] = dec_mod.compute_dnd_band(card, pname, dossier.get('tone') or {}, player_level=lvl)
         compiled = compiler_mod.compile_npc_prompt(dossier, max_chars=2200)
         dossier['compiled_prompt'] = compiled['system_prompt']
         dossier['prompt_telemetry'] = {
@@ -989,6 +1047,9 @@ def _append_chat_tag(reply: str, full_tag: str, short_tag: str,
 def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict,
                             pdva_result: dict, dossier: dict) -> dict:
     """Validate LLM-proposed NPC action strictly against server ground truth BEFORE mutating any state."""
+    from .mmo_server import admission
+    if admission.service_blocked(daemon, pname):
+        return dict(ok=False, reply='', applied_action='none', rejected_reason='transit_blocked')
     res = dict(pdva_result or {})
     action = str(res.get('proposed_action') or 'none').strip()
     npc_name = str(npc_rec.get('name') or 'Arbiter')
@@ -1094,10 +1155,21 @@ def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict
     ch.setdefault('npc_memory', {})[npc_name] = mem_bucket[-3:]
 
     npc_cards = getattr(daemon, 'npc_cards', None)
-    npc_key = str(dossier.get('npc_key') or '')
+    npc_key = str(dossier.get('npc_key') or '') or cards_mod.sanitize_npc_key(npc_rec.get('tag') or f"{fid or 'ind'}_{npc_name}")
+    pt = str(res.get('player_tone') or '').strip().lower()
+    if pt in dec_mod.TONE_VALUES:
+        sim_tone = dec_mod.explicit_tone(pt, source='model')
+        sim_tone['prompt_version'] = dec_mod.TONE_READ_PROMPT_V
+        dossier['tone'] = sim_tone
+        dossier['live_tone_pending'] = False
+    else:
+        sim_tone = dossier.get('tone') or dec_mod.read_player_tone(dossier.get('speech') or '')
     if npc_cards is not None and npc_key:
         card = npc_cards.load_or_mint(npc_key, name=npc_name, role=role, faction_id=fid, zone_id=str(dossier.get('zone_id') or ''))
-        tone = dossier.get('tone') or dec_mod.read_player_tone(dossier.get('speech') or '')
+        tone = sim_tone
+        if pt in dec_mod.TONE_VALUES:
+            pl_lvl = _safe_int((dossier.get('player') or {}).get('level'), 1, minimum=1)
+            dossier['dnd_band'] = dec_mod.compute_dnd_band(card, pname, tone, player_level=pl_lvl)
         if rejected_reason:
             cards_mod.record_rejection_receipt(card, rejected_reason, action=action)
         trust_delta = 3 if applied not in ('none', '') else (-10 if tone.get('hostility', 0) >= 35 else (2 if tone.get('respect') else 0))
@@ -1127,6 +1199,47 @@ def validate_and_apply_pdva(daemon, npc_rec: dict, pname: str, guest_entry: dict
                     peer_keys=peers,
                     superior_keys=superiors,
                 )
+
+    hub_sim = getattr(daemon, 'hub_memory_sim', None)
+    if hub_sim is not None and npc_key and str(role or '').strip().lower() != 'secret':
+        sim_peers: list[str] = []
+        is_hostile = (
+            int(sim_tone.get('threat') or 0) > 0
+            or int(sim_tone.get('insult') or 0) > 0
+            or int(sim_tone.get('hostility') or 0) >= 35
+        )
+        if is_hostile:
+            for hrec in (getattr(daemon, 'hub_legends', None) or {}).values():
+                if not isinstance(hrec, dict):
+                    continue
+                hfid = str(hrec.get('faction_id') or '').strip().lower()
+                if fid and hfid != fid:
+                    continue
+                if not fid and hfid:
+                    continue
+                raw_htag = str(hrec.get('tag') or f"{fid or 'ind'}_{hrec.get('name')}")
+                if raw_htag.lower().startswith('p2lead_'):
+                    continue
+                hrole = str(hrec.get('role') or '').strip().lower()
+                if hrole == 'secret':
+                    continue
+                hkey = cards_mod.sanitize_npc_key(raw_htag)
+                if hkey and hkey != npc_key and hkey not in sim_peers:
+                    sim_peers.append(hkey)
+                    if len(sim_peers) >= 4:
+                        break
+        try:
+            hub_sim.on_dialogue_interaction(
+                daemon,
+                npc_key=npc_key,
+                npc_role=role,
+                player_name=pname,
+                tone=sim_tone,
+                applied_action=applied,
+                peer_keys=sim_peers,
+            )
+        except Exception:
+            pass
 
     daemon._dirty_players.add(pname)
     daemon._save_players()
@@ -1408,7 +1521,8 @@ def emit_voiced_quest_beat(daemon, packet: dict, voice_result: dict | None, *, n
         del buf[:-48]
 
     pname = str((packet.get('player') or {}).get('name') or '').strip()
-    if pname and hasattr(daemon, '_ensure_player'):
+    from .mmo_server import admission
+    if pname and hasattr(daemon, '_ensure_player') and not admission.service_blocked(daemon, pname):
         try:
             prec = daemon._ensure_player(pname, mark_dirty=True)
             ch = ensure_chronicle(prec)

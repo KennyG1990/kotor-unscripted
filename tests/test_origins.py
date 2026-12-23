@@ -29,6 +29,7 @@ class _OriginFakeHost:
         ]
         self.menus = []
         self.wallets = {'Kaelen': 2000}
+        self.set_origin_calls = []
 
     def state(self, what=None):
         if what == 'netstatus':
@@ -41,9 +42,7 @@ class _OriginFakeHost:
         txt = str(line)
         self.commands.append(txt)
         if txt.startswith('coopchat'):
-            lines = list(self.chat_inbox)
-            self.chat_inbox.clear()
-            return dict(output=lines)
+            return dict(output=list(self.chat_inbox[-100:]))
         if txt.startswith('coopsay '):
             self.said.append(txt[len('coopsay '):])
         if txt.startswith('coopsandbox '):
@@ -63,6 +62,19 @@ class _OriginFakeHost:
             return dict(ok=True, items=[])
         if op == 'respec':
             return dict(ok=True, base_class='Scout')
+        if op == 'set_origin':
+            who = parts[2] if len(parts) > 2 else ''
+            bg = parts[3] if len(parts) > 3 else ''
+            skills = parts[4] if len(parts) > 4 else '-'
+            self.set_origin_calls.append((who, bg, skills))
+            if bg not in ('clear', 'none') and origins_mod.resolve_background(bg) is None:
+                return dict(ok=False, error=f'unknown background {bg!r}')
+            return dict(
+                ok=True,
+                player=who,
+                origin='' if bg in ('clear', 'none') else bg,
+                skills=[] if skills == '-' else skills.split(','),
+            )
         if op == 'send_menu':
             raw = base64.b64decode(parts[3]).decode('utf-8')
             self.menus.append((int(parts[2]), json.loads(raw)))
@@ -170,13 +182,110 @@ class OriginBackgroundsTests(unittest.TestCase):
             self.assertFalse(prec['background_offered'])
             self.assertTrue(prec['background_seeded'])
 
-            # After respec, player can choose a new background cleanly, WITHOUT double-seeding rep/traits
+            # After respec, `!respec confirm` clears engine origin and allows re-picking cleanly
+            self.assertEqual(host.set_origin_calls[-1], ('7', 'clear', '-'))
             res2 = origins_mod.apply_background(prec, 'bounty_hunter')
             self.assertTrue(res2['ok'])
             self.assertFalse(res2['seeded_now'])
             self.assertEqual(prec['background'], 'bounty_hunter')
             self.assertIsNone(prec['reputation'].get('hunters_lodge'))
             self.assertEqual(story_mod.ensure_chronicle(prec)['traits']['corrupt'], 1)
+
+    def test_set_origin_engine_sync_skill_pick_menu_and_arrival_resync(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon, host = _make_daemon(td, zone_id='tar_m02aa')
+            host.wallets['Kaelen'] = 5000
+            g1 = host.clients[0]
+
+            # 1. Fixed background (Scientist) pushes set_origin immediately
+            daemon._open_background_menu(7, 'Kaelen', g1, page=1)
+            host.chat_inbox.append('Kaelen: !_menu 3')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            self.assertEqual(host.set_origin_calls[-1], ('7', 'scientist', 'treatinjury,computeruse'))
+
+            # 2. Respec clears engine origin, then Soldier opens paginated Skill Pick ModMenu
+            ok, msg = econ_mod.respec_player(daemon, g1, 'Kaelen', confirm=True)
+            self.assertTrue(ok, msg)
+            self.assertEqual(host.set_origin_calls[-1], ('7', 'clear', '-'))
+
+            daemon._open_background_menu(7, 'Kaelen', g1, page=0)
+            host.chat_inbox.append('Kaelen: !_menu 0')  # Soldier -> opens skill-pick menu
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            self.assertEqual(daemon._ensure_player('Kaelen')['background'], '')
+            _, sk_page0 = host.menus[-1]
+            settings_page._validate_spec(sk_page0)
+            self.assertIn('SOLDIER: PICK SKILL (1/2)', sk_page0['title'])
+
+            # Flip to page 2 (Index 4 = More Skills) -> verify valid spec, then pick Repair (Index 0)
+            host.chat_inbox.append('Kaelen: !_menu 4')
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            _, sk_page1 = host.menus[-1]
+            settings_page._validate_spec(sk_page1)
+            self.assertIn('SOLDIER: PICK SKILL (2/2)', sk_page1['title'])
+
+            host.chat_inbox.append('Kaelen: !_menu 0')  # Repair (5th non-persuade skill)
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            prec = daemon._ensure_player('Kaelen')
+            self.assertEqual(prec['background'], 'soldier')
+            self.assertEqual(prec['background_skill_pick'], 'repair')
+            self.assertEqual(host.set_origin_calls[-1], ('7', 'soldier', 'persuade,repair'))
+
+            # 3. Insurgent opens Insurgent skill-pick menu -> picking Computer Use pushes persuade,computeruse
+            ok2, msg2 = econ_mod.respec_player(daemon, g1, 'Kaelen', confirm=True)
+            self.assertTrue(ok2, msg2)
+            daemon._open_background_menu(7, 'Kaelen', g1, page=2)  # Spacer, Insurgent, Force Adept, Jedi
+            host.chat_inbox.append('Kaelen: !_menu 1')  # Insurgent -> opens skill-pick menu
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            _, ins_page = host.menus[-1]
+            settings_page._validate_spec(ins_page)
+            self.assertIn('INSURGENT: PICK SKILL', ins_page['title'])
+            host.chat_inbox.append('Kaelen: !_menu 1')  # Computer Use
+            daemon._process_chat_and_clicks({'clients': host.clients})
+            self.assertEqual(daemon._ensure_player('Kaelen')['background'], 'insurgent')
+            self.assertEqual(daemon._ensure_player('Kaelen')['background_skill_pick'], 'computeruse')
+            self.assertEqual(host.set_origin_calls[-1], ('7', 'insurgent', 'persuade,computeruse'))
+
+            # 4. Arrival onboarding path syncs saved origin without re-offering menu or double-seeding traits
+            arr_dir = Path(td) / 'arrival_resync'
+            arr_dir.mkdir()
+            (arr_dir / 'players.json').write_text(
+                json.dumps(
+                    {
+                        'Kaelen': {
+                            'name': 'Kaelen',
+                            'origin_chosen': True,
+                            'starting_zone': 'tar_m02aa',
+                            'background': 'bounty_hunter',
+                            'background_offered': True,
+                            'background_seeded': True,
+                            'reputation': {'hunters_lodge': 25},
+                            'chronicle': {'traits': {'hunter': 1}},
+                        }
+                    }
+                ),
+                encoding='utf-8',
+            )
+            arr_daemon, arr_host = _make_daemon(arr_dir, zone_id='tar_m02aa')
+            arr_host.clients = [
+                dict(
+                    id=12,
+                    name='Kaelen',
+                    guest=dict(
+                        id=102,
+                        name='Kaelen',
+                        level=5,
+                        credits=500,
+                        class_id=1,
+                        classes=[{'class': 1, 'level': 5}],
+                    ),
+                )
+            ]
+            arr_daemon._active_guest_names = set()
+            arr_daemon.step()
+            self.assertIn(('12', 'bounty_hunter', 'stealth,persuade'), arr_host.set_origin_calls)
+            self.assertEqual(arr_host.menus, [])
+            self.assertEqual(arr_daemon.players['Kaelen']['reputation']['hunters_lodge'], 25)
+            self.assertEqual(arr_daemon.players['Kaelen']['chronicle']['traits']['hunter'], 1)
 
     def test_menu_pagination_validation_same_hub_flow_and_migration(self):
         with tempfile.TemporaryDirectory() as td:
@@ -186,12 +295,16 @@ class OriginBackgroundsTests(unittest.TestCase):
             # Choosing current hub via _apply_starting_world opens Background ModMenu automatically
             self.assertTrue(daemon._apply_starting_world('Kaelen', g1, 'tar_m02aa'))
             self.assertTrue(host.menus)
-            # Walk all 4 pagination pages and verify every ModMenuSpec fits C++ limits
+            # Walk all 4 pagination pages + Soldier skill-pick pages and verify every ModMenuSpec fits C++ limits
             for page_idx in range(4):
                 daemon._open_background_menu(7, 'Kaelen', g1, page=page_idx)
                 _, spec = host.menus[-1]
                 settings_page._validate_spec(spec)
                 self.assertIn(f'({page_idx + 1}/4)', spec['title'])
+            for sp_idx in range(2):
+                daemon._open_background_skill_pick_menu(7, 'Kaelen', g1, 'soldier', page=sp_idx)
+                _, sp_spec = host.menus[-1]
+                settings_page._validate_spec(sp_spec)
 
             # Open page 1 (chunk 4..7 = Urchin, Smuggler, Noble, Scientist) and select index 3 -> Scientist via !_menu 3
             daemon._open_background_menu(7, 'Kaelen', g1, page=1)
@@ -200,6 +313,7 @@ class OriginBackgroundsTests(unittest.TestCase):
             prec = daemon._ensure_player('Kaelen')
             self.assertEqual(prec['background'], 'scientist')
             self.assertEqual(prec['reputation'].get('czerka_corp'), 25)
+            self.assertIn(('7', 'scientist', 'treatinjury,computeruse'), host.set_origin_calls)
             self.assertTrue(any('[BACKGROUND] Kaelen: Background set: Scientist' in s for s in host.said))
 
             # Old player record migration populates origin background defaults from pre-existing players.json

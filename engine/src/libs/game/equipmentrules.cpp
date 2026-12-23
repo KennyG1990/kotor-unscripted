@@ -323,6 +323,9 @@ bool transferItemTo(
         if (!releaseAreaOwnedItem(game, item)) {
             return false;
         }
+        if (item->isAttuned()) {
+            item->setCraftAttuned(false);
+        }
         receiver.addItem(item);
         return true;
     }
@@ -337,6 +340,9 @@ bool transferItemTo(
         return false;
     }
 
+    if (ownerId != receiver.id() && item->isAttuned()) {
+        item->setCraftAttuned(false);
+    }
     receiver.addItem(item);
     return true;
 }
@@ -396,10 +402,14 @@ uint32_t giveItemToContainer(
         return script::kObjectInvalid;
     }
 
+    const bool differentOwner = container.id() != giver.id();
     // Add item to the container if it does not exist.
     uint32_t itemId = script::kObjectInvalid;
     for (const std::shared_ptr<Item> &containerItem : container.items()) {
         if (containerItem->tag() == item->tag()) {
+            if (differentOwner && containerItem->isAttuned()) {
+                containerItem->setCraftAttuned(false);
+            }
             container.addItem(containerItem);
             itemId = containerItem->id();
             break;
@@ -410,6 +420,9 @@ uint32_t giveItemToContainer(
         // adding it directly.
         std::shared_ptr<Item> newItem = game.newItemClone(*item);
         newItem->setStackSize(1);
+        if (differentOwner && newItem->isAttuned()) {
+            newItem->setCraftAttuned(false);
+        }
         container.addItem(newItem);
         itemId = newItem->id();
     }

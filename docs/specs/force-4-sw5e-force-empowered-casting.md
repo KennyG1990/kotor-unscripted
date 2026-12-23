@@ -3,11 +3,11 @@ id: FORCE-4
 title: SW5e Force-Empowered Casting for Consulars (Paid Power Modifiers on computeForcePowerCost, Toggled in the Vanilla Action Bar)
 repo: kotor-unscripted
 milestone: v0.9.0-physics-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, force-powers, d20, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{d20/forcepoints.h,d20/forms.h,d20/spell.h,object/creature.h},src/libs/{game/{d20/forcepoints.cpp,d20/tacticalabilities.cpp,action/castspellatobject.cpp,gui/actionbar.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/build.py; SW5e (sw5e.com), Consular class (Force-Empowered Casting and Force-Empowered Castings), as inspiration
 commits: -
-validation: Pending
+validation: VERIFIED on codex/galaxy-stability (GTest 4343 passed / 13 skipped / 0 failed; Force4/Empower 12/12 x10; K2Merge/K2Forms 26/26; pytest 82/82; live 2-client 4/4 + 3 PNGs; SMOKE_FREE 32/32; SMOKE_STORY 24/24; FRIEND_SEAT 9/9; Challenger R3 VERDICT CLEAN)
 ---
 
 # [FORCE-4] SW5e Force-Empowered Casting for Consulars

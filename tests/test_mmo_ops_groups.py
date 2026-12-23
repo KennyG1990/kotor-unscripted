@@ -120,6 +120,7 @@ class OpsGroupsAndScalingTest(unittest.TestCase):
 
             # 17th player on danm14aa spills cleanly onto horizontal overflow `danm14aa#2`
             src_guest = {'id': 99, 'name': 'Traveller17', 'guest': {'id': 299, 'name': 'Traveller17'}, 'address': '127.0.0.1:40099'}
+            gw['daemon'].host.clients = [src_guest]
             ok = coord.request_player_transfer(gw['daemon'], src_guest, 'danm14aa')
             self.assertTrue(ok)
             self.assertIn('danm14aa#2', coord.shards)
@@ -129,7 +130,11 @@ class OpsGroupsAndScalingTest(unittest.TestCase):
             # Exhausting shard_port_span rejects extra overflow cleanly with [SHARD FULL]
             coord.shards['danm14aa#2']['last_clients'] = [{'id': i, 'name': f'Q{i}', 'guest': {'id': 200 + i, 'name': f'Q{i}'}} for i in range(16)]
             coord.ensure_shard('tar_m02aa')  # consumes 4th slot of shard_port_span=4
-            ok_full = coord.request_player_transfer(gw['daemon'], src_guest, 'danm14aa')
+            self.assertFalse(coord.request_player_transfer(gw['daemon'], src_guest, 'danm14aa'))
+            self.assertNotIn(src_guest, gw['daemon'].host.clients)
+            next_guest = dict(id=100, name='Traveller18', guest=dict(id=300, name='Traveller18'))
+            gw['daemon'].host.clients.append(next_guest)
+            ok_full = coord.request_player_transfer(gw['daemon'], next_guest, 'danm14aa')
             self.assertFalse(ok_full)
             self.assertTrue(any('[SHARD FULL]' in m for m in gw['daemon'].events))
 

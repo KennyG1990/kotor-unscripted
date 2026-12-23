@@ -9,20 +9,33 @@ Implements:
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import wraps
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import random
 import re
+import sqlite3
 import threading
 import time
+import weakref
 
 from . import cluster_store as store_mod
 from . import mmo_economy as econ
 from . import sandbox as sandbox_mod
-from . import settings_page
+from . import settings_page, vendor_claims, vendor_expiry, vendor_purchase
+from .society_sim.caravans import clamp_unit_float
+from .crafting.rules_attunement import (
+    strip_forge_spec_attuned,
+    strip_forged_metadata_attuned,
+    sync_forged_live_flags,
+)
+from .crafting_storage import CraftingConflict
+from .mmo_server import admission, bank_state
 
 SHELF_RENT_COST = 100
 SHELF_LEASE_SEC = 7 * 86400
@@ -35,7 +48,7 @@ MAX_PLAYER_VENDOR_SLOTS = 12
 
 BAZAAR_STALL_RENT_COST = 500
 BAZAAR_STALL_LEASE_SEC = 7 * 86400
-STALL_GRACE_SEC = 48 * 3600
+STALL_GRACE_SEC = vendor_expiry.STALL_GRACE_SEC
 MAX_PUBLIC_STALLS_PER_OWNER = 1
 
 MAX_ASKING_PRICE = 1_000_000
@@ -52,6 +65,13 @@ NPC_BUYER_FLAVOR_NAMES: tuple[str, ...] = (
     'Bith Cantina Patron (NPC)',
     'Ithorian Botanist (NPC)',
     'Selkath Envoy (NPC)',
+)
+
+SHORTAGE_NPC_BUYER_FLAVOR_NAMES: tuple[str, ...] = (
+    'Emergency Med-Courier (NPC)',
+    'Blockade Runner (NPC)',
+    'Frontier Quartermaster (NPC)',
+    'Outer Rim Salvage Factor (NPC)',
 )
 
 
@@ -328,19 +348,40 @@ def max_npc_bid(
     return fallback_bid
 
 
+def bounded_shortage_npc_bid_cap(
+    resref: str,
+    *,
+    game_id: str = 'k1',
+    price_multiplier: float = 1.0,
+    crafted_material_value: int = 0,
+    shortage_index: float = 0.0,
+) -> int:
+    """Single-authority anti-arbitrage NPC offer cap under freight shortage (strictly `<= max_npc_bid`)."""
+    # Sanitize extreme/NaN/Inf/negative shortage telemetry, then return exact `max_npc_bid` ceiling.
+    _ = clamp_unit_float(shortage_index, 0.0)
+    return max_npc_bid(
+        resref,
+        game_id=game_id,
+        price_multiplier=price_multiplier,
+        crafted_material_value=crafted_material_value,
+    )
+
+
 def _craft_mgr_for(daemon):
     return getattr(daemon, 'craft_mgr', None)
 
 
-def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, query: str):
+def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, query: str, *, held_lock=None):
     """Take one tradeable item, forged craft (by craftId), sub-component (sc*), essence, or schematic scroll safely."""
     q = str(query or '').strip()
     if q and econ.is_raid_restricted(q):
         return False, '', f"'{q}' is Bind-on-Pickup and cannot be listed or traded", {}
     cmgr = _craft_mgr_for(daemon)
+    cmgr_lock_held = cmgr is not None and held_lock is cmgr.lock
+    cmgr_guard = nullcontext() if (cmgr is None or cmgr_lock_held) else cmgr.lock
     if cmgr is not None and q:
         qlow = q.lower()
-        with cmgr.lock:
+        with cmgr_guard:
             cmgr._load_unlocked()
             rec = cmgr._ensure_crafter_unlocked(speaker)
             sub_idx = next((i for i, s in enumerate(rec['subcomponents']) if str(s.get('sub_id') or '').lower() == qlow), None)
@@ -420,7 +461,7 @@ def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, q
     if craft_id:
         spec = None
         if cmgr is not None:
-            with cmgr.lock:
+            with cmgr_guard:
                 cmgr._load_unlocked()
                 led = cmgr.data['crafted_ledger'].get(craft_id)
                 if isinstance(led, dict):
@@ -441,6 +482,12 @@ def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, q
                 'props': [],
             }
             meta.setdefault('material_value', 300)
+        spec = strip_forge_spec_attuned(spec)
+        if match.get('durability') is not None:
+            spec['durability'] = int(match.get('durability'))
+        if 'flags' in spec or type(match.get('craftFlags')) is int or spec.get('requires_attunement') is True:
+            spec['flags'] = sync_forged_live_flags(spec, match.get('craftFlags'))
+        spec['equip'] = False
         meta['craft_kind'] = 'forged'
         meta['craft_id'] = craft_id
         meta['makers_mark'] = str(match.get('makerMark') or spec.get('maker_mark') or '')
@@ -460,20 +507,33 @@ def _take_marketable_asset(daemon, guest_entry: dict, speaker: str, tref: str, q
     except RuntimeError as terr:
         return False, '', f'cannot take item ({terr})', {}
 
+    if cmgr is not None and craft_id:
+        cmgr.clear_item_attunement(craft_id, reason='listed', lock_held=cmgr_lock_held)
+
     return True, resref, econ.display_name_for(match), meta
 
 
-def _deliver_listing_item(daemon, recipient: str, tref: str, resref: str, metadata: dict | None) -> tuple[bool, str]:
+def _deliver_listing_item(
+    daemon,
+    recipient: str,
+    tref: str,
+    resref: str,
+    metadata: dict | None,
+    *,
+    held_lock=None,
+) -> tuple[bool, str]:
     """Deliver a sold/reclaimed/vaulted vanilla item, forged item, sub-component, or Augment Essence."""
     meta = metadata if isinstance(metadata, dict) else {}
     kind = str(meta.get('craft_kind') or '')
     cmgr = _craft_mgr_for(daemon)
+    cmgr_lock_held = cmgr is not None and held_lock is cmgr.lock
+    cmgr_guard = nullcontext() if (cmgr is None or cmgr_lock_held) else cmgr.lock
 
     if kind == 'subcomponent':
         sub = meta.get('subcomponent')
         if cmgr is None or not isinstance(sub, dict):
             return False, 'crafting manager unavailable for sub-component delivery'
-        with cmgr.lock:
+        with cmgr_guard:
             cmgr._load_unlocked()
             rec = cmgr._ensure_crafter_unlocked(recipient)
             if len(rec['subcomponents']) >= 36:
@@ -486,18 +546,18 @@ def _deliver_listing_item(daemon, recipient: str, tref: str, resref: str, metada
         eid = str(meta.get('essence_id') or '')
         if cmgr is None or not eid:
             return False, 'crafting manager unavailable for essence delivery'
-        ok, emsg = cmgr.grant_essence(recipient, eid, 1)
+        ok, emsg = cmgr.grant_essence(recipient, eid, 1, lock_held=cmgr_lock_held)
         return ok, '' if ok else emsg
 
     if kind == 'schematic':
         bp_id = str(meta.get('blueprint_id') or '')
         if cmgr is None or not bp_id:
             return False, 'crafting manager unavailable for schematic delivery'
-        ok, smsg = cmgr.grant_schematic_scroll(recipient, bp_id, 1)
+        ok, smsg = cmgr.grant_schematic_scroll(recipient, bp_id, 1, lock_held=cmgr_lock_held)
         return ok, '' if ok else smsg
 
     if kind == 'forged' and isinstance(meta.get('forge_spec'), dict):
-        spec = dict(meta['forge_spec'])
+        spec = strip_forge_spec_attuned(meta['forge_spec'])
         b64 = base64.b64encode(json.dumps(spec, separators=(',', ':'), allow_nan=False).encode('utf-8')).decode('ascii')
         try:
             fres = daemon._sandbox_op('forge_item', tref, b64)
@@ -555,16 +615,49 @@ def _vendor_item_label(resref: str, name: str | None = None, metadata: dict | No
 class VendorManager:
     """Thread/cluster-safe persistent registry for consignment shelves, personal Vendor NPCs, ledgers & NPC buyers."""
 
-    def __init__(self, server_dir, *, lock=None, cluster_store=None):
+    _PAUSED_MSG = '[BAZAAR] Vendor updates paused. Check market storage and retry.'
+
+    def __init__(self, server_dir, *, lock=None, cluster_store=None, daemon=None):
         self.server_dir = Path(server_dir)
         self.lock = lock if lock is not None else threading.RLock()
+        self._daemon = weakref.ref(daemon) if daemon is not None else None
         self.cluster_store = (
             cluster_store
             if cluster_store is not None
             else store_mod.ClusterStore(self.server_dir, lock=self.lock, keep_open=False)
         )
-        self.data: dict = {}
+        self.data: dict = self._empty_state()
+        self._revision = None
+        self._paused = False
         self._load()
+
+    def _nested(self) -> bool:
+        return store_mod.transaction_held(self.lock) or store_mod.transaction_held(self.cluster_store.lock)
+
+    @staticmethod
+    def _transit_blocked(daemon, speaker: str) -> tuple[bool, str] | None:
+        if admission.service_blocked(daemon, speaker):
+            return False, f'{speaker}: hyperspace transit in progress - vendor services unavailable until arrival.'
+        return None
+
+    def _pause(self) -> None:
+        self._revision = None
+        if not self._paused:
+            logging.getLogger(__name__).warning(self._PAUSED_MSG)
+            self._paused = True
+
+    @staticmethod
+    def _same_listing(saved: dict | None, expected: dict) -> bool:
+        return (
+            isinstance(saved, dict)
+            and saved.get('listing_id') == expected.get('listing_id')
+            and saved.get('store_kind') == expected.get('store_kind')
+            and saved.get('vendor_id') == expected.get('vendor_id')
+            and saved.get('owner_lower') == expected.get('owner_lower')
+            and saved.get('resref') == expected.get('resref')
+            and saved.get('asking_price') == expected.get('asking_price')
+            and saved.get('listed_at') == expected.get('listed_at')
+        )
 
     def _vendors_path(self) -> Path:
         return self.server_dir / 'vendors.json'
@@ -602,12 +695,12 @@ class VendorManager:
                 except OSError:
                     pass
 
-    def _load_unlocked(self) -> dict:
+    def _load_unlocked(self, *, recover=True, strict=True) -> dict:
         state = self._empty_state()
-        raw = (
-            self.cluster_store.load_vendors_unlocked()
+        raw, rev = (
+            self.cluster_store.load_vendors_unlocked(strict=strict, with_revision=True)
             if (self.cluster_store.lock is self.lock)
-            else self.cluster_store.load_vendors()
+            else self.cluster_store.load_vendors(strict=strict, with_revision=True)
         )
         if isinstance(raw, dict):
             for key in ('shelves', 'player_vendors', 'listings', 'npc_quota'):
@@ -624,17 +717,46 @@ class VendorManager:
             except (TypeError, ValueError):
                 pass
         self.data = state
-        return state
+        self._revision = rev if strict else None
+        self._paused = not strict
+        if recover:
+            vendor_purchase.settle_deliveries(self)
+        return self.data
+
+    def _load_menu_preview_unlocked(self) -> dict:
+        try:
+            return self._load_unlocked(recover=False, strict=True)
+        except store_mod.UnreadableMarket:
+            res = self._load_unlocked(recover=False, strict=False)
+            self._pause()
+            return res
+        except (sqlite3.Error, OSError):
+            self._pause()
+            return self.data
 
     def _load(self) -> dict:
+        if self._nested():
+            return self.data
         with self.lock:
-            return self._load_unlocked()
+            try:
+                return self._load_unlocked(recover=True, strict=True)
+            except store_mod.UnreadableMarket:
+                # Keep the server bootable for targeted recovery. Ordinary
+                # operations must not start from a partial view.
+                res = self._load_unlocked(recover=False, strict=False)
+                self._pause()
+                return res
+            except (sqlite3.Error, OSError):
+                self._pause()
+                return self.data
 
     def _save_unlocked(self) -> None:
-        if self.cluster_store.lock is self.lock:
-            self.cluster_store.save_vendors_unlocked(self.data)
-        else:
-            self.cluster_store.save_vendors(self.data)
+        if self._paused:
+            raise store_mod.UnreadableMarket(self._PAUSED_MSG)
+        expected, self._revision = self._revision, None
+        with vendor_purchase._transaction(self):
+            vendor_claims.check_revisions(self.cluster_store, self.data)
+            self._revision = self.cluster_store.save_vendors_unlocked(self.data, expected=expected)
 
     def _alloc_listing_id(self) -> str:
         idx = int(self.data.get('next_listing_id') or 1)
@@ -653,7 +775,7 @@ class VendorManager:
             if isinstance(rec, dict)
             and rec.get('vendor_id') == vendor_id
             and rec.get('owner_lower') == owner_lower
-            and rec.get('status') == 'listed'
+            and rec.get('status') in ('listed', 'purchase_pending', 'delivered')
         )
 
     def _active_count_for_vendor(self, vendor_id: str) -> int:
@@ -662,7 +784,7 @@ class VendorManager:
             for rec in self.data['listings'].values()
             if isinstance(rec, dict)
             and rec.get('vendor_id') == vendor_id
-            and rec.get('status') == 'listed'
+            and rec.get('status') in ('listed', 'purchase_pending', 'delivered')
         )
 
     def _get_or_create_shelf(self, vendor_id: str, owner: str) -> dict | None:
@@ -681,26 +803,25 @@ class VendorManager:
         used_credits = sum(_clean_int(ev.get('credits'), 0, low=0) for ev in recent)
         return used_items, used_credits, recent
 
-    @staticmethod
-    def _ensure_player_record(daemon, speaker: str) -> dict:
-        prec = daemon._ensure_player(speaker, refresh_from_disk=True, mark_dirty=True)
-        return prec
-
     def _store_item_in_player_vault_unlocked(self, daemon, owner: str, resref: str, name: str, metadata: dict | None = None) -> bool:
         """Store an unsold item inside owner's persistent Vault (`bank_items`) if space remains."""
-        prec = self._ensure_player_record(daemon, owner)
-        bitems = econ._bank_items_list(prec)
+        prec = daemon._ensure_player(owner)
+        clean_meta = strip_forged_metadata_attuned(metadata) if metadata else None
+        if ('bank_pending' in prec or not bank_state.readable(prec)
+                or not bank_state.valid_item(dict(resref=resref, metadata={} if clean_meta is None else clean_meta))):
+            return False
+        bitems = prec.setdefault('bank_items', [])
         rr = str(resref or '').strip().lower()
         existing = next(
-            (b for b in bitems if str(b.get('resref') or '').lower() == rr and not (metadata or {}) and not b.get('metadata')),
+            (b for b in bitems if str(b.get('resref') or '').lower() == rr and not (clean_meta or {}) and not b.get('metadata')),
             None,
         )
         if existing is not None:
             existing['count'] = _clean_int(existing.get('count'), 1, low=1) + 1
         elif len(bitems) < econ.max_bank_slots_for(prec):
             entry = {'resref': rr, 'name': name or rr, 'count': 1}
-            if metadata:
-                entry['metadata'] = dict(metadata)
+            if clean_meta:
+                entry['metadata'] = clean_meta
             bitems.append(entry)
         else:
             return False
@@ -717,23 +838,34 @@ class VendorManager:
         *,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         spec = _curated_spec_for_daemon(daemon, vendor_id)
         if spec is None:
             return False, f"{speaker}: no consignment equipment vendor in zone '{getattr(getattr(daemon, 'zone', None), 'zone_id', '?')}'."
 
-        tref = econ._target_ref(guest_entry, speaker)
-        try:
-            credits, _ = econ.inspect_inventory(daemon, guest_entry, speaker)
-        except RuntimeError as err:
-            return False, f'{speaker}: cannot read wallet ({err}).'
-        if credits < SHELF_RENT_COST:
-            return False, f'{speaker}: renting {spec.name} consignment shelf costs {SHELF_RENT_COST} cr (you have {credits} cr).'
+        if self._nested():
+            return False, self._PAUSED_MSG
 
+        tref = econ._target_ref(guest_entry, speaker)
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
+            try:
+                credits, _ = econ.inspect_inventory(daemon, guest_entry, speaker)
+            except RuntimeError as err:
+                return False, f'{speaker}: cannot read wallet ({err}).'
+            if credits < SHELF_RENT_COST:
+                return False, f'{speaker}: renting {spec.name} consignment shelf costs {SHELF_RENT_COST} cr (you have {credits} cr).'
+
             vshelves = self.data['shelves'].setdefault(spec.vendor_id, {})
             existing = vshelves.get(speaker.lower())
+            if (existing or {}).get('pending_payout'):
+                return False, f'{speaker}: previous payout needs review before shelf renewal.'
             base_exp = max(ts, _clean_float((existing or {}).get('expires_at'), 0.0))
             slots = _clean_int((existing or {}).get('slots'), DEFAULT_SHELF_SLOTS, low=1, high=MAX_SHELF_SLOTS)
 
@@ -752,7 +884,8 @@ class VendorManager:
             vshelves[speaker.lower()] = new_rec
             try:
                 self._save_unlocked()
-            except Exception as err:
+            except Exception:
+                self._pause()
                 if isinstance(existing, dict):
                     vshelves[speaker.lower()] = existing
                 else:
@@ -761,7 +894,7 @@ class VendorManager:
                     daemon._sandbox_op('grant', tref, 0, SHELF_RENT_COST, '-')
                 except RuntimeError:
                     pass
-                return False, f'{speaker}: could not save shelf lease ({err}) — refunded {SHELF_RENT_COST} cr.'
+                return False, f'{speaker}: could not save shelf lease — refunded {SHELF_RENT_COST} cr; retry.'
 
         days = int(round((new_rec['expires_at'] - ts) / 86400.0))
         return True, (
@@ -781,6 +914,8 @@ class VendorManager:
         metadata: dict | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         spec = _curated_spec_for_daemon(daemon, vendor_id)
         if spec is None:
@@ -789,8 +924,15 @@ class VendorManager:
         if price is None:
             return False, f'{speaker}: {err}.'
 
+        if self._nested():
+            return False, self._PAUSED_MSG
+
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             shelf = self._get_or_create_shelf(spec.vendor_id, speaker)
             if shelf is None:
                 return False, f"{speaker}: rent shelf space at {spec.name} first."
@@ -802,7 +944,9 @@ class VendorManager:
                 return False, f'{speaker}: all {max_slots} shelf slots at {spec.name} are occupied.'
 
             tref = econ._target_ref(guest_entry, speaker)
-            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(daemon, guest_entry, speaker, tref, query)
+            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(
+                daemon, guest_entry, speaker, tref, query, held_lock=self.lock
+            )
             if not ok_take:
                 return False, f'{speaker}: {disp_name}.'
 
@@ -811,7 +955,7 @@ class VendorManager:
             if isinstance(metadata, dict):
                 meta.update(metadata)
             label = _vendor_item_label(resref, disp_name, meta)
-            self.data['listings'][lid] = {
+            new_listing = {
                 'listing_id': lid,
                 'store_kind': 'consignment',
                 'vendor_id': spec.vendor_id,
@@ -830,18 +974,32 @@ class VendorManager:
                 'sold_at': 0.0,
                 'metadata': meta,
             }
+            self.data['listings'][lid] = new_listing
             try:
-                self._save_unlocked()
-            except Exception as serr:
-                self.data['listings'].pop(lid, None)
-                _deliver_listing_item(daemon, speaker, tref, resref, meta)
-                return False, f'{speaker}: failed saving consignment ({serr}) — item returned.'
+                vendor_purchase.save_listing(self, daemon, speaker)
+            except Exception:
+                try:
+                    self._load_unlocked(recover=False, strict=True)
+                except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                    self._pause()
+                if not self._paused and self._same_listing(self.data['listings'].get(lid), new_listing):
+                    return False, f'{speaker}: check listing {lid} before retrying.'
+                returned, _ = _deliver_listing_item(daemon, speaker, tref, resref, meta, held_lock=self.lock)
+                if not returned:
+                    return False, f'{speaker}: listing failed. Item return needs review.'
+                return False, f'{speaker}: failed saving consignment — item returned; retry.'
 
         return True, f'[VENDOR] {speaker} consigned {label} at {spec.name} for {price} cr ({lid}).'
 
     def browse_vendor_stock(self, vendor_id: str) -> list[dict]:
+        if self._nested():
+            return []
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return []
             items = [
                 dict(rec)
                 for rec in self.data['listings'].values()
@@ -854,8 +1012,14 @@ class VendorManager:
 
     def get_owner_ledger(self, owner: str, *, vendor_id: str | None = None) -> dict:
         low = str(owner or '').strip().lower()
+        if self._nested():
+            return {'listings': [], 'accrued_credits': 0, 'by_vendor': {}, 'claim_items': []}
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return {'listings': [], 'accrued_credits': 0, 'by_vendor': {}, 'claim_items': []}
             entries = [
                 dict(rec)
                 for rec in self.data['listings'].values()
@@ -904,12 +1068,20 @@ class VendorManager:
         expected_vendor_id: str | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, buyer)) is not None:
+            return blk
+        if self._nested():
+            return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
         lid = str(listing_id or '').strip()
         comm_pct = _cfg_int(daemon, 'vendor_commission_pct', 5, low=0, high=25)
 
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             rec = self.data['listings'].get(lid)
             if not isinstance(rec, dict) or rec.get('status') != 'listed':
                 return False, f"{buyer}: listing '{lid}' is no longer available."
@@ -921,93 +1093,24 @@ class VendorManager:
             vid = str(rec.get('vendor_id') or '')
             if rec.get('store_kind') == 'player_vendor':
                 pven_chk = self.data['player_vendors'].get(vid)
+                if vendor_expiry.expired(pven_chk, ts):
+                    return False, f"{buyer}: this stall has expired."
                 if not isinstance(pven_chk, dict) or pven_chk.get('deployment_type') == 'packed':
                     return False, f"{buyer}: vendor '{vid}' is currently packed and not accepting purchases."
 
             price = _clean_int(rec.get('asking_price'), 0)
             if price < 1:
                 return False, f'{buyer}: invalid listing price.'
-            resref = str(rec.get('resref') or '').strip().lower()
             tref = econ._target_ref(guest_entry, buyer)
-            try:
-                credits, _ = econ.inspect_inventory(daemon, guest_entry, buyer)
-            except RuntimeError as err:
-                return False, f'{buyer}: cannot read wallet ({err}).'
-            if credits < price:
-                return False, f"{buyer}: need {price} cr for {rec.get('name') or resref} (you have {credits} cr)."
-
-            # Debit buyer & deliver item cleanly before finalizing ledger settlement.
-            try:
-                daemon._sandbox_op('grant', tref, 0, -price, '-')
-            except RuntimeError as err:
-                return False, f'{buyer}: payment failed ({err}).'
-
-            ok_deliv, derr = _deliver_listing_item(daemon, buyer, tref, resref, rec.get('metadata'))
-            if not ok_deliv:
-                try:
-                    daemon._sandbox_op('grant', tref, 0, price, '-')
-                except RuntimeError:
-                    pass
-                return False, f'{buyer}: delivery failed ({derr}) — refunded {price} cr.'
-
             fee = commission_for(price, comm_pct)
-            net = price - fee
-            prev_rec = dict(rec)
-            rec['status'] = 'sold_player'
-            rec['buyer_label'] = f'{buyer} (Player)'
-            rec['commission_paid'] = fee
-            rec['net_payout'] = net
-            rec['sold_at'] = ts
 
-            holder_kind = ''
-            holder_obj: dict | None = None
-            prev_accrued = 0
-            created_shelf = False
-            vshelves_ref: dict | None = None
-            owner_l = str(rec.get('owner_lower') or '')
-            if rec.get('store_kind') == 'player_vendor':
-                pven = self.data['player_vendors'].get(vid)
-                if isinstance(pven, dict):
-                    holder_kind = 'player_vendor'
-                    holder_obj = pven
-                    prev_accrued = _clean_int(pven.get('accrued_credits'), 0, low=0)
-                    pven['accrued_credits'] = prev_accrued + net
-            else:
-                vshelves_ref = self.data['shelves'].setdefault(vid, {})
-                created_shelf = owner_l not in vshelves_ref
-                shelf = vshelves_ref.setdefault(
-                    owner_l,
-                    {
-                        'owner': rec['owner'],
-                        'slots': DEFAULT_SHELF_SLOTS,
-                        'rented_at': ts,
-                        'expires_at': ts,
-                        'accrued_credits': 0,
-                    },
-                )
-                holder_kind = 'shelf'
-                holder_obj = shelf
-                prev_accrued = _clean_int(shelf.get('accrued_credits'), 0, low=0)
-                shelf['accrued_credits'] = prev_accrued + net
+            def _deliver_under_lock(dm, recipient, target_ref, rr, md):
+                return _deliver_listing_item(dm, recipient, target_ref, rr, md, held_lock=self.lock)
 
-            try:
-                self._save_unlocked()
-            except Exception as err:
-                rec.clear()
-                rec.update(prev_rec)
-                if holder_kind == 'player_vendor' and isinstance(holder_obj, dict):
-                    holder_obj['accrued_credits'] = prev_accrued
-                elif holder_kind == 'shelf':
-                    if created_shelf and vshelves_ref is not None:
-                        vshelves_ref.pop(owner_l, None)
-                    elif isinstance(holder_obj, dict):
-                        holder_obj['accrued_credits'] = prev_accrued
-                return False, f'{buyer}: failed saving vendor purchase ({err}).'
-
-        return True, (
-            f"[VENDOR] {buyer} bought {rec['name']} from {rec['owner']} for {price} cr "
-            f"({comm_pct}% tax={fee} cr, owner payout queued: {net} cr)."
-        )
+            return vendor_purchase.purchase(
+                self, daemon, rec, buyer, tref, price, fee, comm_pct, ts,
+                DEFAULT_SHELF_SLOTS, _deliver_under_lock,
+            )
 
     def reclaim_unsold(
         self,
@@ -1019,12 +1122,20 @@ class VendorManager:
         vendor_id: str | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
+        if self._nested():
+            return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
         lid = str(listing_id or '').strip()
         tref = econ._target_ref(guest_entry, speaker)
 
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             rec = self.data['listings'].get(lid)
             if not isinstance(rec, dict):
                 return False, f"{speaker}: listing '{lid}' not found."
@@ -1039,13 +1150,24 @@ class VendorManager:
             resref = str(rec.get('resref') or '').strip().lower()
             rec['status'] = 'reclaimed'
             rec['reclaimed_at'] = ts
-            self._save_unlocked()
+            try:
+                self._save_unlocked()
+            except Exception:
+                self._pause()
+                rec['status'] = prev_status
+                rec.pop('reclaimed_at', None)
+                return False, self._PAUSED_MSG
 
-            ok_rec, rerr = _deliver_listing_item(daemon, speaker, tref, resref, rec.get('metadata'))
+            ok_rec, rerr = _deliver_listing_item(
+                daemon, speaker, tref, resref, rec.get('metadata'), held_lock=self.lock
+            )
             if not ok_rec:
                 rec['status'] = prev_status
                 rec.pop('reclaimed_at', None)
-                self._save_unlocked()
+                try:
+                    self._save_unlocked()
+                except Exception:
+                    self._pause()
                 return False, f'{speaker}: reclaim failed ({rerr}) — kept safely on vendor.'
 
         return True, f"[VENDOR] {speaker} reclaimed {rec.get('name') or resref} ({lid})."
@@ -1059,6 +1181,8 @@ class VendorManager:
         *,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         vid = str(vendor_id or '').strip()
         if not vid:
@@ -1069,9 +1193,16 @@ class VendorManager:
 
         tref = econ._target_ref(guest_entry, speaker)
         low = speaker.lower()
+        if (store_mod.transaction_held(self.lock) or store_mod.transaction_held(self.cluster_store.lock)
+                or store_mod.transaction_held(getattr(daemon, 'shared_players_lock', None))):
+            return False, f'{speaker}: collect after the current save.'
 
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             target_kind = 'consignment'
             holder: dict | None = None
             display_vendor = vid
@@ -1099,55 +1230,35 @@ class VendorManager:
                     return False, f'{speaker}: you have no shelf earnings on {display_vendor}.'
 
             accrued = int(holder.get('accrued_credits') or 0)
-            claim_list = list(holder.get('claim_items') or ()) if target_kind == 'player_vendor' else []
+            claim_list = holder.get('claim_items', []) if target_kind == 'player_vendor' else []
+            if not vendor_claims.ready(holder, speaker):
+                return False, f'{speaker}: returned items need review on {display_vendor}.'
+            if holder.get('pending_payout'):
+                return False, f'{speaker}: previous payout needs review on {display_vendor}.'
             if accrued <= 0 and not claim_list:
                 return False, f'{speaker}: 0 cr waiting for collection on {display_vendor}.'
-
-            # Atomic debit-before-grant (STRESS-1 / AAR-2026-12-06-07 pattern)
-            holder['accrued_credits'] = 0
+            paid = 0
             if accrued > 0:
-                self.data['payout_history'].append({
-                    'vendor_id': vid,
-                    'vendor_name': display_vendor,
-                    'owner': speaker,
-                    'amount': accrued,
-                    'collected_at': ts,
-                })
-                self.data['payout_history'] = self.data['payout_history'][-200:]
-            self._save_unlocked()
+                paid, message = vendor_purchase.pay_seller(
+                    self, daemon, holder, speaker, tref, accrued, vid, display_vendor, ts)
+                if not paid:
+                    return False, message
+                if target_kind == 'player_vendor':
+                    holder = self.data['player_vendors'][vid]
+                    claim_list = holder.get('claim_items', [])
+                    if not vendor_claims.ready(holder, speaker):
+                        return True, f'{speaker}: collected {paid} cr. Returned items need review.'
 
-            if accrued > 0:
-                try:
-                    daemon._sandbox_op('grant', tref, 0, accrued, '-')
-                except RuntimeError as err:
-                    holder['accrued_credits'] = accrued
-                    if self.data['payout_history'] and self.data['payout_history'][-1].get('vendor_id') == vid:
-                        self.data['payout_history'].pop()
-                    self._save_unlocked()
-                    return False, f'{speaker}: payout failed ({err}) — credits preserved on {display_vendor}.'
+            delivered_items, warning = (0, '')
+            if claim_list:
+                delivered_items, warning = vendor_claims.collect(self, daemon, guest_entry, speaker, vid, claim_list)
+                if not paid and not delivered_items:
+                    return False, f'{speaker}: {warning}'
 
-            delivered_items = 0
-            kept_claims: list[dict] = []
-            for ci in claim_list:
-                rr = str(ci.get('resref') or '').strip().lower()
-                if not rr:
-                    continue
-                ok_c, _ = _deliver_listing_item(daemon, speaker, tref, rr, ci.get('metadata'))
-                if ok_c:
-                    delivered_items += 1
-                else:
-                    kept_claims.append(ci)
-            if target_kind == 'player_vendor':
-                holder['claim_items'] = kept_claims
-                self._save_unlocked()
-
-        if accrued == 0 and claim_list and delivered_items == 0:
-            return False, (
-                f"{speaker}: could not deliver {len(kept_claims)} returned item(s) "
-                f"from {display_vendor} — kept safely for later."
-            )
         item_note = f' + {delivered_items} returned item(s)' if delivered_items else ''
-        return True, f'[VENDOR] {speaker} collected +{accrued} cr{item_note} from {display_vendor}.'
+        remaining = f' {accrued - paid} cr still waiting.' if accrued > paid else ''
+        message = f'[VENDOR] {speaker} collected +{paid} cr{item_note} from {display_vendor}.{remaining}'
+        return True, f'{message} {warning}'.rstrip()
 
     # ------------------------------------------------------------------
     # MARKET-2: Player-Owned Vendor NPCs, Stronghold Shop Hooks & Bazaar Stalls
@@ -1164,6 +1275,8 @@ class VendorManager:
         greeting: str = '',
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         skey = str(style or 'merchant').strip().lower()
         if skey not in PLAYER_VENDOR_STYLES:
@@ -1177,16 +1290,22 @@ class VendorManager:
         raw_greet = _strip_control_chars(greeting) if greeting else f'Welcome to {clean_name}! Browse my wares.'
         clean_greeting = ' '.join(raw_greet.split()).strip()[:96]
 
-        tref = econ._target_ref(guest_entry, speaker)
-        try:
-            credits, _ = econ.inspect_inventory(daemon, guest_entry, speaker)
-        except RuntimeError as err:
-            return False, f'{speaker}: cannot read wallet ({err}).'
-        if credits < VENDOR_DEED_COST:
-            return False, f'{speaker}: a Vendor Deed costs {VENDOR_DEED_COST} cr (you have {credits} cr).'
+        if self._nested():
+            return False, self._PAUSED_MSG
 
+        tref = econ._target_ref(guest_entry, speaker)
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
+            try:
+                credits, _ = econ.inspect_inventory(daemon, guest_entry, speaker)
+            except RuntimeError as err:
+                return False, f'{speaker}: cannot read wallet ({err}).'
+            if credits < VENDOR_DEED_COST:
+                return False, f'{speaker}: a Vendor Deed costs {VENDOR_DEED_COST} cr (you have {credits} cr).'
             owned = [
                 v for v in self.data['player_vendors'].values()
                 if isinstance(v, dict) and v.get('owner_lower') == speaker.lower()
@@ -1223,13 +1342,14 @@ class VendorManager:
             }
             try:
                 self._save_unlocked()
-            except Exception as err:
+            except Exception:
+                self._pause()
                 self.data['player_vendors'].pop(vid, None)
                 try:
                     daemon._sandbox_op('grant', tref, 0, VENDOR_DEED_COST, '-')
                 except RuntimeError:
                     pass
-                return False, f'{speaker}: failed saving Vendor Deed ({err}) — refunded {VENDOR_DEED_COST} cr.'
+                return False, f'{speaker}: failed saving Vendor Deed — refunded {VENDOR_DEED_COST} cr; retry.'
 
         return True, (
             f"[BAZAAR] {speaker} acquired Vendor Deed '{vid}' ({clean_name}, {st_spec['label']}, -{VENDOR_DEED_COST} cr)."
@@ -1249,14 +1369,23 @@ class VendorManager:
         hook_index: int = 1,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
         ts = _now_epoch(now_ts)
         vid = str(vendor_id or '').strip().lower()
         tk = str(target_kind or '').strip().lower()
+        if self._nested():
+            return False, self._PAUSED_MSG
         if tk == 'stall':
             tk = 'bazaar_stall'
 
+        result_msg: str | None = None
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             pven = self.data['player_vendors'].get(vid)
             if not isinstance(pven, dict):
                 return False, f"{speaker}: vendor '{vid}' does not exist."
@@ -1320,22 +1449,21 @@ class VendorManager:
                     pven['lease_expires_at'] = ts + BAZAAR_STALL_LEASE_SEC
                 try:
                     self._save_unlocked()
-                except Exception as err:
+                except Exception:
+                    self._pause()
                     self.data['player_vendors'][vid] = prev_pven
                     if not already_leased_here:
                         try:
                             daemon._sandbox_op('grant', econ._target_ref(guest_entry, speaker), 0, BAZAAR_STALL_RENT_COST, '-')
                         except RuntimeError:
                             pass
-                    return False, f'{speaker}: failed saving stall assignment ({err}).'
+                    return False, f'{speaker}: failed saving stall assignment; retry.'
 
-                sync_zone_vendors(daemon)
-                return True, (
+                result_msg = (
                     f"[BAZAAR] {speaker} deployed '{pven['name']}' ({vid}) onto {spec.zone_id} "
                     f"Bazaar Pad #{pad_i} (7d lease)."
                 )
-
-            if tk in ('stronghold', 'ship'):
+            elif tk in ('stronghold', 'ship'):
                 try:
                     h_idx = int(hook_index)
                 except (TypeError, ValueError):
@@ -1343,17 +1471,25 @@ class VendorManager:
                 if h_idx < 1 or h_idx > 16:
                     return False, f'{speaker}: Stronghold/Ship Shop Hook index must be 1..16.'
                 pid = int(phase_id or (2_000_000 if tk == 'stronghold' else 1_000_000))
+                prev_pven = dict(pven)
                 pven['deployment_type'] = tk
                 pven['zone_id'] = str(zone_id or ('stronghold' if tk == 'stronghold' else sandbox_mod.EBON_HAWK_ZONE_ID))
                 pven['pad_index'] = None
                 pven['phase_id'] = pid
                 pven['hook_index'] = h_idx
                 pven['lease_expires_at'] = 0.0
-                self._save_unlocked()
-                sync_zone_vendors(daemon)
-                return True, f"[BAZAAR] {speaker} deployed '{pven['name']}' ({vid}) to {tk} Shop Hook #{h_idx} (phase {pid})."
+                try:
+                    self._save_unlocked()
+                except Exception:
+                    self._pause()
+                    self.data['player_vendors'][vid] = prev_pven
+                    return False, self._PAUSED_MSG
+                result_msg = f"[BAZAAR] {speaker} deployed '{pven['name']}' ({vid}) to {tk} Shop Hook #{h_idx} (phase {pid})."
+            else:
+                return False, f"{speaker}: invalid deploy target '{target_kind}'. Use 'stall <1..6>', 'stronghold <hook>', or 'ship <hook>'."
 
-            return False, f"{speaker}: invalid deploy target '{target_kind}'. Use 'stall <1..6>', 'stronghold <hook>', or 'ship <hook>'."
+        sync_zone_vendors(daemon)
+        return True, str(result_msg)
 
     def renew_bazaar_stall(
         self,
@@ -1364,12 +1500,20 @@ class VendorManager:
         *,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
+        if self._nested():
+            return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
         vid = str(vendor_id or '').strip().lower()
         tref = econ._target_ref(guest_entry, speaker)
 
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             pven = self.data['player_vendors'].get(vid)
             if not isinstance(pven, dict):
                 return False, f"{speaker}: vendor '{vid}' not found."
@@ -1392,32 +1536,47 @@ class VendorManager:
             pven['lease_expires_at'] = max(ts, prev_exp) + BAZAAR_STALL_LEASE_SEC
             try:
                 self._save_unlocked()
-            except Exception as err:
+            except Exception:
+                self._pause()
                 pven['lease_expires_at'] = prev_exp
                 try:
                     daemon._sandbox_op('grant', tref, 0, BAZAAR_STALL_RENT_COST, '-')
                 except RuntimeError:
                     pass
-                return False, f'{speaker}: renewal save failed ({err}) — refunded {BAZAAR_STALL_RENT_COST} cr.'
+                return False, f'{speaker}: renewal save failed — refunded {BAZAAR_STALL_RENT_COST} cr; retry.'
 
         return True, f"[BAZAAR] {speaker} renewed '{pven['name']}' Bazaar Pad #{pven['pad_index']} (+7 days)."
 
     def pack_vendor(self, daemon, speaker: str, vendor_id: str) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
+        if self._nested():
+            return False, self._PAUSED_MSG
         vid = str(vendor_id or '').strip().lower()
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             pven = self.data['player_vendors'].get(vid)
             if not isinstance(pven, dict):
                 return False, f"{speaker}: vendor '{vid}' not found."
             if str(pven.get('owner_lower') or '') != speaker.lower():
                 return False, f"{speaker}: only {pven.get('owner')} can pack '{vid}'."
+            prev_pven = dict(pven)
             pven['deployment_type'] = 'packed'
             pven['zone_id'] = ''
             pven['pad_index'] = None
             pven['phase_id'] = 0
             pven['hook_index'] = 0
             pven['lease_expires_at'] = 0.0
-            self._save_unlocked()
+            try:
+                self._save_unlocked()
+            except Exception:
+                self._pause()
+                self.data['player_vendors'][vid] = prev_pven
+                return False, self._PAUSED_MSG
         sync_zone_vendors(daemon)
         return True, f"[BAZAAR] {speaker} packed Vendor NPC '{pven['name']}' ({vid}). Stock ledger & earnings remain safe."
 
@@ -1433,6 +1592,10 @@ class VendorManager:
         metadata: dict | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, speaker)) is not None:
+            return blk
+        if self._nested():
+            return False, self._PAUSED_MSG
         ts = _now_epoch(now_ts)
         vid = str(vendor_id or '').strip().lower()
         price, err = _parse_positive_price(asking_price)
@@ -1440,12 +1603,18 @@ class VendorManager:
             return False, f'{speaker}: {err}.'
 
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return False, self._PAUSED_MSG
             pven = self.data['player_vendors'].get(vid)
             if not isinstance(pven, dict):
                 return False, f"{speaker}: vendor '{vid}' not found."
             if str(pven.get('owner_lower') or '') != speaker.lower():
                 return False, f"{speaker}: only {pven.get('owner')} can stock '{vid}'."
+            if vendor_expiry.expired(pven, ts):
+                return False, f"{speaker}: this stall has expired."
             if pven.get('deployment_type') == 'packed':
                 return False, f"{speaker}: deploy '{vid}' before stocking items."
             max_slots = int(pven.get('max_slots') or MAX_PLAYER_VENDOR_SLOTS)
@@ -1453,7 +1622,9 @@ class VendorManager:
                 return False, f"{speaker}: '{pven['name']}' already holds max {max_slots} active items."
 
             tref = econ._target_ref(guest_entry, speaker)
-            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(daemon, guest_entry, speaker, tref, query)
+            ok_take, resref, disp_name, taken_meta = _take_marketable_asset(
+                daemon, guest_entry, speaker, tref, query, held_lock=self.lock
+            )
             if not ok_take:
                 return False, f'{speaker}: {disp_name}.'
 
@@ -1462,7 +1633,7 @@ class VendorManager:
             if isinstance(metadata, dict):
                 meta.update(metadata)
             label = _vendor_item_label(resref, disp_name, meta)
-            self.data['listings'][lid] = {
+            new_listing = {
                 'listing_id': lid,
                 'store_kind': 'player_vendor',
                 'vendor_id': vid,
@@ -1481,12 +1652,20 @@ class VendorManager:
                 'sold_at': 0.0,
                 'metadata': meta,
             }
+            self.data['listings'][lid] = new_listing
             try:
-                self._save_unlocked()
-            except Exception as serr:
-                self.data['listings'].pop(lid, None)
-                _deliver_listing_item(daemon, speaker, tref, resref, meta)
-                return False, f'{speaker}: failed saving stocked item ({serr}) — returned item.'
+                vendor_purchase.save_listing(self, daemon, speaker)
+            except Exception:
+                try:
+                    self._load_unlocked(recover=False, strict=True)
+                except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                    self._pause()
+                if not self._paused and self._same_listing(self.data['listings'].get(lid), new_listing):
+                    return False, f'{speaker}: check listing {lid} before retrying.'
+                returned, _ = _deliver_listing_item(daemon, speaker, tref, resref, meta, held_lock=self.lock)
+                if not returned:
+                    return False, f'{speaker}: listing failed. Item return needs review.'
+                return False, f'{speaker}: failed saving stocked item — returned item; retry.'
 
         return True, f"[BAZAAR] {speaker} stocked {label} on '{pven['name']}' for {price} cr ({lid})."
 
@@ -1501,12 +1680,17 @@ class VendorManager:
         v_mult = econ._daemon_price_multiplier(daemon)
         purchases: list[dict] = []
 
-        if cap_items <= 0 or cap_credits <= 0:
+        if cap_items <= 0 or cap_credits <= 0 or self._nested():
             return purchases
 
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return []
             changed = False
+            npc_forged_cids: list[str] = []
             listings = sorted(
                 (r for r in self.data['listings'].values() if isinstance(r, dict) and r.get('status') == 'listed'),
                 key=lambda r: (_clean_float(r.get('listed_at'), 0.0), str(r.get('listing_id') or '')),
@@ -1519,18 +1703,28 @@ class VendorManager:
                 vid = str(rec.get('vendor_id') or '')
                 if rec.get('store_kind') == 'player_vendor':
                     pven = self.data['player_vendors'].get(vid)
-                    if not isinstance(pven, dict) or pven.get('deployment_type') == 'packed':
+                    if (not isinstance(pven, dict) or pven.get('deployment_type') == 'packed'
+                            or vendor_expiry.expired(pven, ts)):
                         continue
 
                 owner_l = str(rec.get('owner_lower') or '')
                 meta = rec.get('metadata') if isinstance(rec.get('metadata'), dict) else {}
                 mat_val = _clean_int(meta.get('material_value'), 0, low=0)
                 gid = _zone_game_id(daemon, rec.get('zone_id'))
-                bid_cap = max_npc_bid(
+                shortage_idx = 0.0
+                caravan_sim = getattr(daemon, 'caravan_sim', None)
+                if caravan_sim is not None:
+                    try:
+                        sig = caravan_sim.hub_signal(rec.get('zone_id') or getattr(getattr(daemon, 'zone', None), 'zone_id', ''))
+                        shortage_idx = clamp_unit_float((sig or {}).get('shortage_index'), 0.0)
+                    except Exception:
+                        shortage_idx = 0.0
+                bid_cap = bounded_shortage_npc_bid_cap(
                     rec.get('resref') or '',
                     game_id=gid,
                     price_multiplier=v_mult,
                     crafted_material_value=mat_val,
+                    shortage_index=shortage_idx,
                 )
                 asking = _clean_int(rec.get('asking_price'), 0)
                 if bid_cap <= 0 or asking <= 0 or asking > bid_cap:
@@ -1543,7 +1737,8 @@ class VendorManager:
                     self.data['npc_quota'][owner_l] = recent_q
                     continue
 
-                npc_label = str(rand.choice(NPC_BUYER_FLAVOR_NAMES))
+                flavor_pool = SHORTAGE_NPC_BUYER_FLAVOR_NAMES if shortage_idx >= 0.35 else NPC_BUYER_FLAVOR_NAMES
+                npc_label = str(rand.choice(flavor_pool))
                 rec['status'] = 'sold_npc'
                 rec['buyer_label'] = npc_label
                 rec['commission_paid'] = fee
@@ -1570,6 +1765,10 @@ class VendorManager:
 
                 recent_q.append({'ts': ts, 'credits': net, 'listing_id': rec['listing_id']})
                 self.data['npc_quota'][owner_l] = recent_q
+                if meta.get('craft_kind') == 'forged':
+                    fcid = str(meta.get('craft_id') or '').strip()
+                    if fcid:
+                        npc_forged_cids.append(fcid)
                 changed = True
                 purchases.append({
                     'listing_id': rec['listing_id'],
@@ -1585,7 +1784,22 @@ class VendorManager:
                 changed = True
 
             if changed:
-                self._save_unlocked()
+                try:
+                    self._save_unlocked()
+                except Exception:
+                    self._pause()
+                    return []
+
+        if npc_forged_cids:
+            cmgr = _craft_mgr_for(daemon)
+            if cmgr is not None:
+                log = getattr(daemon, '_log_admin', None)
+                for fcid in npc_forged_cids:
+                    try:
+                        cmgr.transfer_forged_ownership(fcid, '')
+                    except (OSError, sqlite3.Error, CraftingConflict) as err:
+                        if log:
+                            log(f'[VENDOR] npc sale forged owner clear {fcid} failed ({type(err).__name__})')
 
         return purchases
 
@@ -1605,12 +1819,15 @@ class VendorManager:
         cap = _clean_int(max_terminal, MAX_TERMINAL_LISTINGS, low=0)
         terminal_survivors: list[tuple[float, str]] = []
         removed = 0
+        retained = vendor_claims.retained_listings(self.data)
         for lid, rec in list(listings.items()):
+            if lid in retained:
+                continue
             if not isinstance(rec, dict):
                 listings.pop(lid, None)
                 removed += 1
                 continue
-            if rec.get('status') == 'listed':
+            if rec.get('status') not in vendor_expiry.TERMINAL:
                 continue
             ts_val = _clean_float(
                 rec.get('sold_at')
@@ -1633,88 +1850,22 @@ class VendorManager:
         return removed
 
     def reap_expired_stalls(self, daemon, *, now_ts: float | None = None) -> list[dict]:
-        """Reclaim unpaid City Bazaar Stall pads past grace period while preserving 100% of items & credits."""
-        ts = _now_epoch(now_ts)
-        reaped: list[dict] = []
-
-        with self.lock:
-            self._load_unlocked()
-            changed = False
-            for vid, pven in list(self.data['player_vendors'].items()):
-                if not isinstance(pven, dict) or pven.get('deployment_type') != 'bazaar_stall':
-                    continue
-                exp = _clean_float(pven.get('lease_expires_at'), 0.0)
-                if exp <= 0.0 or ts < (exp + STALL_GRACE_SEC):
-                    continue
-
-                owner = str(pven.get('owner') or '')
-                old_zone = str(pven.get('zone_id') or '')
-                old_pad = pven.get('pad_index')
-
-                returned_items = 0
-                for rec in self.data['listings'].values():
-                    if (
-                        isinstance(rec, dict)
-                        and rec.get('vendor_id') == vid
-                        and rec.get('status') == 'listed'
-                    ):
-                        meta = rec.get('metadata') if isinstance(rec.get('metadata'), dict) else {}
-                        stored_vault = self._store_item_in_player_vault_unlocked(
-                            daemon, owner, rec.get('resref') or '', rec.get('name') or '', metadata=meta,
-                        )
-                        if stored_vault:
-                            rec['status'] = 'reclaimed_to_vault'
-                            rec['reclaimed_at'] = ts
-                        else:
-                            rec['status'] = 'reclaimed'
-                            rec['reclaimed_at'] = ts
-                            pven.setdefault('claim_items', []).append({
-                                'listing_id': rec['listing_id'],
-                                'resref': rec.get('resref'),
-                                'name': rec.get('name'),
-                                'metadata': meta,
-                            })
-                        returned_items += 1
-
-                accrued = int(pven.get('accrued_credits') or 0)
-                if accrued > 0:
-                    prec = self._ensure_player_record(daemon, owner)
-                    prec['bank_credits'] = int(prec.get('bank_credits') or 0) + accrued
-                    daemon._dirty_players.add(owner)
-                    daemon._save_players(names=[owner])
-                    pven['accrued_credits'] = 0
-
-                pven['deployment_type'] = 'packed'
-                pven['zone_id'] = ''
-                pven['pad_index'] = None
-                pven['phase_id'] = 0
-                pven['hook_index'] = 0
-                pven['lease_expires_at'] = 0.0
-                changed = True
-                reaped.append({
-                    'vendor_id': vid,
-                    'vendor_name': pven.get('name'),
-                    'owner': owner,
-                    'zone_id': old_zone,
-                    'pad_index': old_pad,
-                    'items_returned': returned_items,
-                    'credits_returned': accrued,
-                })
-
-            if self.prune_terminal_listings_unlocked(ts) > 0:
-                changed = True
-
-            if changed:
-                self._save_unlocked()
-
+        """Commit owner balances, stock and stall state before touching the host."""
+        reaped = vendor_expiry.reap(self, daemon, _now_epoch(now_ts))
         if reaped:
             sync_zone_vendors(daemon)
         return reaped
 
     def list_bazaar_directory(self, zone_id: str | None = None) -> dict:
         zid = str(zone_id or '').strip().lower() or None
+        if self._nested():
+            return {'zone_id': zid, 'consignment_vendor': None, 'bazaar_stalls': [], 'open_pads': [], 'stronghold_shops': []}
         with self.lock:
-            self._load_unlocked()
+            try:
+                self._load_unlocked()
+            except (store_mod.UnreadableMarket, sqlite3.Error, OSError):
+                self._pause()
+                return {'zone_id': zid, 'consignment_vendor': None, 'bazaar_stalls': [], 'open_pads': [], 'stronghold_shops': []}
             hub_spec = CURATED_HUB_VENDORS.get(zid) if zid else None
             stalls: list[dict] = []
             strongholds: list[dict] = []
@@ -1860,6 +2011,21 @@ def _spawn_vendor_npc(
     }
 
 
+def _pause_unreadable_market(action):
+    @wraps(action)
+    def attempt(daemon, *args, **kwargs):
+        try:
+            return action(daemon, *args, **kwargs)
+        except store_mod.UnreadableMarket:
+            warning = '[BAZAAR] Saved market data unreadable. Trading paused pending review.'
+            if warning not in daemon.events:
+                daemon.events.append(warning)
+                daemon.events = daemon.events[-20:]
+            return {'paused': True}
+    return attempt
+
+
+@_pause_unreadable_market
 def sync_zone_vendors(
     daemon,
     *,
@@ -1979,6 +2145,7 @@ def sync_zone_vendors(
     return {'consignment': getattr(daemon, 'zone_consignment_vendor', None), 'player_vendors': live_map}
 
 
+@_pause_unreadable_market
 def step_vendors(daemon, now_mono: float | None = None) -> dict:
     """Periodic dedicated-server vendor maintenance: reap expired stalls, tick anti-arbitrage NPC buyers, sync."""
     _ = now_mono
@@ -1989,8 +2156,9 @@ def step_vendors(daemon, now_mono: float | None = None) -> dict:
     reaped = mgr.reap_expired_stalls(daemon, now_ts=now_wall)
     for rp in reaped:
         daemon._say(
-            f"[BAZAAR] {rp['owner']}'s stall '{rp['vendor_name']}' expired cleanly — "
-            f"{rp['items_returned']} item(s) and {rp['credits_returned']} cr returned to Vault."
+            f"[BAZAAR] {rp['owner']}'s stall '{rp['vendor_name']}' expired. "
+            f"{rp['items_returned'] - rp['claims']} item(s) and {rp['credits_returned']} cr returned to Vault."
+            + (f" {rp['claims']} item(s) waiting for collection." if rp['claims'] else '')
         )
     npc_buys = mgr.tick_npc_buyers(daemon, now_ts=now_wall)
     sync_zone_vendors(daemon)
@@ -2019,20 +2187,31 @@ def open_consignment_vendor_menu(
     ledger = mgr.get_owner_ledger(pname, vendor_id=spec.vendor_id)
     accrued = int(ledger['accrued_credits'])
     with mgr.lock:
-        mgr._load_unlocked()
+        mgr._load_menu_preview_unlocked()
         raw_shelf = (mgr.data.get('shelves', {}).get(spec.vendor_id) or {}).get(pname.lower())
         shelf = dict(raw_shelf) if isinstance(raw_shelf, dict) else None
     lease_ok = isinstance(shelf, dict) and _clean_float(shelf.get('expires_at'), 0.0) > time.time()
     shelf_txt = f"Shelf: Active ({_clean_int(shelf.get('slots'), DEFAULT_SHELF_SLOTS, low=1, high=MAX_SHELF_SLOTS)} slots)" if lease_ok else f'Shelf: Unrented ({SHELF_RENT_COST}cr/7d)'
+    body_text = settings_page._clip_utf8(
+        f'Player Consignment Shelf ({len(stock)} listed)\n'
+        f'{shelf_txt}\n'
+        f'Waiting Earnings: {accrued} cr',
+        2000,
+    )
+    caravan_sim = getattr(daemon, 'caravan_sim', None)
+    if caravan_sim is not None:
+        try:
+            freight_hint = str(caravan_sim.vendor_display_hint(spec.zone_id) or '').strip()
+        except Exception:
+            freight_hint = ''
+        if freight_hint:
+            wrapped_hint = settings_page._wrap_desc([freight_hint], 44)
+            if wrapped_hint:
+                body_text = settings_page._clip_utf8(f'{body_text}\n{wrapped_hint}', 2000)
     menu_spec = {
         'button': settings_page._clip_utf8(spec.name, 24) or 'Vendor',
         'title': settings_page._clip_utf8(f'VENDOR: {spec.name.upper()}'.replace('—', '-'), 40),
-        'text': settings_page._clip_utf8(
-            f'Player Consignment Shelf ({len(stock)} listed)\n'
-            f'{shelf_txt}\n'
-            f'Waiting Earnings: {accrued} cr',
-            2000,
-        ),
+        'text': body_text,
         'rows': [
             settings_page._clip_utf8(f'1. Browse Consigned Stock ({len(stock)})', 64),
             settings_page._clip_utf8(f'2. {"Renew" if lease_ok else "Rent"} Shelf Space ({SHELF_RENT_COST} cr)', 64),
@@ -2074,7 +2253,7 @@ def open_vendor_browse_menu(
     stock = mgr.browse_vendor_stock(vendor_id)
     if is_player_vendor:
         with mgr.lock:
-            mgr._load_unlocked()
+            mgr._load_menu_preview_unlocked()
             vname = (mgr.data.get('player_vendors', {}).get(vendor_id) or {}).get('name') or vendor_id
     else:
         vname = (VENDOR_ID_TO_SPEC.get(vendor_id) and VENDOR_ID_TO_SPEC[vendor_id].name) or vendor_id
@@ -2333,7 +2512,7 @@ def open_player_vendor_menu(daemon, cid: int, pname: str, guest_entry: dict, *, 
     if mgr is None:
         return False
     with mgr.lock:
-        mgr._load_unlocked()
+        mgr._load_menu_preview_unlocked()
         raw_pven = mgr.data.get('player_vendors', {}).get(vendor_id)
         pven = dict(raw_pven) if isinstance(raw_pven, dict) else None
     if not isinstance(pven, dict):

@@ -398,7 +398,7 @@ def test_binary_placeables_2da_mdls_and_droid_utcs_k1_k2():
             dq_mod.PLC_FOOTLOCKER,
             dq_mod.PLC_CRYSTAL,
             conquest_mod.PLC_CONQUEST_BEACON,
-            23, 53, 92, 93, 103, 107, 122, 133, 147, 151, 154,
+            23, 53, 67, 92, 93, 103, 107, 122, 133, 147, 151, 154,
         }
     )
     for pid in plc_ids:

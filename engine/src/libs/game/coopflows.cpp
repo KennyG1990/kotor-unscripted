@@ -5,6 +5,7 @@
 // a client only shows what the host sends and asks.
 
 #include "reone/game/coopsession.h"
+#include "reone/game/conditionfeedback.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,7 @@
 #include "reone/game/coopreplication.h"
 #include "reone/game/di/services.h"
 #include "reone/game/game.h"
+#include "reone/game/floatingtext.h"
 #include "reone/game/modmenu.h"
 #include "reone/game/outsidedialog.h"
 #include "reone/game/gui/hud.h"
@@ -1208,13 +1210,68 @@ void CoopSession::clientHandleNotice(const Notice &notice) {
 std::string CoopSession::hostSessionFlagsPayload() const {
     return std::string("noPause=") + (pauseDisabled() ? "1" : "0") +
            "|noStory=" + (sandboxNoStory() ? "1" : "0") +
-           "|dedicated=" + (_config.dedicated ? "1" : "0");
+           "|dedicated=" + (_config.dedicated ? "1" : "0") +
+           "|alignBoons=" + (_game.alignmentBoonsEnabled() ? "1" : "0");
 }
 
 void CoopSession::clientHandleSessionFlags(const std::string &payload) {
     _clientNoPause = true;
     _clientNoStory = payload.find("noStory=1") != std::string::npos;
     _clientHostDedicated = payload.find("dedicated=1") != std::string::npos;
+    const bool nextAlignBoons = payload.find("alignBoons=1") != std::string::npos;
+    if (_game.alignmentBoonsEnabled() != nextAlignBoons) {
+        _game.setAlignmentBoonsEnabled(nextAlignBoons);
+        auto leader = _game.party().getLeader();
+        if (leader) {
+            leader->syncAlignmentBoonAbilities();
+            leader->recalculateForcePoints();
+        }
+        if (uint32_t ctrlHost = controlledHostId()) {
+            if (auto controlled = std::dynamic_pointer_cast<Creature>(localObjectForHost(ctrlHost));
+                controlled && controlled.get() != leader.get()) {
+                controlled->syncAlignmentBoonAbilities();
+                controlled->recalculateForcePoints();
+            }
+        }
+    }
+    // Check boot identity only on the flag record accompanying Welcome.
+    // Ordinary session updates and cancellation notices omit the marker.
+    const auto boot = payload.find("|boot=");
+    if (_compareBootOnRejoin || (_clientHostDedicated && boot != std::string::npos)) {
+        std::string marker;
+        if (boot != std::string::npos) {
+            const auto first = boot + 6;
+            marker = payload.substr(first, payload.find('|', first) - first);
+            if (marker.size() > 20 || marker.find_first_not_of("0123456789") != std::string::npos) {
+                marker.clear();
+            }
+        }
+        if (_compareBootOnRejoin) {
+            // A downgrade to an older dedicated server also replaces the host.
+            const bool changed = marker != _dedicatedBoot;
+            if (changed && !_hostRestartedPendingModule) {
+                _hostRestartedPendingModule = true;
+                ++_hostRestartRejoins;
+            }
+            _compareBootOnRejoin = false;
+            showNotice(NoticeKind::Info, changed ? "Server restarted - back in the galaxy" : "Reconnected to the host");
+        }
+        _dedicatedBoot = std::move(marker);
+    }
+    // Older clients ignore additional flags. Only a committed shutdown sends
+    // them a restart Bye. A cancelled warning must never arm reconnect.
+    if (_clientHostDedicated && !_reconnecting) {
+        const auto stage = payload.find("|stage=");
+        if (stage != std::string::npos && payload.size() == stage + 7 + 32) {
+            clientHandleRestartNotice("180|Server restarting - holding your session...");
+            _pendingRestartId = payload.substr(stage + 7);
+        } else if (!_pendingRestartId.empty() && boost::ends_with(payload, "|cancel=" + _pendingRestartId)) {
+            _pendingRestartId.clear();
+            _serverRestarting = false;
+            _serverRestartMessage.clear();
+            _reconnectDeadline = {};
+        }
+    }
     syncNoStoryState();
     if (_clientHostDedicated) {
         auto controlled = localObjectForHost(controlledHostId());
@@ -1224,26 +1281,117 @@ void CoopSession::clientHandleSessionFlags(const std::string &payload) {
     }
 }
 
+void CoopSession::hostBroadcastGuardianAuraVisual(const Creature &creature, bool active) {
+    if (!isHost() || _clients.empty()) {
+        return;
+    }
+    const std::string tgId = "guardian_aura_" + std::to_string(creature.id());
+    std::string payload;
+    if (!active) {
+        payload = "clear|" + tgId;
+    } else {
+        const glm::vec3 pos = creature.position();
+        payload = "upsert|" + tgId + "|4|" +
+                  std::to_string(pos.x) + "|" + std::to_string(pos.y) + "|" + std::to_string(pos.z) +
+                  "|1.18|0.88|0|72|350|aura";
+    }
+    net::Notice msg {net::NoticeKind::GroundTelegraph, std::move(payload)};
+    auto bytes = net::encode(msg);
+    std::vector<uint8_t> clearBytes;
+    if (active) {
+        clearBytes = net::encode(net::Notice {net::NoticeKind::GroundTelegraph, "clear|" + tgId});
+    }
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || client.moduleGeneration != _generation || client.loadedGeneration != _generation) {
+            continue;
+        }
+        if (active) {
+            uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+            if (bodyId != 0 && _game.services().game.reputes.phasesConflict(creature.id(), bodyId)) {
+                send(connection, clearBytes);
+                continue;
+            }
+        }
+        send(connection, bytes);
+    }
+}
+
+void CoopSession::hostBroadcastAuraFloatingText(const Creature &creature, const std::string &label) {
+    if (!isHost() || _clients.empty() || label.empty()) {
+        return;
+    }
+    std::string payload = "force3_aura|" + std::to_string(_generation) + "|" +
+                          std::to_string(creature.id()) + "|" + label;
+    net::Notice msg {net::NoticeKind::CreatureBark, std::move(payload)};
+    auto bytes = net::encode(msg);
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || client.moduleGeneration != _generation || client.loadedGeneration != _generation) {
+            continue;
+        }
+        uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+        if (bodyId != 0 && _game.services().game.reputes.phasesConflict(creature.id(), bodyId)) {
+            continue;
+        }
+        send(connection, bytes);
+    }
+}
+
+void CoopSession::hostBroadcastEmpowerMask(const Creature &creature) {
+    if (!isHost() || _clients.empty()) {
+        return;
+    }
+    std::string payload = "force4_empower|" + std::to_string(_generation) + "|" +
+                          std::to_string(creature.id()) + "|" +
+                          std::to_string(static_cast<unsigned>(creature.armedEmpowerMask()));
+    net::Notice msg {net::NoticeKind::CreatureBark, std::move(payload)};
+    auto bytes = net::encode(msg);
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || client.moduleGeneration != _generation || client.loadedGeneration != _generation) {
+            continue;
+        }
+        uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+        if (bodyId != 0 && _game.services().game.reputes.phasesConflict(creature.id(), bodyId)) {
+            continue;
+        }
+        send(connection, bytes);
+    }
+}
+
 void CoopSession::clientHandleGroundTelegraph(const std::string &payload) {
     std::vector<std::string> parts;
     boost::split(parts, payload, boost::is_any_of("|"));
     if (parts.empty()) {
         return;
     }
+    auto parseGuardianAuraHostId = [](const std::string &idStr) -> std::optional<uint32_t> {
+        constexpr const char *kPrefix = "guardian_aura_";
+        if (idStr.rfind(kPrefix, 0) != 0) {
+            return std::nullopt;
+        }
+        try {
+            return static_cast<uint32_t>(std::stoul(idStr.substr(14)));
+        } catch (...) {
+            return std::nullopt;
+        }
+    };
     try {
         auto &sceneGraph = _game._services.scene.graphs.get(kSceneMain);
         if (parts[0] == "clear" && parts.size() >= 2) {
             if (parts[1] == "all" || parts[1].empty()) {
                 sceneGraph.clearGroundTelegraphs();
+                _clientGuardianAuras.clear();
             } else {
                 sceneGraph.removeGroundTelegraph(parts[1]);
+                if (auto hid = parseGuardianAuraHostId(parts[1])) {
+                    _clientGuardianAuras.erase(*hid);
+                }
             }
             return;
         }
         if (parts[0] == "upsert" && parts.size() >= 12) {
             scene::GroundTelegraph t;
             t.id = parts[1];
-            t.shape = std::clamp(std::stoi(parts[2]), 0, 3);
+            t.shape = std::clamp(std::stoi(parts[2]), 0, 4);
             t.center = glm::vec3(std::stof(parts[3]), std::stof(parts[4]), std::stof(parts[5]));
             t.radius = std::clamp(std::stof(parts[6]), 0.4f, 40.0f);
             t.innerRadius = std::clamp(std::stof(parts[7]), 0.0f, std::max(0.0f, t.radius - 0.35f));
@@ -1257,8 +1405,16 @@ void CoopSession::clientHandleGroundTelegraph(const std::string &payload) {
                 t.color = glm::vec3(0.68f, 0.20f, 0.96f);
             } else if (colorKind == "warn") {
                 t.color = glm::vec3(1.00f, 0.56f, 0.12f);
+            } else if (colorKind == "aura") {
+                t.color = glm::vec3(0.95f, 0.84f, 0.34f);
             } else {
                 t.color = glm::vec3(1.00f, 0.14f, 0.10f);
+            }
+            if (auto hid = parseGuardianAuraHostId(t.id)) {
+                _clientGuardianAuras.insert(*hid);
+                if (auto local = localObjectForHost(*hid)) {
+                    t.center = local->position();
+                }
             }
             sceneGraph.upsertGroundTelegraph(std::move(t));
         }
@@ -1320,6 +1476,7 @@ void CoopSession::prepareForServerRestart(int etaSeconds, const std::string &rea
     int eta = std::clamp(etaSeconds, 5, 600);
     std::string clean = reason.empty() ? std::string("Applying update from GitHub and restarting...") : reason.substr(0, 140);
     std::replace(clean.begin(), clean.end(), '|', '/');
+    _pendingRestartId.clear();
     _restartingServer = true;
     _restartByePayload = "server_restarting:" + std::to_string(eta) + "|" + clean;
     if (!isHost()) {
@@ -1347,6 +1504,7 @@ void CoopSession::clientHandleRestartNotice(const std::string &payload) {
         }
         msg = payload.substr(sep + 1);
     }
+    _pendingRestartId.clear();
     _serverRestarting = true;
     _serverRestartMessage = msg.empty() ? std::string("Server updating and restarting — holding your session...") : msg;
     auto targetDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(eta);
@@ -1463,8 +1621,11 @@ void CoopSession::clientHandleRemoteModMenu(const std::string &payload) {
     if (payload == "close") {
         _remoteModMenuActive = false;
         _game.modMenu().clear();
+        if (_game._inGame && _game._inGame->optionsMenu()) {
+            _game._inGame->optionsMenu()->closeModMenu(true);
+        }
         if (_game.currentScreen() == Game::Screen::InGameMenu) {
-            _game.changeScreen(Game::Screen::InGame);
+            _game.openInGame();
         }
         return;
     }
@@ -1472,8 +1633,14 @@ void CoopSession::clientHandleRemoteModMenu(const std::string &payload) {
         auto spec = ModMenuModel::parse(decodeBase64(payload));
         _game.modMenu().takePicks();
         _game.modMenu().set(std::move(spec));
-        _remoteModMenuActive = true;
-        _game.openModMenuScreen();
+        if (_game.openModMenuScreen()) {
+            if (_game._inGame && _game._inGame->optionsMenu()) {
+                _game._inGame->optionsMenu()->setModMenuReturnToInGame(true);
+            }
+            _remoteModMenuActive = true;
+        } else {
+            _remoteModMenuActive = false;
+        }
     } catch (const std::exception &e) {
         warn(std::string("Co-op: invalid remote menu payload: ") + e.what());
     }
@@ -1637,6 +1804,65 @@ void CoopSession::clientHandleJournalQuest(const std::string &payload) {
 }
 
 void CoopSession::clientHandleCreatureBark(const std::string &payload) {
+    if (payload.rfind(conditionfeedback::prefix, 0) == 0) {
+        if (!freeMode() || !_moduleLoaded || _loadedGeneration != _module.generation) {
+            return;
+        }
+        auto cue = conditionfeedback::decode(payload, _loadedGeneration);
+        if (cue) {
+            auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(cue->target));
+            if (target && target->isRuntimeLive()) {
+                const char *text = conditionfeedback::labelText(cue->label);
+                if (text && *text) {
+                    _game.floatingText().addCondition(*target, text);
+                }
+            }
+        }
+        return;
+    }
+    if (payload.rfind("force3_aura|", 0) == 0) {
+        if (!_moduleLoaded || _loadedGeneration != _module.generation) {
+            return;
+        }
+        std::vector<std::string> parts;
+        boost::split(parts, payload, boost::is_any_of("|"));
+        if (parts.size() >= 4 && !parts[3].empty()) {
+            try {
+                uint32_t gen = static_cast<uint32_t>(std::stoul(parts[1]));
+                uint32_t hostId = static_cast<uint32_t>(std::stoul(parts[2]));
+                if (gen == _loadedGeneration) {
+                    auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(hostId));
+                    if (target && target->isRuntimeLive()) {
+                        _game.floatingText().addMessage(*target, parts[3]);
+                    }
+                }
+            } catch (...) {
+            }
+        }
+        return;
+    }
+    if (payload.rfind("force4_empower|", 0) == 0) {
+        if (!_moduleLoaded || _loadedGeneration != _module.generation) {
+            return;
+        }
+        std::vector<std::string> parts;
+        boost::split(parts, payload, boost::is_any_of("|"));
+        if (parts.size() >= 4) {
+            try {
+                uint32_t gen = static_cast<uint32_t>(std::stoul(parts[1]));
+                uint32_t hostId = static_cast<uint32_t>(std::stoul(parts[2]));
+                unsigned long maskVal = std::stoul(parts[3]);
+                if (gen == _loadedGeneration && maskVal <= 0xfful) {
+                    auto target = std::dynamic_pointer_cast<Creature>(localObjectForHost(hostId));
+                    if (target && target->isRuntimeLive()) {
+                        target->setArmedEmpowerMask(static_cast<uint8_t>(maskVal), false);
+                    }
+                }
+            } catch (...) {
+            }
+        }
+        return;
+    }
     std::vector<std::string> parts;
     parts.reserve(5);
     size_t start = 0;

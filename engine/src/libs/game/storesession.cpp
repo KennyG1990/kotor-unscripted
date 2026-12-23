@@ -191,6 +191,9 @@ StoreSession::Result StoreSession::buy(const std::shared_ptr<Item> &storeItem, c
     bought->setStackSize(1);
     bought->setInfinite(false);
     bought->setOwner(0);
+    if (bought->isAttuned()) {
+        bought->setCraftAttuned(false);
+    }
     inventory->addItem(bought);
     // The new unit may have merged into a stack the party already had.
     std::shared_ptr<Item> held;
@@ -249,6 +252,9 @@ StoreSession::Result StoreSession::sell(const std::shared_ptr<Item> &partyItem, 
     sold->setStackSize(1);
     sold->setInfinite(false);
     sold->setOwner(0);
+    if (sold->isAttuned()) {
+        sold->setCraftAttuned(false);
+    }
     store->addItem(sold);
 
     bool last = false;

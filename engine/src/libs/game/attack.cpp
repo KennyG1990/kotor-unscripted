@@ -21,6 +21,8 @@
 
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 #include "action/commonactions.h"
 #include "reone/game/hitvisuals.h"
@@ -41,6 +43,7 @@
 #include "reone/game/game.h"
 #include "reone/game/object/area.h"
 #include "reone/game/object/creature.h"
+#include "reone/game/reputes.h"
 #include "reone/game/object/door.h"
 #include "reone/game/object/item.h"
 #include "reone/game/object/module.h"
@@ -221,9 +224,12 @@ struct AttackResolution {
     int firstDie {0};
     int secondDie {0};
     sw5e::Edge edge {sw5e::Edge::None};
+    sw5e::RollHookResult d20Hook;
     int defense {0};
     bool assuredHit {false};
+    int foeSlayerAttackBonus {0};
     bool redirected {false};
+    bool turnedByEquilibrium {false};
 };
 
 static bool asciiContainsLower(const std::string &haystack, const char *needle) {
@@ -340,7 +346,9 @@ static AttackResolution computeAttack(
     int damageFlags,
     bool ranged,
     const Item *weapon,
-    FeatType feat) {
+    FeatType feat,
+    bool fromReaction = false,
+    bool suppressStyleReroll = false) {
 
     AttackResolution resolution;
 
@@ -350,41 +358,107 @@ static AttackResolution computeAttack(
                              ? targetCreature->getDefense(&attacker, damageFlags)
                              : 0;
 
-    // Attack roll (COMBAT-2: through the attacker's edge; one die when none)
+    // Attack roll (COMBAT-2: through the attacker's edge and single-pass roll hook)
     resolution.edge = attacker.edgeFor(sw5e::RollKind::Attack, &target);
-    {
-        auto d20 = sw5e::rollD20(resolution.edge);
-        resolution.roll = d20.kept;
-        resolution.firstDie = d20.first;
-        resolution.secondDie = d20.second;
+    attacker.consumeDestinySelfAdvantage();
+    attacker.consumeDestinyDisadvantage();
+    if (targetCreature) {
+        targetCreature->consumeDistractedFor(attacker);
+        targetCreature->consumeNextIncomingAttackAdvantage();
+        if (attacker.game().services().game.reputes.getIsEnemy(attacker, *targetCreature) &&
+            targetCreature->consumeDestinyEnemyPoint()) {
+            if (auto *coop = attacker.game().coop(); coop && coop->isHost()) {
+                coop->onDestinyEnemyPointConsumed(*targetCreature, attacker);
+            }
+        }
     }
+    attacker.consumeNextAttackDisadvantage();
+    attacker.consumeSteadyAimAdvantage();
+    attacker.consumeDuelistFeintFor(&target);
+    attacker.consumeShatterpointAttackOn(&target);
+    {
+        auto d20 = attacker.rollD20ForCombat(resolution.edge);
+        bool initialPassing = attacker.hasAssuredHit() ||
+                              d20.kept == 20 ||
+                              (d20.kept != 1 && (d20.kept + attackBonus) >= resolution.defense);
+        bool initialCriticalThreat = !attacker.hasAssuredHit() &&
+                                     initialPassing &&
+                                     (d20.kept >= (21 - criticalThreat));
+        bool hostileAttack = !attacker.plotFlag() && !target.plotFlag();
+        resolution.d20Hook = attacker.applyRollHooks(
+            sw5e::RollKind::Attack,
+            d20,
+            &target,
+            0,
+            attackBonus,
+            resolution.defense,
+            initialPassing,
+            initialCriticalThreat,
+            hostileAttack,
+            suppressStyleReroll);
+        resolution.roll = resolution.d20Hook.roll.kept;
+        resolution.firstDie = resolution.d20Hook.roll.first;
+        resolution.secondDie = resolution.d20Hook.roll.second;
+    }
+    const int effectiveAttackBonus = attackBonus + resolution.d20Hook.bonus;
 
     if (attacker.hasAssuredHit()) {
         resolution.result = AttackResultType::HitSuccessful;
         resolution.assuredHit = true;
         debug(str(boost::format("computeAttack: assured hit: roll(%d)") % resolution.roll),
               LogChannel::Combat);
-        applyBlasterDeflection(resolution, ranged, targetCreature, attackBonus, weapon, feat);
+        applyBlasterDeflection(resolution, ranged, targetCreature, effectiveAttackBonus, weapon, feat);
         return resolution;
     }
 
-    if (resolution.roll == 1) {
-        resolution.result = AttackResultType::Miss;
-        debug(str(boost::format("computeAttack: miss: roll(1)")), LogChannel::Combat);
-        return resolution;
+    bool outcomeHits = (resolution.roll == 20) ||
+                       (resolution.roll != 1 && (resolution.roll + effectiveAttackBonus) >= resolution.defense);
+    if (resolution.d20Hook.turnedOutcome) {
+        outcomeHits = !outcomeHits;
     }
-
-    if (resolution.roll != 20 &&
-        (resolution.roll + attackBonus) < resolution.defense) {
+    if (!outcomeHits &&
+        resolution.roll != 1 &&
+        !resolution.d20Hook.turnedOutcome &&
+        attacker.canUseFoeSlayer()) {
+        int intMod = attacker.getEffectiveAbilityModifier(Ability::Intelligence);
+        if (intMod > 0 && (resolution.roll + effectiveAttackBonus + intMod) >= resolution.defense) {
+            int bonus = attacker.tryConsumeFoeSlayerBonus();
+            if (bonus > 0) {
+                outcomeHits = true;
+                resolution.foeSlayerAttackBonus = bonus;
+                attacker.game().floatingText().addMessage(
+                    attacker,
+                    "FOE SLAYER (+" + std::to_string(bonus) + " ATK)!");
+            }
+        }
+    }
+    const int finalAttackBonus = effectiveAttackBonus + resolution.foeSlayerAttackBonus;
+    if (outcomeHits &&
+        !fromReaction &&
+        resolution.roll != 20 &&
+        targetCreature &&
+        !targetCreature->isDead() &&
+        !targetCreature->plotFlag() &&
+        targetCreature->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryEquilibrium)) &&
+        targetCreature->isWearingLightOrNoArmor()) {
+        const int margin = (resolution.roll + finalAttackBonus) - resolution.defense;
+        const int pb = sw5e::proficiencyBonus(targetCreature->attributes().getAggregateLevel());
+        if (margin >= 0 && margin < pb && targetCreature->tryConsumeReaction(&attacker, false)) {
+            outcomeHits = false;
+            resolution.turnedByEquilibrium = true;
+            attacker.game().floatingText().addMessage(*targetCreature, "EQUILIBRIUM!");
+        }
+    }
+    if (!outcomeHits) {
         resolution.result = AttackResultType::Miss;
         debug(str(boost::format("computeAttack: miss: roll(%d), bonus(%d), defense(%d)") %
-                  resolution.roll % attackBonus % resolution.defense),
+                  resolution.roll % finalAttackBonus % resolution.defense),
               LogChannel::Combat);
         return resolution;
     }
 
     // Critical threat
-    if (resolution.roll >= (21 - criticalThreat)) {
+    if (!resolution.d20Hook.turnedOutcome && resolution.roll >= (21 - criticalThreat)) {
         // Critical confirmation
         int confirmationRoll = randomInt(1, 20);
         // Juyo (a K2 lightsaber form): +4 to confirm.
@@ -403,7 +477,7 @@ static AttackResolution computeAttack(
                           resolution.roll % confirmationRoll % attackBonus %
                           resolution.defense % criticalThreat),
                       LogChannel::Combat);
-                applyBlasterDeflection(resolution, ranged, targetCreature, attackBonus, weapon, feat);
+                applyBlasterDeflection(resolution, ranged, targetCreature, finalAttackBonus, weapon, feat);
                 return resolution;
             }
         }
@@ -412,10 +486,10 @@ static AttackResolution computeAttack(
     resolution.result = AttackResultType::HitSuccessful;
     debug(str(boost::format("computeAttack: hit: roll(%d), bonus(%d), defense(%d),"
                             " critical threat(%d)") %
-              resolution.roll % attackBonus % resolution.defense % criticalThreat),
+              resolution.roll % finalAttackBonus % resolution.defense % criticalThreat),
           LogChannel::Combat);
 
-    applyBlasterDeflection(resolution, ranged, targetCreature, attackBonus, weapon, feat);
+    applyBlasterDeflection(resolution, ranged, targetCreature, finalAttackBonus, weapon, feat);
     return resolution;
 }
 
@@ -426,23 +500,63 @@ int weaponBaseDamage(int amount, bool noDamage) {
     return noDamage ? std::max(amount, 0) : std::max(amount, 1);
 }
 
-static int rollDamageDice(int numDice, int die) {
-    int result = 0;
-    for (int i = 0; i < numDice; ++i) {
-        result += randomInt(1, die);
+struct RolledDamageDice {
+    int total {0};
+    std::string text;
+};
+
+static RolledDamageDice rollDamageDiceDetailed(int numDice, int die, int minPerDie = 0) {
+    RolledDamageDice rolled;
+    if (numDice <= 0 || die <= 0) {
+        return rolled;
     }
-    return result;
+    const int floor = (minPerDie > 1) ? std::min(minPerDie, die) : 0;
+    if (floor > 1) {
+        rolled.text = std::to_string(numDice) + "d" + std::to_string(die) + " min " + std::to_string(floor) + ": ";
+    }
+    for (int i = 0; i < numDice; ++i) {
+        int raw = randomInt(1, die);
+        int kept = (floor > 1 && raw < floor) ? floor : raw;
+        rolled.total += kept;
+        if (floor > 1) {
+            if (i > 0) {
+                rolled.text += ',';
+            }
+            if (kept != raw) {
+                rolled.text += std::to_string(raw) + "->" + std::to_string(kept);
+            } else {
+                rolled.text += std::to_string(raw);
+            }
+        }
+    }
+    return rolled;
+}
+
+static int rollDamageDice(int numDice, int die, int minPerDie = 0) {
+    return rollDamageDiceDetailed(numDice, die, minPerDie).total;
 }
 
 /**
  * One roll of damage dice with the diffsettings damage-percent rule applied
  * (a no-op at the game's fixed "normal" column). "PC" is a party member.
  */
-static int rollDamageDiceForDifficulty(const Creature &attacker, const Object &target, int numDice, int die) {
-    int roll = rollDamageDice(numDice, die);
+static int rollDamageDiceForDifficulty(
+    const Creature &attacker,
+    const Object &target,
+    int numDice,
+    int die,
+    int minPerDie = 0,
+    std::string *diceLogOut = nullptr) {
+    RolledDamageDice rolled = rollDamageDiceDetailed(numDice, die, minPerDie);
+    if (diceLogOut && !rolled.text.empty()) {
+        if (!diceLogOut->empty()) {
+            *diceLogOut += "; ";
+        }
+        *diceLogOut += rolled.text;
+    }
     Game &game = attacker.game();
     return adjustDamageRollForDifficulty(
-        game.services().game.difficultyOptions, roll, numDice * die,
+        game.services().game.difficultyOptions, rolled.total, numDice * die,
         game.party().isMember(attacker), game.party().isMember(target),
         [](int n) { return n > 0 ? randomInt(0, n - 1) : 0; });
 }
@@ -450,7 +564,17 @@ static int rollDamageDiceForDifficulty(const Creature &attacker, const Object &t
 static void computeWeaponDamage(
     const Creature &attacker, const Object &target, const Item &weapon,
     AttackBuffer::Source source, AttackResultType result,
-    int damageBonus, DamagePacket &damage) {
+    int damageBonus, DamagePacket &damage,
+    std::string *diceLogOut = nullptr,
+    bool allowStyleFloor = true,
+    std::string *focusRiderLogOut = nullptr) {
+
+    if (diceLogOut) {
+        diceLogOut->clear();
+    }
+    if (focusRiderLogOut) {
+        focusRiderLogOut->clear();
+    }
 
     int multiplier = result == AttackResultType::CriticalHit
                          ? weapon.criticalHitMultiplier()
@@ -465,14 +589,77 @@ static void computeWeaponDamage(
     if (isPureNonForceHero(attacker)) {
         amount += 3 + (attacker.attributes().getAggregateLevel() / 2);
     }
+    int minPerDie = 0;
+    if (allowStyleFloor) {
+        if (!weapon.isRanged() &&
+            attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleGreatWeapon)) &&
+            attacker.isTwoHandedMeleeWeapon(&weapon)) {
+            minPerDie = sw5e::minimumDamageDieThreshold(weapon.dieToRoll());
+        } else if (weapon.isRanged() &&
+                   attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleSnapshot)) &&
+                   attacker.getSquareDistanceTo(target) <=
+                       (sw5e::kSnapshotRangeMeters * sw5e::kSnapshotRangeMeters)) {
+            minPerDie = sw5e::minimumDamageDieThreshold(weapon.dieToRoll());
+        }
+    }
     if (!hasActiveItemProperty(weapon, ItemProperty::NoDamage)) {
         for (int multiple = 0; multiple < multiplier; ++multiple) {
-            amount += rollDamageDiceForDifficulty(attacker, target, weapon.numDice(), weapon.dieToRoll());
+            amount += rollDamageDiceForDifficulty(
+                attacker,
+                target,
+                weapon.numDice(),
+                weapon.dieToRoll(),
+                minPerDie,
+                diceLogOut);
         }
     }
 
     amount += attacker.getMassiveCriticalDamage(
         &weapon, result == AttackResultType::CriticalHit);
+
+    // COMBAT-6: Rifle (+1 weapon die), Heavy (+ability mod), Crushing (+Str mod) outside critical multiplier.
+    if (result == AttackResultType::CriticalHit &&
+        weapon.weaponFocusFeat() != FeatType::Invalid &&
+        attacker.hasEffectiveFeat(weapon.weaponFocusFeat()) &&
+        !hasActiveItemProperty(weapon, ItemProperty::NoDamage)) {
+        switch (sw5e::weaponFocusCritRider(weapon.weaponFocusFeat(), weapon.isLightsaber())) {
+        case sw5e::WeaponFocusCritRider::Rifle:
+            if (weapon.dieToRoll() > 0) {
+                const int extra = rollDamageDiceForDifficulty(
+                    attacker, target, 1, weapon.dieToRoll(), minPerDie, nullptr);
+                amount += extra;
+                if (focusRiderLogOut) {
+                    *focusRiderLogOut = "Critical (Rifle focus): +1d" + std::to_string(weapon.dieToRoll()) +
+                                        " (+" + std::to_string(extra) + ")";
+                }
+            }
+            break;
+        case sw5e::WeaponFocusCritRider::Heavy: {
+            const int mod = weapon.isRanged()
+                                ? attacker.getEffectiveAbilityModifier(Ability::Dexterity)
+                                : attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (mod > 0) {
+                amount += mod;
+                if (focusRiderLogOut) {
+                    *focusRiderLogOut = "Critical (Heavy focus): +" + std::to_string(mod);
+                }
+            }
+            break;
+        }
+        case sw5e::WeaponFocusCritRider::Crushing: {
+            const int mod = attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (mod > 0) {
+                amount += mod;
+                if (focusRiderLogOut) {
+                    *focusRiderLogOut = "Critical (Crushing focus): +" + std::to_string(mod);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
 
     DamageType type = getPrimaryDamageType(weapon.damageFlags());
     damage.add(weaponBaseDamage(amount, hasActiveItemProperty(weapon, ItemProperty::NoDamage)), type);
@@ -723,7 +910,12 @@ void AttackBuffer::resolveMeleeSpecialAttack(
         attacker.attributes().getAggregateLevel() +
         attacker.getEffectiveAbilityModifier(Ability::Strength);
     // Versus the attacker, so a tuned boss's Legendary Resistance (RAID-3) can answer it.
-    if (!targetCreature->rollSavingThrowVersus(1, difficultyClass, SavingThrowType::All, &attacker)) {
+    if (!targetCreature->rollSavingThrowVersus(
+            1,
+            difficultyClass,
+            SavingThrowType::All,
+            &attacker,
+            tactical_abilities::CcCategory::Stun)) {
         _attacks.front().stunTarget = true;
     }
 }
@@ -735,7 +927,9 @@ void AttackBuffer::addPhysicalAttack(
     Source source,
     int attackRollBonus,
     int attackThreatBonus,
-    int damageBonus) {
+    int damageBonus,
+    bool fromReaction,
+    bool suppressStyleReroll) {
 
     bool offHand = source == Source::Offhand;
     const auto *targetCreature = dyn_cast<Creature>(&target);
@@ -744,10 +938,10 @@ void AttackBuffer::addPhysicalAttack(
         weapon,
         offHand);
     attackBonusBreakdown.featBonus = attackRollBonus;
-    attackRollBonus = attackBonusBreakdown.total();
-    if (isPureNonForceHero(attacker)) {
-        attackRollBonus += 2 + std::min(4, attacker.attributes().getAggregateLevel() / 5);
-    }
+    const int heroBonus = isPureNonForceHero(attacker)
+                              ? (2 + std::min(4, attacker.attributes().getAggregateLevel() / 5))
+                              : 0;
+    attackRollBonus = attackBonusBreakdown.total() + heroBonus;
 
     auto handItem = weapon
                         ? std::shared_ptr<Item>()
@@ -770,7 +964,9 @@ void AttackBuffer::addPhysicalAttack(
         damageFlags,
         weapon && weapon->isRanged(),
         weapon,
-        _feat);
+        _feat,
+        fromReaction,
+        suppressStyleReroll);
 
     debug(str(boost::format("attackroll: %s -> %s weapon(%s) roll(%d) bab(%d) str(%d) dex(%d) "
                             "effect(%d) feat(%d) total(%d) defense(%d) result(%d)") %
@@ -792,6 +988,17 @@ void AttackBuffer::addPhysicalAttack(
     _attacks.back().firstDie = resolution.firstDie;
     _attacks.back().secondDie = resolution.secondDie;
     _attacks.back().edge = static_cast<int>(resolution.edge);
+    _attacks.back().d20Hook = resolution.d20Hook;
+    _attacks.back().fromReaction = fromReaction;
+    _attacks.back().usedDuelistReroll =
+        (resolution.d20Hook.hookApplied &&
+         resolution.d20Hook.action == sw5e::RollHookAction::Reroll &&
+         resolution.d20Hook.tag == "Duelist");
+    _attacks.back().turnedByEquilibrium = resolution.turnedByEquilibrium;
+    _attacks.back().damageFlags = damageFlags;
+    _attacks.back().hasWeapon = (weapon != nullptr);
+    _attacks.back().pureNonForceHeroBonus = heroBonus;
+    _attacks.back().foeSlayerAttackBonus = resolution.foeSlayerAttackBonus;
 
     if (resolution.result == AttackResultType::Deflected && resolution.redirected && weapon) {
         _attacks.back().redirected = true;
@@ -802,15 +1009,35 @@ void AttackBuffer::addPhysicalAttack(
             source,
             AttackResultType::HitSuccessful,
             damageBonus,
-            _attacks.back().redirectedDamage);
+            _attacks.back().redirectedDamage,
+            nullptr,
+            false);
         return;
     }
 
     if (!isAttackSuccessful(resolution.result)) {
+        if (resolution.result == AttackResultType::Miss &&
+            !(weapon && weapon->isRanged()) &&
+            attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneTitansPower))) {
+            const int grazeDmg = attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (grazeDmg > 0) {
+                DamageType type = weapon ? getPrimaryDamageType(weapon->damageFlags()) : DamageType::Bludgeoning;
+                _attacks.back().damage.add(grazeDmg, type);
+                _attacks.back().damage.setDamageFlags(damageFlags);
+                _attacks.back().titanGrazeDamage = grazeDmg;
+            }
+        }
         return;
     }
 
     if (weapon) {
+        if (resolution.result == AttackResultType::CriticalHit &&
+            weapon->weaponFocusFeat() != FeatType::Invalid &&
+            attacker.hasEffectiveFeat(weapon->weaponFocusFeat()) &&
+            !hasActiveItemProperty(*weapon, ItemProperty::NoDamage)) {
+            _attacks.back().focusCritRider =
+                sw5e::weaponFocusCritRider(weapon->weaponFocusFeat(), weapon->isLightsaber());
+        }
         computeWeaponDamage(
             attacker,
             target,
@@ -818,7 +1045,10 @@ void AttackBuffer::addPhysicalAttack(
             source,
             resolution.result,
             damageBonus,
-            _attacks.back().damage);
+            _attacks.back().damage,
+            &_attacks.back().damageDiceText,
+            true,
+            &_attacks.back().focusCritRiderLog);
     } else {
         computeUnarmedDamage(
             attacker,
@@ -827,14 +1057,129 @@ void AttackBuffer::addPhysicalAttack(
             damageBonus,
             _attacks.back().damage);
     }
+    if (resolution.foeSlayerAttackBonus == 0 && attacker.canUseFoeSlayer()) {
+        const int foeSlayerDmg = attacker.tryConsumeFoeSlayerBonus();
+        if (foeSlayerDmg > 0) {
+            DamageType type = weapon ? getPrimaryDamageType(weapon->damageFlags()) : DamageType::Bludgeoning;
+            _attacks.back().damage.add(foeSlayerDmg, type);
+            _attacks.back().foeSlayerDamageBonus = foeSlayerDmg;
+            attacker.game().floatingText().addMessage(
+                attacker,
+                "FOE SLAYER (+" + std::to_string(foeSlayerDmg) + " DMG)!");
+        }
+    }
 }
 
-void AttackBuffer::resolveDamage(Object &target) {
+void AttackBuffer::addReactionAttack(
+    const Creature &attacker,
+    const Object &target,
+    int extraDamage) {
+    auto weapon = attacker.getEquippedItem(InventorySlots::rightWeapon);
+    addPhysicalAttack(
+        attacker,
+        target,
+        weapon.get(),
+        Source::Main,
+        0,
+        0,
+        std::max(0, extraDamage),
+        /*fromReaction=*/true,
+        /*suppressStyleReroll=*/false);
+    _attacks.back().fromReaction = true;
+}
+
+void AttackBuffer::addBonusAttack(const Creature &attacker, const Object &target) {
+    auto weapon = attacker.getEquippedItem(InventorySlots::rightWeapon);
+    addPhysicalAttack(attacker, target, weapon.get(), Source::Main, 0, 0, 0);
+    _attacks.back().fromBonusAttack = true;
+}
+
+void AttackBuffer::addGwmRepeatAttack(
+    const Creature &attacker,
+    const Object &target,
+    const Item *weapon) {
+
+    const auto *targetCreature = dyn_cast<Creature>(&target);
+    AttackBonusBreakdown attackBonusBreakdown = attacker.getAttackBonusBreakdown(
+        targetCreature,
+        weapon,
+        /*offHand=*/false);
+    const int heroBonus = isPureNonForceHero(attacker)
+                              ? (2 + std::min(4, attacker.attributes().getAggregateLevel() / 5))
+                              : 0;
+    const int attackRollBonus = attackBonusBreakdown.total() + heroBonus;
+    const int criticalThreat = getCriticalThreat(weapon, 0);
+    const int damageFlags = static_cast<int>(DamageType::Bludgeoning);
+
+    AttackResolution resolution = computeAttack(
+        attacker,
+        target,
+        attackRollBonus,
+        criticalThreat,
+        damageFlags,
+        /*ranged=*/false,
+        weapon,
+        FeatType::Invalid,
+        /*fromReaction=*/false,
+        /*suppressStyleReroll=*/true);
+
+    _attacks.emplace_back(
+        Source::Main,
+        false,
+        resolution.result,
+        resolution.roll,
+        std::move(attackBonusBreakdown),
+        resolution.defense,
+        resolution.assuredHit);
+    _attacks.back().firstDie = resolution.firstDie;
+    _attacks.back().secondDie = resolution.secondDie;
+    _attacks.back().edge = static_cast<int>(resolution.edge);
+    _attacks.back().d20Hook = resolution.d20Hook;
+    _attacks.back().fromGwmRepeat = true;
+    _attacks.back().turnedByEquilibrium = resolution.turnedByEquilibrium;
+    _attacks.back().damageFlags = damageFlags;
+    _attacks.back().hasWeapon = (weapon != nullptr);
+    _attacks.back().pureNonForceHeroBonus = heroBonus;
+    _attacks.back().foeSlayerAttackBonus = resolution.foeSlayerAttackBonus;
+
+    if (!isAttackSuccessful(resolution.result)) {
+        return;
+    }
+
+    const int strDmg = attacker.getEffectiveAbilityModifier(Ability::Strength);
+    if (strDmg > 0) {
+        _attacks.back().damage.add(strDmg, DamageType::Bludgeoning);
+    }
+    if (resolution.foeSlayerAttackBonus == 0 && attacker.canUseFoeSlayer()) {
+        const int foeSlayerDmg = attacker.tryConsumeFoeSlayerBonus();
+        if (foeSlayerDmg > 0) {
+            _attacks.back().damage.add(foeSlayerDmg, DamageType::Bludgeoning);
+            _attacks.back().foeSlayerDamageBonus = foeSlayerDmg;
+            attacker.game().floatingText().addMessage(
+                attacker,
+                "FOE SLAYER (+" + std::to_string(foeSlayerDmg) + " DMG)!");
+        }
+    }
+    if (!_attacks.back().damage.empty()) {
+        _attacks.back().damage.setDamageFlags(damageFlags);
+    }
+}
+
+void AttackBuffer::resolveDamage(Creature &attacker, Object &target) {
+    std::weak_ptr<Object> attackerWeak;
+    if (auto live = attacker.game().getObjectById(attacker.id()); live.get() == &attacker) {
+        attackerWeak = live;
+    }
     for (Attack &attack : _attacks) {
         if (attack.damage.empty()) {
             continue;
         }
-
+        attack.damage.setAttackContext(
+            !attack.ranged,
+            attack.fromReaction,
+            attackerWeak,
+            attack.hasWeapon,
+            attack.source == Source::Offhand);
         attack.damage.resolve(target);
     }
 }
@@ -844,9 +1189,14 @@ void AttackBuffer::resolve(Creature &attacker, Object &target) {
         throw std::logic_error("Physical attack buffer is empty");
     }
 
-    resolveDamage(target);
+    resolveDamage(attacker, target);
+    std::weak_ptr<Object> targetWeak;
+    if (auto live = target.game().getObjectById(target.id()); live.get() == &target) {
+        targetWeak = live;
+    }
     for (Attack &attack : _attacks) {
         if (attack.redirected && !attack.redirectedDamage.empty()) {
+            attack.redirectedDamage.setAttackContext(false, true, targetWeak, true);
             attack.redirectedDamage.resolve(attacker);
         }
     }
@@ -890,6 +1240,27 @@ void AttackBuffer::applyEffects(
         }
         target.applyEffect(std::move(effect), DurationType::Instant);
     }
+    if (attack.result == AttackResultType::CriticalHit) {
+        if (auto *targetCreature = dyn_cast<Creature>(&target); targetCreature && !targetCreature->isDead()) {
+            if (attack.focusCritRider == sw5e::WeaponFocusCritRider::Sidearm) {
+                targetCreature->setNextIncomingAttackAdvantage(sw5e::kWeaponFocusRiderDurationSeconds);
+                if (auto *coop = game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        &attacker,
+                        targetCreature,
+                        "Critical (Sidearm focus): next attack against " + targetCreature->name() + " has advantage");
+                }
+            } else if (attack.focusCritRider == sw5e::WeaponFocusCritRider::Blade) {
+                targetCreature->setNextAttackDisadvantage(sw5e::kWeaponFocusRiderDurationSeconds);
+                if (auto *coop = game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        &attacker,
+                        targetCreature,
+                        "Critical (Blade focus): " + targetCreature->name() + "'s next attack has disadvantage");
+                }
+            }
+        }
+    }
     if (attack.redirected && !attacker.isDead()) {
         if (!attack.redirectedDamage.empty()) {
             auto effect = game.newEffect<DamageEffect>(std::move(attack.redirectedDamage));
@@ -916,6 +1287,9 @@ void AttackBuffer::applyEffects(
     }
     if (attack.stunTarget) {
         auto effect = game.newEffect<StunnedEffect>();
+        if (auto *coop = game.coop(); coop && coop->isSandboxHost()) {
+            effect->setSaveFacingCreator(game.getObjectById(attacker.id()));
+        }
         target.applyEffect(
             std::move(effect),
             DurationType::Temporary,
@@ -965,22 +1339,42 @@ void AttackBuffer::signalAttack(
                           target.position() + glm::vec3(0.0f, 0.0f, 1.0f),
                           attack.ranged, landed, deflected, parried, crit);
         if (coop->isHost() && coop->freeMode()) {
-            int totalRoll = attack.roll + attack.attackBonusBreakdown.total();
+            int totalRoll = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus +
+                            attack.d20Hook.bonus + attack.foeSlayerAttackBonus;
             int dmg = attack.damage.empty() ? 0 : game.scaleDamageForDifficulty(attack.damage.resolvedDamage(), target);
             std::string verb = deflected ? " deflected by "
                              : parried   ? " parried by "
                              : landed    ? (crit ? " CRIT " : " hits ")
                                          : " misses ";
+            std::string d20Text = attack.d20Hook.hookApplied
+                                      ? sw5e::describeD20WithHook(attack.d20Hook)
+                                      : sw5e::describeD20(attack.roll, attack.firstDie, attack.secondDie,
+                                                          static_cast<sw5e::Edge>(attack.edge));
             std::string summary = attacker.name() + verb + target.name() +
-                                  " (d20 " + sw5e::describeD20(attack.roll, attack.firstDie, attack.secondDie,
-                                                               static_cast<sw5e::Edge>(attack.edge)) +
+                                  " (d20 " + d20Text +
                                   " -> " + std::to_string(totalRoll) +
                                   " vs Def " + std::to_string(attack.defense);
             if (landed && dmg > 0) {
                 summary += ", " + std::to_string(dmg) + " dmg";
+                if (!attack.damageDiceText.empty()) {
+                    summary += " [" + attack.damageDiceText + "]";
+                }
+                if (attack.foeSlayerDamageBonus > 0) {
+                    summary += " [Foe Slayer +" + std::to_string(attack.foeSlayerDamageBonus) + "]";
+                }
+            } else if (attack.titanGrazeDamage > 0 && dmg > 0) {
+                summary += ", " + std::to_string(dmg) + " Titan's Power graze";
+            } else if (attack.turnedByEquilibrium) {
+                summary += ", Equilibrium Mastery -PB";
+            }
+            if (attack.foeSlayerAttackBonus > 0) {
+                summary += " [Foe Slayer +" + std::to_string(attack.foeSlayerAttackBonus) + " atk]";
             }
             summary += ")";
             coop->hostSendCombatLog(&attacker, &target, summary);
+            if (landed && !attack.focusCritRiderLog.empty()) {
+                coop->hostSendCombatLog(&attacker, &target, attack.focusCritRiderLog);
+            }
         }
     }
     hitvisuals::presentAttack(game, services, target, attack.ranged,
@@ -994,14 +1388,88 @@ void AttackBuffer::signalAttack(
             attacker.onSaberParryClash(*targetCreature);
         }
     }
+    auto *targetCreature = dyn_cast<Creature>(&target);
+    bool targetWasAlive = targetCreature && !targetCreature->isDead();
     applyEffects(attack, attacker, target, game);
     // Weapon on-hit properties (design note c11_data, "Item properties").
-    auto *targetCreature = dyn_cast<Creature>(&target);
-    if (isAttackSuccessful(attack.result) && targetCreature && !targetCreature->isDead() && !attack.fromReaction) {
+    if (isAttackSuccessful(attack.result) && targetCreature && !targetCreature->isDead() &&
+        !attack.fromReaction && !attack.fromGwmRepeat) {
+        auto isCreatureWeaponItem = [](const Item &it) {
+            return it.isEquippable(InventorySlots::cWeaponL) ||
+                   it.isEquippable(InventorySlots::cWeaponR) ||
+                   it.isEquippable(InventorySlots::cWeaponB);
+        };
         auto weapon = attacker.getEquippedItem(
             attack.source == Source::Offhand ? InventorySlots::leftWeapon : InventorySlots::rightWeapon);
         if (weapon) {
-            applyOnHitProperties(game, services, attacker, *weapon, *targetCreature);
+            const bool naturalInHand = isCreatureWeaponItem(*weapon);
+            if (!naturalInHand || !weapon->customProperties().empty()) {
+                applyOnHitProperties(game, services, attacker, *weapon, *targetCreature, /*customOnly=*/naturalInHand);
+            }
+        } else if (!attacker.getEquippedItem(InventorySlots::rightWeapon) &&
+                   !attacker.getEquippedItem(InventorySlots::leftWeapon)) {
+            std::shared_ptr<Item> natural;
+            const std::array<int, 3> slots = (attack.source == Source::Offhand)
+                                                 ? std::array<int, 3> {InventorySlots::cWeaponL, InventorySlots::cWeaponR, InventorySlots::cWeaponB}
+                                                 : std::array<int, 3> {InventorySlots::cWeaponR, InventorySlots::cWeaponL, InventorySlots::cWeaponB};
+            for (int slot : slots) {
+                auto candidate = attacker.getEquippedItem(slot);
+                if (candidate) {
+                    natural = std::move(candidate);
+                    break;
+                }
+            }
+            if (natural && !natural->customProperties().empty()) {
+                applyOnHitProperties(game, services, attacker, *natural, *targetCreature, /*customOnly=*/true);
+            }
+        }
+    }
+    if (!attack.fromReaction && !attack.fromGwmRepeat) {
+        if (isAttackSuccessful(attack.result)) {
+            const int attackTotal = attack.roll + attack.attackBonusBreakdown.total() + attack.pureNonForceHeroBonus +
+                                    attack.d20Hook.bonus + attack.foeSlayerAttackBonus;
+            tactical_abilities::applyArmedManeuverOnHit(
+                game,
+                attacker,
+                target,
+                attackTotal,
+                attack.roll,
+                attack.damageFlags,
+                attack.ranged);
+        } else if (targetCreature &&
+                   (attack.result == AttackResultType::Miss ||
+                    (!attack.ranged && attack.result == AttackResultType::Parried))) {
+            tactical_abilities::tryTriggerMissReaction(game, attacker, *targetCreature, attack.ranged);
+        }
+    }
+    if (!attack.ranged && !attack.fromReaction && isAttackSuccessful(attack.result) &&
+        targetCreature && !targetCreature->isDead()) {
+        tactical_abilities::tryTriggerDefenseMasteryShove(game, attacker, *targetCreature);
+    }
+    const bool targetKilledByDirectHit =
+        isAttackSuccessful(attack.result) && targetWasAlive && targetCreature->isDead();
+    if (!attacker.isDead() && !attack.ranged && !attack.fromReaction && !attack.fromBonusAttack &&
+        !attack.fromGwmRepeat && !attack.usedDuelistReroll &&
+        (attack.result == AttackResultType::Miss || attack.result == AttackResultType::Parried) &&
+        targetCreature && !targetCreature->isDead() && !targetCreature->plotFlag() &&
+        attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryGreatWeapon)) &&
+        attacker.getEffectiveAbilityModifier(Ability::Strength) > 0) {
+        auto mainWeapon = attacker.getEquippedItem(InventorySlots::rightWeapon);
+        if (attacker.isTwoHandedMeleeWeapon(mainWeapon.get()) && attacker.tryConsumeGwmRepeat()) {
+            AttackBuffer repeat;
+            repeat.addGwmRepeatAttack(attacker, target, mainWeapon.get());
+            repeat.resolve(attacker, target);
+            repeat.signal(game, services, attacker, target);
+            game.floatingText().addMessage(attacker, "GWM REPEAT!");
+        }
+    }
+    if (!attack.fromReaction && !attack.fromBonusAttack && !attack.fromGwmRepeat &&
+        targetCreature != nullptr && (crit || targetKilledByDirectHit)) {
+        if (!attack.ranged &&
+            attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryGreatWeapon))) {
+            tactical_abilities::grantBonusAttackOnCritOrKill(game, attacker, target, true, "GREAT WEAPON MASTERY");
+        } else if (attacker.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatFanatic))) {
+            tactical_abilities::grantBonusAttackOnCritOrKill(game, attacker, target, false, "FANATIC");
         }
     }
 }
@@ -1254,6 +1722,11 @@ void AttackBuffer::addCombatFeedback(
                         : game.scaleDamageForDifficulty(
                               attack.damage.resolvedDamage(), target))},
         });
+    if (successful && !attack.damageDiceText.empty()) {
+        feedback += " [" + attack.damageDiceText + "]";
+    } else if (!successful && attack.turnedByEquilibrium) {
+        feedback += " [Equilibrium Mastery -PB]";
+    }
 
     for (int broadcast = 0; broadcast < broadcasts; ++broadcast) {
         game.messageLog().add(

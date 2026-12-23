@@ -38,6 +38,7 @@ public:
     // Class Levels
 
     void addClassLevels(CreatureClass *clazz, int levels);
+    bool trimClassLevelsTo(int targetLevel);
 
     /**
      * Give the creature a new class at level 0 (AddMultiClass): appended when

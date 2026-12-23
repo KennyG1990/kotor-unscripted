@@ -214,6 +214,7 @@ def default_state() -> dict:
         'window_until': 0.0,
         'window_mode': '',
         'last_final_spend_at': 0.0,
+        'engine_reward_applied': False,
     }
 
 
@@ -231,7 +232,7 @@ def ensure_destiny_fields(prec: dict) -> dict:
     for key in ('id', 'reward_choice', 'window_mode'):
         v = st.get(key)
         st[key] = v if isinstance(v, str) else ('' if v is None else str(v))
-    for key in ('secret', 'revealed', 'point', 'enemy_point', 'final', 'fulfilled', 'reward_applied'):
+    for key in ('secret', 'revealed', 'point', 'enemy_point', 'final', 'fulfilled', 'reward_applied', 'engine_reward_applied'):
         st[key] = bool(st.get(key))
     st['toward_count'] = _safe_int(st.get('toward_count'), 0, minimum=0)
     st['away_count'] = _safe_int(st.get('away_count'), 0, minimum=0)
@@ -636,6 +637,111 @@ def engine_op_args(prec: dict, player_ref: str | int) -> tuple[str, int, int, in
         1 if st.get('enemy_point') else 0,
         1 if (st.get('final') and not st.get('fulfilled')) else 0,
     )
+
+
+def _player_tref(pname: str, guest_entry: dict | None = None) -> str:
+    cid = guest_entry.get('id') if isinstance(guest_entry, dict) else None
+    if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0:
+        return str(int(cid))
+    return str(pname)
+
+
+_EDUCATION_DEFAULT_SKILLS: tuple[str, ...] = (
+    'persuade',
+    'computer_use',
+    'repair',
+    'security',
+    'awareness',
+    'treat_injury',
+    'demolitions',
+    'stealth',
+)
+
+
+def apply_fulfillment_reward_to_engine(daemon, pname: str, guest_entry: dict | None = None) -> dict:
+    """Sync fulfilled Destiny permanent reward into C++ engine (`engine_reward_applied` guards additive boosts)."""
+    if daemon is None or not pname or not hasattr(daemon, '_sandbox_op'):
+        return {'ok': True, 'skipped': True, 'reason': 'daemon_unavailable'}
+    prec = daemon._ensure_player(pname)
+    st = ensure_destiny_fields(prec)
+    if not st.get('id') or not st.get('fulfilled'):
+        return {'ok': True, 'skipped': True, 'reason': 'not_fulfilled'}
+    spec = resolve_destiny(st['id'])
+    if spec is None:
+        return {'ok': False, 'reason': 'unknown_destiny'}
+
+    tref = _player_tref(pname, guest_entry)
+    try:
+        if spec.reward_kind in ('ability', 'ability_pair'):
+            if st.get('engine_reward_applied'):
+                return {'ok': True, 'already_applied': True, 'reward_kind': spec.reward_kind}
+            for stat_key, delta in spec.reward_stats:
+                daemon._sandbox_op('destiny', tref, 'reward', str(stat_key), int(delta))
+            st['engine_reward_applied'] = True
+            if hasattr(daemon, '_dirty_players'):
+                daemon._dirty_players.add(pname)
+            if hasattr(daemon, '_save_players'):
+                daemon._save_players(names=[pname])
+            return {'ok': True, 'applied_now': True, 'reward_kind': spec.reward_kind}
+
+        if spec.reward_kind == 'skill_proficiency':
+            choice = str(st.get('reward_choice') or '').strip().lower()
+            if not choice:
+                try:
+                    from . import origins as origins_mod
+                    bg_id = str(prec.get('background') or '').strip()
+                    origin_sks = set(
+                        origins_mod.effective_skills(bg_id, skill_pick=prec.get('background_skill_pick', ''))
+                    ) if bg_id else set()
+                except Exception:
+                    origin_sks = set()
+                choice = next((s for s in _EDUCATION_DEFAULT_SKILLS if s not in origin_sks), 'persuade')
+                st['reward_choice'] = choice
+            res = daemon._sandbox_op('destiny', tref, 'reward', 'skill', choice)
+            was_applied = bool(st.get('engine_reward_applied'))
+            if not was_applied:
+                st['engine_reward_applied'] = True
+                if hasattr(daemon, '_dirty_players'):
+                    daemon._dirty_players.add(pname)
+                if hasattr(daemon, '_save_players'):
+                    daemon._save_players(names=[pname])
+            return {'ok': True, 'applied_now': not was_applied, 'reward_kind': spec.reward_kind, 'skill': choice, 'engine': res}
+
+        if spec.reward_kind == 'all_saves':
+            val = int(spec.reward_stats[0][1]) if spec.reward_stats else 1
+            res = daemon._sandbox_op('destiny', tref, 'reward', 'all_saves', val)
+            was_applied = bool(st.get('engine_reward_applied'))
+            if not was_applied:
+                st['engine_reward_applied'] = True
+                if hasattr(daemon, '_dirty_players'):
+                    daemon._dirty_players.add(pname)
+                if hasattr(daemon, '_save_players'):
+                    daemon._save_players(names=[pname])
+            return {'ok': True, 'applied_now': not was_applied, 'reward_kind': spec.reward_kind, 'engine': res}
+    except RuntimeError as err:
+        return {'ok': False, 'error': str(err)}
+    return {'ok': True, 'skipped': True, 'reason': 'no_engine_reward'}
+
+
+def sync_destiny_to_engine(daemon, pname: str, guest_entry: dict | None = None) -> dict:
+    """Push player's active Destiny flags (and fulfilled reward) via `coopsandbox destiny`."""
+    if daemon is None or not pname or not hasattr(daemon, '_sandbox_op'):
+        return {'ok': True, 'skipped': True, 'reason': 'daemon_unavailable'}
+    prec = daemon._ensure_player(pname)
+    cur_st = _destiny_dict(prec)
+    if not cur_st or not cur_st.get('id'):
+        return {'ok': True, 'skipped': True, 'reason': 'no_destiny'}
+    tref = _player_tref(pname, guest_entry)
+    args = engine_op_args(prec, tref)
+    if args is None:
+        return {'ok': True, 'skipped': True, 'reason': 'no_destiny'}
+    try:
+        res = dict(daemon._sandbox_op('destiny', *args) or {'ok': True})
+    except RuntimeError as err:
+        return {'ok': False, 'error': str(err)}
+    if cur_st.get('fulfilled'):
+        res['reward_sync'] = apply_fulfillment_reward_to_engine(daemon, pname, guest_entry)
+    return res
 
 
 def format_destiny_tag(prec: dict) -> str:

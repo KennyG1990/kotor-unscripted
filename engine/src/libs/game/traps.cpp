@@ -108,7 +108,10 @@ int mineTrapRow(const Item &item) {
 
 int demolitionsRoll(const Creature &creature, bool &tookTwenty) {
     tookTwenty = !creature.isInCombat();
-    return tookTwenty ? 20 : randomInt(1, 20);
+    if (tookTwenty) {
+        return 20;
+    }
+    return creature.rollD20ForCombat(creature.edgeFor(sw5e::RollKind::Skill)).kept;
 }
 
 static int trapDCShift(Game &game) {

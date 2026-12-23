@@ -138,10 +138,13 @@ Random last() {
 
 TEST(CompanionBrain, classifies_spells_by_category) {
     EXPECT_EQ(TalentRole::Heal, classifySpell(0x2441, false, false));   // Cure / Heal
+    EXPECT_EQ(TalentRole::Heal, classifySpell(0x1401, false, false));   // Share Life (single-target heal)
     EXPECT_EQ(TalentRole::Heal, classifySpell(0x1408, false, true));    // medpac
     EXPECT_EQ(TalentRole::Buff, classifySpell(0x1808, false, false));   // Force Armor
     EXPECT_EQ(TalentRole::Buff, classifySpell(0x2301, false, false));   // Force Valor
     EXPECT_EQ(TalentRole::AttackSingle, classifySpell(0x1201, true, false)); // Stun
+    EXPECT_EQ(TalentRole::AttackSingle, classifySpell(0x1012, true, false)); // Sense / Reveal Shatterpoint
+    EXPECT_EQ(kEffectDebuff, describeSpell(0x1012, true, false, "SW_SENSE_SHATTERPOINT", 0, 2).effects);
     EXPECT_EQ(TalentRole::AttackArea, classifySpell(0x2302, true, false));   // Force Wave
     EXPECT_EQ(TalentRole::Grenade, classifySpell(0, true, true));
     EXPECT_FALSE(classifySpell(0, true, false).has_value());
@@ -868,4 +871,28 @@ TEST(CompanionBrain, party_does_not_double_up_on_items_or_patients) {
     EXPECT_EQ("shield", decide(shot, first()).reason);
     shot.claimedItems = {800};
     EXPECT_NE("shield", decide(shot, first()).reason);
+}
+
+TEST(CompanionBrain, ally_only_heal_never_targets_self_and_heals_ally_in_range) {
+    CompanionView view = baseView();
+    Talent lay = talent(TalentRole::Heal, 346, 0, 1);
+    lay.allyOnly = true;
+    lay.radius = 9.0f;
+    view.talents.push_back(lay);
+
+    // Self is more hurt than ally, but ally-only heal MUST target the hurt ally within 9 m, never self.
+    view.self.hitPoints = 20;
+    view.allies[0].hitPoints = 40;
+    view.allies[0].position = {0.0f, -4.0f, 0.0f};
+    Decision d = decide(view, first());
+    ASSERT_EQ(DecisionKind::TalentOnObject, d.kind);
+    EXPECT_EQ(346, d.talent.id);
+    EXPECT_EQ(2u, d.target);
+    EXPECT_EQ("heal-ally", d.reason);
+
+    // Out of range (> 9 m): ally-only heal is skipped completely instead of self-targeting.
+    view.allies[0].position = {0.0f, -12.0f, 0.0f};
+    Decision dOut = decide(view, first());
+    EXPECT_NE(346, dOut.talent.id);
+    EXPECT_NE(1u, dOut.target);
 }

@@ -82,6 +82,31 @@ void CreatureAttributes::addClassLevels(CreatureClass *clazz, int levels) {
     _classLevels.push_back(std::make_pair(clazz, levels));
 }
 
+bool CreatureAttributes::trimClassLevelsTo(int targetLevel) {
+    if (targetLevel < 1 || _classLevels.empty()) {
+        return false;
+    }
+    int cur = getAggregateLevel();
+    if (targetLevel >= cur) {
+        return false;
+    }
+    int toRemove = cur - targetLevel;
+    while (toRemove > 0 && !_classLevels.empty()) {
+        auto &back = _classLevels.back();
+        const int minKeep = (_classLevels.size() == 1) ? 1 : 0;
+        const int canDrop = std::max(0, back.second - minKeep);
+        const int drop = std::min(toRemove, canDrop);
+        back.second -= drop;
+        toRemove -= drop;
+        if (back.second <= 0 && _classLevels.size() > 1) {
+            _classLevels.pop_back();
+        } else if (drop == 0) {
+            break;
+        }
+    }
+    return true;
+}
+
 bool CreatureAttributes::addMultiClass(CreatureClass *clazz) {
     if (!clazz) {
         return false;

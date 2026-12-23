@@ -12,19 +12,54 @@ Design guarantees:
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
+from functools import wraps
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import random
 import shutil
+import sqlite3
 import threading
 import time
 
 from . import cluster_store as store_mod
 from . import factions as factions_mod
 from . import sandbox as sandbox_mod
+from . import territory_storage
+
+
+_PAUSED = '[CONQUEST] Territory updates paused. Check territory storage and retry.'
+
+
+def _paused_action() -> dict:
+    return {
+        'ok': False,
+        'flipped': False,
+        'reason': 'storage_unavailable',
+        'message': _PAUSED,
+    }
+
+
+def _guarded(refused_factory):
+    """Reload a fresh snapshot under the manager lock and pause cleanly on unavailable storage."""
+    def decorate(action):
+        @wraps(action)
+        def apply(self, *args, **kwargs):
+            if self._nested():
+                return refused_factory(self)
+            with self.lock:
+                try:
+                    self._load_unlocked()
+                    return action(self, *args, **kwargs)
+                except (territory_storage.Unavailable, sqlite3.Error, OSError):
+                    self._pause()
+                    return refused_factory(self)
+        return apply
+    return decorate
 
 CONQUEST_SAVE_VERSION = 1
 CONTESTABLE_KINDS: frozenset[str] = frozenset(('frontier', 'contested', 'wilds'))
@@ -303,9 +338,39 @@ class ConquestManager:
         self.upkeep_grace_sec = max(0.0, _safe_float(upkeep_grace_sec, UPKEEP_GRACE_SEC))
         self.upkeep_decay_per_hour = max(0.0, _safe_float(upkeep_decay_per_hour, UPKEEP_DECAY_PER_HOUR))
         self._loaded_save_seq = -1
+        self._revision = None
+        self._paused = False
         self.data = self._empty_state()
-        with self.lock:
-            self._load_unlocked()
+        if not self._nested():
+            with self.lock:
+                try:
+                    self._load_unlocked()
+                except (territory_storage.Unavailable, sqlite3.Error, OSError):
+                    self._pause()
+
+    def _nested(self) -> bool:
+        return store_mod.transaction_held(self.lock) or store_mod.transaction_held(self.cluster_store.lock)
+
+    def _pause(self) -> None:
+        self.data = self._empty_state()
+        self.data['territories'] = {}
+        self._loaded_save_seq = -1
+        self._revision = None
+        if not self._paused:
+            logging.getLogger(__name__).warning(_PAUSED)
+            self._paused = True
+
+    def _paused_overview(self) -> dict:
+        return {
+            'galaxy_mode': self.galaxy_mode,
+            'territories': [],
+            'held_counts': {spec.faction_id: 0 for spec in factions_mod.FACTIONS},
+            'underdog_factions': [],
+            'overextended_factions': {},
+            'immutable_hqs': [],
+            'history': [],
+            'paused': True,
+        }
 
     def _conquest_path(self) -> Path:
         return self.state_dir / 'conquest.json'
@@ -441,12 +506,11 @@ class ConquestManager:
 
     def _load_unlocked(self) -> dict:
         state = self._empty_state()
-        raw = self.cluster_store.load_conquest_unlocked() if (self.cluster_store.lock is self.lock) else self.cluster_store.load_conquest()
+        store = self.cluster_store
+        read = store.load_conquest_unlocked if (store.lock is self.lock) else store.load_conquest
+        raw, rev = read(with_revision=True)
         if isinstance(raw, dict):
-            try:
-                state['save_seq'] = max(0, int(raw.get('save_seq') or 0))
-            except (TypeError, ValueError):
-                state['save_seq'] = 0
+            state['save_seq'] = max(0, int(raw.get('save_seq') or 0))
             raw_terrs = raw.get('territories') or {}
             # Preserve valid existing territories (including combined/other mode entries)
             for zid, trec in raw_terrs.items():
@@ -488,33 +552,33 @@ class ConquestManager:
 
         self.data = state
         self._loaded_save_seq = int(state.get('save_seq') or 0)
+        self._revision = rev
+        self._paused = False
         return state
 
     def _refresh_if_external_unlocked(self) -> None:
-        if self.cluster_store.lock is self.lock:
-            seq = self.cluster_store.conquest_save_seq_unlocked()
-        else:
-            with self.cluster_store.lock:
-                seq = self.cluster_store.conquest_save_seq_unlocked()
-        if seq != self._loaded_save_seq:
-            self._load_unlocked()
+        self._load_unlocked()
 
     def _save_unlocked(self) -> None:
-        self.data['save_seq'] = int(self.data.get('save_seq') or 0) + 1
+        if self._nested() or self._paused:
+            raise territory_storage.Unavailable('Territory registry unavailable.')
+        payload = copy.deepcopy(self.data)
+        payload['save_seq'] = int(payload.get('save_seq') or 0) + 1
         # Keep cooldowns compact
-        cds = self.data.get('cooldowns') or {}
+        cds = payload.get('cooldowns') or {}
         if len(cds) > 512:
             # Drop lowest expiry timestamps first
-            kept = dict(sorted(cds.items(), key=lambda kv: kv[1], reverse=True)[:256])
-            self.data['cooldowns'] = kept
-        if len(self.data.get('history') or ()) > MAX_CAPTURE_HISTORY:
-            self.data['history'] = list(self.data['history'])[-MAX_CAPTURE_HISTORY:]
+            payload['cooldowns'] = dict(sorted(cds.items(), key=lambda kv: kv[1], reverse=True)[:256])
+        if len(payload.get('history') or ()) > MAX_CAPTURE_HISTORY:
+            payload['history'] = list(payload['history'])[-MAX_CAPTURE_HISTORY:]
 
-        if self.cluster_store.lock is self.lock:
-            self.cluster_store.save_conquest_unlocked(self.data)
-        else:
-            self.cluster_store.save_conquest(self.data)
-        self._loaded_save_seq = int(self.data['save_seq'])
+        expected, self._revision = self._revision, None
+        store = self.cluster_store
+        save = store.save_conquest_unlocked if (store.lock is self.lock) else store.save_conquest
+        new_rev = save(payload, expected=expected)
+        self.data = payload
+        self._revision = new_rev
+        self._loaded_save_seq = int(payload['save_seq'])
 
     def _held_counts_unlocked(self) -> dict[str, int]:
         counts = {spec.faction_id: 0 for spec in factions_mod.FACTIONS}
@@ -547,62 +611,59 @@ class ConquestManager:
         out['rally_remaining_sec'] = round(r_rem, 2)
         return out
 
+    @_guarded(lambda self: dict(self.data))
     def reload(self) -> dict:
-        with self.lock:
-            return self._load_unlocked()
+        return dict(self.data)
 
+    @_guarded(lambda _self: {spec.faction_id: 0 for spec in factions_mod.FACTIONS})
     def held_counts(self) -> dict[str, int]:
-        with self.lock:
-            self._refresh_if_external_unlocked()
-            return self._held_counts_unlocked()
+        return self._held_counts_unlocked()
 
+    @_guarded(lambda _self: None)
     def get_territory(self, zone_id: str, *, now: float | None = None) -> dict | None:
         zid = str(zone_id or '').strip().lower()
         ts = _safe_float(time.time() if now is None else now, time.time(), lo=0.0)
-        with self.lock:
-            self._refresh_if_external_unlocked()
-            t = (self.data.get('territories') or {}).get(zid)
-            if t is None:
-                return None
-            held = self._held_counts_unlocked()
-            return self._territory_snapshot_unlocked(t, held, ts)
+        t = (self.data.get('territories') or {}).get(zid)
+        if t is None:
+            return None
+        held = self._held_counts_unlocked()
+        return self._territory_snapshot_unlocked(t, held, ts)
 
+    @_guarded(lambda self: self._paused_overview())
     def galaxy_overview(self, *, now: float | None = None) -> dict:
         ts = _safe_float(time.time() if now is None else now, time.time(), lo=0.0)
-        with self.lock:
-            self._refresh_if_external_unlocked()
-            held = self._held_counts_unlocked()
-            terrs = []
-            for z in contestable_zones(self.galaxy_mode):
-                t = (self.data.get('territories') or {}).get(z.zone_id)
-                if t is None:
-                    t = self._empty_territory(z)
-                    self.data['territories'][z.zone_id] = t
-                terrs.append(self._territory_snapshot_unlocked(t, held, ts))
-            underdogs = [fid for fid, cnt in held.items() if cnt == 0]
-            overextended = {
-                fid: overextension_vulnerability(cnt)
-                for fid, cnt in held.items()
-                if cnt >= OVEREXTENSION_THRESHOLD
+        held = self._held_counts_unlocked()
+        terrs = []
+        for z in contestable_zones(self.galaxy_mode):
+            t = (self.data.get('territories') or {}).get(z.zone_id)
+            if t is None:
+                t = self._empty_territory(z)
+                self.data['territories'][z.zone_id] = t
+            terrs.append(self._territory_snapshot_unlocked(t, held, ts))
+        underdogs = [fid for fid, cnt in held.items() if cnt == 0]
+        overextended = {
+            fid: overextension_vulnerability(cnt)
+            for fid, cnt in held.items()
+            if cnt >= OVEREXTENSION_THRESHOLD
+        }
+        hqs = [
+            {
+                'faction_id': h.faction_id,
+                'short_label': h.short_label,
+                'hq_zone': h.hq_zone,
+                'planet': h.planet,
             }
-            hqs = [
-                {
-                    'faction_id': h.faction_id,
-                    'short_label': h.short_label,
-                    'hq_zone': h.hq_zone,
-                    'planet': h.planet,
-                }
-                for h in immutable_hq_registry(self.galaxy_mode)
-            ]
-            return {
-                'galaxy_mode': self.galaxy_mode,
-                'territories': terrs,
-                'held_counts': held,
-                'underdog_factions': underdogs,
-                'overextended_factions': overextended,
-                'immutable_hqs': hqs,
-                'history': [dict(h) for h in (self.data.get('history') or ())[-MAX_CAPTURE_HISTORY:]],
-            }
+            for h in immutable_hq_registry(self.galaxy_mode)
+        ]
+        return {
+            'galaxy_mode': self.galaxy_mode,
+            'territories': terrs,
+            'held_counts': held,
+            'underdog_factions': underdogs,
+            'overextended_factions': overextended,
+            'immutable_hqs': hqs,
+            'history': [dict(h) for h in (self.data.get('history') or ())[-MAX_CAPTURE_HISTORY:]],
+        }
 
     def _apply_pressure_unlocked(
         self,
@@ -665,7 +726,6 @@ class ConquestManager:
                 'message': f"{pname}: unknown faction '{fid}'.",
             }
 
-        self._refresh_if_external_unlocked()
         terrs = self.data.setdefault('territories', {})
         t = terrs.get(zid)
         if t is None:
@@ -877,6 +937,7 @@ class ConquestManager:
             'message': msg,
         }
 
+    @_guarded(lambda _self: _paused_action())
     def activate_rally_warrant(
         self,
         zone_id: str,
@@ -895,42 +956,41 @@ class ConquestManager:
             return {'ok': False, 'reason': zone_reason, 'message': f"[WARRANT] {zid} is not a contestable Warfront ({zone_reason})."}
         if fid not in factions_mod.FACTION_BY_ID:
             return {'ok': False, 'reason': 'unknown_faction', 'message': f"[WARRANT] {pname}: unknown faction '{fid}'."}
-        with self.lock:
-            self._refresh_if_external_unlocked()
-            rcds = self.data.setdefault('rally_cooldowns', {})
-            cd_key = f"{pname.lower()}:{fid}"
-            ready_at = float(rcds.get(cd_key, 0.0))
-            if ts < ready_at:
-                rem = ready_at - ts
-                return {
-                    'ok': False,
-                    'reason': 'rally_cooldown',
-                    'remaining_sec': round(rem, 2),
-                    'message': f"[WARRANT] {pname}: Officer Rally Warrant recharging ({_format_duration_short(rem)}).",
-                }
-            terrs = self.data.setdefault('territories', {})
-            t = terrs.get(zid)
-            if t is None:
-                t = self._empty_territory(sandbox_mod.ZONE_BY_ID[zid])
-                terrs[zid] = t
-            t['rally_faction'] = fid
-            t['rally_until'] = ts + RALLY_WARRANT_DURATION_SEC
-            t['rally_issued_by'] = pname[:32]
-            rcds[cd_key] = ts + RALLY_WARRANT_COOLDOWN_SEC
-            self._save_unlocked()
-            msg = (
-                f"[RALLY WARRANT] Officer {pname} rallied {faction_short_name(fid)} at {t['label']} "
-                f"(+20% beacon speed for 10m)!"
-            )
+        rcds = self.data.setdefault('rally_cooldowns', {})
+        cd_key = f"{pname.lower()}:{fid}"
+        ready_at = float(rcds.get(cd_key, 0.0))
+        if ts < ready_at:
+            rem = ready_at - ts
             return {
-                'ok': True,
-                'zone_id': zid,
-                'faction_id': fid,
-                'rally_until': t['rally_until'],
-                'rally_mult': RALLY_WARRANT_BONUS_MULT,
-                'message': msg,
+                'ok': False,
+                'reason': 'rally_cooldown',
+                'remaining_sec': round(rem, 2),
+                'message': f"[WARRANT] {pname}: Officer Rally Warrant recharging ({_format_duration_short(rem)}).",
             }
+        terrs = self.data.setdefault('territories', {})
+        t = terrs.get(zid)
+        if t is None:
+            t = self._empty_territory(sandbox_mod.ZONE_BY_ID[zid])
+            terrs[zid] = t
+        t['rally_faction'] = fid
+        t['rally_until'] = ts + RALLY_WARRANT_DURATION_SEC
+        t['rally_issued_by'] = pname[:32]
+        rcds[cd_key] = ts + RALLY_WARRANT_COOLDOWN_SEC
+        self._save_unlocked()
+        msg = (
+            f"[RALLY WARRANT] Officer {pname} rallied {faction_short_name(fid)} at {t['label']} "
+            f"(+20% beacon speed for 10m)!"
+        )
+        return {
+            'ok': True,
+            'zone_id': zid,
+            'faction_id': fid,
+            'rally_until': t['rally_until'],
+            'rally_mult': RALLY_WARRANT_BONUS_MULT,
+            'message': msg,
+        }
 
+    @_guarded(lambda _self: _paused_action())
     def apply_beacon_action(
         self,
         zone_id: str,
@@ -943,17 +1003,17 @@ class ConquestManager:
     ) -> dict:
         """Apply a player Control Beacon push or defense action atomically."""
         ts = float(time.time() if now is None else now)
-        with self.lock:
-            return self._apply_pressure_unlocked(
-                zone_id=zone_id,
-                player_name=player_name,
-                faction_id=faction_id,
-                delta=delta,
-                ts=ts,
-                source='beacon',
-                enforce_cooldown=not bool(bypass_cooldown),
-            )
+        return self._apply_pressure_unlocked(
+            zone_id=zone_id,
+            player_name=player_name,
+            faction_id=faction_id,
+            delta=delta,
+            ts=ts,
+            source='beacon',
+            enforce_cooldown=not bool(bypass_cooldown),
+        )
 
+    @_guarded(lambda _self: _paused_action())
     def award_war_kill_pressure(
         self,
         zone_id: str,
@@ -965,83 +1025,83 @@ class ConquestManager:
     ) -> dict:
         """Attribute minor Control Beacon pressure from hostile/PvP kills in a contested zone."""
         ts = float(time.time() if now is None else now)
-        with self.lock:
-            return self._apply_pressure_unlocked(
-                zone_id=zone_id,
-                player_name=player_name,
-                faction_id=faction_id,
-                delta=base_pressure,
-                ts=ts,
-                source='war_kill',
-                enforce_cooldown=False,
-            )
+        return self._apply_pressure_unlocked(
+            zone_id=zone_id,
+            player_name=player_name,
+            faction_id=faction_id,
+            delta=base_pressure,
+            ts=ts,
+            source='war_kill',
+            enforce_cooldown=False,
+        )
 
+    @_guarded(lambda _self: [])
     def tick_upkeep(self, *, now: float | None = None) -> list[dict]:
         """Decay stagnant overextended (`>= 3` held zones) territories past lock + idle grace."""
         ts = _safe_float(time.time() if now is None else now, time.time(), lo=0.0)
         events: list[dict] = []
-        with self.lock:
-            self._refresh_if_external_unlocked()
-            held = self._held_counts_unlocked()
-            changed = False
-            terrs = self.data.get('territories') or {}
-            # Process deterministically so losing one zone reduces held count for subsequent zones
-            for zid in sorted(terrs):
-                t = terrs[zid]
-                owner = str(t.get('owner') or '')
-                if not owner:
-                    continue
-                owner_held = int(held.get(owner, 0))
-                if owner_held < OVEREXTENSION_THRESHOLD:
-                    if float(t.get('upkeep_strain') or 0.0) > 0.0:
-                        t['upkeep_strain'] = 0.0
-                        t['last_upkeep_at'] = ts
-                        changed = True
-                    continue
-                locked_until = float(t.get('locked_until') or 0.0)
-                if ts < locked_until:
-                    continue
-                idle_anchor = max(locked_until, float(t.get('last_activity_at') or 0.0), float(t.get('captured_at') or 0.0))
-                grace_end = idle_anchor + self.upkeep_grace_sec
-                if ts <= grace_end:
-                    continue
-                prev_upkeep = max(grace_end, float(t.get('last_upkeep_at') or 0.0))
-                dt = max(0.0, ts - prev_upkeep)
-                if dt <= 0.0:
-                    continue
-                t['last_upkeep_at'] = ts
-                changed = True
-                excess = max(1, owner_held - (OVEREXTENSION_THRESHOLD - 1))
-                gain = (dt / 3600.0) * self.upkeep_decay_per_hour * excess
-                strain = min(100.0, float(t.get('upkeep_strain') or 0.0) + gain)
-                t['upkeep_strain'] = round(strain, 3)
-                if strain >= 100.0:
-                    prev_owner = owner
-                    t['owner'] = ''
-                    t['challenger'] = ''
-                    t['progress'] = 0.0
-                    t['challenger_pressure'] = {}
+        held = self._held_counts_unlocked()
+        changed = False
+        terrs = self.data.get('territories') or {}
+        # Process deterministically so losing one zone reduces held count for subsequent zones
+        for zid in sorted(terrs):
+            t = terrs[zid]
+            owner = str(t.get('owner') or '')
+            if not owner:
+                continue
+            owner_held = int(held.get(owner, 0))
+            if owner_held < OVEREXTENSION_THRESHOLD:
+                if float(t.get('upkeep_strain') or 0.0) > 0.0:
                     t['upkeep_strain'] = 0.0
-                    t['locked_until'] = 0.0
-                    held[prev_owner] = max(0, held.get(prev_owner, 0) - 1)
-                    ev = {
-                        'at': round(ts, 3),
-                        'zone_id': zid,
-                        'label': t['label'],
-                        'previous_owner': prev_owner,
-                        'new_owner': '',
-                        'reason': 'overextension_upkeep_collapse',
-                    }
-                    self.data.setdefault('history', []).append(ev)
-                    events.append(ev)
-            if changed:
-                self._save_unlocked()
+                    t['last_upkeep_at'] = ts
+                    changed = True
+                continue
+            locked_until = float(t.get('locked_until') or 0.0)
+            if ts < locked_until:
+                continue
+            idle_anchor = max(locked_until, float(t.get('last_activity_at') or 0.0), float(t.get('captured_at') or 0.0))
+            grace_end = idle_anchor + self.upkeep_grace_sec
+            if ts <= grace_end:
+                continue
+            prev_upkeep = max(grace_end, float(t.get('last_upkeep_at') or 0.0))
+            dt = max(0.0, ts - prev_upkeep)
+            if dt <= 0.0:
+                continue
+            t['last_upkeep_at'] = ts
+            changed = True
+            excess = max(1, owner_held - (OVEREXTENSION_THRESHOLD - 1))
+            gain = (dt / 3600.0) * self.upkeep_decay_per_hour * excess
+            strain = min(100.0, float(t.get('upkeep_strain') or 0.0) + gain)
+            t['upkeep_strain'] = round(strain, 3)
+            if strain >= 100.0:
+                prev_owner = owner
+                t['owner'] = ''
+                t['challenger'] = ''
+                t['progress'] = 0.0
+                t['challenger_pressure'] = {}
+                t['upkeep_strain'] = 0.0
+                t['locked_until'] = 0.0
+                held[prev_owner] = max(0, held.get(prev_owner, 0) - 1)
+                ev = {
+                    'at': round(ts, 3),
+                    'zone_id': zid,
+                    'label': t['label'],
+                    'previous_owner': prev_owner,
+                    'new_owner': '',
+                    'reason': 'overextension_upkeep_collapse',
+                }
+                self.data.setdefault('history', []).append(ev)
+                events.append(ev)
+        if changed:
+            self._save_unlocked()
         return events
 
     def format_conquest_status(self, zone_id: str = '', *, now: float | None = None) -> list[str]:
         """Return chat-sized (`<= 160` chars) status lines for a zone or the whole War Map."""
         zid = str(zone_id or '').strip().lower()
         snap = self.galaxy_overview(now=now)
+        if snap.get('paused'):
+            return [_PAUSED]
         lines: list[str] = []
         if zid:
             t = next((x for x in snap['territories'] if x['zone_id'] == zid), None)
@@ -1227,6 +1287,9 @@ def apply_daemon_beacon_push(
     now_ts: float | None = None,
 ) -> dict:
     """Execute a server-authoritative beacon action for `pname` and grant War Bonds / broadcasts."""
+    from .mmo_server import admission
+    if admission.service_blocked(daemon, pname):
+        return {'ok': False, 'reason': 'transit_blocked', 'message': f'{pname}: hyperspace transit in progress - conquest actions unavailable until arrival.'}
     cmgr = getattr(daemon, 'conquest_mgr', None)
     if cmgr is None:
         return {'ok': False, 'reason': 'unavailable', 'message': 'Conquest system offline.'}
@@ -1280,6 +1343,9 @@ def apply_daemon_rally_warrant(
     now_ts: float | None = None,
 ) -> dict:
     """Issue a Stage-4 Officer Field Rally Warrant (+20% capture/defend speed) if not censured."""
+    from .mmo_server import admission
+    if admission.service_blocked(daemon, pname):
+        return {'ok': False, 'reason': 'transit_blocked', 'message': f'{pname}: hyperspace transit in progress - conquest actions unavailable until arrival.'}
     cmgr = getattr(daemon, 'conquest_mgr', None)
     if cmgr is None:
         return {'ok': False, 'reason': 'unavailable', 'message': 'Conquest system offline.'}

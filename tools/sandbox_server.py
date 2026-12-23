@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from kotor_player2 import diagnostics as diag_mod  # noqa: E402
+from kotor_player2.mmo_server import held_recovery  # noqa: E402
 from kotor_player2.sandbox_cluster import (  # noqa: E402,F401
     SandboxClusterCoordinator,
     build_dedicated_args,
@@ -60,6 +61,8 @@ def main(argv=None):
     parser.add_argument('--gear-attunement', action='store_true', help='Opt-in GEAR-3: enable level-scaled Keyed gear attunement slots (default off).')
     parser.add_argument('--species-traits', action='store_true', help='Opt-in RACE-5: enable SW5e species gameplay traits host option (default off).')
     parser.add_argument('--alignment-boons', action='store_true', help='Opt-in ALIGN-1: enable SW5e Force Alignment boons host option (default off).')
+    parser.add_argument('--society-sim', action='store_true', help='Opt-in SIM-1..3: enable optional .NET 10 Society Sim sidecar for wilderness ecology, hub NPC memory, and offscreen freight routes (default off).')
+    parser.add_argument('--society-sim-binary', default='', help='Optional path override to SocietySim.Cli.dll / executable.')
     parser.add_argument('--motd', default=None, help='Message of the Day shown when players arrive.')
     parser.add_argument('--rcon-port', type=int, default=-1, help='Pin loopback RCON HTTP port (0 = ephemeral, 1024-65535 for SSH tunnel).')
     parser.add_argument('--auto-update', action='store_true', help='Opt-in: poll GitHub for clean fast-forward updates and restart cleanly.')
@@ -82,8 +85,13 @@ def main(argv=None):
     parser.add_argument('--max-llm-calls', type=int, default=-1, help='Hourly server-wide LLM call cap for NPC dialogue.')
     parser.add_argument('--ping-ai', action='store_true', help='Ping configured OpenRouter/Player2 endpoint and exit.')
     parser.add_argument('--max-seconds', type=float, default=0.0, help='Optional clean stop duration for tests.')
+    parser.add_argument('--launcher-guard', default='', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    if args.launcher_guard:
+        import re
+        if not re.fullmatch(r'stop-[a-f0-9]{32}', args.launcher_guard):
+            parser.error('Invalid launcher stop signal.')
     cfg = load_server_config(ROOT)
     if args.config and Path(args.config).is_file():
         raw = json.loads(Path(args.config).read_text(encoding='utf-8'))
@@ -137,6 +145,10 @@ def main(argv=None):
         cfg.species_traits = True
     if args.alignment_boons:
         cfg.alignment_boons = True
+    if args.society_sim:
+        cfg.society_sim_enabled = True
+    if args.society_sim_binary:
+        cfg.society_sim_binary = args.society_sim_binary
     if args.motd is not None:
         cfg.motd = args.motd
     if args.rcon_port >= 0:
@@ -195,10 +207,15 @@ def main(argv=None):
         cfg,
         loopback_only=bool(args.loopback_only),
         isolated_runtime=bool(args.state_dir),
+        launcher_guard=0 if args.launcher_guard else None,
         game_dir=(Path(args.k1_dir).resolve() if args.k1_dir else None),
         k2_game_dir=(Path(args.k2_dir).resolve() if args.k2_dir else None),
     )
 
+    warning = held_recovery.warning(server_dir)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
+    crashed = False
     stop_flag = {'stop': False}
 
     def _on_sig(signum, frame):
@@ -216,9 +233,11 @@ def main(argv=None):
         print(json.dumps(dict(ready=True, port=cfg.port, rcon_port=rcon_info['port'], zone=cfg.zone_id, max_players=cfg.max_players, max_galaxy_players=cfg.max_galaxy_players, boot=gw['boot']), ensure_ascii=False), flush=True)
         began = time.monotonic()
         stop_file = server_dir / 'stop-server'
-        if stop_file.exists():
+        if not args.launcher_guard and stop_file.exists():
             stop_file.unlink()
-        while cluster.all_procs_alive() and not stop_flag['stop'] and not stop_file.exists():
+        launch_stop = server_dir / args.launcher_guard if args.launcher_guard else None
+        while (cluster.all_procs_alive() and not stop_flag['stop'] and not stop_file.exists()
+               and not (launch_stop and launch_stop.exists())):
             cluster.step_all()
             if args.max_seconds and (time.monotonic() - began) >= args.max_seconds:
                 break
@@ -248,10 +267,16 @@ def main(argv=None):
                 print(f"[Diagnostics] GitHub Auto-Upload: {up.get('issue_url') or up.get('message')}", file=sys.stderr, flush=True)
         except Exception as diag_err:
             print(f'[Diagnostics] Failed writing crash bundle: {diag_err}', file=sys.stderr, flush=True)
-        return 1
+        crashed = True
     finally:
-        cluster.shutdown()
-    return 0
+        result = cluster.shutdown()
+        if isinstance(result, held_recovery.Result) and result.code:
+            print(result.message, file=sys.stderr, flush=True)
+    if crashed:
+        if isinstance(result, held_recovery.Result) and result.failed:
+            return held_recovery.CRASH_AND_FAILURE
+        return 1
+    return result.code if isinstance(result, held_recovery.Result) else 0
 
 
 if __name__ == '__main__':

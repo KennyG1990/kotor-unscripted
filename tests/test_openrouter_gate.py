@@ -61,7 +61,7 @@ class PlayerTwoStaysTheDefault(unittest.TestCase):
 
     def test_with_no_file_it_is_player2(self):
         self.assertNotIn('backend', mod.DEFAULTS)                   # the Options page's five rows are unchanged
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, CLEAN):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(os, 'environ', {**os.environ, **CLEAN}):
             self.assertEqual(backend.provider(root), 'player2')
             self.assertEqual(backend.active(root).provider, 'player2')
 
@@ -165,7 +165,7 @@ class AnOpenRouterCall(unittest.TestCase):
 
 class WhereTheChoiceComesFrom(unittest.TestCase):
     def test_the_players_file_chooses_and_supplies(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, CLEAN):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(os, 'environ', {**os.environ, **CLEAN}):
             path = Path(root) / backend.OPENROUTER_FILE
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(dict(use=True)), encoding='utf-8')
@@ -177,19 +177,19 @@ class WhereTheChoiceComesFrom(unittest.TestCase):
             self.assertEqual(backend.active(root).provider, 'player2')     # a key kept but not in use
 
     def test_the_environment_overrides_for_the_test_tools(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, dict(
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(os, 'environ', dict(os.environ,
                 KOTOR_PLAYER2_BACKEND='openrouter', OPENROUTER_API_KEY=KEY, KOTOR_OPENROUTER_MODEL='z-ai/glm-4.6')):
             route = backend.active(root)
             self.assertEqual((route.provider, route.has_key, route.model), ('openrouter', True, 'z-ai/glm-4.6'))
 
     def test_what_is_not_a_key_or_a_model_name_is_left_out(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, CLEAN):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(os, 'environ', {**os.environ, **CLEAN}):
             (Path(root) / backend.OPENROUTER_FILE).parent.mkdir(parents=True)
             (Path(root) / backend.OPENROUTER_FILE).write_text(json.dumps(dict(key='sk-or\r\nX-Evil: 1', model='a b; c')))
             self.assertEqual(backend.openrouter_choice(root), ('', ''))
 
     def test_a_player2_floor_does_not_stop_openrouter_calls(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, CLEAN):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(os, 'environ', {**os.environ, **CLEAN}):
             (Path(root) / backend.OPENROUTER_FILE).parent.mkdir(parents=True)
             (Path(root) / backend.OPENROUTER_FILE).write_text(json.dumps(dict(use=True, key=KEY)))
             self.assertIsNone(joules_balance(root))

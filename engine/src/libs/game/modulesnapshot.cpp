@@ -255,6 +255,18 @@ std::shared_ptr<Gff> effectToGff(
     put(*result, Gff::Field::newList("FloatList", std::move(floats)));
     put(*result, Gff::Field::newList("StringList", std::move(strings)));
     put(*result, Gff::Field::newList("ObjectList", std::move(objects)));
+    if (effect.sw5eDerived) {
+        put(*result, Gff::Field::newByte("Sw5eDerived", 1));
+    }
+    if (effect.type() != EffectType::LinkEffects &&
+        effect.repeatSave.savingThrow >= 1 && effect.repeatSave.savingThrow <= 3 &&
+        effect.repeatSave.intervalSeconds > 0.0f) {
+        put(*result, Gff::Field::newByte("RepSaveThrow", static_cast<uint8_t>(effect.repeatSave.savingThrow)));
+        put(*result, Gff::Field::newInt("RepSaveDC", effect.repeatSave.dc));
+        put(*result, Gff::Field::newInt("RepSaveType", static_cast<int32_t>(effect.repeatSave.saveType)));
+        put(*result, Gff::Field::newFloat("RepSaveInt", effect.repeatSave.intervalSeconds));
+        put(*result, Gff::Field::newFloat("RepSaveElap", effect.repeatSave.elapsedSeconds));
+    }
     return result;
 }
 
@@ -1215,6 +1227,13 @@ std::shared_ptr<Gff> ModuleSnapshotBuilder::writeCreature(
                                 .build());
         }
         put(*result, Gff::Field::newList("COOPChargePools", std::move(pools)));
+    }
+    if (creature._exhaustionLevel > 0) {
+        put(*result, Gff::Field::newByte(
+            "COOPExhaustion",
+            static_cast<uint8_t>(std::clamp(creature._exhaustionLevel, 0, Creature::kMaxExhaustionLevel))));
+    } else {
+        removeSaveField(*result, "COOPExhaustion");
     }
     put(*result, Gff::Field::newByte("Race", static_cast<uint8_t>(creature._race)));
     put(*result, Gff::Field::newByte("SubraceIndex", static_cast<uint8_t>(creature._subrace)));

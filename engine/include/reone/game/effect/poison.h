@@ -57,6 +57,8 @@ public:
 
     Poison poisonType() const { return _poisonType; }
     const std::optional<PoisonProfile> &profile() const { return _profile; }
+    /** FORCE-4 Extended Power: scales poison and ability loss durations once if base duration meets threshold. */
+    bool scaleDurationIfAtLeast(float minSeconds, float factor);
 
 private:
     struct Progress {
@@ -67,6 +69,7 @@ private:
 
     Poison _poisonType;
     std::optional<PoisonProfile> _profile;
+    bool _durationScaled {false};
     // One effect value can be applied to several objects (area grenades).
     std::map<EffectId, Progress> _progress;
 

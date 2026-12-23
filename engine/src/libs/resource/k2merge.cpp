@@ -149,7 +149,149 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Dark Regenerate",
         "Lv 38 Dark Capstone: cheat lethal death once within 10s at 25% HP with Undying Rage (50 FP, 45s CD).",
         "Void Drain",
-        "Lv 45 Capstone: drain HP and Force Points from up to 3 nearby foes to restore your own (55 FP, 25s CD)."};
+        "Lv 45 Capstone: drain HP and Force Points from up to 3 nearby foes to restore your own (55 FP, 25s CD).",
+        // Wave 3 COMBAT-3 SW5e Maneuver Pack strings (indices 48..67, resolved via kOwnStrRefFlag)
+        "Commander's Strike",
+        "Forfeit your next attack round so an ally within 9m uses their reaction to strike (+1 superiority die damage).",
+        "Distracting Blow",
+        "Arm your next landed hit (3s) to add a superiority die to damage and give the next ally attack Advantage for 6s.",
+        "Trip Attack",
+        "Arm your next landed hit (3s) to add a superiority die to damage; Large-or-smaller targets save Fortitude or fall.",
+        "Pushing Attack",
+        "Arm your next landed hit (3s) to add a superiority die to damage; Large-or-smaller targets save Fortitude or slide 4.5m.",
+        "Menacing Attack",
+        "Arm your next landed hit (3s) to add a superiority die to damage; targets save Will or become Frightened for 6s.",
+        "Sweeping Attack",
+        "Arm your next landed melee hit (3s) to cleave another foe within 1.5m for superiority die damage on beat Defense.",
+        "Penetrating Shot",
+        "Arm your next landed ranged hit (3s) to pierce up to 2 foes within 4.5m behind target for superiority die damage.",
+        "Riposte",
+        "Ready stance: when a melee foe misses you, spend your reaction and 1 die to counterstrike (+die damage).",
+        "Return Fire",
+        "Ready stance (ranged): when a ranged foe misses you, spend your reaction and 1 die to fire back (+die damage).",
+        "Parry",
+        "Ready stance: when hit in melee, spend your reaction and 1 die to reduce damage by the die + maneuver modifier.",
+        // COMBAT-5: SW5e Luck & Leadership Feats (indices 68..79)
+        "Lucky",
+        "Prerequisites: Level 4. Gain 3 luck points per long rest; auto-spends to reroll a failed hostile save or turn away an incoming critical threat.",
+        "Bountiful Luck",
+        "Prerequisites: Level 4, Lucky. When an ally within 9m rolls a natural 1, spend your reaction and 1 luck point so they reroll (6s luck lockout).",
+        "Inspiring Leader",
+        "Prerequisites: Charisma 13. Out of combat, grant up to 6 allies within 9m temporary HP (Level + Cha mod), once per rest per ally.",
+        "Galvanizing Presence",
+        "Once per short or long rest, purge Fear, Horror, and Confusion from yourself and up to Cha mod allies within 10m.",
+        "Snappy Interjection",
+        "Once per short or long rest, use your reaction to grant an ally within 10m Advantage on their first save vs crowd control.",
+        "Fanatic",
+        "Prerequisites: Level 4. A critical hit or kill grants 1 bonus attack per round; any creature dropping to 0 HP within 9m grants 1d4 + Con mod Temp HP.",
+        // COMBAT-4: SW5e Fighting Styles, Masteries & Active Rows (indices 80..105)
+        "Great Weapon Style",
+        "Two-handed melee weapon damage dice treat rolls below the SW5e threshold as that threshold (d4:2, d6:2, d8:3, d10:4, d12:5).",
+        "Dual Wield Style",
+        "Add your full Strength modifier (instead of half) to damage dealt with off-hand melee weapons.",
+        "Duelist Style",
+        "Unlocks Duelist Feint (contest vs target for Advantage). While wielding a single 1H weapon with empty off-hand, reroll a missed attack once per round.",
+        "Snapshot Style",
+        "Blaster damage dice against targets within 9m use the SW5e minimum roll threshold (d4:2, d6:2, d8:3, d10:4, d12:5).",
+        "Defense Style",
+        "Unlocks Defense Mark (6s on foe within 9m, medium/heavy armor): reduce its damage by half Str/Con mod (min 1); Advantage on saves vs forced movement.",
+        "Equilibrium Style",
+        "Unlocks Equilibrium Mark (6s on foe within 9m, light/no armor): +half Dex mod (min +1) Defense & Reflex vs it; Advantage on saves vs forced movement.",
+        "Great Weapon Mastery",
+        "Prerequisites: Level 4, Great Weapon Style. Melee crit/kill grants 1 bonus attack per round; once per round repeat a missed 2H melee attack for Str mod kinetic damage.",
+        "Dual Wield Mastery",
+        "Prerequisites: Level 4, Dual Wield Style. Your off-hand weapon counts as balanced/light for two-weapon fighting attack penalties.",
+        "Defense Mastery",
+        "Prerequisites: Level 4, Defense Style. In medium/heavy armor, reduce weapon damage taken by PB (min 1) and use reaction when hit in melee to shove 3m (Fort save).",
+        "Equilibrium Mastery",
+        "Prerequisites: Level 4, Equilibrium Style. In light/no armor, use reaction when a weapon hit beats Defense by less than PB to turn it into a miss (not on nat 20).",
+        "Duelist Feint",
+        "Feint a foe within melee/mark range (Dex/Cha vs Wis): win to gain Advantage on your next single-weapon attack within 6s.",
+        "Defense Mark",
+        "Mark an enemy within 9m for 6s (medium/heavy armor): reduce damage from that enemy by half better of Str/Con mod (min 1).",
+        "Equilibrium Mark",
+        "Mark an enemy within 9m for 6s (light/no armor): gain +half Dex mod (min +1) Defense and Reflex saves against that enemy.",
+        // FORCE-2: SW5e Co-op Force Powers (indices 106..115)
+        "Rescue",
+        "Universal Power (Lv 2, 15 FP): Pull one ally within 9m to a free spot within 1.5m of you along a clear walkable path. Living allies spend their reaction; downed allies may be pulled without a reaction.",
+        "Share Life",
+        "Light Side Power (Lv 3, 20 FP): Take 4d8 unreduced damage (stopping at 1 HP) to heal a non-droid ally within 9m for twice the damage you took.",
+        "Sense Shatterpoint",
+        "Universal Power (Lv 2, 15 FP, Concentration 6s): Focus on one enemy within 9m; your next two attacks against them have Advantage.",
+        "Reveal Shatterpoint",
+        "Universal Power (Lv 5, 30 FP, Concentration 30s): Target within 18m makes a Will save. On failure, you gain Advantage vs it and it has Disadvantage vs you; on success, Advantage on your next attack only.",
+        "Beacon of Hope",
+        "Light Side Power (Lv 3, 20 FP, Concentration 30s): Allies within 9m gain Advantage on Will saves and receive maximum healing from Force healing, Share Life, and medpacs.",
+        // FORCE-3: SW5e Guardian Auras & Protection Guard (indices 116..131, resolved via kOwnStrRefFlag)
+        "Aura of Conquest",
+        "Guardian Aura (Passive, Lv 3+): Enemies within aura (3m/4.5m/9m) frightened of you start each round with 4 Slowed levels (root) and take psychic damage equal to half your Guardian level.",
+        "Aura of Conviction",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) gain Advantage on saving throws against Fear and Mind-Affecting effects.",
+        "Aura of Hatred",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) add your Charisma modifier (minimum +1) to their first main-hand melee weapon damage roll each round.",
+        "Aura of Presence",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) add your Wisdom modifier to all saving throws (does not stack with Battle Meditation or Force Valor).",
+        "Aura of Protection",
+        "Guardian Aura (Passive, Lv 3+): Gain Guardian Guard to designate an ally. Once per round while within aura and ready, spend your reaction to take their incoming damage unreduced instead.",
+        "Aura of Vigor",
+        "Guardian Aura (Passive, Lv 3+): At the start of each round, you and allies within your aura (3m/4.5m/9m) gain temporary HP equal to the higher of your Wisdom or Charisma modifier (min 1).",
+        "Aura of Warding",
+        "Guardian Aura (Passive, Lv 3+): You and allies within your aura (3m/4.5m/9m) take half damage from Force powers (does not stack with other halving effects).",
+        "Guardian Guard",
+        "Instant Action (Aura of Protection): Designate one co-op ally within 18m to guard. Once per round inside your aura, your reaction redirects their incoming hit to you unreduced.",
+        // FORCE-4: SW5e Force-Empowered Casting strings (indices 132..147, resolved via kOwnStrRefFlag)
+        "Distant Power",
+        "Force-Empowered Casting (+5 FP): double the range of your next Force power; touch-range powers reach 9 m.",
+        "Extended Power",
+        "Force-Empowered Casting (+5 FP): double the duration of your next Force power lasting 30 s or longer.",
+        "Heightened Power",
+        "Force-Empowered Casting (+15 FP): one target makes its first saving throw against your next Force power with Disadvantage.",
+        "Quickened Power",
+        "Force-Empowered Casting (+10 FP): cast your next non-instant Force power instantly without using your combat round.",
+        "Twinned Power",
+        "Force-Empowered Casting (+5 FP x power level, +5 for 0-FP): your next single-target non-self Force power hits a second target in range.",
+        "Lingering Power",
+        "Force-Empowered Casting (+15 FP): after concentration breaks on your next concentration Force power, its effects last 6 s more.",
+        "Refocused Power",
+        "Force-Empowered Casting (+10 FP, combinable): spend your reaction to automatically pass one failed concentration save.",
+        "Seeking Power",
+        "Force-Empowered Casting (+10 FP, combinable): re-roll one missed attack roll on a Force power that makes an attack roll.",
+        // PROG-1: Non-Force Level 30-50 Class Capstones & SW5e Ability Capstone Feats (indices 148..165, resolved via kOwnStrRefFlag)
+        "Master of Combat",
+        "Soldier Capstone (Lv 30, Non-Force): Permanently gain +2 Strength (or Dexterity, whichever is higher) and +2 Constitution. Retained even if you later awaken to the Force.",
+        "Foe Slayer",
+        "Scout Capstone (Lv 30, Non-Force): Permanently gain +2 Strength (or Dexterity, whichever is higher) and +2 Intelligence. Once per round, add your Intelligence modifier to turn one miss into a hit or add it to damage on a hit.",
+        "Stroke of Luck",
+        "Scoundrel Capstone (Lv 30, Non-Force): Permanently gain +2 Dexterity and +2 Intelligence. Once per short or long rest, turn one missed attack roll into a hit (one roll hook per die).",
+        "Titan's Power",
+        "Ability Capstone (Lv 38+, Str 20): Gain +6 (+proficiency) to Fortitude saves, and a missed melee attack still deals damage equal to your Strength modifier.",
+        "Blinding Agility",
+        "Ability Capstone (Lv 38+, Dex 20): Gain +6 (+proficiency) to Reflex saves, and add your Dexterity modifier to melee attack rolls with any one-handed melee weapon.",
+        "Unnatural Resilience",
+        "Ability Capstone (Lv 38+, Con 20): Gain +6 (+proficiency) to Fortitude saves, and healing effects on you never restore less than half your level plus your Constitution modifier.",
+        "Cunning Intellect",
+        "Ability Capstone (Lv 38+, Int 20): Gain +6 (+proficiency) to Will saves and +3 (half proficiency) to Computer Use, Demolitions, Repair, and Security.",
+        "Exalted Awareness",
+        "Ability Capstone (Lv 38+, Wis 20): Gain +6 (+proficiency) to Will saves, and hostile creatures within 18 m roll Stealth against you with Disadvantage.",
+        "Overwhelming Presence",
+        "Ability Capstone (Lv 38+, Cha 20): Gain +6 (+proficiency) to Will saves, and once per short or long rest an ally within 9 m may add your Charisma modifier to turn a failed Will save into a pass.",
+        // COMBAT-6: Class Improvements (indices 166..171, resolved via kOwnStrRefFlag)
+        "Steady Aim",
+        "Scoundrel Improvement (Lv 3, Instant): If you have not moved in the last 3 s, your next attack within 3 s has Advantage and you cannot move for 3 s (once per round).",
+        "Channel for Force Points",
+        "Guardian Improvement (Lv 3, Instant): Spend one Channel use (proficiency bonus per long rest) to restore 10 Force Points. Refused at full Force Points.",
+        "Second Wind",
+        "Scout Improvement (Lv 3): Once per short or long rest, remove 1 Exhaustion level and gain 1d10 + Scout level Temporary Hit Points.",
+        // PROG-2: SW5e Destiny action-bar rows (indices 172..175, resolved via kOwnStrRefFlag)
+        "Call on Destiny",
+        "Destiny Point (No Action, 6 s window): Target yourself for Advantage on your next attack or save; an enemy for Disadvantage on its next attack or save; or an ally within 1.5 m to take their next incoming hit instead.",
+        "Destiny: Channel Force",
+        "Destiny Point (No Action, Force Users, 6 s window): Spend your Destiny Point to restore 10 Force Points.",
+        // ALIGN-1: SW5e Alignment Boons action-bar rows (indices 176..179, resolved via kOwnStrRefFlag)
+        "Lay On Hands",
+        "Light Side Boon (Tier V, 1/Long Rest): Restore half of a living ally's maximum Hit Points within 9 m.",
+        "Recovery",
+        "Dark Side Boon (Tier V, 1/Long Rest): Restore half of your maximum Hit Points."};
     return kStrings;
 }
 
@@ -442,35 +584,153 @@ void K2MergedTwoDAs::clear() {
     _k2.clear();
 }
 
-static void appendWave2SpellRows(const std::vector<std::string> &cols, std::vector<TwoDA::Row> &rows) {
-    if (rows.size() > 300) {
-        return;
+const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
+    static const std::vector<OwnSpellRowDef> kSpells {
+        {kOwnSpellStartRow + 0, "SW_TACTICAL_ROLL", 24, 25, "ip_f_spd_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 1, "SW_SUPPRESSING_FIRE", 26, 27, "ip_f_brst_01", "1", "0", "1", "L", "0", "350", nullptr},
+        {kOwnSpellStartRow + 2, "SW_SUNDERING_STRIKE", 28, 29, "ip_f_arm_01", "1", "0", "1", "T", "0", "300", nullptr},
+        {kOwnSpellStartRow + 3, "SW_TAUNT_RALLY", 30, 31, "ip_f_val_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 4, "SW_TUTAMINIS", 32, 33, "ip_f_shld_01", "1", "20", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 5, "SW_FORCE_PULL", 34, 35, "ip_f_res_01", "1", "15", "1", "M", "0", "300", nullptr},
+        {kOwnSpellStartRow + 6, "SW_FORCE_REPULSE", 36, 37, "ip_f_aura_01", "1", "30", "0", "P", "0", "300", nullptr},
+        {kOwnSpellStartRow + 7, "SW_FORCE_STEP", 38, 39, "ip_f_spd_01", "1", "15", "0", "M", "0", "0", nullptr},
+        {kOwnSpellStartRow + 8, "SW_BATTLE_STRIKE", 40, 41, "ip_f_med_01", "1", "15", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 9, "SW_FORCE_LIGHTSABERS", 42, 43, "ip_f_lght_01", "1", "45", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 10, "SW_DARK_REGENERATE", 44, 45, "ip_f_heal_01", "1", "50", "0", "P", "0", "0", nullptr},
+        {kOwnSpellStartRow + 11, "SW_VOID_DRAIN", 46, 47, "ip_f_mnd_01", "1", "55", "1", "M", "0", "350", nullptr},
+        // COMBAT-3: SW5e Maneuver Pack (rows 312..321)
+        {kOwnSpellWave3StartRow + 0, "SW_COMMANDERS_STRIKE", 48, 49, "ip_f_val_01", "1", "0", "0", "M", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 1, "SW_DISTRACTING_BLOW", 50, 51, "ip_f_arm_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 2, "SW_TRIP_ATTACK", 52, 53, "ip_f_res_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 3, "SW_PUSHING_ATTACK", 54, 55, "ip_f_aura_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 4, "SW_MENACING_ATTACK", 56, 57, "ip_f_mnd_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 5, "SW_SWEEPING_ATTACK", 58, 59, "ip_f_lght_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 6, "SW_PENETRATING_SHOT", 60, 61, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 7, "SW_RIPOSTE", 62, 63, "ip_f_spd_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 8, "SW_RETURN_FIRE", 64, 65, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellWave3StartRow + 9, "SW_PARRY", 66, 67, "ip_f_shld_01", "1", "0", "0", "P", "0", "0", nullptr},
+        // COMBAT-5: SW5e Leadership Instant Rows (rows 322..323)
+        {kOwnSpellCombat5StartRow + 0, "SW_INSPIRING_LEADER", 72, 73, "ip_f_val_01", "1", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellCombat5StartRow + 1, "SW_GALVANIZING_PRESENCE", 74, 75, "ip_f_res_01", "1", "0", "0", "P", "0", "0", nullptr},
+        // COMBAT-4: SW5e Fighting Style Instant Rows (rows 324..326)
+        {kOwnSpellCombat4StartRow + 0, "SW_DUELIST_FEINT", 100, 101, "ip_f_spd_01", "1", "0", "1", "S", "0", "0", nullptr},
+        {kOwnSpellCombat4StartRow + 1, "SW_DEFENSE_MARK", 102, 103, "ip_f_shld_01", "1", "0", "1", "S", "0", "0", nullptr},
+        {kOwnSpellCombat4StartRow + 2, "SW_EQUILIBRIUM_MARK", 104, 105, "ip_f_aura_01", "1", "0", "1", "S", "0", "0", nullptr},
+        // FORCE-2: SW5e Co-op Force Powers (rows 327..331)
+        {kOwnSpellForce2StartRow + 0, "SW_RESCUE", 106, 107, "ip_push", "1", "15", "0", "S", "0", "0", "0x1101", "2", "-", "5", "3", "3"},
+        {kOwnSpellForce2StartRow + 1, "SW_SHARE_LIFE", 108, 109, "ip_heal", "1", "20", "0", "S", "0", "0", "0x1401", "3", "G", "9", "5", "6"},
+        {kOwnSpellForce2StartRow + 2, "SW_SENSE_SHATTERPOINT", 110, 111, "ip_mind", "1", "15", "1", "S", "0", "0", "0x1012", "2", "-", "5", "3", "3"},
+        {kOwnSpellForce2StartRow + 3, "SW_REVEAL_SHATTERPOINT", 112, 113, "ip_mastermind", "1", "30", "1", "L", "0", "0", "0x1012", "5", "-", "17", "9", "11"},
+        {kOwnSpellForce2StartRow + 4, "SW_BEACON_OF_HOPE", 114, 115, "ip_aura", "1", "20", "0", "P", "0", "0", "0x2301", "3", "G", "9", "5", "6"},
+        // FORCE-3: Guardian Guard instant row (row 332; granted by SW_AURA_PROTECTION)
+        {kOwnSpellForce3StartRow + 0, "SW_GUARDIAN_GUARD", 130, 131, "ip_f_shld_01", "1", "0", "0", "L", "0", "0", "0x1101", "1", "-", nullptr, nullptr, nullptr},
+        // FORCE-4: Force-Empowered Casting Action Bar toggle rows (rows 333..340, userType=7)
+        {kOwnSpellForce4StartRow + 0, "SW_EMPOWER_DISTANT", 132, 133, "ip_f_res_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 1, "SW_EMPOWER_EXTENDED", 134, 135, "ip_f_med_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 2, "SW_EMPOWER_HEIGHTENED", 136, 137, "ip_f_mnd_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 3, "SW_EMPOWER_QUICKENED", 138, 139, "ip_f_spd_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 4, "SW_EMPOWER_TWINNED", 140, 141, "ip_f_lght_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 5, "SW_EMPOWER_LINGERING", 142, 143, "ip_f_aura_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 6, "SW_EMPOWER_REFOCUSED", 144, 145, "ip_f_val_01", "7", "0", "0", "P", "0", "0", nullptr},
+        {kOwnSpellForce4StartRow + 7, "SW_EMPOWER_SEEKING", 146, 147, "ip_f_brst_01", "7", "0", "0", "P", "0", "0", nullptr},
+        // COMBAT-6: Class Improvements (`spells.2da` rows 341..343)
+        {kOwnSpellCombat6StartRow + 0, "SW_STEADY_AIM", 166, 167, "ip_f_brst_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        {kOwnSpellCombat6StartRow + 1, "SW_CHANNEL_FORCE_POINTS", 168, 169, "ip_f_med_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        {kOwnSpellCombat6StartRow + 2, "SW_SECOND_WIND", 170, 171, "ip_f_heal_01", "1", "0", "0", "P", "400", "1000", "0x1401", "1", "-", nullptr, nullptr, nullptr},
+        // PROG-2: SW5e Destiny action-bar rows (`spells.2da` rows 344..345)
+        {kOwnSpellProg2StartRow + 0, "SW_CALL_ON_DESTINY", 172, 173, "ip_f_val_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        {kOwnSpellProg2StartRow + 1, "SW_DESTINY_CHANNEL_FORCE", 174, 175, "ip_f_med_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr},
+        // ALIGN-1: SW5e Tier V Alignment Boons (`spells.2da` rows 346..347)
+        {kOwnSpellAlign1StartRow + 0, "SW_ALIGN_LAY_ON_HANDS", 176, 177, "ip_f_heal_01", "1", "0", "0", "S", "0", "0", "0x1401", "1", "G", nullptr, nullptr, nullptr},
+        {kOwnSpellAlign1StartRow + 1, "SW_ALIGN_RECOVERY", 178, 179, "ip_f_heal_01", "1", "0", "0", "P", "0", "0", "0x1401", "1", "E", nullptr, nullptr, nullptr},
+    };
+    return kSpells;
+}
+
+const std::vector<OwnFeatRowDef> &ownFeatRegistry() {
+    static const std::vector<OwnFeatRowDef> kFeats {
+        {kOwnFeatStartRow + 0, "SW_MANEUVER_COMMANDER", 48, 49, "ip_f_val_01", "FEAT_SW_COMMANDERS_STRIKE", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 1, "SW_MANEUVER_DISTRACT", 50, 51, "ip_f_arm_01", "FEAT_SW_DISTRACTING_BLOW", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 2, "SW_MANEUVER_TRIP", 52, 53, "ip_f_res_01", "FEAT_SW_TRIP_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 3, "SW_MANEUVER_PUSH", 54, 55, "ip_f_aura_01", "FEAT_SW_PUSHING_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 4, "SW_MANEUVER_MENACE", 56, 57, "ip_f_mnd_01", "FEAT_SW_MENACING_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 5, "SW_MANEUVER_SWEEP", 58, 59, "ip_f_lght_01", "FEAT_SW_SWEEPING_ATTACK", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 6, "SW_MANEUVER_PENETRATE", 60, 61, "ip_f_brst_01", "FEAT_SW_PENETRATING_SHOT", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 7, "SW_MANEUVER_RIPOSTE", 62, 63, "ip_f_spd_01", "FEAT_SW_RIPOSTE", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 8, "SW_MANEUVER_RETURN_FIRE", 64, 65, "ip_f_brst_01", "FEAT_SW_RETURN_FIRE", "0", "1", "****", "****", "2", "1", "1"},
+        {kOwnFeatStartRow + 9, "SW_MANEUVER_PARRY", 66, 67, "ip_f_shld_01", "FEAT_SW_PARRY", "0", "1", "****", "****", "2", "1", "1"},
+        // COMBAT-5: SW5e Luck & Leadership Feats (rows 310..315)
+        {kOwnFeatCombat5StartRow + 0, "SW_FEAT_LUCKY", 68, 69, "ip_f_med_01", "FEAT_SW_LUCKY", "1", "1", "****", "****", "4", "1", "1"},
+        {kOwnFeatCombat5StartRow + 1, "SW_FEAT_BOUNTIFUL_LUCK", 70, 71, "ip_f_med_01", "FEAT_SW_BOUNTIFUL_LUCK", "1", "1", "310", "****", "4", "1", "2"},
+        {kOwnFeatCombat5StartRow + 2, "SW_FEAT_INSPIRING_LEADER", 72, 73, "ip_f_val_01", "FEAT_SW_INSPIRING_LEADER", "1", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat5StartRow + 3, "SW_FEAT_GALVANIZING_PRESENCE", 74, 75, "ip_f_res_01", "FEAT_SW_GALVANIZING_PRESENCE", "1", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat5StartRow + 4, "SW_FEAT_SNAPPY_INTERJECTION", 76, 77, "ip_f_spd_01", "FEAT_SW_SNAPPY_INTERJECTION", "1", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat5StartRow + 5, "SW_FEAT_FANATIC", 78, 79, "ip_f_lght_01", "FEAT_SW_FANATIC", "1", "1", "****", "****", "4", "1", "1"},
+        // COMBAT-4: SW5e Fighting Styles (rows 316..321) & Masteries (rows 322..325)
+        {kOwnFeatCombat4StartRow + 0, "SW_STYLE_GREAT_WEAPON", 80, 81, "ip_f_str_01", "FEAT_SW_STYLE_GREAT_WEAPON", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 1, "SW_STYLE_DUAL_WIELD", 82, 83, "ip_f_lght_01", "FEAT_SW_STYLE_DUAL_WIELD", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 2, "SW_STYLE_DUELIST", 84, 85, "ip_f_spd_01", "FEAT_SW_STYLE_DUELIST", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 3, "SW_STYLE_SNAPSHOT", 86, 87, "ip_f_brst_01", "FEAT_SW_STYLE_SNAPSHOT", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 4, "SW_STYLE_DEFENSE", 88, 89, "ip_f_shld_01", "FEAT_SW_STYLE_DEFENSE", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 5, "SW_STYLE_EQUILIBRIUM", 90, 91, "ip_f_aura_01", "FEAT_SW_STYLE_EQUILIBRIUM", "0", "1", "****", "****", "1", "1", "1"},
+        {kOwnFeatCombat4StartRow + 6, "SW_MASTERY_GREAT_WEAPON", 92, 93, "ip_f_str_01", "FEAT_SW_MASTERY_GREAT_WEAPON", "1", "1", "316", "****", "4", "1", "2"},
+        {kOwnFeatCombat4StartRow + 7, "SW_MASTERY_DUAL_WIELD", 94, 95, "ip_f_lght_01", "FEAT_SW_MASTERY_DUAL_WIELD", "1", "1", "317", "****", "4", "1", "2"},
+        {kOwnFeatCombat4StartRow + 8, "SW_MASTERY_DEFENSE", 96, 97, "ip_f_shld_01", "FEAT_SW_MASTERY_DEFENSE", "1", "1", "320", "****", "4", "1", "2"},
+        {kOwnFeatCombat4StartRow + 9, "SW_MASTERY_EQUILIBRIUM", 98, 99, "ip_f_aura_01", "FEAT_SW_MASTERY_EQUILIBRIUM", "1", "1", "321", "****", "4", "1", "2"},
+        // FORCE-3: SW5e Guardian Auras (rows 326..332) for Guardian / Weapon Master / Sith Marauder
+        {kOwnFeatForce3StartRow + 0, "SW_AURA_CONQUEST", 116, 117, "ip_f_mnd_01", "FEAT_SW_AURA_CONQUEST", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 1, "SW_AURA_CONVICTION", 118, 119, "ip_f_val_01", "FEAT_SW_AURA_CONVICTION", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 2, "SW_AURA_HATRED", 120, 121, "ip_f_str_01", "FEAT_SW_AURA_HATRED", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 3, "SW_AURA_PRESENCE", 122, 123, "ip_f_res_01", "FEAT_SW_AURA_PRESENCE", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 4, "SW_AURA_PROTECTION", 124, 125, "ip_f_shld_01", "FEAT_SW_AURA_PROTECTION", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 5, "SW_AURA_VIGOR", 126, 127, "ip_f_heal_01", "FEAT_SW_AURA_VIGOR", "0", "****", "****", "****", "3", "1", "1"},
+        {kOwnFeatForce3StartRow + 6, "SW_AURA_WARDING", 128, 129, "ip_f_aura_01", "FEAT_SW_AURA_WARDING", "0", "****", "****", "****", "3", "1", "1"},
+        // FORCE-4: SW5e Force-Empowered Casting options (rows 333..340) for Consular / Jedi Master / Sith Lord
+        {kOwnFeatForce4StartRow + 0, "SW_FEAT_EMPOWER_DISTANT", 132, 133, "ip_f_res_01", "FEAT_SW_EMPOWER_DISTANT", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 1, "SW_FEAT_EMPOWER_EXTENDED", 134, 135, "ip_f_med_01", "FEAT_SW_EMPOWER_EXTENDED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 2, "SW_FEAT_EMPOWER_HEIGHTENED", 136, 137, "ip_f_mnd_01", "FEAT_SW_EMPOWER_HEIGHTENED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 3, "SW_FEAT_EMPOWER_QUICKENED", 138, 139, "ip_f_spd_01", "FEAT_SW_EMPOWER_QUICKENED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 4, "SW_FEAT_EMPOWER_TWINNED", 140, 141, "ip_f_lght_01", "FEAT_SW_EMPOWER_TWINNED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 5, "SW_FEAT_EMPOWER_LINGERING", 142, 143, "ip_f_aura_01", "FEAT_SW_EMPOWER_LINGERING", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 6, "SW_FEAT_EMPOWER_REFOCUSED", 144, 145, "ip_f_val_01", "FEAT_SW_EMPOWER_REFOCUSED", "0", "****", "****", "****", "2", "1", "1"},
+        {kOwnFeatForce4StartRow + 7, "SW_FEAT_EMPOWER_SEEKING", 146, 147, "ip_f_brst_01", "FEAT_SW_EMPOWER_SEEKING", "0", "****", "****", "****", "2", "1", "1"},
+        // PROG-1: Non-Force Class Capstones (341..343) & Ability Capstone Feats (344..349)
+        {kOwnFeatProg1StartRow + 0, "SW_CAPSTONE_MASTER_OF_COMBAT", 148, 149, "ip_f_str_01", "FEAT_SW_CAPSTONE_MASTER_OF_COMBAT", "0", "****", "****", "****", "30", "1", "1"},
+        {kOwnFeatProg1StartRow + 1, "SW_CAPSTONE_FOE_SLAYER", 150, 151, "ip_f_brst_01", "FEAT_SW_CAPSTONE_FOE_SLAYER", "0", "****", "****", "****", "30", "1", "1"},
+        {kOwnFeatProg1StartRow + 2, "SW_CAPSTONE_STROKE_OF_LUCK", 152, 153, "ip_f_med_01", "FEAT_SW_CAPSTONE_STROKE_OF_LUCK", "0", "****", "****", "****", "30", "1", "1"},
+        {kOwnFeatProg1StartRow + 3, "SW_CAPSTONE_TITANS_POWER", 154, 155, "ip_f_str_01", "FEAT_SW_CAPSTONE_TITANS_POWER", "1", "1", "****", "****", "38", "1", "1", "20", "****", "****", "****"},
+        {kOwnFeatProg1StartRow + 4, "SW_CAPSTONE_BLINDING_AGILITY", 156, 157, "ip_f_spd_01", "FEAT_SW_CAPSTONE_BLINDING_AGILITY", "1", "1", "****", "****", "38", "1", "1", "****", "20", "****", "****"},
+        {kOwnFeatProg1StartRow + 5, "SW_CAPSTONE_UNNATURAL_RESILIENCE", 158, 159, "ip_f_heal_01", "FEAT_SW_CAPSTONE_UNNATURAL_RESILIENCE", "1", "1", "****", "****", "38", "1", "1", "****", "****", "****", "****"},
+        {kOwnFeatProg1StartRow + 6, "SW_CAPSTONE_CUNNING_INTELLECT", 160, 161, "ip_f_res_01", "FEAT_SW_CAPSTONE_CUNNING_INTELLECT", "1", "1", "****", "****", "38", "1", "1", "****", "****", "20", "****"},
+        {kOwnFeatProg1StartRow + 7, "SW_CAPSTONE_EXALTED_AWARENESS", 162, 163, "ip_f_mnd_01", "FEAT_SW_CAPSTONE_EXALTED_AWARENESS", "1", "1", "****", "****", "38", "1", "1", "****", "****", "****", "20"},
+        {kOwnFeatProg1StartRow + 8, "SW_CAPSTONE_OVERWHELMING_PRESENCE", 164, 165, "ip_f_val_01", "FEAT_SW_CAPSTONE_OVERWHELMING_PRESENCE", "1", "1", "****", "****", "38", "1", "1", "****", "****", "****", "****"},
+    };
+    return kFeats;
+}
+
+int ownSpellEndRow() {
+    int endRow = kOwnSpellStartRow;
+    for (const auto &def : ownSpellRegistry()) {
+        endRow = std::max(endRow, def.rowId + 1);
     }
-    struct Wave2SpellDef {
-        const char *label;
-        const char *icon;
-        const char *forcePoints;
-        const char *hostile;
-        const char *range;
-        const char *conjTime;
-        const char *castTime;
-    };
-    static constexpr Wave2SpellDef kWave2Spells[12] = {
-        {"SW_TACTICAL_ROLL", "ip_f_spd_01", "0", "0", "P", "0", "0"},
-        {"SW_SUPPRESSING_FIRE", "ip_f_brst_01", "0", "1", "L", "0", "350"},
-        {"SW_SUNDERING_STRIKE", "ip_f_arm_01", "0", "1", "T", "0", "300"},
-        {"SW_TAUNT_RALLY", "ip_f_val_01", "0", "0", "P", "0", "0"},
-        {"SW_TUTAMINIS", "ip_f_shld_01", "20", "0", "P", "0", "0"},
-        {"SW_FORCE_PULL", "ip_f_res_01", "15", "1", "M", "0", "300"},
-        {"SW_FORCE_REPULSE", "ip_f_aura_01", "30", "0", "P", "0", "300"},
-        {"SW_FORCE_STEP", "ip_f_spd_01", "15", "0", "M", "0", "0"},
-        {"SW_BATTLE_STRIKE", "ip_f_med_01", "15", "0", "P", "0", "0"},
-        {"SW_FORCE_LIGHTSABERS", "ip_f_lght_01", "45", "0", "P", "0", "0"},
-        {"SW_DARK_REGENERATE", "ip_f_heal_01", "50", "0", "P", "0", "0"},
-        {"SW_VOID_DRAIN", "ip_f_mnd_01", "55", "1", "M", "0", "350"},
-    };
-    while (rows.size() < 300) {
-        rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::vector<std::string>(cols.size(), kDeletedCell)));
+    return endRow;
+}
+
+int ownFeatEndRow() {
+    int endRow = kOwnFeatStartRow;
+    for (const auto &def : ownFeatRegistry()) {
+        endRow = std::max(endRow, def.rowId + 1);
+    }
+    return endRow;
+}
+
+void appendOwnSpellRows(
+    const std::vector<std::string> &cols,
+    std::vector<TwoDA::Row> &rows,
+    const std::vector<OwnSpellRowDef> &registry) {
+
+    if (registry.empty()) {
+        return;
     }
     auto setCol = [&](std::vector<std::string> &cells, const char *col, const std::string &val) {
         int idx = findColumn(cols, col);
@@ -478,22 +738,128 @@ static void appendWave2SpellRows(const std::vector<std::string> &cols, std::vect
             cells[idx] = val;
         }
     };
-    for (int i = 0; i < 12; ++i) {
-        const auto &def = kWave2Spells[i];
+    for (const auto &def : registry) {
+        if (def.rowId < 0 || static_cast<size_t>(def.rowId) < rows.size()) {
+            continue;
+        }
+        while (rows.size() < static_cast<size_t>(def.rowId)) {
+            rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::vector<std::string>(cols.size(), kDeletedCell)));
+        }
         std::vector<std::string> cells(cols.size(), kDeletedCell);
-        setCol(cells, "label", def.label);
-        setCol(cells, "name", std::to_string(kOwnStrRefFlag | (24 + i * 2)));
-        setCol(cells, "spelldesc", std::to_string(kOwnStrRefFlag | (24 + i * 2 + 1)));
-        setCol(cells, "iconresref", def.icon);
-        setCol(cells, "usertype", "1");
-        setCol(cells, "category", std::string(def.hostile) == "1" ? "0x1102" : "0x1101");
-        setCol(cells, "forcepoints", def.forcePoints);
-        setCol(cells, "pips", "1");
+        setCol(cells, "label", def.label ? def.label : "");
+        if (def.nameStrIdx >= 0) {
+            setCol(cells, "name", std::to_string(kOwnStrRefFlag | def.nameStrIdx));
+        }
+        if (def.descStrIdx >= 0) {
+            setCol(cells, "spelldesc", std::to_string(kOwnStrRefFlag | def.descStrIdx));
+        }
+        setCol(cells, "iconresref", def.icon ? def.icon : "");
+        const char *userType = def.userType ? def.userType : "1";
+        setCol(cells, "usertype", userType);
+        if (def.category && *def.category) {
+            setCol(cells, "category", def.category);
+        } else if (std::string(userType) == "1") {
+            setCol(cells, "category", (def.hostile && std::string(def.hostile) == "1") ? "0x1102" : "0x1101");
+        }
+        setCol(cells, "forcepoints", def.forcePoints ? def.forcePoints : "0");
+        setCol(cells, "pips", def.pips ? def.pips : "1");
+        setCol(cells, "goodevil", def.goodEvil ? def.goodEvil : "-");
+        if (def.guardian && *def.guardian) {
+            setCol(cells, "guardian", def.guardian);
+            setCol(cells, "weapmstr", def.guardian);
+            setCol(cells, "marauder", def.guardian);
+        }
+        if (def.consular && *def.consular) {
+            setCol(cells, "consular", def.consular);
+            setCol(cells, "jedimaster", def.consular);
+            setCol(cells, "sithlord", def.consular);
+        }
+        if (def.sentinel && *def.sentinel) {
+            setCol(cells, "sentinel", def.sentinel);
+            setCol(cells, "watchman", def.sentinel);
+            setCol(cells, "assassin", def.sentinel);
+        }
         setCol(cells, "prerequisites", kDeletedCell);
-        setCol(cells, "hostilesetting", def.hostile);
-        setCol(cells, "range", def.range);
-        setCol(cells, "conjtime", def.conjTime);
-        setCol(cells, "casttime", def.castTime);
+        setCol(cells, "hostilesetting", def.hostile ? def.hostile : "0");
+        setCol(cells, "range", def.range ? def.range : "P");
+        setCol(cells, "conjtime", def.conjTime ? def.conjTime : "0");
+        setCol(cells, "casttime", def.castTime ? def.castTime : "0");
+        rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));
+    }
+}
+
+void appendOwnFeatRows(
+    const std::vector<std::string> &cols,
+    std::vector<TwoDA::Row> &rows,
+    const std::vector<OwnFeatRowDef> &registry) {
+
+    if (registry.empty()) {
+        return;
+    }
+    auto setCol = [&](std::vector<std::string> &cells, const char *col, const std::string &val) {
+        int idx = findColumn(cols, col);
+        if (idx >= 0) {
+            cells[idx] = val;
+        }
+    };
+    for (const auto &def : registry) {
+        if (def.rowId < 0 || static_cast<size_t>(def.rowId) < rows.size()) {
+            continue;
+        }
+        while (rows.size() < static_cast<size_t>(def.rowId)) {
+            rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::vector<std::string>(cols.size(), kDeletedCell)));
+        }
+        std::vector<std::string> cells(cols.size(), kDeletedCell);
+        setCol(cells, "label", def.label ? def.label : "");
+        if (def.nameStrIdx >= 0) {
+            setCol(cells, "name", std::to_string(kOwnStrRefFlag | def.nameStrIdx));
+        }
+        if (def.descStrIdx >= 0) {
+            setCol(cells, "description", std::to_string(kOwnStrRefFlag | def.descStrIdx));
+        }
+        setCol(cells, "icon", def.icon ? def.icon : "");
+        if (def.constant && *def.constant) {
+            setCol(cells, "constant", def.constant);
+        }
+        setCol(cells, "allclassescanuse", def.allClassesCanUse ? def.allClassesCanUse : "1");
+        setCol(cells, "sol_list", def.solList ? def.solList : kDeletedCell);
+        if (def.allClassesCanUse && std::string(def.allClassesCanUse) == "1") {
+            const std::string listVal = def.solList ? def.solList : kDeletedCell;
+            for (size_t i = 0; i < cols.size(); ++i) {
+                std::string colLower = lowerAscii(cols[i]);
+                if (colLower.size() >= 5 && colLower.compare(colLower.size() - 5, 5, "_list") == 0) {
+                    cells[i] = listVal;
+                }
+            }
+        } else if (def.rowId >= kOwnFeatCombat4StartRow && def.rowId < kOwnFeatCombat4StartRow + 6) {
+            // Fighting styles open to Soldier/Commando (sol_list), Scout (sct_list), and Jedi Guardian (jgd_list).
+            const std::string listVal = def.solList ? def.solList : kDeletedCell;
+            setCol(cells, "sct_list", listVal);
+            setCol(cells, "jgd_list", listVal);
+        } else if (def.rowId >= kOwnFeatForce3StartRow && def.rowId < kOwnFeatForce3StartRow + 7) {
+            // Guardian Auras open to Jedi Guardian and prestige Guardian lines (Weapon Master / Sith Marauder).
+            setCol(cells, "jgd_list", "1");
+            setCol(cells, "jwm_list", "1");
+            setCol(cells, "wpm_list", "1");
+            setCol(cells, "sma_list", "1");
+            setCol(cells, "smr_list", "1");
+        } else if (def.rowId >= kOwnFeatForce4StartRow && def.rowId < kOwnFeatForce4StartRow + 8) {
+            // Force-Empowered Casting options open to Jedi Consular and prestige Consular lines (Jedi Master / Sith Lord).
+            setCol(cells, "jcn_list", "1");
+            setCol(cells, "jma_list", "1");
+            setCol(cells, "jm_list", "1");
+            setCol(cells, "slo_list", "1");
+            setCol(cells, "sl_list", "1");
+        }
+        setCol(cells, "prereqfeat1", def.prereqFeat1 ? def.prereqFeat1 : kDeletedCell);
+        setCol(cells, "prereqfeat2", def.prereqFeat2 ? def.prereqFeat2 : kDeletedCell);
+        setCol(cells, "mincharlevel", def.minCharLevel ? def.minCharLevel : "1");
+        setCol(cells, "minstr", def.minStr ? def.minStr : kDeletedCell);
+        setCol(cells, "mindex", def.minDex ? def.minDex : kDeletedCell);
+        setCol(cells, "minint", def.minInt ? def.minInt : kDeletedCell);
+        setCol(cells, "minwis", def.minWis ? def.minWis : kDeletedCell);
+        setCol(cells, "toolscategories", def.toolsCategory ? def.toolsCategory : "1");
+        setCol(cells, "pips", def.pips ? def.pips : "1");
         rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));
     }
 }
@@ -540,7 +906,20 @@ void K2MergedTwoDAs::ensureMerged(const std::string &table) {
         rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(values)));
     }
     if (table == "spells" && rows.size() >= 50) {
-        appendWave2SpellRows(merged->columns(), rows);
+        appendOwnSpellRows(merged->columns(), rows);
+        for (const auto &def : ownSpellRegistry()) {
+            if (def.label && *def.label && def.rowId >= 0 && static_cast<size_t>(def.rowId) < rows.size()) {
+                _ownRows[table][def.label] = def.rowId;
+            }
+        }
+    }
+    if (table == "feat" && rows.size() >= 50) {
+        appendOwnFeatRows(merged->columns(), rows);
+        for (const auto &def : ownFeatRegistry()) {
+            if (def.label && *def.label && def.rowId >= 0 && static_cast<size_t>(def.rowId) < rows.size()) {
+                _ownRows[table][def.label] = def.rowId;
+            }
+        }
     }
     if (static_cast<int>(rows.size()) != merged->getRowCount()) {
         merged = std::make_shared<TwoDA>(merged->columns(), std::move(rows));
@@ -597,14 +976,32 @@ int K2MergedTwoDAs::k1RowCount(const std::string &table) {
 }
 
 std::shared_ptr<TwoDA> StandaloneFormsTwoDAs::get(const std::string &key) {
-    if (lowerAscii(key) != "spells") {
+    const std::string table = lowerAscii(key);
+    if (table == "feat") {
+        if (ownFeatRegistry().empty()) {
+            return _k1.get(key);
+        }
+        if (_cachedFeat) {
+            return _cachedFeat;
+        }
+        auto base = _k1.get("feat");
+        if (!base || base->getRowCount() < 50 || base->getRowCount() >= ownFeatEndRow()) {
+            _cachedFeat = base;
+            return _cachedFeat;
+        }
+        std::vector<TwoDA::Row> rows = base->rows();
+        appendOwnFeatRows(base->columns(), rows);
+        _cachedFeat = std::make_shared<TwoDA>(base->columns(), std::move(rows));
+        return _cachedFeat;
+    }
+    if (table != "spells") {
         return _k1.get(key);
     }
     if (_cachedSpells) {
         return _cachedSpells;
     }
     auto base = _k1.get("spells");
-    if (!base || base->getRowCount() > 311) {
+    if (!base || base->getRowCount() >= ownSpellEndRow()) {
         _cachedSpells = base;
         return _cachedSpells;
     }
@@ -662,7 +1059,7 @@ std::shared_ptr<TwoDA> StandaloneFormsTwoDAs::get(const std::string &key) {
             rows.push_back(TwoDA::newRow(std::to_string(rows.size()), std::move(cells)));
         }
     }
-    appendWave2SpellRows(cols, rows);
+    appendOwnSpellRows(cols, rows);
     _cachedSpells = std::make_shared<TwoDA>(cols, std::move(rows));
     return _cachedSpells;
 }

@@ -62,6 +62,79 @@ inline bool isOwnStrRef(int strRef) {
 /// the spec: they are not K1's or K2's text.
 const std::vector<std::string> &k2MergeOwnStrings();
 
+/// First unused `k2MergeOwnStrings()` index (indices 0..179 are already assigned).
+constexpr int kOwnSpellFirstFreeStringIndex = 180;
+/// Row range anchors for injected custom spells and feats across all games.
+constexpr int kOwnSpellStartRow = 300;
+constexpr int kOwnSpellWave3StartRow = 312;
+constexpr int kOwnSpellCombat5StartRow = 322;
+constexpr int kOwnSpellCombat4StartRow = 324;
+constexpr int kOwnSpellForce2StartRow = 327;
+constexpr int kOwnSpellForce3StartRow = 332;
+constexpr int kOwnSpellForce4StartRow = 333;
+constexpr int kOwnSpellCombat6StartRow = 341;
+constexpr int kOwnSpellProg2StartRow = 344;
+constexpr int kOwnSpellAlign1StartRow = 346;
+constexpr int kOwnFeatStartRow = 300;
+constexpr int kOwnFeatCombat5StartRow = 310;
+constexpr int kOwnFeatCombat4StartRow = 316;
+constexpr int kOwnFeatForce3StartRow = 326;
+constexpr int kOwnFeatForce4StartRow = 333;
+constexpr int kOwnFeatProg1StartRow = 341;
+
+struct OwnSpellRowDef {
+    int rowId {0};
+    const char *label {""};
+    int nameStrIdx {-1};
+    int descStrIdx {-1};
+    const char *icon {""};
+    const char *userType {"1"};
+    const char *forcePoints {"0"};
+    const char *hostile {"0"};
+    const char *range {"P"};
+    const char *conjTime {"0"};
+    const char *castTime {"0"};
+    const char *category {nullptr};
+    const char *pips {"1"};
+    const char *goodEvil {"-"};
+    const char *guardian {nullptr};
+    const char *consular {nullptr};
+    const char *sentinel {nullptr};
+};
+
+struct OwnFeatRowDef {
+    int rowId {0};
+    const char *label {""};
+    int nameStrIdx {-1};
+    int descStrIdx {-1};
+    const char *icon {""};
+    const char *constant {""};
+    const char *allClassesCanUse {"1"};
+    const char *solList {"****"};
+    const char *prereqFeat1 {"****"};
+    const char *prereqFeat2 {"****"};
+    const char *minCharLevel {"1"};
+    const char *toolsCategory {"1"};
+    const char *pips {"1"};
+    const char *minStr {"****"};
+    const char *minDex {"****"};
+    const char *minInt {"****"};
+    const char *minWis {"****"};
+};
+
+const std::vector<OwnSpellRowDef> &ownSpellRegistry();
+const std::vector<OwnFeatRowDef> &ownFeatRegistry();
+int ownSpellEndRow();
+int ownFeatEndRow();
+void appendOwnSpellRows(
+    const std::vector<std::string> &cols,
+    std::vector<TwoDA::Row> &rows,
+    const std::vector<OwnSpellRowDef> &registry = ownSpellRegistry());
+void appendOwnFeatRows(
+    const std::vector<std::string> &cols,
+    std::vector<TwoDA::Row> &rows,
+    const std::vector<OwnFeatRowDef> &registry = ownFeatRegistry());
+
 /// A row of our own appended after a merged table.
 struct OwnTwoDARow {
     std::string table;
@@ -199,10 +272,10 @@ private:
 
 /**
  * Wraps a game's TwoDAs when no K2 merge applies, appending our own `spells`
- * rows. A standalone K1 gets rows 258..268 (`kShiiCho..kMastery`), so
- * Lightsaber & Force Forms work without a KotOR II install (without setting
- * `_services->k2Merge`). Both K1 and a KotOR II game get the Wave 2 rows
- * 300..311; KotOR II already has its own forms at 258..268 (#275).
+ * (and custom `feat` registry) rows. A standalone K1 gets rows 258..268
+ * (`kShiiCho..kMastery`), so Lightsaber & Force Forms work without a KotOR II
+ * install (without setting `_services->k2Merge`). Both K1 and standalone K2
+ * get `ownSpellRegistry()` rows starting at `kOwnSpellStartRow`.
  */
 class StandaloneFormsTwoDAs : public ITwoDAs, boost::noncopyable {
 public:
@@ -212,6 +285,7 @@ public:
 
     void clear() override {
         _cachedSpells.reset();
+        _cachedFeat.reset();
         _k1.clear();
     }
 
@@ -220,6 +294,7 @@ public:
 private:
     ITwoDAs &_k1;
     std::shared_ptr<TwoDA> _cachedSpells;
+    std::shared_ptr<TwoDA> _cachedFeat;
 };
 
 /**

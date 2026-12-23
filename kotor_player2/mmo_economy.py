@@ -1,17 +1,24 @@
 """Playable MMO economy: verified 5-tier K1/K2 vendor shops, persistent cross-epoch bank, atomic 2P trade, and credit-funded respec."""
 from __future__ import annotations
 
+from _thread import LockType
 import base64
 from dataclasses import dataclass
+from functools import wraps
 import json
 import math
 import threading
+import weakref
+from weakref import WeakKeyDictionary
 
 from . import (
     conquest as conquest_mod,
     factions as factions_mod,
     origins as origins_mod,
 )
+from .cluster_store import transaction_held
+from .crafting.rules_attunement import sync_forged_live_flags
+from .mmo_server import admission, bank_credits, bank_items, bank_locker, bank_reservation, bank_state, travel_profiles, vaults
 
 
 RAID_ONLY_UNIQUES = frozenset({
@@ -327,8 +334,16 @@ def format_shop_summary(daemon, tier: int | None = None, *, game_id: str | None 
     return f"[SHOP T{tier} {TIER_NAMES.get(tier, '')}] {' | '.join(bits)}"
 
 
+def _transit_blocked(daemon, speaker: str, service: str = 'service') -> tuple[bool, str] | None:
+    if daemon is not None and admission.service_blocked(daemon, speaker):
+        return False, f"{speaker}: hyperspace transit in progress - {service} unavailable until arrival."
+    return None
+
+
 def buy_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
     """Purchase `count` units of `query` cleanly with fail-closed rollback on grant error."""
+    if (blk := _transit_blocked(daemon, speaker, 'vendor')) is not None:
+        return blk
     if count < 1 or count > MAX_TRADE_QTY:
         return False, f"{speaker}: quantity must be between 1 and {MAX_TRADE_QTY}."
     gid = _player_epoch(daemon)
@@ -430,6 +445,8 @@ def field_quartermaster_price(
 
 def buy_field_quartermaster_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
     """Purchase `count` of `query` from a Warfront Field Quartermaster at Conquest tariff rates."""
+    if (blk := _transit_blocked(daemon, speaker, 'quartermaster')) is not None:
+        return blk
     if count < 1 or count > MAX_TRADE_QTY:
         return False, f"{speaker}: quantity must be between 1 and {MAX_TRADE_QTY}."
     gid = _player_epoch(daemon)
@@ -504,6 +521,8 @@ def buy_field_quartermaster_item(daemon, guest_entry: dict, speaker: str, query:
 
 def sell_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
     """Sell `count` units of unequipped backpack item `query`, failing closed on equipped or missing stacks."""
+    if (blk := _transit_blocked(daemon, speaker, 'vendor')) is not None:
+        return blk
     if count < 1 or count > MAX_TRADE_QTY:
         return False, f"{speaker}: quantity must be between 1 and {MAX_TRADE_QTY}."
     tref = _target_ref(guest_entry, speaker)
@@ -549,14 +568,6 @@ def sell_item(daemon, guest_entry: dict, speaker: str, query: str, count: int = 
     return True, f"[SHOP] {speaker} sold {count}x {display_name_for(match)} for +{payout} cr."
 
 
-def _bank_items_list(prec: dict) -> list[dict]:
-    items = prec.setdefault('bank_items', [])
-    if not isinstance(items, list):
-        items = []
-        prec['bank_items'] = items
-    return items
-
-
 def max_bank_slots_for(prec: dict | None) -> int:
     if not isinstance(prec, dict):
         return MAX_BANK_SLOTS
@@ -564,10 +575,25 @@ def max_bank_slots_for(prec: dict | None) -> int:
     return MAX_BANK_SLOTS + fleet_mod.ship_vault_slot_bonus(prec)
 
 
+def _bank_in_transaction(daemon):
+    store = getattr(daemon, 'cluster_store', None)
+    return transaction_held(getattr(store, 'lock', None)) or transaction_held(
+        getattr(daemon, 'shared_players_lock', None))
+
+
 def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
-    prec = daemon._ensure_player(speaker, refresh_from_disk=True)
-    credits = int(prec.get('bank_credits') or 0)
-    bitems = _bank_items_list(prec)
+    if _bank_in_transaction(daemon):
+        return f"[BANK] {speaker}: balance unavailable during a save."
+    try:
+        prec = bank_credits.read(daemon, speaker)
+    except (travel_profiles.Paused, vaults.OwnerConflict):
+        return f"[BANK] {speaker}: balance unavailable pending review."
+    if 'bank_pending' in prec:
+        return f"[BANK] {speaker}: pending bank transfer needs review."
+    if not bank_state.readable(prec):
+        return f"[BANK] {speaker}: saved vault needs review. Contact the host."
+    credits = prec.get('bank_credits', 0)
+    bitems = prec.get('bank_items', [])
     max_slots = max_bank_slots_for(prec)
     preview = ', '.join(f"#{i + 1}:{it.get('name') or it.get('resref')}x{int(it.get('count') or 1)}" for i, it in enumerate(bitems[:6]))
     more = f' (+{len(bitems) - 6} more)' if len(bitems) > 6 else ''
@@ -577,18 +603,25 @@ def bank_summary(daemon, guest_entry: dict, speaker: str) -> str:
     )
 
 
+_bank_guards = WeakKeyDictionary()
+_bank_guard_lock = threading.Lock()
+
+
 def _bank_lock(daemon):
-    lock = getattr(daemon, 'shared_players_lock', None)
-    if lock is not None:
-        return lock
-    lock = getattr(daemon, '_bank_rlock', None)
-    if lock is None:
-        lock = threading.RLock()
-        try:
-            setattr(daemon, '_bank_rlock', lock)
-        except Exception:
-            pass
-    return lock
+    shared = getattr(daemon, 'shared_players_lock', None)
+    if shared is not None and not isinstance(shared, LockType):
+        return shared
+    # A plain Lock is already taken by each store operation. Serialize the
+    # complete bank action separately, including across daemons sharing it.
+    with _bank_guard_lock:
+        if shared is not None:
+            if shared not in _bank_guards:
+                _bank_guards[shared] = threading.RLock()
+            return _bank_guards[shared]
+        guard = getattr(daemon, '_bank_rlock', None)
+        if guard is None:
+            guard = daemon._bank_rlock = threading.RLock()
+        return guard
 
 
 def _find_deposit_or_trade_match(items: list[dict], query: str):
@@ -676,29 +709,35 @@ def _parse_positive_qty(val, max_qty: int = MAX_TRADE_QTY) -> int | None:
     return n
 
 
+def _bank_action(action):
+    @wraps(action)
+    def guarded(daemon, guest_entry, speaker, target, count=1):
+        if (blk := _transit_blocked(daemon, speaker, 'bank')) is not None:
+            return blk
+        if _bank_in_transaction(daemon):
+            return False, f"{speaker}: bank action requires a separate transaction."
+        try:
+            return action(daemon, guest_entry, speaker, target, count)
+        except (travel_profiles.Paused, vaults.OwnerConflict):
+            return False, f"{speaker}: bank save conflict. Request review before retrying."
+    return guarded
+
+
+@_bank_action
 def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
-        prec = daemon._ensure_player(speaker, refresh_from_disk=True, mark_dirty=True)
-        tref = _target_ref(guest_entry, speaker)
+        prec = bank_credits.read(daemon, speaker)
+        if "bank_pending" in prec:
+            return bank_credits._review(daemon)
+        if not bank_state.readable(prec):
+            return False, f"{speaker}: saved vault needs review. Contact the host."
+        selected = bank_reservation.select(daemon, speaker, prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
             # Numeric input without '#' deposits credits!
             if amt <= 0:
                 return False, f"{speaker}: credit deposit must be positive."
-            try:
-                credits, _ = inspect_inventory(daemon, guest_entry, speaker)
-            except RuntimeError as err:
-                return False, f"{speaker}: cannot read wallet ({err})."
-            if credits < amt:
-                return False, f"{speaker}: wallet has only {credits} cr."
-            try:
-                daemon._sandbox_op('grant', tref, 0, -amt, '-')
-            except RuntimeError as err:
-                return False, f"{speaker}: deposit failed ({err})."
-            prec['bank_credits'] = int(prec.get('bank_credits') or 0) + amt
-            daemon._dirty_players.add(speaker)
-            daemon._save_players()
-            return True, f"[BANK] {speaker} deposited {amt} cr (Vault balance: {prec['bank_credits']} cr)."
+            return bank_credits.transfer(daemon, guest_entry, speaker, prec, -amt, selected)
 
         # Item deposit (use #idx if numeric with # prefix or string name/resref/craftId)
         qty = _parse_positive_qty(count, MAX_TRADE_QTY)
@@ -718,11 +757,14 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
             return False, f"{speaker}: '{label}' is Bind-on-Pickup and cannot be vaulted."
 
         craft_id = str(match.get('craftId') or '').strip()
-        bitems = _bank_items_list(prec)
+        bitems = selected.items
         if craft_id:
             if qty != 1:
                 return False, f"{speaker}: forged item '{label}' ({craft_id}) must be deposited one at a time."
-            ok_meta, ferr, meta = _resolve_forged_item_metadata(daemon, match, label)
+            try:
+                ok_meta, ferr, meta = _resolve_forged_item_metadata(daemon, match, label)
+            except (ValueError, TypeError, OverflowError):
+                return False, f"{speaker}: forged item needs review. Keep it in your backpack."
             if not ok_meta:
                 return False, f"{speaker}: {ferr}."
             max_slots = max_bank_slots_for(prec)
@@ -730,22 +772,20 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
                 return False, f"{speaker}: Galactic Bank is full ({max_slots} stacks max)."
             if isinstance(meta.get('forge_spec'), dict):
                 fspec_bank = dict(meta['forge_spec'])
-                fspec_bank['flags'] = int(fspec_bank.get('flags') or 0) & ~CRAFT_FLAG_ATTUNED
+                live_props = match.get('customProps', match.get('props', []))
+                props = fspec_bank.get('props', [])
+                if (not isinstance(live_props, list) or not isinstance(props, list) or len(live_props) != len(props)
+                        or type(fspec_bank.get('flags', 0)) is not int or type(match.get('craftFlags', 0)) is not int):
+                    return False, f"{speaker}: cannot verify forged properties. Keep this item in your backpack."
+                # The recipe may predate wear. Preserve ledger-only flags and live engine state.
+                fspec_bank['flags'] = sync_forged_live_flags(fspec_bank, match.get('craftFlags'))
+                fspec_bank['durability'] = match.get('durability')
+                fspec_bank['equip'] = False
                 meta['forge_spec'] = fspec_bank
-            try:
-                tres = daemon._sandbox_op('take_item', tref, resref, 1, craft_id)
-                removed = int((tres or {}).get('removed') or 0)
-                if removed != 1:
-                    return False, f"{speaker}: could not deposit forged '{label}' ({craft_id})."
-            except RuntimeError as err:
-                return False, f"{speaker}: item deposit failed ({err})."
-            cmgr = getattr(daemon, 'craft_mgr', None)
-            if cmgr is not None and hasattr(cmgr, 'clear_item_attunement'):
-                cmgr.clear_item_attunement(craft_id, reason='vaulted')
-            bitems.append({'resref': resref, 'name': label, 'count': 1, 'metadata': meta})
-            daemon._dirty_players.add(speaker)
-            daemon._save_players()
-            return True, f"[BANK] {speaker} vaulted 1x {label} ({craft_id})."
+            item = dict(resref=resref, name=label, count=1, metadata=meta)
+            if not bank_state.valid_item(item):
+                return False, f"{speaker}: forged item needs review. Keep it in your backpack."
+            return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected)
 
         available = sum(
             int(it.get('stack') or 1)
@@ -765,57 +805,30 @@ def bank_deposit(daemon, guest_entry: dict, speaker: str, target: str, count: in
         if existing is None and len(bitems) >= max_slots:
             return False, f"{speaker}: Galactic Bank is full ({max_slots} stacks max)."
 
-        try:
-            tres = daemon._sandbox_op('take_item', tref, resref, qty)
-            removed = int((tres or {}).get('removed') or 0)
-            if removed != qty:
-                if removed > 0:
-                    try:
-                        daemon._sandbox_op('grant', tref, 0, 0, ','.join([resref] * removed))
-                    except RuntimeError:
-                        pass
-                return False, f"{speaker}: item deposit failed (could only remove {removed}/{qty}x {resref}; rolled back)."
-        except RuntimeError as err:
-            return False, f"{speaker}: item deposit failed ({err})."
-
-        if existing is not None:
-            existing['count'] = int(existing.get('count') or 1) + qty
-        else:
-            bitems.append({'resref': resref, 'name': label, 'count': qty})
-        daemon._dirty_players.add(speaker)
-        daemon._save_players()
-        return True, f"[BANK] {speaker} vaulted {qty}x {label}."
+        item = dict(resref=resref, name=label, count=qty)
+        return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected)
 
 
+@_bank_action
 def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: int = 1) -> tuple[bool, str]:
     with _bank_lock(daemon):
-        prec = daemon._ensure_player(speaker, refresh_from_disk=True, mark_dirty=True)
-        tref = _target_ref(guest_entry, speaker)
-        bitems = _bank_items_list(prec)
+        prec = bank_credits.read(daemon, speaker)
+        if "bank_pending" in prec:
+            return bank_credits._review(daemon)
+        if not bank_state.readable(prec):
+            return False, f"{speaker}: saved vault needs review. Contact the host."
+        selected = bank_reservation.select(daemon, speaker, prec)
         amt = _parse_int(target)
         if amt is not None and not target.startswith('#'):
-            bank_cr = int(prec.get('bank_credits') or 0)
             if amt <= 0:
                 return False, f"{speaker}: withdrawal amount must be positive."
-            if amt > bank_cr:
-                return False, f"{speaker}: Vault holds only {bank_cr} cr."
-            # Debit & save BEFORE issuing grant so concurrent threads/shards never double-spend.
-            prec['bank_credits'] = bank_cr - amt
-            daemon._dirty_players.add(speaker)
-            daemon._save_players()
-            try:
-                daemon._sandbox_op('grant', tref, 0, amt, '-')
-            except RuntimeError as err:
-                prec['bank_credits'] = bank_cr
-                daemon._dirty_players.add(speaker)
-                daemon._save_players()
-                return False, f"{speaker}: withdrawal failed ({err})."
-            return True, f"[BANK] {speaker} withdrew {amt} cr (Vault balance: {prec['bank_credits']} cr)."
+            return bank_credits.transfer(daemon, guest_entry, speaker, prec, amt, selected)
 
         qty = _parse_positive_qty(count, MAX_TRADE_QTY)
         if qty is None:
             return False, f"{speaker}: withdrawal quantity must be 1..{MAX_TRADE_QTY}."
         q = target[1:] if target.startswith('#') else target
+        bitems = selected.items
         entry = None
         entry_idx = -1
         idx = _parse_int(q)
@@ -834,56 +847,19 @@ def bank_withdraw(daemon, guest_entry: dict, speaker: str, target: str, count: i
         if entry is None:
             return False, f"{speaker}: no vaulted item matching '{target}'."
 
-        have = int(entry.get('count') or 1)
+        have = entry.get('count', 1)
+        if type(have) is not int or have < 1:
+            return bank_credits._review(daemon)
         if qty > have:
             return False, f"{speaker}: Vault only holds {have}x {entry.get('name') or entry.get('resref')}."
         meta = entry.get('metadata') if isinstance(entry.get('metadata'), dict) and entry.get('metadata') else None
         if meta and qty != 1:
             return False, f"{speaker}: special/forged vaulted items must be withdrawn one at a time."
 
-        resref = str(entry.get('resref') or '').lower()
-        item_label = entry.get('name') or resref
-        removed_entry = qty >= have
-        if removed_entry:
-            bitems.pop(entry_idx)
-        else:
-            entry['count'] = have - qty
-        daemon._dirty_players.add(speaker)
-        daemon._save_players()
-
-        def _restore_vault_item():
-            if removed_entry:
-                bitems.insert(min(entry_idx, len(bitems)), entry)
-            else:
-                entry['count'] = have
-            daemon._dirty_players.add(speaker)
-            daemon._save_players()
-
-        if meta:
-            from . import mmo_vendors as vendors_mod
-            ok_del, err_del = vendors_mod._deliver_listing_item(daemon, speaker, tref, resref, meta)
-            if not ok_del:
-                _restore_vault_item()
-                return False, f"{speaker}: withdrawal failed ({err_del}) — kept safely in your Vault."
-            return True, f"[BANK] {speaker} withdrew 1x {item_label} from Vault."
-
-        try:
-            gres = daemon._sandbox_op('grant', tref, 0, 0, ','.join([resref] * qty))
-            added = list((gres or {}).get('items') or ())
-            skipped = list((gres or {}).get('skipped') or ())
-            if len(added) != qty or skipped:
-                if added:
-                    try:
-                        daemon._sandbox_op('take_item', tref, resref, len(added))
-                    except RuntimeError:
-                        pass
-                _restore_vault_item()
-                return False, f"{speaker}: '{resref}' is unavailable in this game epoch — kept safely in your Vault."
-        except RuntimeError as err:
-            _restore_vault_item()
-            return False, f"{speaker}: withdrawal failed ({err})."
-
-        return True, f"[BANK] {speaker} withdrew {qty}x {item_label} from Vault."
+        if meta and meta.get('craft_kind') in ('subcomponent', 'essence', 'schematic'):
+            return bank_locker.withdraw(daemon, guest_entry, speaker, prec, entry_idx, bitems, selected.revision)
+        item = dict(entry, count=qty)
+        return bank_items.transfer(daemon, guest_entry, speaker, prec, item, selected, index=entry_idx)
 
 
 class TradeManager:
@@ -912,6 +888,12 @@ class TradeManager:
         return None
 
     def open_trade(self, p1: str, p2: str) -> tuple[bool, str]:
+        ref = getattr(self, '_daemon', None)
+        daemon = ref() if isinstance(ref, weakref.ReferenceType) else ref
+        if daemon is not None:
+            for pname in (p1, p2):
+                if (blk := _transit_blocked(daemon, pname, 'trade')) is not None:
+                    return blk
         p1_l, p2_l = p1.lower(), p2.lower()
         if p1_l == p2_l:
             return False, f"{p1}: cannot trade with yourself."
@@ -946,6 +928,8 @@ class TradeManager:
             side['confirmed'] = False
 
     def set_credits(self, daemon, guest_entry: dict, speaker: str, amount: int) -> tuple[bool, str]:
+        if (blk := _transit_blocked(daemon, speaker, 'trade')) is not None:
+            return blk
         sess = self.get_session(speaker)
         if sess is None:
             return False, f"{speaker}: no active trade."
@@ -963,6 +947,8 @@ class TradeManager:
         return True, f"[TRADE] {speaker} offered {amount} cr (both confirms reset)."
 
     def add_item(self, daemon, guest_entry: dict, speaker: str, query: str, count: int = 1) -> tuple[bool, str]:
+        if (blk := _transit_blocked(daemon, speaker, 'trade')) is not None:
+            return blk
         sess = self.get_session(speaker)
         if sess is None:
             return False, f"{speaker}: no active trade."
@@ -1043,9 +1029,15 @@ class TradeManager:
         return True, f"[TRADE] {speaker} added {count}x {label} (total {new_qty}; confirms reset)."
 
     def confirm(self, daemon, speaker: str, online_by_name: dict[str, dict]) -> tuple[bool, str]:
+        if (blk := _transit_blocked(daemon, speaker, 'trade')) is not None:
+            return blk
         sess = self.get_session(speaker)
         if sess is None:
             return False, f"{speaker}: no active trade."
+        for pname in sess.get('players', ()):
+            if admission.service_blocked(daemon, pname):
+                self._reset_confirms(sess)
+                return False, f"[TRADE] Cannot finalize - {pname} has hyperspace transit in progress."
         low = speaker.lower()
         side = sess['offers'][low]
         side['confirmed'] = True
@@ -1107,10 +1099,25 @@ class TradeManager:
                 if cur_it is None:
                     self._reset_confirms(sess)
                     return False, f"[TRADE ABORTED] {pname} no longer has unequipped {frec.get('name') or cid_f}."
-                ok_meta, ferr, _ = _resolve_forged_item_metadata(daemon, cur_it, frec.get('name') or cid_f)
+                ok_meta, ferr, fresh_meta = _resolve_forged_item_metadata(daemon, cur_it, frec.get('name') or cid_f)
                 if not ok_meta:
                     self._reset_confirms(sess)
                     return False, f"[TRADE ABORTED] {ferr}."
+                if isinstance(fresh_meta.get('forge_spec'), dict):
+                    fspec_live = dict(fresh_meta['forge_spec'])
+                    fspec_live['flags'] = sync_forged_live_flags(fspec_live, cur_it.get('craftFlags'))
+                    if cur_it.get('durability') is not None:
+                        fspec_live['durability'] = cur_it.get('durability')
+                    fspec_live['equip'] = False
+                    fresh_meta['forge_spec'] = fspec_live
+                    rollback_spec = dict(fspec_live)
+                    live_cf = cur_it.get('craftFlags')
+                    if (type(live_cf) is int and (live_cf & CRAFT_FLAG_ATTUNED)) or cur_it.get('attuned'):
+                        rollback_spec['flags'] = int(rollback_spec.get('flags') or 0) | CRAFT_FLAG_ATTUNED
+                    frec['_rollback_forge_spec'] = rollback_spec
+                else:
+                    frec.pop('_rollback_forge_spec', None)
+                frec['metadata'] = fresh_meta
 
         # Execute debits & item removals first, recording inverse ops for atomic rollback.
         undo_ops: list[tuple] = []
@@ -1132,7 +1139,8 @@ class TradeManager:
                 for cid_f, frec in (offer.get('forged') or {}).items():
                     rr_f = str(frec.get('resref') or '').lower()
                     fspec = dict((frec.get('metadata') or {}).get('forge_spec') or {'resref': rr_f, 'craft_id': cid_f})
-                    f_b64 = base64.b64encode(json.dumps(fspec, separators=(',', ':')).encode('utf-8')).decode('ascii')
+                    undo_spec = dict(frec.get('_rollback_forge_spec') or fspec)
+                    f_b64 = base64.b64encode(json.dumps(undo_spec, separators=(',', ':')).encode('utf-8')).decode('ascii')
                     tres = daemon._sandbox_op('take_item', tref, rr_f, 1, cid_f)
                     removed = int((tres or {}).get('removed') or 0)
                     if removed != 1:
@@ -1246,6 +1254,8 @@ def respec_cost_for_level(level: int) -> int:
 
 
 def respec_player(daemon, guest_entry: dict, speaker: str, *, confirm: bool = False) -> tuple[bool, str]:
+    if (blk := _transit_blocked(daemon, speaker, 'respec')) is not None:
+        return blk
     lvl = daemon._effective_level(guest_entry)
     cost = respec_cost_for_level(lvl)
     if not confirm:
@@ -1280,6 +1290,7 @@ def respec_player(daemon, guest_entry: dict, speaker: str, *, confirm: bool = Fa
     prec = daemon._ensure_player(speaker, mark_dirty=True)
     prec['last_level'] = 1
     origins_mod.allow_background_respec(prec)
+    origins_mod.sync_origin_to_engine(daemon, speaker, guest_entry)
     unkeyed_note = ''
     cmgr = getattr(daemon, 'craft_mgr', None)
     if (

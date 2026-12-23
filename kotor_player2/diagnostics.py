@@ -23,7 +23,7 @@ import io
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import re
 import shutil
@@ -38,6 +38,7 @@ import urllib.request
 
 from . import join_code as join_code_mod
 from . import locker as locker_mod
+from .mmo_server.status_file import read_snapshot
 
 _DIAG_TOKEN_ENTROPY = b'kotor-diag-token-v1'
 
@@ -74,7 +75,7 @@ _BENIGN_SECRET_PLACEHOLDERS = frozenset({
 _KV_SECRET_RE = re.compile(
     r'(?<![A-Za-z0-9_-])((?:coop_)?password|rcon_password|rcon_token|rejoin_token|rejoinToken|'
     r'api_key|launcher_token|csrf_token|access_token|refresh_token|session_token|auth_token|'
-    r'token_dpapi|token|client_secret|secret_key)(\s*=\s*)([^\s&;,)"\'\]\}]+)',
+    r'token_dpapi|token|client_secret|secret_key|orkey)(\s*=\s*)([^\s&;,)"\'\]\}]+)',
     re.IGNORECASE,
 )
 
@@ -91,7 +92,7 @@ _IPV4_RE = re.compile(r'(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])')
 
 def is_program_files_path(path) -> bool:
     """True when `path` resides inside Windows `Program Files` or `Program Files (x86)`."""
-    parts = [p.lower() for p in Path(path).parts]
+    parts = [p.lower() for p in PureWindowsPath(path).parts]
     return any(p in ('program files', 'program files (x86)') or p.startswith('program files') for p in parts)
 
 
@@ -424,6 +425,17 @@ def _collect_known_secrets(
             seen.add(s)
             found.append(s)
 
+    # A labelled value in the included log can recur unlabelled in the F12 notes.
+    # Keep the same redaction on hosts without an unlocked Windows locker.
+    lines = _tail_lines(sdir / 'launcher-server.log', 65)
+    if not lines:
+        lines = _tail_lines(root_path / 'local' / 'sandbox-server' / 'launcher-server.log', 65)
+    for line in lines:
+        for match in _KV_SECRET_RE.finditer(line):
+            value = match.group(3).strip('"')
+            if match.group(1).lower() == 'orkey' and value.lower() not in _BENIGN_SECRET_PLACEHOLDERS:
+                _add(value)
+
     for cfg_obj in (config_dict or {},):
         if isinstance(cfg_obj, dict):
             for key in ('password', 'rcon_password', 'rcon_token', 'token', 'api_key'):
@@ -509,13 +521,7 @@ def collect_diagnostic_bundle(
         cfg_raw['password'] = '<SET>'
     sys_info = collect_system_info(root_path, sdir, hw_probe_fn=hw_probe_fn)
 
-    server_status = {}
-    status_file = sdir / 'server-status.json'
-    if status_file.is_file():
-        try:
-            server_status = json.loads(status_file.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            server_status = {}
+    server_status = read_snapshot(sdir)
 
     logs = {}
     srv_log_lines = _tail_lines(sdir / 'launcher-server.log', 65)

@@ -27,10 +27,12 @@
 #include "reone/game/action/usetalentonobject.h"
 #include "reone/game/coopcontrol_policy.h"
 #include "reone/game/coopsession.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/feat.h"
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/effect.h"
 #include "reone/game/game.h"
@@ -147,6 +149,15 @@ void fillActor(Actor &actor, const Creature &creature, ISpells &spells) {
 
 void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
     for (SpellType type : creature.attributes().spells()) {
+        const int sid = static_cast<int>(type);
+        if (sid == tactical_abilities::kRescue ||
+            sid == tactical_abilities::kShareLife ||
+            sid == tactical_abilities::kGuardianGuard ||
+            tactical_abilities::isCombat6Ability(sid) ||
+            tactical_abilities::isDestinyAbility(sid) ||
+            empower::isEmpowerSpell(sid)) {
+            continue;
+        }
         auto spell = spells.get(type);
         if (!spell) {
             continue;
@@ -185,6 +196,9 @@ std::optional<Talent> spellTalent(const Creature &creature, ISpells &spells, con
     case TalentRole::Cure:
         if (item) {
             talent.selfOnly = true; // stims and shields on oneself; kits on whoever is matched
+        } else if (static_cast<int>(spell.type) == tactical_abilities::kAlignLayOnHands) {
+            talent.allyOnly = true;
+            talent.radius = sw5e::kAlignBoonRangeMeters;
         } else if (area) {
             talent.onCaster = true;
             talent.radius = kAreaHealRadius;
@@ -215,6 +229,75 @@ std::optional<Talent> spellTalent(const Creature &creature, ISpells &spells, con
 void collectTalents(CompanionView &view, Game &game, const Creature &creature, ServicesView &services) {
     auto &spells = services.game.spells;
     for (SpellType type : creature.attributes().spells()) {
+        const int sid = static_cast<int>(type);
+        if (sid == tactical_abilities::kRescue ||
+            sid == tactical_abilities::kShareLife ||
+            sid == tactical_abilities::kGuardianGuard ||
+            tactical_abilities::isDestinyAbility(sid) ||
+            empower::isEmpowerSpell(sid)) {
+            continue;
+        }
+        if (sid == tactical_abilities::kSteadyAim) {
+            bool meleeOutOfReach = false;
+            if (!wieldsRanged(creature)) {
+                const float reach = view.attackRange + 0.5f;
+                const glm::vec2 selfXY(creature.position().x, creature.position().y);
+                meleeOutOfReach = std::none_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    return glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY) <= reach;
+                });
+            }
+            if (creature.attributes().getClassLevel(ClassType::Scoundrel) < sw5e::kCombat6SteadyAimMinLevel ||
+                creature.abilityCooldownRemaining(sid) > 0.0f ||
+                creature.movedRecentlyForSteadyAim() ||
+                creature.hasSteadyAimAdvantage() ||
+                creature.isSteadyAimRooted() ||
+                meleeOutOfReach) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kChannelForcePoints) {
+            const auto *pool = creature.chargePool(sw5e::kChannelForcePoolId);
+            const int missingFp = std::max(0, creature.maxForcePoints() - creature.currentForce());
+            if (tactical_abilities::guardianLineLevel(creature.attributes()) < sw5e::kCombat6ChannelForceMinLevel ||
+                !pool || pool->current < 1 || creature.maxForcePoints() <= 0 ||
+                missingFp <= 0 ||
+                (creature.currentForce() > 0 &&
+                 missingFp < sw5e::pointsToForcePoints(sw5e::kChannelForceSw5ePoints))) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kSecondWind) {
+            const auto *pool = creature.chargePool(sw5e::kSecondWindPoolId);
+            const int scoutLevel = creature.attributes().getClassLevel(ClassType::Scout);
+            const int maxWindTemp = sw5e::kSecondWindDieSides + scoutLevel;
+            if (scoutLevel < sw5e::kCombat6SecondWindMinLevel || !pool || pool->current < 1 ||
+                (creature.exhaustionLevel() == 0 && creature.temporaryHitPoints() >= maxWindTemp)) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kAlignLayOnHands) {
+            const auto *pool = creature.chargePool(sw5e::kAlignLayOnHandsPoolId);
+            const bool injuredAllyNear = std::any_of(view.allies.begin(), view.allies.end(), [&](const Actor &ally) {
+                return ally.id != creature.id() &&
+                       ally.hitPoints > 0 &&
+                       ally.maxHitPoints > 0 &&
+                       ally.hitPoints * 100 <= ally.maxHitPoints * 55 &&
+                       glm::distance(ally.position, creature.position()) <= sw5e::kAlignBoonRangeMeters;
+            });
+            if (!creature.hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands) ||
+                !pool || pool->current < 1 || !injuredAllyNear) {
+                continue;
+            }
+        }
+        if (sid == tactical_abilities::kAlignRecovery) {
+            const auto *pool = creature.chargePool(sw5e::kAlignRecoveryPoolId);
+            const bool injuredSelf = creature.maxHitPoints() > 0 &&
+                                     creature.currentHitPoints() * 100 <= creature.maxHitPoints() * 55;
+            if (!creature.hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery) ||
+                !pool || pool->current < 1 || !injuredSelf) {
+                continue;
+            }
+        }
         auto spell = spells.get(type);
         if (!spell || !creature.canAffordForcePower(*spell)) {
             continue;

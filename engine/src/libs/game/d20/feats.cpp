@@ -24,6 +24,9 @@
 
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
+#include "reone/game/d20/empower.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 using namespace reone::graphics;
 using namespace reone::resource;
@@ -42,6 +45,28 @@ static bool isManualFeatListValue(int value) {
 
 static bool hasPrerequisite(const Feat &feat, FeatType prerequisite) {
     return feat.preReqFeat1 == prerequisite || feat.preReqFeat2 == prerequisite;
+}
+
+static bool meetsAbilityPrereqs(FeatType type, const Feat &feat, const CreatureAttributes &attributes) {
+    struct Check {
+        Ability ability;
+        uint32_t tableMin;
+    };
+    const Check checks[] {
+        {Ability::Strength, feat.minStrength},
+        {Ability::Dexterity, feat.minDexterity},
+        {Ability::Constitution, feat.minConstitution},
+        {Ability::Intelligence, feat.minIntelligence},
+        {Ability::Wisdom, feat.minWisdom},
+        {Ability::Charisma, feat.minCharisma},
+    };
+    for (const auto &c : checks) {
+        const int req = std::max<int>(static_cast<int>(c.tableMin), tactical_abilities::featMinAbility(type, c.ability));
+        if (req > 0 && attributes.getAbilityScore(c.ability) < req) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static std::vector<FeatType> getValidPrerequisites(
@@ -220,6 +245,21 @@ std::vector<FeatType> pickRecommendedFeats(
 
     std::vector<FeatType> result;
     CreatureAttributes effective(attributes);
+    const int baseGain = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
+    if (attributes.getAggregateLevel() + 1 >= sw5e::kFirstAbilityCapstoneLevel &&
+        feats.getLevelUpChoiceCount(attributes, clazz) > baseGain &&
+        count > baseGain) {
+        for (auto feat : feats.getLevelUpCandidates(effective, clazz)) {
+            if (static_cast<int>(result.size()) >= count) {
+                break;
+            }
+            if (tactical_abilities::isAbilityCapstoneFeat(feat)) {
+                result.push_back(feat);
+                effective.addFeat(feat);
+                break;
+            }
+        }
+    }
     for (auto feat : clazz.recommendedFeats()) {
         if (static_cast<int>(result.size()) >= count) {
             break;
@@ -268,6 +308,12 @@ void Feats::init() {
         std::string description(_strings.getText(feats->getInt(row, "description", -1)));
         std::shared_ptr<Texture> icon(_textures.getIcon(feats->getString(row, "icon"), TextureUsage::GUI));
         uint32_t minCharLevel = feats->getInt(row, "mincharlevel");
+        uint32_t minStrength = feats->getInt(row, "minstr", 0);
+        uint32_t minDexterity = feats->getInt(row, "mindex", 0);
+        uint32_t minConstitution = feats->getInt(row, "mincon", 0);
+        uint32_t minIntelligence = feats->getInt(row, "minint", 0);
+        uint32_t minWisdom = feats->getInt(row, "minwis", 0);
+        uint32_t minCharisma = feats->getInt(row, "mincha", 0);
         auto preReqFeat1 = static_cast<FeatType>(feats->getInt(row, "prereqfeat1"));
         auto preReqFeat2 = static_cast<FeatType>(feats->getInt(row, "prereqfeat2"));
         auto successor = static_cast<FeatType>(feats->getInt(row, "successor"));
@@ -281,6 +327,12 @@ void Feats::init() {
         feat->description = std::move(description);
         feat->icon = std::move(icon);
         feat->minCharLevel = minCharLevel;
+        feat->minStrength = minStrength;
+        feat->minDexterity = minDexterity;
+        feat->minConstitution = minConstitution;
+        feat->minIntelligence = minIntelligence;
+        feat->minWisdom = minWisdom;
+        feat->minCharisma = minCharisma;
         feat->preReqFeat1 = preReqFeat1;
         feat->preReqFeat2 = preReqFeat2;
         feat->successor = successor;
@@ -299,13 +351,40 @@ std::shared_ptr<Feat> Feats::get(FeatType type) const {
     return it != _feats.end() ? it->second : nullptr;
 }
 
+bool Feats::hasEligibleAbilityCapstone(const CreatureAttributes &attributes, const CreatureClass &clazz) const {
+    const int nextAggLevel = attributes.getAggregateLevel() + 1;
+    if (nextAggLevel < sw5e::kFirstAbilityCapstoneLevel) {
+        return false;
+    }
+    if (tactical_abilities::ownedAbilityCapstoneCount(attributes) >= sw5e::abilityCapstoneFeatsLimit(nextAggLevel)) {
+        return false;
+    }
+    for (int f = tactical_abilities::kFirstAbilityCapstoneFeat;
+         f <= tactical_abilities::kLastAbilityCapstoneFeat;
+         ++f) {
+        const auto ft = static_cast<FeatType>(f);
+        if (attributes.hasFeat(ft) || !clazz.isFeatSelectable(ft)) {
+            continue;
+        }
+        auto it = _feats.find(ft);
+        if (it != _feats.end() && it->second && meetsAbilityPrereqs(ft, *it->second, attributes)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int Feats::getLevelUpChoiceCount(const CreatureAttributes &attributes, const CreatureClass &clazz) const {
     int nextClassLevel = attributes.getClassLevel(clazz.type()) + 1;
-    return clazz.getFeatGain(nextClassLevel);
+    int base = std::max(0, clazz.getFeatGain(nextClassLevel));
+    return base + (hasEligibleAbilityCapstone(attributes, clazz) ? 1 : 0);
 }
 
 bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attributes, const CreatureClass &clazz) const {
     if (!isValidFeat(type) || attributes.hasFeat(type) || !clazz.isFeatSelectable(type)) {
+        return false;
+    }
+    if (tactical_abilities::isClassCapstoneFeat(type)) {
         return false;
     }
 
@@ -318,12 +397,68 @@ bool Feats::isLevelUpCandidate(FeatType type, const CreatureAttributes &attribut
     if (nextCharacterLevel < static_cast<int>(feat->minCharLevel)) {
         return false;
     }
+    if (!meetsAbilityPrereqs(type, *feat, attributes)) {
+        return false;
+    }
+
+    if (tactical_abilities::isAbilityCapstoneFeat(type)) {
+        if (nextCharacterLevel < sw5e::kFirstAbilityCapstoneLevel ||
+            tactical_abilities::ownedAbilityCapstoneCount(attributes) >=
+                sw5e::abilityCapstoneFeatsLimit(nextCharacterLevel)) {
+            return false;
+        }
+    } else {
+        int baseGain = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
+        if (baseGain <= 0 && hasEligibleAbilityCapstone(attributes, clazz)) {
+            return false;
+        }
+    }
 
     if (isValidFeat(feat->preReqFeat1) && !attributes.hasFeat(feat->preReqFeat1)) {
         return false;
     }
     if (isValidFeat(feat->preReqFeat2) && !attributes.hasFeat(feat->preReqFeat2)) {
         return false;
+    }
+
+    if (tactical_abilities::isManeuverFeat(type)) {
+        ClassType ct = clazz.type();
+        if (ct != ClassType::Soldier && ct != ClassType::Commando) {
+            return false;
+        }
+        int martialLevel = tactical_abilities::martialClassLevel(attributes, ct);
+        if (martialLevel < 2 ||
+            tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) {
+            return false;
+        }
+    }
+    if (tactical_abilities::isFightingStyleFeat(type)) {
+        int minStyleLevel = tactical_abilities::fightingStyleMinClassLevel(clazz.type());
+        if (minStyleLevel <= 0 ||
+            tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) < minStyleLevel ||
+            tactical_abilities::hasAnyFightingStyle(attributes)) {
+            return false;
+        }
+    }
+    if (tactical_abilities::isGuardianAuraFeat(type)) {
+        if (!tactical_abilities::isGuardianLineClass(clazz.type())) {
+            return false;
+        }
+        int gLevel = tactical_abilities::guardianLineLevel(attributes, clazz.type());
+        if (gLevel < 3 ||
+            tactical_abilities::ownedGuardianAuraCount(attributes) >= sw5e::guardianAurasKnownLimit(gLevel)) {
+            return false;
+        }
+    }
+    if (empower::isEmpowerFeat(type)) {
+        if (!empower::isConsularLineClass(clazz.type())) {
+            return false;
+        }
+        int cLevel = empower::consularLineLevel(attributes, clazz.type());
+        if (cLevel < 2 ||
+            empower::ownedEmpowerCount(attributes) >= sw5e::forceEmpowerOptionsKnownLimit(cLevel)) {
+            return false;
+        }
     }
 
     return true;
@@ -353,6 +488,32 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
         bool manualFeatVisible = isManualFeatListValue(listValue) &&
                                  (chainVisible || hasOwnedChainMember(feat.first, attributes, parents));
         bool visible = owned || manualFeatVisible;
+        if (!owned && tactical_abilities::isManeuverFeat(feat.first) &&
+            clazz.type() != ClassType::Soldier && clazz.type() != ClassType::Commando) {
+            visible = false;
+        }
+        if (!owned && tactical_abilities::isFightingStyleFeat(feat.first) &&
+            tactical_abilities::fightingStyleMinClassLevel(clazz.type()) <= 0) {
+            visible = false;
+        }
+        if (!owned && tactical_abilities::isFightingMasteryFeat(feat.first)) {
+            const bool ownsPrereqStyle = !isValidFeat(feat.second->preReqFeat1) ||
+                                          attributes.hasFeat(feat.second->preReqFeat1);
+            if (!ownsPrereqStyle && tactical_abilities::fightingStyleMinClassLevel(clazz.type()) <= 0) {
+                visible = false;
+            }
+        }
+        if (!owned && tactical_abilities::isGuardianAuraFeat(feat.first) &&
+            !tactical_abilities::isGuardianLineClass(clazz.type())) {
+            visible = false;
+        }
+        if (!owned && empower::isEmpowerFeat(feat.first) &&
+            !empower::isConsularLineClass(clazz.type())) {
+            visible = false;
+        }
+        if (!owned && tactical_abilities::isClassCapstoneFeat(feat.first)) {
+            visible = false;
+        }
         if (!visible) {
             continue;
         }
@@ -362,9 +523,40 @@ std::vector<FeatDisplayEntry> Feats::getLevelUpDisplayEntries(const CreatureAttr
             availability = FeatAvailability::Owned;
         } else if (isManualFeatListValue(listValue)) {
             int nextCharacterLevel = attributes.getAggregateLevel() + 1;
-            if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel)) {
+            int martialLevel = tactical_abilities::isManeuverFeat(feat.first)
+                                   ? tactical_abilities::martialClassLevel(attributes, clazz.type())
+                                   : nextCharacterLevel;
+            int baseGain = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
+            if (nextCharacterLevel < static_cast<int>(feat.second->minCharLevel) ||
+                (tactical_abilities::isManeuverFeat(feat.first) && martialLevel < 2) ||
+                (tactical_abilities::isGuardianAuraFeat(feat.first) &&
+                 tactical_abilities::guardianLineLevel(attributes, clazz.type()) < 3) ||
+                (empower::isEmpowerFeat(feat.first) &&
+                 empower::consularLineLevel(attributes, clazz.type()) < 2) ||
+                (tactical_abilities::isFightingStyleFeat(feat.first) &&
+                 tactical_abilities::fightingStyleClassLevel(attributes, clazz.type()) <
+                     tactical_abilities::fightingStyleMinClassLevel(clazz.type()))) {
                 availability = FeatAvailability::LockedMinLevel;
-            } else if ((isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||
+            } else if (!meetsAbilityPrereqs(feat.first, *feat.second, attributes) ||
+                       (tactical_abilities::isAbilityCapstoneFeat(feat.first) &&
+                        tactical_abilities::ownedAbilityCapstoneCount(attributes) >=
+                            sw5e::abilityCapstoneFeatsLimit(nextCharacterLevel)) ||
+                       (!tactical_abilities::isAbilityCapstoneFeat(feat.first) &&
+                        baseGain <= 0 &&
+                        hasEligibleAbilityCapstone(attributes, clazz)) ||
+                       (tactical_abilities::isFightingStyleFeat(feat.first) &&
+                        tactical_abilities::hasAnyFightingStyle(attributes)) ||
+                       (tactical_abilities::isGuardianAuraFeat(feat.first) &&
+                        tactical_abilities::ownedGuardianAuraCount(attributes) >=
+                            sw5e::guardianAurasKnownLimit(
+                                tactical_abilities::guardianLineLevel(attributes, clazz.type()))) ||
+                       (empower::isEmpowerFeat(feat.first) &&
+                        empower::ownedEmpowerCount(attributes) >=
+                            sw5e::forceEmpowerOptionsKnownLimit(
+                                empower::consularLineLevel(attributes, clazz.type()))) ||
+                       (tactical_abilities::isManeuverFeat(feat.first) &&
+                        tactical_abilities::ownedManeuverCount(attributes) >= sw5e::maneuversKnownLimit(martialLevel)) ||
+                       (isValidFeat(feat.second->preReqFeat1) && !attributes.hasFeat(feat.second->preReqFeat1)) ||
                        (isValidFeat(feat.second->preReqFeat2) && !attributes.hasFeat(feat.second->preReqFeat2))) {
                 availability = FeatAvailability::LockedMissingPrerequisite;
             } else {

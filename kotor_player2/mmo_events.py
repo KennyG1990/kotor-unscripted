@@ -13,6 +13,7 @@ import math
 import time
 
 from . import conquest as conquest_mod, dynamic_quests as dq_mod, factions as factions_mod
+from .mmo_server import admission, item_receipt, rewards
 
 
 DEFAULT_EVENT_INTERVAL_SEC = 2700
@@ -384,50 +385,61 @@ class GalaxyEventManager:
         self.events_completed += 1
 
         # Award BOUNTY-1 completion & event unlock immediately to participants
-        for pname in list(ev.get('participants') or ()):
+        eligible_participants = [
+            pname for pname in list(ev.get('participants') or ())
+            if not admission.held(daemon, pname) and not admission.service_blocked(daemon, pname)
+        ]
+        for pname in eligible_participants:
             prec = daemon._ensure_player(pname, mark_dirty=True)
             prec['events_completed'] = _safe_int(prec.get('events_completed'), 0, minimum=0) + 1
             if hasattr(daemon, 'bounty_mgr') and daemon.bounty_mgr is not None:
                 daemon.bounty_mgr.record_progress(daemon, pname, 'contract', 1)
                 daemon.bounty_mgr.record_progress(daemon, pname, 'elite', 1)
                 daemon.bounty_mgr.evaluate_title_unlocks(prec)
-        if ev.get('participants'):
-            daemon._save_players(names=list(ev['participants']))
+        if eligible_participants:
+            daemon._save_players(names=eligible_participants)
 
         msg = (
             f"[EVENT VICTORY] {ev['pack']['commander_name']} defeated in {daemon.zone.label}! "
             f"Shared Invasion Victory Cache spawned ({int(EVENT_CHEST_TIMEOUT_SEC)}s) — click chest to claim Salvage Cores & Rep!"
         )
         self._news(daemon, ev, 'over', f"{ev['pack']['commander_name']} fell and the {ev['pack'].get('raiders') or 'raiders'} were driven off", msg)
-        for pname in sorted(ev.get('participants') or ()):
+        for pname in sorted(eligible_participants):
             self._tell(daemon, pname, f"{ev['pack']['commander_name']} is down. The raiders left a cache of salvage "
                                       f"where they made their stand.")
 
     def handle_chest_interact(self, daemon, guest_entry: dict, pname: str, event_id: str, now: float) -> tuple[bool, str]:
+        raw_name = (
+            ((guest_entry or {}).get('guest') or {}).get('name')
+            or (guest_entry or {}).get('name')
+            or pname
+        )
+        if admission.service_blocked(daemon, pname) or admission.service_blocked(daemon, raw_name):
+            return False, f"[EVENT] {pname or raw_name}: hyperspace transit in progress - cache unavailable until arrival."
         ev = self.active_event
-        if ev is None or ev.get('event_id') != event_id or ev.get('stage') != 'chest' or not ev.get('chest_id'):
+        pname = rewards.claimant(daemon, guest_entry, pname)
+        if not pname:
+            return False, 'Cache claim cancelled. Check the active character.'
+        ts = _safe_float(now, math.nan)
+        if (not ev or ev.get('event_id') != event_id or ev.get('stage') != 'chest' or not ev.get('chest_id')
+                or not math.isfinite(ts) or ts >= _safe_float(ev.get('chest_expires_at'), 0)):
             msg = f"[EVENT] {pname}: this invasion reward cache has already expired."
-            if hasattr(daemon, '_say_to_player'):
-                daemon._say_to_player(pname, guest_entry, msg)
+            item_receipt.notify(daemon, guest_entry, pname, msg)
             return False, msg
         if _has_player_name(ev['claimed'], pname):
             msg = f"[EVENT] {pname}: you have already claimed this invasion cache."
-            if hasattr(daemon, '_say_to_player'):
-                daemon._say_to_player(pname, guest_entry, msg)
+            item_receipt.notify(daemon, guest_entry, pname, msg)
             return False, msg
         if ev['participants'] and not _has_player_name(ev['participants'], pname):
             msg = f"[EVENT] {pname}: participation in defending the invasion zone is required to loot this cache."
-            if hasattr(daemon, '_say_to_player'):
-                daemon._say_to_player(pname, guest_entry, msg)
+            item_receipt.notify(daemon, guest_entry, pname, msg)
             return False, msg
 
         ev['claimed'].add(pname)
         cores = 2 if ev.get('reason') == 'rcon' else 3
         if getattr(daemon, 'craft_mgr', None) is not None:
             daemon.craft_mgr.grant_salvage_core(pname, 'salvage_core_t1', cores)
-        xp_amt, cr_amt = 420, 275
-        if hasattr(daemon, '_grant_xp_and_credits'):
-            daemon._grant_xp_and_credits(guest_entry, xp_amt, cr_amt)
+        award = rewards.grant(daemon, guest_entry, 420, 275, expected=pname)
         prec = daemon._ensure_player(pname, mark_dirty=True)
         pfid = conquest_mod.player_primary_faction(prec)
         rep_note = ''
@@ -439,10 +451,11 @@ class GalaxyEventManager:
             )[0]:
                 daemon.conquest_mgr.award_war_kill_pressure(daemon.zone.zone_id, pname, pfid, base_pressure=12.0)
         daemon._save_players(names=[pname])
-        msg = f"[EVENT CACHE] {pname} looted +{cores} Salvage Cores, +{xp_amt} XP, +{cr_amt} cr{rep_note}!"
+        msg = f"[EVENT CACHE] {pname} looted +{cores} Salvage Cores, {award.summary}{rep_note}!"
         if hasattr(daemon, '_log_admin'):
             daemon._log_admin(msg)
-        self._tell(daemon, pname, f"You take {cores} salvage cores, {xp_amt} XP and {cr_amt} credits{rep_note} from the cache.")
+        if rewards.claimant(daemon, guest_entry, pname):
+            item_receipt.notify(daemon, guest_entry, pname, f'Cache claimed. {award.summary}, {cores} salvage cores{rep_note}.')
         return True, msg
 
     def step(self, daemon, clients: list[dict], by_id: dict, now: float) -> None:

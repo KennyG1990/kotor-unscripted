@@ -95,6 +95,8 @@ void EquipItemAction::execute(std::shared_ptr<Action> self, Object &actor, float
         complete();
         return;
     }
+    const bool crossOwner = areaOwned || (ownerId != 0 && ownerId != script::kObjectInvalid && ownerId != creature->id());
+    bool wasAttuned = false;
     if (ownerId != 0 && ownerId != script::kObjectInvalid) {
         sourceOwner = _game.getObjectById(ownerId);
         if (!sourceOwner) {
@@ -108,6 +110,7 @@ void EquipItemAction::execute(std::shared_ptr<Action> self, Object &actor, float
         } else {
             candidate = takeEquipmentCandidate(_game, *sourceOwner, candidate);
         }
+        wasAttuned = candidate && candidate->isAttuned();
     } else {
         bool ready = previous && previous != candidate
                          ? displacedReceiver &&
@@ -119,6 +122,10 @@ void EquipItemAction::execute(std::shared_ptr<Action> self, Object &actor, float
             complete();
             return;
         }
+        wasAttuned = candidate && candidate->isAttuned();
+    }
+    if (crossOwner && wasAttuned) {
+        candidate->setCraftAttuned(false);
     }
     bool equipped = candidate &&
                     (previous && previous != candidate
@@ -127,6 +134,9 @@ void EquipItemAction::execute(std::shared_ptr<Action> self, Object &actor, float
                          : creature->equip(_inventorySlot, candidate));
     if (!equipped) {
         if (candidate && candidate->owner() == 0 && sourceOwner) {
+            if (crossOwner && wasAttuned && !areaOwned) {
+                candidate->setCraftAttuned(true);
+            }
             sourceOwner->addItem(candidate);
         }
         complete();

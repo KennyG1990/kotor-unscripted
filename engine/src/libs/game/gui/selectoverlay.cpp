@@ -36,6 +36,7 @@
 #include "reone/game/action/usefeat.h"
 #include "reone/game/action/trap.h"
 #include "reone/game/action/useskill.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/coopsession.h"
 #include "reone/game/game.h"
@@ -254,6 +255,12 @@ bool SelectionOverlay::activateActionSlot(int index) {
         action = _game.newAction<TrapSkillAction>(ctxAction.type, selectedObject);
         break;
     case ActionType::CastSpellAtObject: {
+        if (!ctxAction.item && ctxAction.spell &&
+            (tactical_abilities::isDestinyAbility(static_cast<int>(ctxAction.spell->type)) ||
+             tactical_abilities::isAlignmentBoonAbility(static_cast<int>(ctxAction.spell->type)))) {
+            tactical_abilities::executeCustomAbility(_game, *leader, selectedObject, *ctxAction.spell, false);
+            return true;
+        }
         std::optional<std::shared_ptr<Item>> item =
             ctxAction.item ? std::optional(ctxAction.item) : std::nullopt;
 

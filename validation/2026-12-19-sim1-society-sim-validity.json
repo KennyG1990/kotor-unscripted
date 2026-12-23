@@ -1,0 +1,354 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "SIM-1 (#610)",
+  "society_sim_snapshot": "KennyG1990/society-sim@e65ffdd",
+  "status": "VERIFIED_WITH_UPSTREAM_FINDINGS",
+  "capabilities_verified": [
+    "adjudication",
+    "affect",
+    "agreement",
+    "apprenticeship",
+    "autonomy",
+    "behavior",
+    "borrowedAssets",
+    "br1",
+    "br2",
+    "business",
+    "chronicle",
+    "coalition",
+    "command",
+    "commerce",
+    "commitment",
+    "comparison",
+    "contest",
+    "cooperation",
+    "covertMarket",
+    "crewProject",
+    "deception",
+    "decisionPacket",
+    "deliberation",
+    "deliveryEndpoints",
+    "deltaFeed",
+    "direction",
+    "discretionaryIntents",
+    "domain",
+    "epochCompaction",
+    "externalHelp",
+    "externalOffer",
+    "facility",
+    "forkSession",
+    "fundedDispatch",
+    "gossipDialogue",
+    "habitat",
+    "habitatCompaction",
+    "handoff",
+    "help",
+    "helpArbitration",
+    "household",
+    "identity",
+    "inclination",
+    "inspector",
+    "institution",
+    "instruction",
+    "journeyStop",
+    "lease",
+    "lifecycle",
+    "linkedAgreement",
+    "locklessCheckpointExport",
+    "mandate",
+    "marketDynamics",
+    "marketZone",
+    "multiHeirEstate",
+    "multiInputBom",
+    "needDelta",
+    "needReconciliation",
+    "norm",
+    "operationCancellation",
+    "operationEffects",
+    "passiveChange",
+    "preference",
+    "procedure",
+    "procedureProgress",
+    "process",
+    "procurement",
+    "progress",
+    "project",
+    "providerNegotiation",
+    "retirement",
+    "reusableCapacity",
+    "rivalry",
+    "routeLearning",
+    "runtimeLongevity",
+    "secretBallot",
+    "settlement",
+    "settlementNetwork",
+    "shortageDispatch",
+    "skillMastery",
+    "social",
+    "socialExchange",
+    "sourcedDialogue",
+    "stationaryCustody",
+    "succession",
+    "supplier",
+    "sustainedActivity",
+    "targetReconciliation",
+    "taxation",
+    "transientHazards",
+    "turnContext",
+    "utility",
+    "windowRelease",
+    "workday",
+    "workdayCommerceBridge",
+    "workshop"
+  ],
+  "scale_tiers": [
+    {
+      "actors": 16,
+      "ticks": 1000,
+      "advance_ms": {
+        "p50": 0.775,
+        "p95": 1.331,
+        "p99": 3.862,
+        "max": 43.393
+      },
+      "per_actor_poll_fanout_ms": {
+        "p50": 6.102,
+        "p95": 7.489,
+        "max": 41.521
+      },
+      "begin_save_ms": [
+        232.422,
+        11.721,
+        11.754
+      ],
+      "export_checkpoint_ms": [
+        13.358
+      ],
+      "checkpoint_bytes_by_tick": {
+        "100": 7489,
+        "500": 8464,
+        "1000": 7820
+      },
+      "actions_seen": [
+        "drink",
+        "forage",
+        "nap"
+      ],
+      "sustained_starts": 0,
+      "place_flips_observed": 308,
+      "starvation_ratio": 0.2408,
+      "epoch": {
+        "encoding": "br2",
+        "sequence": 4,
+        "foldedObservations": 0,
+        "foldedTransfers": 0,
+        "foldedUses": 0
+      }
+    },
+    {
+      "actors": 48,
+      "ticks": 120,
+      "advance_ms": {
+        "p50": 1.553,
+        "p95": 5.158,
+        "p99": 27.258,
+        "max": 40.698
+      },
+      "per_actor_poll_fanout_ms": {
+        "p50": 16.101,
+        "p95": 55.837,
+        "max": 55.837
+      },
+      "begin_save_ms": [
+        172.174,
+        22.956
+      ],
+      "export_checkpoint_ms": [
+        11.532
+      ],
+      "checkpoint_bytes_by_tick": {
+        "100": 19574,
+        "120": 20404
+      },
+      "actions_seen": [
+        "drink",
+        "forage",
+        "nap"
+      ],
+      "sustained_starts": 0,
+      "place_flips_observed": 164,
+      "starvation_ratio": 0.0718,
+      "epoch": {
+        "encoding": "br2",
+        "sequence": 3,
+        "foldedObservations": 0,
+        "foldedTransfers": 0,
+        "foldedUses": 0
+      }
+    },
+    {
+      "actors": 128,
+      "ticks": 120,
+      "advance_ms": {
+        "p50": 3.665,
+        "p95": 9.663,
+        "p99": 31.199,
+        "max": 45.351
+      },
+      "per_actor_poll_fanout_ms": {
+        "p50": 52.4,
+        "p95": 78.779,
+        "max": 78.779
+      },
+      "begin_save_ms": [
+        231.112,
+        17.761
+      ],
+      "export_checkpoint_ms": [
+        23.066
+      ],
+      "checkpoint_bytes_by_tick": {
+        "100": 46226,
+        "120": 56087
+      },
+      "actions_seen": [
+        "drink",
+        "forage",
+        "nap"
+      ],
+      "sustained_starts": 0,
+      "place_flips_observed": 132,
+      "starvation_ratio": 0.0486,
+      "epoch": {
+        "encoding": "br2",
+        "sequence": 3,
+        "foldedObservations": 0,
+        "foldedTransfers": 0,
+        "foldedUses": 0
+      }
+    }
+  ],
+  "mixed_handoff_and_sustained": {
+    "tick1_events": [
+      "act",
+      "sustainedStart"
+    ],
+    "due_return_requires_respond_execution": true,
+    "sustained_blocks_set_executor_until_released": true,
+    "stock_released_on_interrupted_step": true
+  },
+  "longevity_and_faults": {
+    "reconcile_calls": 400,
+    "hazard_cycles_beyond_256": 300,
+    "evicted_old_hazards": true,
+    "actor_sheltered_place": "site_den_0",
+    "sigkill_raises_unavailable_cleanly": true,
+    "epoch": {
+      "encoding": "br2",
+      "sequence": 0,
+      "foldedObservations": 0,
+      "foldedTransfers": 0,
+      "foldedUses": 0
+    }
+  },
+  "critical_scrutiny": {
+    "verified_strengths": [
+      "Sub-4ms p50 advanceAutonomy latency up to 128 actors (0.775ms at 16, 1.553ms at 48, 3.665ms at 128; 9.663ms p95 at 128).",
+      "Sprint A br2 checkpoint size stays bounded over 1,000 ticks for NeedDelta (400 reconcileNeedLevel calls) and evicted transient hazards (>256 open-ended hazard cycles; warm beginSave 11.7-22.9ms; lockless exportCheckpoint 11.5-23.1ms).",
+      "Mixed execution handoff preserves resource reservations across host interruption and releases stock cleanly on respondExecution(success=false).",
+      "Hazard awareness reliably shifts vulnerable actors onto sheltered sites (actor_sheltered_place=site_den_0)."
+    ],
+    "upstream_findings_and_limits": [
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/284",
+        "kind": "Bug",
+        "summary": "Multi-hop exploration starvation after sighting Retention expiration (AutonomyPlanning.cs:258-260,448,472-474): 12/16 actors stuck at hydration=0 by tick 500 (starvation_ratio=0.2408 over 1,000 ticks at default Retention=100) despite 120 unreserved water units 1-2 hops away because any trivial positive-utility plan on another need suppresses route==null exploration. Mitigated in adapter with retention=1000 while keeping validator.py at Retention=100."
+      },
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/285",
+        "kind": "Friction",
+        "summary": "SustainedActivities usedSustainedEvents (MaxSustainedEvents=32768 at SustainedActivities.cs:220,788,973,1291) lacks runtime compaction or BeginSave eviction, unlike NeedDelta/Hazards/WorkOrder in Sprint A."
+      },
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/286",
+        "kind": "Spec",
+        "summary": "Missing batch actor status RPC (autonomyStatuses / behaviorStatuses) or per-actor placement delta feed: per-actor polling costs 52.400ms p50 / 78.779ms p95 at 128 actors vs 3.665ms p50 advanceAutonomy (14.3x stdio IPC overhead)."
+      },
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/287",
+        "kind": "Friction",
+        "summary": "Atomic mixed-mode host preemption across active sustained occupancy (ExecutionHandoff.cs:55) and due host steps (ExecutionHandoff.cs:60-61), filed as complementary to #273/#282 cancelStep."
+      },
+      {
+        "issue": "https://github.com/KennyG1990/society-sim/issues/288",
+        "kind": "Spec",
+        "summary": "Optional declarative passive target replenishment metadata (regenUnits, regenIntervalTicks, regenCap) to avoid polling + manual reconcileTarget loops on renewable resource targets."
+      }
+    ]
+  },
+  "lane_boundary_audit": {
+    "wire_spy_forbidden_tokens": 0,
+    "cluster_db_mutated_on_corrupt_sim_checkpoint": false,
+    "upstream_issues_domain_neutral": true,
+    "notes": "Verified wire payloads contain only generic IDs/needs/resources/activities/sites; KotOR geometry, moveto, d20 combat, and cluster.db stay strictly inside kotor_player2."
+  },
+  "checks": {
+    "python_pytest": {
+      "passed": true,
+      "suites": [
+        "tests/test_society_sim.py",
+        "tests/test_config_economy_crafting_hardening.py",
+        "tests/test_mmo_config_and_dev_harness.py",
+        "tests/test_repo_path_hygiene.py",
+        "tests/test_spec_sheets.py"
+      ],
+      "tests_passed": 26,
+      "tests_failed": 0,
+      "duration_seconds": 16.0
+    },
+    "live_hidden_game_k1": {
+      "passed": true,
+      "zone": "danm14aa",
+      "pilot_zone_tat_m18aa_scope": "Unit/quarantine coverage in tests/test_society_sim.py; live hidden-game capture scoped to danm14aa.",
+      "checks_passed": 5,
+      "checks_failed": 0,
+      "initial_tick": 8,
+      "bound_actors": 6,
+      "ecology_moves_issued": 19,
+      "combat_handoff_target_mid": 236,
+      "handoffs_to_host": 1,
+      "owns_during_combat": false,
+      "casualty_hazards_raised": 1,
+      "paired_br2_reboot_tick_before": 16,
+      "paired_br2_reboot_tick_after_advance": 17,
+      "paired_br2_sha256_prefix": "d5974559e54ae0e7",
+      "forced_sigkill_degraded_cleanly": true,
+      "screenshots_inspected": [
+        "01_sim1_danm14aa_ecology.png (1280x720, non-black, danm14aa courtyard scene & UI)",
+        "02_sim1_danm14aa_combat_handoff.png (1280x720, non-black, real-time Kath Hound combat engagement)"
+      ],
+      "cleanup_junc_exists": false,
+      "stray_engine": 0,
+      "stray_dotnet_sim": 0
+    },
+    "cpp_engine_diff": "none (Python-only; society_sim_enabled defaults False across all presets)",
+    "independent_challenger": {
+      "status": "VERIFIED",
+      "rounds": 4,
+      "final_verdict": "PASS",
+      "blocking_findings": 0,
+      "remediated_rounds": [
+        "R1: fixed mid-boot subprocess leak, server tick/combat exception resilience, malformed/out-of-order client force-kill, and persisted open-ended hz_* TTL + evSeq across br2 restart.",
+        "R2: added sustained release in _handoff_to_sim for combat-interrupted actors at site_den_0 and orphan pair.json quarantine when world.sim is missing.",
+        "R3: isolated state_dir by shard_key (danm14aa#2 -> danm14aa_2) and added _checkpoint_lock_held + _is_lock_contention_error guards to protect live checkpoints."
+      ],
+      "non_blocking_notes": [
+        "ecology.py:_checkpoint_lock_held probes .lock sharing on Windows only; POSIX relies on _is_lock_contention_error unless fcntl.flock is added later.",
+        "client.py:_read_line reads _stderr_tail() without joining _stderr_thread on fast EOF exit.",
+        "ecology.py:_issue_move uses _last_move_at.get(mid, 0.0) (synthetic now<1.5 only) and client.py:resolve_cli_dll calls is_dir() before try/except OSError.",
+        "tests/test_society_sim.py exercises _is_lock_contention_error by inspection on Windows because _checkpoint_lock_held intercepts first."
+      ]
+    }
+  }
+}

@@ -3,11 +3,11 @@ id: COMBAT-5
 title: SW5e Luck and Leadership Feats (Lucky, Bountiful Luck, Inspiring Leader, Galvanizing Presence, Snappy Interjection, Fanatic)
 repo: kotor-unscripted
 milestone: v0.9.0-coop-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, d20, co-op, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/tacticalabilities.h,object/creature.h},src/libs/{game/{attack.cpp,d20/tacticalabilities.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/build.py; SW5e (sw5e.com), Player's Handbook: Customization Options, Feats (Lucky, Bountiful Luck, Inspiring Leader, Galvanizing Presence, Snappy Interjection, Fanatic, Promising Commander, Battle Scarred), as inspiration
 commits: -
-validation: Pending
+validation: Local verified (4313 GTests passed / 13 skipped, 0 failed; 92 focused; 60 10x-repeat; 83 pytest passed / 1 skipped; 2-client live 6/6 + 3 PNG frames; smoke free 32/32 & story 24/24; friend_seat 9/9); awaiting Ken review on #188
 ---
 
 # [COMBAT-5] SW5e Luck and Leadership Feats

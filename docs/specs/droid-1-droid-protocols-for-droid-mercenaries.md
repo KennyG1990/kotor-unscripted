@@ -5,9 +5,9 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, mercenaries, d20, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/{mmo_mercenaries.py,mmo_comlink.py,mmo_economy.py}; kotor-coop/engine/{src/libs/game/coopfree.cpp,src/libs/game/d20/k2feats.cpp}; SW5e (sw5e.com), Droid Customizations (parts and protocols), as inspiration
+source_ref: kotor-coop/kotor_player2/{mmo_mercenaries.py,mmo_comlink.py,mmo_economy.py}; kotor-coop/engine/{src/libs/game/coopfree.cpp,src/libs/game/object/creature.cpp,src/libs/game/d20/k2feats.cpp}; SW5e (sw5e.com), Droid Customizations (parts and protocols), as inspiration
 commits: -
-validation: Phase 1 (pure-Python DROID_PROTOCOLS, slot/plating/K2 gates, 16s Medic Interface pulse, Reflex feat 125, T3-V9 lieutenant support, Comlink Fit Protocols menu) VERIFIED (validation/2026-12-10-droid1-phase1-protocols-verification.json); Phase 2 C++ tune_npc [ac_bonus|-] awaits #155
+validation: Phase 1+2 VERIFIED (validation/2026-12-19-droid1-phase2-live-verification.json; 22 passed pytest, 1/1 C++ GTest, 3/3 live Combined+K1 tar_m02aa npc_status +1/+2/+3 Def & 16s Medic heal; Challenger R1 PASS)
 ---
 
 # [DROID-1] Droid Protocols for Droid Mercenaries
@@ -75,5 +75,12 @@ Verdict PARTIAL (SW5E-21).
 
 ## Validation
 
-- pytest: `tests/test_mercenary_squads.py` (`DroidProtocolTests`: slot rules, costs, 10% upkeep, eligibility, 16s Medic Interface vs 8s healer pulse, T3-V9 lieutenant fitting, K1 Reflex gating, Comlink 2-page Fit Protocols flow — **Phase 1 VERIFIED**, `validation/2026-12-10-droid1-phase1-protocols-verification.json`).
-- **Phase 2 (C++ `tune_npc` optional `[ac_bonus|-]` Defense multiplier & live `npc_status` probe):** Awaits `#155` C++ lane.
+- pytest (`Phase 1`): `tests/test_mercenary_squads.py` (`DroidProtocolTests`: slot rules, costs, 10% upkeep, eligibility, 16s Medic Interface vs 8s healer pulse, T3-V9 lieutenant fitting, K1 Reflex gating, Comlink 2-page Fit Protocols flow — `validation/2026-12-10-droid1-phase1-protocols-verification.json`).
+- **Phase 2 (`VERIFIED`, `validation/2026-12-19-droid1-phase2-live-verification.json`):**
+  - Wired `open_lieutenant_menu` -> `open_droid_protocol_menu` for `T3-V9` (`slicer`) with `admission.held` / `service_blocked` guard (`kotor_player2/mmo_comlink.py`) and `test_comlink_t3_lieutenant_fit_protocols_and_admission_guard` (`tests/test_mercenary_squads.py`).
+  - **Pytest (`22 passed, 0 failed, 0 skipped` in `7.56s`):** `tests/test_mercenary_squads.py`, `tests/test_mmo_economy_and_comlink.py`, `tests/test_repo_path_hygiene.py`, `tests/test_spec_sheets.py` (+ `tests/test_signature_lieutenant.py` `4 passed` by Challenger).
+  - **C++ GTest (`1 passed` in `5 ms`):** `CoopDedicatedSessionTest.krayt_layers_boss_margins_and_area_effects` verifying `tune_npc` `[ac_bonus|-]`, `Creature::getDefense()`, and `npc_status`.
+  - **Live Hidden-Game `tar_m02aa` (`3/3 passed`, `0` stray processes, `1280x720` droids screenshot visually inspected):**
+    - Combined (K1+K2): Czerka Heavy Enforcer unfitted `defense=22` (`defenseBonusTuned=0`) vs `Dura Plating Mk II` + `Reflex Protocol` (feat `125`) `defense=24` (`defenseBonusTuned=2`), `T3-V9` (`Dura Plating Mk I` + `Medic Interface`) `defense=23` (`defenseBonusTuned=1`), roster/vault isolation, 4-slot cap enforcement, live `sethp` `16s` Medic Interface heal pulse (`1 -> 6`, silent at `+10s`, heals again at `+17s`), clean `cluster.db`.
+    - K1-only: `Reflex Protocol` hidden/refused cleanly; `ranged` unfitted `defense=22` (`0`) vs `Dura Plating Mk III` `defense=25` (`3`).
+  - **Independent Challenger R1:** `VERDICT: PASS` (`0` blocking defects; 1 LOW follow-up note on `open_lieutenant_menu` static `Cost: 0 cr/hr` label).

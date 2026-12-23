@@ -25,17 +25,25 @@ namespace game {
 
 class HealEffect : public Effect {
 public:
-    HealEffect(int damageToHeal) :
+    HealEffect(int damageToHeal, int maxHeal = 0) :
         Effect(EffectType::Heal),
-        _damageToHeal(damageToHeal) {
+        _damageToHeal(damageToHeal),
+        _maxHeal(maxHeal) {
     }
+
+    int damageToHeal() const { return _damageToHeal; }
+    int maxHeal() const { return _maxHeal; }
 
     void applyTo(Object &object) override;
     /** Heals and tells the healed creature and the creator how much was restored. */
     bool onApply(Object &object, const EffectInstance &instance) override;
 
 private:
+    int resolveHealAmount(Object &object, uint32_t spellId) const;
+    void applyToWithSpellId(Object &object, uint32_t spellId);
+
     int _damageToHeal;
+    int _maxHeal {0};
 };
 
 } // namespace game

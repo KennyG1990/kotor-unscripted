@@ -38,6 +38,8 @@ SCHEMA = '''
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS branches (
     id INTEGER PRIMARY KEY, parent INTEGER, forked_at INTEGER, opened REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS fork_limits (
+    child INTEGER PRIMARY KEY, last_entry INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     branch INTEGER NOT NULL, played INTEGER NOT NULL, wall REAL NOT NULL,
@@ -131,7 +133,11 @@ class Record:
             self.last_played = played if rewound or self.last_played is None else max(self.last_played, played)
             return rewound
 
-    def fork(self, parent, played):
+    def last_entry(self):
+        with self.lock:
+            return self.db.execute('SELECT coalesce(max(id), 0) FROM entries').fetchone()[0]
+
+    def fork(self, parent, played, *, last_entry=None):
         """Begin a new branch of the journey from a point of another: what was written on `parent` up to that second
         of play is remembered on it, and nothing after. A save loaded is this (timeline.py). Returns the new branch."""
         with self.lock, self.db:
@@ -139,6 +145,8 @@ class Record:
                                      (int(parent), int(played), time.time()))
             self.branch = cursor.lastrowid
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('branch', ?)", (str(self.branch),))
+            if last_entry is not None:
+                self.db.execute('INSERT INTO fork_limits VALUES (?, ?)', (self.branch, int(last_entry)))
             self.last_played = int(played)
             return self.branch
 
@@ -213,13 +221,23 @@ class Record:
     def _visible(self):
         """SQL condition and parameters selecting the entries this point in the campaign can remember."""
         parts, params = [], []
-        for branch, limit in self.lineage():
-            if limit is None:
-                parts.append('branch = ?')
+        # Each child's save may cut its parent off partway through a played second.
+        # The restriction also applies to all older ancestors of that parent.
+        cutoff = None
+        with self.lock:
+            for branch, limit in self.lineage():
+                terms = ['branch = ?']
                 params.append(branch)
-            else:
-                parts.append('(branch = ? AND played <= ?)')
-                params += [branch, limit]
+                if limit is not None:
+                    terms.append('played <= ?')
+                    params.append(limit)
+                if cutoff is not None:
+                    terms.append('id <= ?')
+                    params.append(cutoff)
+                parts.append('(' + ' AND '.join(terms) + ')')
+                row = self.db.execute('SELECT last_entry FROM fork_limits WHERE child = ?', (branch,)).fetchone()
+                if row:
+                    cutoff = row[0] if cutoff is None else min(cutoff, row[0])
         return '(' + ' OR '.join(parts) + ')', params
 
     # Writing
@@ -323,7 +341,7 @@ class Record:
         if played_to is not None:
             extra += ' AND e.played <= ?'
             params.append(int(played_to))
-        where = where.replace('branch', 'e.branch').replace('played <=', 'e.played <=')
+        where = where.replace('branch', 'e.branch').replace('played <=', 'e.played <=').replace('id <=', 'e.id <=')
         with self.lock:
             if self.has_words:
                 match = ' OR '.join('"' + t.replace('"', '') + '"' for t in terms)
@@ -357,7 +375,7 @@ class Record:
         where, params = self._visible()
         with self.lock:
             if self.has_words:
-                where = where.replace('branch', 'e.branch').replace('played <=', 'e.played <=')
+                where = where.replace('branch', 'e.branch').replace('played <=', 'e.played <=').replace('id <=', 'e.id <=')
                 return self.db.execute(
                     f'SELECT COUNT(*) FROM words JOIN entries e ON e.id = words.rowid WHERE words MATCH ? AND {where}',
                     ['"' + word.replace('"', '') + '"'] + params).fetchone()[0]
@@ -399,7 +417,7 @@ class Record:
     def vectors(self, model):
         """(entry ids, list of vector bytes) for the visible entries indexed with this model."""
         where, params = self._visible()
-        where = where.replace('branch', 'e.branch').replace('played <=', 'e.played <=')
+        where = where.replace('branch', 'e.branch').replace('played <=', 'e.played <=').replace('id <=', 'e.id <=')
         with self.lock:
             rows = self.db.execute('SELECT v.entry, v.vector FROM vectors v JOIN entries e ON e.id = v.entry '
                                    'WHERE v.model = ? AND ' + where, [model] + params).fetchall()

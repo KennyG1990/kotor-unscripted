@@ -7,7 +7,8 @@ import re
 MODEL_SLUG_RE = re.compile(r'^[A-Za-z0-9_.:-]+/[A-Za-z0-9_.:-]+$')
 _SANDBOX_OP_NAME_RE = re.compile(r'^[A-Za-z0-9_]+$')
 
-DEFAULT_PROJECT_GAME_ID = '00000000-0000-4000-8000-000000000001'
+# Compatibility value for providers that do not require Player2 registration.
+DEFAULT_PROJECT_GAME_ID = '00000000-0000-0000-0000-000000000000'
 
 STARTER_KITS = {
     'soldier': (

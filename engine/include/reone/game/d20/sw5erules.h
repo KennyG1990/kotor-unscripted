@@ -19,13 +19,17 @@
 
 #include "../types.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace reone {
 
 namespace game {
+
+class Object;
 
 /**
  * COMBAT-2: the shared SW5e-to-d20 conversion layer. Pure rules, built once
@@ -51,7 +55,8 @@ Edge combineEdge(bool anyAdvantage, bool anyDisadvantage);
 /** Which d20 roll an edge applies to. */
 enum class RollKind {
     Attack,
-    Save
+    Save,
+    Skill
 };
 
 /**
@@ -98,6 +103,72 @@ using RandomIntFn = std::function<int(int, int)>;
  * randomInt(1, 20) always has (determinism and replay are unchanged).
  */
 D20Roll rollD20(Edge edge, const RandomIntFn &random = {});
+
+/** COMBAT-2: single-pass outcome modification on an attack or save roll. */
+enum class RollHookAction {
+    None,
+    Reroll,
+    AddBonus,
+    TurnOutcome,
+    ExtraDieKeepHigher,
+    ExtraDieKeepLower,
+};
+
+struct RollHookContext {
+    RollKind kind {RollKind::Attack};
+    const Object *roller {nullptr};
+    const Object *opponent {nullptr};
+    int savingThrow {0}; // 1 Fortitude, 2 Reflex, 3 Will (for RollKind::Save)
+    int d20 {0};
+    int modifier {0};
+    int targetNumber {0};
+    bool currentlyPassing {false};
+    int rerollCount {0};
+    bool criticalThreat {false};
+    bool hostileRoll {true};
+    int savingThrowType {0};
+    bool isFearSave {false};
+};
+
+struct RollHookDecision {
+    RollHookAction action {RollHookAction::None};
+    int bonus {0};
+    bool consume {false};
+    std::string tag;
+};
+
+struct RollHookResult {
+    D20Roll roll;
+    int bonus {0};
+    bool turnedOutcome {false};
+    bool hookApplied {false};
+    RollHookAction action {RollHookAction::None};
+    int originalKept {0};
+    int extraDie {0};
+    int appliedHookId {0};
+    bool consumed {false};
+    std::string tag;
+};
+
+using RollHookFn = std::function<RollHookDecision(const RollHookContext &)>;
+
+struct RegisteredRollHook {
+    int id {0};
+    RollHookFn fn;
+};
+
+/**
+ * Evaluates registered hooks in order against an initial d20 roll. At most
+ * one hook acts per roll: a reroll draws one fresh d20 (standing even if
+ * worse, and stopping immediately so a rerolled natural 1 cannot chain).
+ */
+RollHookResult applyRollHooks(const std::vector<RegisteredRollHook> &hooks,
+                              const D20Roll &initialRoll,
+                              const RollHookContext &context,
+                              const RandomIntFn &random = {});
+
+/** Combat-log formatting including any applied hook (shows both dice on reroll). */
+std::string describeD20WithHook(const RollHookResult &result);
 
 /** KotOR's save kinds, numbered as the NWScript SAVING_THROW_* constants. */
 enum class SaveKind {
@@ -189,6 +260,229 @@ void refillChargePools(std::vector<ChargePool> &pools, RestKind kind);
 bool spendCharges(ChargePool &pool, int count);
 const char *restKindName(RestKind kind);
 bool parseRestKind(const std::string &text, RestKind &kind);
+
+/**
+ * COMBAT-3: SW5e Fighter Combat Superiority tables (values above level 20
+ * stay at the level 20 row).
+ */
+constexpr char kSuperiorityPoolId[] = "superiority";
+constexpr float kArmedManeuverWindowSeconds = kRoundSeconds;
+constexpr float kDistractingBlowDurationSeconds = kUntilEndOfNextTurnSeconds;
+constexpr float kCommandersStrikeRangeMeters = 9.0f;
+constexpr float kSweepingRangeMeters = 1.5f;
+constexpr float kPenetratingRangeMeters = 4.5f;
+constexpr float kPushingDistanceMeters = 4.5f;
+constexpr float kMenacingDurationSeconds = kUntilEndOfNextTurnSeconds;
+
+int superiorityDieCount(int martialLevel);
+int superiorityDieSides(int martialLevel);
+int maneuversKnownLimit(int martialLevel);
+int rollSuperiorityDie(int martialLevel, const RandomIntFn &random = {});
+
+/**
+ * COMBAT-5: SW5e Luck and Leadership feats & shared crit/kill hook constants.
+ */
+constexpr char kLuckPoolId[] = "luck";
+constexpr char kGalvanizingPoolId[] = "galvanizing_presence";
+constexpr char kSnappyInterjectionPoolId[] = "snappy_interjection";
+constexpr int kLuckyMaxPoints = 3;
+constexpr float kBountifulLuckRangeMeters = 9.0f;
+constexpr float kBountifulLuckLockoutSeconds = kUntilEndOfNextTurnSeconds;
+constexpr float kInspiringLeaderRangeMeters = 9.0f;
+constexpr int kInspiringLeaderMaxTargets = 6;
+constexpr float kInspiringLeaderDurationSeconds = 600.0f;
+constexpr float kGalvanizingRangeMeters = 10.0f;
+constexpr float kSnappyInterjectionRangeMeters = 10.0f;
+constexpr float kFanaticTempHpRangeMeters = 9.0f;
+constexpr float kFanaticTempHpDurationSeconds = 60.0f;
+
+/**
+ * COMBAT-4: SW5e Fighting Styles, Masteries & Minimum Roll Threshold.
+ */
+enum class ArmorWeight {
+    None = 0,
+    Light,
+    Medium,
+    Heavy,
+};
+
+enum class StyleMarkKind {
+    None = 0,
+    Defense,
+    Equilibrium,
+};
+
+constexpr float kSnapshotRangeMeters = 9.0f;
+constexpr float kStyleMarkRangeMeters = 9.0f;
+constexpr float kStyleMarkDurationSeconds = 6.0f;
+constexpr float kDuelistFeintDurationSeconds = 6.0f;
+constexpr float kDefenseMasteryShoveMeters = 3.0f;
+
+int minimumDamageDieThreshold(int dieSides);
+
+/**
+ * FORCE-2: SW5e Co-op Force Powers (`Rescue`, `Share Life`,
+ * `Sense Shatterpoint`, `Reveal Shatterpoint`, `Beacon of Hope`).
+ */
+constexpr float kForce2ShortRangeMeters = 9.0f;
+constexpr float kForce2LongRangeMeters = 18.0f;
+constexpr float kRescueLandingRadiusMeters = 1.5f;
+constexpr float kSenseShatterpointSeconds = 6.0f;
+constexpr float kRevealShatterpointSeconds = 30.0f;
+constexpr float kBeaconOfHopeSeconds = 30.0f;
+constexpr int kShareLifeDiceCount = 4;
+constexpr int kShareLifeDieSides = 8;
+
+enum class ShatterpointKind {
+    None = 0,
+    Sense,
+    RevealFull,
+    RevealSaved,
+};
+
+struct ShareLifeResult {
+    int selfDamage {0};
+    int allyHeal {0};
+    int maxAllyHeal {0};
+};
+
+int rollShareLifeDamage(const RandomIntFn &random = {});
+ShareLifeResult computeShareLife(int casterCurrentHp, int rolled4d8);
+int maximizedHealAmount(int amount, int explicitMax = 0);
+
+/**
+ * FORCE-3: SW5e Guardian Auras for the Jedi Guardian line
+ * (Jedi Guardian, Jedi Weapon Master, Sith Marauder).
+ */
+constexpr float kGuardianAuraNearTierCapMeters = 65.0f;
+constexpr float kGuardianGuardCastRangeMeters = 18.0f;
+
+int guardianAurasKnownLimit(int guardianLevel);
+float guardianAuraRadiusMeters(int guardianLevel);
+int guardianConquestDamage(int guardianLevel);
+int guardianHatredDamageBonus(int chaMod);
+int guardianPresenceSaveBonus(int wisMod);
+int guardianVigorTempHp(int wisMod, int chaMod);
+
+/**
+ * FORCE-4: SW5e Force-Empowered Casting for the Jedi Consular line
+ * (Jedi Consular, Jedi Master, Sith Lord).
+ */
+constexpr float kDistantTouchRangeMeters = 9.0f;
+constexpr float kExtendedMinDurationSeconds = 30.0f;
+constexpr float kLingeringGraceSeconds = 6.0f;
+constexpr int kEmpowerDistantFp = 5;
+constexpr int kEmpowerExtendedFp = 5;
+constexpr int kEmpowerHeightenedFp = 15;
+constexpr int kEmpowerQuickenedFp = 10;
+constexpr int kEmpowerLingeringFp = 15;
+constexpr int kEmpowerRefocusedFp = 10;
+constexpr int kEmpowerSeekingFp = 10;
+
+int forceEmpowerOptionsKnownLimit(int consularLineLevel);
+int twinnedPowerSurchargeFp(int baseForcePoints, uint32_t pips);
+
+/**
+ * PROG-1: Non-Force Level 30-50 Class Capstones & SW5e Ability Capstone Feats.
+ */
+constexpr char kStrokeOfLuckPoolId[] = "stroke_of_luck";
+constexpr char kOverwhelmingPresencePoolId[] = "overwhelming_presence";
+constexpr int kClassCapstoneLevel = 30;
+constexpr int kFirstAbilityCapstoneLevel = 38;
+constexpr int kSecondAbilityCapstoneLevel = 45;
+constexpr int kAbilityCapstoneMinScore = 20;
+constexpr float kExaltedAwarenessRangeMeters = 18.0f;
+constexpr float kOverwhelmingPresenceRangeMeters = 9.0f;
+
+int abilityCapstoneFeatsLimit(int aggregateLevel);
+int unnaturalResilienceHealFloor(int aggregateLevel, int conModifier);
+
+/**
+ * COMBAT-6: SW5e Weapon-Focus Critical Riders and Class Improvements
+ * (Steady Aim, Channel for Force Points, Scout Second Wind).
+ */
+enum class WeaponFocusCritRider {
+    None = 0,
+    Sidearm,  // WeaponFocusBlaster (32): next attack anyone makes vs target within 6 s has Advantage
+    Rifle,    // WeaponFocusBlasterRifle (33): roll 1 extra weapon damage die (outside crit mult)
+    Heavy,    // WeaponFocusHeavyWeapons (35): add governing ability mod once (outside crit mult)
+    Blade,    // WeaponFocusMeleeWeapons (37): target's next attack within 6 s has Disadvantage
+    Crushing, // WeaponFocusSimpleWeapons (38): add Strength mod once (outside crit mult)
+};
+
+constexpr char kChannelForcePoolId[] = "channel_force";
+constexpr char kSecondWindPoolId[] = "second_wind";
+constexpr float kWeaponFocusRiderDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kSteadyAimDurationSeconds = kRoundSeconds;                     // 3.0f
+constexpr float kSteadyAimMoveWindowSeconds = kRoundSeconds;                   // 3.0f
+constexpr int kCombat6SteadyAimMinLevel = 3;
+constexpr int kCombat6ChannelForceMinLevel = 3;
+constexpr int kCombat6SecondWindMinLevel = 3;
+constexpr int kChannelForceSw5ePoints = 2; // pointsToForcePoints(2) = 10 FP
+constexpr int kSecondWindDieSides = 10;
+constexpr float kSecondWindTempHpDurationSeconds = 600.0f;
+
+WeaponFocusCritRider weaponFocusCritRider(FeatType focusFeat, bool isLightsaber);
+int rollSecondWindTempHp(int scoutLevel, const RandomIntFn &random = {});
+
+/**
+ * ORIGIN-1: SW5e Character Backgrounds for Persistent Galaxy origin skill proficiencies.
+ * Skill indices match SkillType 0..7 (ComputerUse..TreatInjury).
+ */
+constexpr int kMaxOriginSkills = 2;
+
+struct OriginBackgroundSpec {
+    const char *id;
+    uint8_t defaultSkillMask;
+    bool needsFreePick;
+};
+
+const OriginBackgroundSpec *findOriginBackground(std::string_view id);
+bool isKnownOriginBackground(std::string_view id);
+uint8_t defaultOriginSkillMask(std::string_view id);
+int countSkillMaskBits(uint8_t mask);
+int parseSkillIndex(std::string_view token);
+const char *canonicalSkillName(int index);
+bool parseOriginSkillMask(std::string_view csv, uint8_t &outMask);
+
+/**
+ * PROG-2: SW5e Destiny & Destiny Points constants.
+ * One point max per player character (no action, 6 s spend window, 1.5 m ally reach).
+ */
+constexpr float kDestinySpendWindowSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kDestinyFinalCooldownSeconds = kRoundSeconds;            // 3.0f
+constexpr float kDestinyAllyReachMeters = kMetersPerFiveFeet;            // 1.5f
+constexpr int kDestinyChannelSw5eForcePoints = 2;                        // pointsToForcePoints(2) = 10 FP
+
+/**
+ * ALIGN-1: SW5e Force Alignment Benevolence & Corruption Boons (gated on host option).
+ */
+enum class LightTier5Boon : uint8_t {
+    None = 0,
+    Lightbringer = 1, // +50 max FP (10 SW5e force points)
+    Protection = 2,   // Big hit (>=25% max HP) against ally within 9 m becomes 0 (short rest)
+    LayOnHands = 3,   // Action-bar row: ally within 9 m heals half its max HP (long rest)
+};
+
+enum class DarkTier5Boon : uint8_t {
+    None = 0,
+    Deathbringer = 1,        // +50 max FP (10 SW5e force points)
+    Invincibility = 2,       // Big hit (>=25% max HP) against self becomes 0 (short rest)
+    IrresistibleOffense = 3, // Your attacks ignore damage resistance effects
+    Recovery = 4,            // Action-bar row: self heals half max HP (long rest)
+    PowerMastery = 5,        // One known first-tier dark power costs 0 FP
+};
+
+constexpr float kAlignBoonRangeMeters = 9.0f;
+constexpr int kAlignRerollForcePoints = 1 * kForcePointsPerPoint; // 5 FP
+constexpr int kAlignBenevolence1PersuadeBonus = 2;
+constexpr int kAlignTier5BonusForcePoints = 10 * kForcePointsPerPoint; // 50 FP
+constexpr int kAlignBigHitNumerator = 1;
+constexpr int kAlignBigHitDenominator = 4; // >= 25% of target max HP
+constexpr char kAlignProtectionPoolId[] = "align_protection";
+constexpr char kAlignInvincibilityPoolId[] = "align_invincibility";
+constexpr char kAlignLayOnHandsPoolId[] = "align_lay_on_hands";
+constexpr char kAlignRecoveryPoolId[] = "align_recovery";
 
 } // namespace sw5e
 

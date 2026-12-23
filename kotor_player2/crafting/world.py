@@ -101,13 +101,18 @@ def sync_zone_harvesters(daemon) -> list[dict]:
         daemon.zone_harvesters = existing
     spawned: list[dict] = []
     with mgr.lock:
-        mgr._load_unlocked()
+        if not mgr._load_background_unlocked():
+            return []
         changed = False
         for h in mgr.data.get('harvesters') or ():
             if str(h.get('zone_id') or '').lower() != zid:
                 continue
             hid = str(h.get('harvester_id') or '')
             if hid in existing and int(existing[hid].get('id') or 0) > 0:
+                # A prior spawn can be live even if its metadata save conflicted.
+                if h.get('obj_id') != existing[hid]['id']:
+                    h['obj_id'] = existing[hid]['id']
+                    changed = True
                 continue
             pos = tuple(float(v) for v in (h.get('pos') or (0.0, 0.0, 0.0)))
             role = f'craft_harv_{hid}'
@@ -122,7 +127,7 @@ def sync_zone_harvesters(daemon) -> list[dict]:
                 spawned.append(rec)
                 changed = True
         if changed:
-            mgr._save_unlocked()
+            mgr._save_background_unlocked()
     return spawned
 
 

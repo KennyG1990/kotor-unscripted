@@ -22,6 +22,8 @@
 #include "reone/resource/strings.h"
 
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/empower.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/twodautil.h"
 
 using namespace reone::resource;
@@ -352,6 +354,32 @@ void CreatureClass::loadFeatListValues(const std::string &featsPrefix) {
     for (const auto &[priority, feat] : recommended) {
         _recommendedFeats.push_back(feat);
     }
+    if (feats && tactical_abilities::isGuardianLineClass(_type)) {
+        for (int row = tactical_abilities::kFirstGuardianAuraFeat;
+             row <= tactical_abilities::kLastGuardianAuraFeat && row < feats->getRowCount();
+             ++row) {
+            if (feats->getString(row, "label").rfind("SW_AURA_", 0) == 0) {
+                auto auraFeat = static_cast<FeatType>(row);
+                auto it = _featListValues.find(auraFeat);
+                if (it == _featListValues.end() || it->second == 4) {
+                    _featListValues[auraFeat] = 1;
+                }
+            }
+        }
+    }
+    if (feats && empower::isConsularLineClass(_type)) {
+        for (int row = empower::kFirstEmpowerFeat;
+             row <= empower::kLastEmpowerFeat && row < feats->getRowCount();
+             ++row) {
+            if (feats->getString(row, "label").rfind("SW_FEAT_EMPOWER_", 0) == 0) {
+                auto empowerFeat = static_cast<FeatType>(row);
+                auto it = _featListValues.find(empowerFeat);
+                if (it == _featListValues.end() || it->second == 4) {
+                    _featListValues[empowerFeat] = 1;
+                }
+            }
+        }
+    }
 }
 
 std::vector<FeatType> CreatureClass::getGrantedFeats(int classLevel) const {
@@ -429,18 +457,34 @@ bool CreatureClass::isClassSkill(SkillType skill) const {
 
 const SavingThrows &CreatureClass::getSavingThrows(int level) const {
     auto maybeThrows = _savingThrowsByLevel.find(level);
-    if (maybeThrows == _savingThrowsByLevel.end()) {
-        throw std::logic_error("Saving throws not found for level " + std::to_string(level));
+    if (maybeThrows != _savingThrowsByLevel.end()) {
+        return maybeThrows->second;
     }
-    return maybeThrows->second;
+    if (level > 0 && !_savingThrowsByLevel.empty()) {
+        int bestLevel = -1;
+        auto bestIt = _savingThrowsByLevel.end();
+        for (auto it = _savingThrowsByLevel.begin(); it != _savingThrowsByLevel.end(); ++it) {
+            if (it->first <= level && it->first > bestLevel) {
+                bestLevel = it->first;
+                bestIt = it;
+            }
+        }
+        if (bestIt != _savingThrowsByLevel.end()) {
+            return bestIt->second;
+        }
+    }
+    throw std::logic_error("Saving throws not found for level " + std::to_string(level));
 }
 
 int CreatureClass::getAttackBonus(int level) const {
     if (level == 0) {
         return 0; // a freshly added multiclass has no levels yet
     }
-    if (level < 1 || level > static_cast<int>(_attackBonuses.size())) {
+    if (level < 1 || _attackBonuses.empty()) {
         throw std::out_of_range(str(boost::format("Level out of range: %d/%d") % level % static_cast<int>(_attackBonuses.size())));
+    }
+    if (level > static_cast<int>(_attackBonuses.size())) {
+        return _attackBonuses.back();
     }
     return _attackBonuses[level - 1];
 }

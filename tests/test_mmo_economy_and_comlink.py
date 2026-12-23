@@ -34,6 +34,7 @@ class _EconomyFakeHost:
         self.clients = list(clients or [])
         self.chat_inbox = []
         self.say_log = []
+        self.vendor_receipts = {}
         self.wallets = {}   # pname -> int
         self.bags = {}      # pname -> list[dict(resref, name, stack, equipped, slot)]
         self.levels = {}    # pname -> int
@@ -81,6 +82,15 @@ class _EconomyFakeHost:
             self.chat_inbox.clear()
             return {'output': lines}
         if s.startswith('coopsandbox '):
+            parts = s.split()
+            if parts[1] == 'vault_export':
+                name = parts[2]
+                data = json.dumps([self.wallets[name], self.bags[name]]).encode()
+                record = dict(name=name, token='123', b64=base64.b64encode(data).decode())
+                return dict(ok=True, output=[json.dumps(dict(ok=True, players=[record]))])
+            if parts[1] == 'vendor_credits' or (parts[1] == 'inventory' and parts[3:] == ['vendor']):
+                from vendor_host import vendor_command
+                return vendor_command(self, parts)
             payload = self.json(s)
             return {'ok': True, 'output': [json.dumps(payload)]}
         return {'ok': True}
@@ -97,6 +107,20 @@ class _EconomyFakeHost:
         if parts[:1] != ['coopsandbox'] or len(parts) < 2:
             return {}
         op = parts[1]
+        if op == 'party' and parts[2] in ('set', 'clear') or op == 'pvp' and parts[2] == 'peace':
+            target = self._find_client(parts[-1])
+            if not target:
+                payload = dict(ok=False)
+            elif op == 'pvp':
+                payload = dict(ok=True, cleared=target['name'])
+            elif parts[2] == 'set':
+                payload = dict(ok=True, party_id=int(parts[3]), members=[target['name']])
+            else:
+                payload = dict(ok=True, party_id=0, player=target['name'])
+            return payload
+        if op == 'phase' and parts[2] == 'set':
+            target = self._find_client(parts[3])
+            return dict(ok=True, player=target['name'], phase_id=int(parts[4])) if target else dict(ok=False)
         if op == 'chat_poll':
             msgs = list(self.chat_inbox)
             self.chat_inbox.clear()
@@ -112,7 +136,8 @@ class _EconomyFakeHost:
             if not c:
                 raise RuntimeError('no such player')
             pn = c['name']
-            return {'ok': True, 'guest': pn, 'credits': self.wallets[pn], 'items': list(self.bags[pn])}
+            return dict(ok=True, guest=pn, credits=self.wallets[pn], items=list(self.bags[pn]),
+                        **(dict(bankItems=True, clientId=c['id']) if parts[3:] == ['bank'] else {}))
         if op == 'grant':
             c = self._find_client(parts[2])
             if not c:
@@ -149,11 +174,15 @@ class _EconomyFakeHost:
                 'name': str(spec.get('name') or spec.get('resref') or ''),
                 'craftId': str(spec.get('craft_id') or ''),
                 'makerMark': str(spec.get('maker_mark') or ''),
+                'durability': spec.get('durability', 100),
+                'craftFlags': spec.get('flags', 0),
+                'customProps': spec.get('props', []),
                 'stack': 1,
                 'equipped': False,
                 'slot': 255,
             })
-            return {'ok': True}
+            return dict(ok=True, guest=pn, resref=spec['resref'], craftId=spec['craft_id'],
+                        durability=spec.get('durability', 100))
         if op == 'take_item':
             c = self._find_client(parts[2])
             if not c:
@@ -162,7 +191,7 @@ class _EconomyFakeHost:
             rr = parts[3].strip().lower()
             qty = int(parts[4]) if len(parts) > 4 else 1
             cid_req = parts[5].strip() if len(parts) > 5 else ''
-            if cid_req:
+            if cid_req and cid_req != '-':
                 removed = 0
                 new_bag = []
                 for it in self.bags[pn]:
@@ -173,7 +202,7 @@ class _EconomyFakeHost:
                 if removed < qty:
                     raise RuntimeError(f"insufficient craftId '{cid_req}'")
                 self.bags[pn] = new_bag
-                return {'ok': True, 'guest': pn, 'resref': rr, 'removed': removed}
+                return {'ok': True, 'guest': pn, 'resref': rr, 'craftId': cid_req, 'removed': removed}
             bag_total = sum(
                 int(it.get('stack') or 1)
                 for it in self.bags[pn]
@@ -447,7 +476,7 @@ class EconomyAndComlinkTests(unittest.TestCase):
                 }
                 daemon.craft_mgr._save_unlocked()
             host.bags['Revan'].append({
-                'resref': 'g_w_vbroswrd01', 'name': 'Élan—Blade', 'craftId': 'cr0099', 'stack': 1, 'equipped': False,
+                'resref': 'g_w_vbroswrd01', 'name': 'Élan—Blade', 'craftId': 'cr0099', 'durability': 100, 'craftFlags': 0, 'stack': 1, 'equipped': False,
             })
             host.bags['Revan'].append({
                 'resref': 'g_w_vbroswrd01', 'name': 'Plain Vibroblade', 'stack': 1, 'equipped': False,

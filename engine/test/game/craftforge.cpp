@@ -12,17 +12,25 @@
 
 #include "../fixtures/engine.h"
 
+#include "reone/game/action/equipitem.h"
 #include "reone/game/attack.h"
 #include "reone/game/coopprogress.h"
+#include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/skill.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/effect/damageresistance.h"
 #include "reone/game/effect/forceresistanceincrease.h"
 #include "reone/game/effect/immunity.h"
+#include "reone/game/equipmentoperation.h"
+#include "reone/game/equipmentrules.h"
 #include "reone/game/game.h"
 #include "reone/game/itemdescription.h"
 #include "reone/game/object/area.h"
 #include "reone/game/object/creature.h"
 #include "reone/game/object/item.h"
+#include "reone/game/object/placeable.h"
+#include "reone/game/object/store.h"
+#include "reone/game/storesession.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/gff.h"
 
@@ -34,6 +42,9 @@ using namespace testing;
 namespace {
 
 constexpr int kArmour = 1;
+constexpr int kImplant = 2;
+constexpr int kRobes = 3;
+constexpr int kImplantNoAcEnchant = 4;
 constexpr int kLightsaber = 8;
 
 std::shared_ptr<TwoDA> makeCraftTable(
@@ -60,16 +71,16 @@ protected:
             .Times(AnyNumber())
             .WillRepeatedly(Return(makeCraftTable(
                 {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
-                 "baseac", "dexbonus", "numdice", "dietoroll", "damageflags", "critthreat", "crithitmult"},
-                {{"0x00010", "w_vbro", "1", "1", "0", "0", "", "", "1", "10", "8", "2", "2"},
-                 {"0x00002", "a_class6", "1", "", "", "1", "6", "2", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0", "", "1", "", "", "0", "", "", "", "", "", "", ""},
-                 {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "2", "8", "128", "2", "2"}})));
+                 "baseac", "dexbonus", "ac_enchant", "numdice", "dietoroll", "damageflags", "critthreat", "crithitmult", "reqfeat0"},
+                {{"0x00010", "w_vbro", "1", "1", "0", "0", "", "", "-1", "1", "10", "8", "2", "2", ""},
+                 {"0x00002", "a_class6", "1", "", "", "1", "6", "2", "2", "", "", "", "", "", ""},
+                 {"0x00200", "i_implant", "1", "", "", "0", "", "", "0", "", "", "", "", "", "15"},
+                 {"0x00002", "a_robes", "1", "", "", "0", "1", "8", "2", "", "", "", "", "", ""},
+                 {"0x00200", "i_imp_noac", "1", "", "", "0", "", "", "", "", "", "", "", "", "15"},
+                 {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "-1", "2", "8", "128", "2", "2", ""}})));
 
         std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
         costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
@@ -464,4 +475,487 @@ TEST_F(CraftForgeTest, damage_vulnerability_tooltip_formats_percentage_instead_o
     EXPECT_NE(std::string::npos, lines.find("Damage Vulnerability: Energy 50%")) << lines;
     EXPECT_EQ(std::string::npos, lines.find("Damage Vulnerability: Energy 4")) << lines;
     EXPECT_EQ(std::string::npos, lines.find("Damage Vulnerability: Energy 1\n")) << lines;
+}
+
+TEST_F(CraftForgeTest, gear2_save_edge_matching_cancellation_and_attenuation) {
+    auto wearer = addCreature();
+    auto implant = makeBaseItem(kImplant, "gear2_save_edge_imp");
+
+    Item::PropertyEntry disIon;
+    disIon.chanceAppear = 100;
+    disIon.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    disIon.paramTable = 1;
+    disIon.subtype = static_cast<uint16_t>(SavingThrowType::Ion);
+    disIon.costValue = Item::kSaveEdgeDisadvantage;
+
+    Item::PropertyEntry advFort;
+    advFort.chanceAppear = 100;
+    advFort.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    advFort.paramTable = 0;
+    advFort.subtype = 1; // Fortitude
+    advFort.costValue = Item::kSaveEdgeAdvantage;
+
+    Item::PropertyEntry advForce;
+    advForce.chanceAppear = 100;
+    advForce.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    advForce.paramTable = 1;
+    advForce.subtype = static_cast<uint16_t>(SavingThrowType::ForcePower);
+    advForce.costValue = Item::kSaveEdgeAdvantage;
+
+    implant->setCraftMetadata(
+        "cr_gear2_1",
+        "Bio-Optic Neural Implant",
+        "Forged by T3",
+        Item::kCraftFlagMasterwork,
+        100,
+        {disIon, advFort, advForce});
+    ASSERT_TRUE(wearer->equip(InventorySlots::implant, implant));
+
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    EXPECT_EQ(sw5e::Edge::Advantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Poison))
+        << "vs_ion must not bleed into non-ion Fortitude saves";
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Fire));
+    auto mixedSources = wearer->edgeSourcesFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Ion);
+    EXPECT_TRUE(mixedSources.advantage);
+    EXPECT_TRUE(mixedSources.disadvantage);
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Ion))
+        << "advantage on Fortitude and disadvantage vs Ion cancel";
+    EXPECT_EQ(sw5e::Edge::Advantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::ForcePower));
+
+    // Dual _edgeGrants on RollKind::Save preserve separate adv/dis sources until final collapse.
+    wearer->grantEdge(sw5e::RollKind::Save, sw5e::Edge::Advantage, 10.0f);
+    wearer->grantEdge(sw5e::RollKind::Save, sw5e::Edge::Disadvantage, 10.0f);
+    auto grantSources = wearer->edgeSourcesFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Fire);
+    EXPECT_TRUE(grantSources.advantage);
+    EXPECT_TRUE(grantSources.disadvantage);
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Fire));
+    wearer->clearEdgeGrants();
+
+    // Attenuation (< 20 durability) preserves dis vs_ion while attenuating adv perks.
+    implant->setCraftDurability(10);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Poison));
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::ForcePower));
+}
+
+TEST_F(CraftForgeTest, gear2_unarmoured_subdermal_suppression_tooltip_evasion_and_feat_gate) {
+    auto wearer = addCreature();
+    auto implant = makeBaseItem(kImplant, "gear2_sub_imp");
+    auto robes = makeBaseItem(kRobes, "gear2_robes");
+
+    EXPECT_EQ(EquipmentCandidateReason::MissingRequiredFeat, getItemUseRestriction(*wearer, *implant));
+    wearer->attributes().addFeat(FeatType::ImplantLevel2);
+    EXPECT_EQ(EquipmentCandidateReason::None, getItemUseRestriction(*wearer, *implant));
+
+    Item::PropertyEntry disIon;
+    disIon.chanceAppear = 100;
+    disIon.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    disIon.paramTable = 1;
+    disIon.subtype = static_cast<uint16_t>(SavingThrowType::Ion);
+    disIon.costValue = Item::kSaveEdgeDisadvantage;
+
+    Item::PropertyEntry advFort;
+    advFort.chanceAppear = 100;
+    advFort.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    advFort.paramTable = 0;
+    advFort.subtype = 1;
+    advFort.costValue = Item::kSaveEdgeAdvantage;
+
+    Item::PropertyEntry ac3;
+    ac3.chanceAppear = 100;
+    ac3.propertyName = static_cast<uint16_t>(ItemProperty::AcBonus);
+    ac3.costTable = 1;
+    ac3.costValue = 3;
+
+    Item::PropertyEntry str1;
+    str1.chanceAppear = 100;
+    str1.propertyName = static_cast<uint16_t>(ItemProperty::AbilityBonus);
+    str1.subtype = static_cast<uint16_t>(Ability::Strength);
+    str1.costTable = 1;
+    str1.costValue = 1;
+
+    Item::PropertyEntry evasion;
+    evasion.chanceAppear = 100;
+    evasion.propertyName = static_cast<uint16_t>(ItemProperty::BonusFeat);
+    evasion.subtype = static_cast<uint16_t>(FeatType::Evasion);
+
+    implant->setCraftMetadata(
+        "cr_gear2_sub",
+        "Subdermal Reflex Lattice",
+        "Forged by Vex",
+        Item::kCraftFlagUnarmouredOnly | Item::kCraftFlagMasterwork,
+        100,
+        {disIon, advFort, ac3, str1, evasion});
+
+    const int baseDefense = wearer->getDefense();
+    const int baseStr = wearer->attributes().strength();
+    ASSERT_TRUE(wearer->equip(InventorySlots::implant, implant));
+    EXPECT_FALSE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 3, wearer->getDefense());
+    EXPECT_EQ(baseStr + 1, wearer->getEffectiveAbilityScore(Ability::Strength));
+    EXPECT_TRUE(wearer->hasEffectiveFeat(FeatType::Evasion));
+    EXPECT_TRUE(k2feats::hasEvasion([&](FeatType f) { return wearer->hasEffectiveFeat(f); }));
+    EXPECT_EQ(0, k2feats::reflexAdjustedDamage(40, true, true));
+
+    std::string unarmouredDesc = joinItemDescriptionLines(buildItemDescriptionLines(*implant, _engine.services()));
+    EXPECT_NE(std::string::npos, unarmouredDesc.find("Subdermal Armor: Active only without body armor")) << unarmouredDesc;
+    EXPECT_EQ(std::string::npos, unarmouredDesc.find("Suppressed while body slot filled")) << unarmouredDesc;
+    EXPECT_NE(std::string::npos, unarmouredDesc.find("Disadvantage on Saves vs. Ion")) << unarmouredDesc;
+    EXPECT_NE(std::string::npos, unarmouredDesc.find("Advantage on Fortitude Saves")) << unarmouredDesc;
+
+    // Equipping even 1-AC robes fills InventorySlots::body and suppresses subdermal AC while keeping STR/SaveEdge/Evasion.
+    ASSERT_TRUE(wearer->equip(InventorySlots::body, robes));
+    EXPECT_TRUE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1, wearer->getDefense());
+    EXPECT_EQ(baseStr + 1, wearer->getEffectiveAbilityScore(Ability::Strength));
+    EXPECT_TRUE(wearer->hasEffectiveFeat(FeatType::Evasion));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+
+    std::string armouredDesc = joinItemDescriptionLines(buildItemDescriptionLines(*implant, _engine.services()));
+    EXPECT_NE(std::string::npos, armouredDesc.find("Suppressed while body slot filled: +3 Defense")) << armouredDesc;
+
+    // Invalid SaveEdge costValue renders neither Advantage nor Disadvantage.
+    Item::PropertyEntry badSaveEdge;
+    badSaveEdge.chanceAppear = 100;
+    badSaveEdge.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+    badSaveEdge.paramTable = 0;
+    badSaveEdge.subtype = 0;
+    badSaveEdge.costValue = 99;
+    auto badEdgeItem = makeBaseItem(kImplant, "gear2_bad_save_edge");
+    badEdgeItem->setCraftMetadata("cr_bad_se", "Bad Edge", "", 0, 100, {badSaveEdge});
+    std::string badEdgeDesc = joinItemDescriptionLines(buildItemDescriptionLines(*badEdgeItem, _engine.services()));
+    EXPECT_EQ(std::string::npos, badEdgeDesc.find("Advantage on")) << badEdgeDesc;
+    EXPECT_EQ(std::string::npos, badEdgeDesc.find("Disadvantage on")) << badEdgeDesc;
+
+    // replaceEquipment on body keeps suppression active; replaceEquipment on implant swaps suppression cleanly.
+    auto robes2 = makeBaseItem(kRobes, "gear2_robes2");
+    ASSERT_TRUE(wearer->replaceEquipment(InventorySlots::body, robes2, *wearer));
+    EXPECT_TRUE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1, wearer->getDefense());
+
+    auto implant2 = makeBaseItem(kImplantNoAcEnchant, "gear2_sub_imp2");
+    implant2->setCraftMetadata(
+        "cr_gear2_sub2",
+        "Fallback AC Implant",
+        "",
+        Item::kCraftFlagUnarmouredOnly,
+        100,
+        {disIon, advFort, ac3});
+    ASSERT_TRUE(wearer->replaceEquipment(InventorySlots::implant, implant2, *wearer));
+    EXPECT_FALSE(implant->isUnarmouredSuppressed());
+    EXPECT_TRUE(implant2->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1, wearer->getDefense());
+
+    // Taking off robes enables ACBonus::Invalid -> ACBonus::Dodge fallback (+3 Defense).
+    ASSERT_TRUE(wearer->takeEquippedItem(robes2));
+    EXPECT_FALSE(implant2->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 3, wearer->getDefense());
+
+    // Attenuation (< 20 durability) on unarmoured-only implant disables +3 Defense & advFort, preserves disIon.
+    implant2->setCraftDurability(10);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(baseDefense, wearer->getDefense());
+    EXPECT_EQ(sw5e::Edge::None, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::Poison));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, wearer->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+    EXPECT_NE(std::string::npos,
+              joinItemDescriptionLines(buildItemDescriptionLines(*implant2, _engine.services())).find("(Worn"));
+
+    // Clearing kCraftFlagUnarmouredOnly via setCraftMetadata resets _unarmouredSuppressed immediately.
+    bool removedBagItem = false;
+    ASSERT_TRUE(wearer->removeItem(robes, removedBagItem));
+    ASSERT_TRUE(wearer->equip(InventorySlots::body, robes));
+    EXPECT_TRUE(implant2->isUnarmouredSuppressed());
+    implant2->setCraftMetadata("cr_gear2_sub2", "No Longer Unarmoured", "", 0, 100, {ac3});
+    wearer->refreshEquippedItems();
+    EXPECT_FALSE(implant2->isUnarmouredOnly());
+    EXPECT_FALSE(implant2->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 1 + 3, wearer->getDefense());
+
+    // Cloning a suppressed implant clears suppression cleanly.
+    ASSERT_TRUE(wearer->removeItem(implant, removedBagItem));
+    ASSERT_TRUE(wearer->replaceEquipment(InventorySlots::implant, implant, *wearer));
+    EXPECT_TRUE(implant->isUnarmouredSuppressed());
+    auto cloned = _game->newItem();
+    cloned->clone(*implant);
+    EXPECT_FALSE(cloned->isUnarmouredSuppressed());
+
+    // Taking off robes restores subdermal +3 immediately.
+    ASSERT_TRUE(wearer->takeEquippedItem(robes));
+    EXPECT_FALSE(implant->isUnarmouredSuppressed());
+    EXPECT_EQ(baseDefense + 3, wearer->getDefense());
+}
+
+TEST_F(CraftForgeTest, gear3_unattuned_item_suppresses_positive_props_preserves_base_and_drawbacks_and_tooltip) {
+    auto wearer = addCreature();
+    wearer->attributes().addFeat(FeatType::WeaponProficiencyLightsaber);
+
+    auto saber = makeBaseItem(kLightsaber, "gear3_keyed_saber");
+    std::vector<Item::PropertyEntry> props;
+
+    Item::PropertyEntry tough;
+    tough.chanceAppear = 100;
+    tough.propertyName = static_cast<uint16_t>(ItemProperty::BonusFeat);
+    tough.subtype = static_cast<uint16_t>(FeatType::Toughness);
+    props.push_back(tough);
+
+    Item::PropertyEntry atk;
+    atk.chanceAppear = 100;
+    atk.propertyName = static_cast<uint16_t>(ItemProperty::AttackBonus);
+    atk.costTable = 1;
+    atk.costValue = 3;
+    props.push_back(atk);
+
+    Item::PropertyEntry acDown;
+    acDown.chanceAppear = 100;
+    acDown.propertyName = static_cast<uint16_t>(ItemProperty::DecreasedAc);
+    acDown.costTable = 12;
+    acDown.costValue = 2;
+    props.push_back(acDown);
+
+    saber->setCraftMetadata(
+        "cr_gear3_1",
+        "Keyed Corrupted Saber",
+        "Forged by Vex - Q900",
+        Item::kCraftFlagMasterwork | Item::kCraftFlagCorrupted | Item::kCraftFlagRequiresAttunement,
+        100,
+        std::move(props));
+
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightWeapon, saber));
+    EXPECT_TRUE(saber->requiresAttunement());
+    EXPECT_FALSE(saber->isAttuned());
+    EXPECT_TRUE(saber->isUnattuned());
+    EXPECT_FALSE(saber->isDurabilityAttenuated());
+    EXPECT_TRUE(saber->isAttenuated());
+    EXPECT_FALSE(wearer->hasEffectiveFeat(FeatType::Toughness)) << "unkeyed item suppresses positive feat";
+    EXPECT_EQ(2, saber->numDice()) << "base weapon dice stay active";
+    EXPECT_EQ(8, saber->dieToRoll());
+    ASSERT_EQ(1u, saber->properties().size()) << "drawback property stays active while unkeyed";
+    EXPECT_EQ(static_cast<uint16_t>(ItemProperty::DecreasedAc), saber->properties()[0].propertyName);
+
+    const std::string unkeyedDesc = joinItemDescriptionLines(buildItemDescriptionLines(*saber, _engine.services()));
+    EXPECT_NE(std::string::npos, unkeyedDesc.find("Keyed Gear: Unkeyed (Craft Bonuses Suppressed)")) << unkeyedDesc;
+    EXPECT_NE(std::string::npos, unkeyedDesc.find("Condition: 100/100")) << unkeyedDesc;
+    EXPECT_EQ(std::string::npos, unkeyedDesc.find("Worn")) << unkeyedDesc;
+
+    saber->setCraftAttuned(true);
+    wearer->refreshEquippedItems();
+    EXPECT_TRUE(saber->isAttuned());
+    EXPECT_FALSE(saber->isUnattuned());
+    EXPECT_FALSE(saber->isAttenuated());
+    EXPECT_TRUE(wearer->hasEffectiveFeat(FeatType::Toughness));
+    const std::string keyedDesc = joinItemDescriptionLines(buildItemDescriptionLines(*saber, _engine.services()));
+    EXPECT_NE(std::string::npos, keyedDesc.find("Keyed Gear: Keyed (Full Power)")) << keyedDesc;
+
+    // Durability < 20 still attenuates a keyed item without clearing its keyed bit.
+    saber->setCraftDurability(15);
+    wearer->refreshEquippedItems();
+    EXPECT_TRUE(saber->isAttuned());
+    EXPECT_TRUE(saber->isDurabilityAttenuated());
+    EXPECT_TRUE(saber->isAttenuated());
+    EXPECT_FALSE(wearer->hasEffectiveFeat(FeatType::Toughness));
+    const std::string wornKeyedDesc = joinItemDescriptionLines(buildItemDescriptionLines(*saber, _engine.services()));
+    EXPECT_NE(std::string::npos, wornKeyedDesc.find("Keyed Gear: Keyed (Craft Bonuses Attenuated - Repair Required)")) << wornKeyedDesc;
+    EXPECT_NE(std::string::npos, wornKeyedDesc.find("Condition: 15/100 (Worn - Craft Bonuses Attenuated)")) << wornKeyedDesc;
+
+    // Repairing restores power while keyed, and unkeying suppresses again.
+    saber->setCraftDurability(100);
+    wearer->refreshEquippedItems();
+    EXPECT_FALSE(saber->isAttenuated());
+    EXPECT_TRUE(wearer->hasEffectiveFeat(FeatType::Toughness));
+
+    saber->setCraftAttuned(false);
+    wearer->refreshEquippedItems();
+    EXPECT_FALSE(saber->isAttuned());
+    EXPECT_TRUE(saber->isAttenuated());
+    EXPECT_FALSE(wearer->hasEffectiveFeat(FeatType::Toughness));
+
+    // Normal forged item without kCraftFlagRequiresAttunement ignores setCraftAttuned(true).
+    auto normalSaber = makeBaseItem(kLightsaber, "gear3_normal_saber");
+    normalSaber->setCraftMetadata("cr_gear3_norm", "Plain Saber", "Forged by Vex", Item::kCraftFlagMasterwork, 100, {});
+    normalSaber->setCraftAttuned(true);
+    EXPECT_FALSE(normalSaber->isAttuned());
+    EXPECT_FALSE(normalSaber->isAttenuated());
+}
+
+TEST_F(CraftForgeTest, gear3_transfer_to_other_owner_clears_attunement_but_same_owner_keeps_it) {
+    auto giver = addCreature();
+    auto receiver = addCreature();
+    auto chest = _game->newPlaceable();
+    _area->add(chest);
+    giver->attributes().addFeat(FeatType::WeaponProficiencyLightsaber);
+
+    auto saber = makeBaseItem(kLightsaber, "gear3_xfer_saber");
+    saber->setCraftMetadata(
+        "cr_gear3_xfer",
+        "Transfer Saber",
+        "Forged by Vex",
+        Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement | Item::kCraftFlagAttuned,
+        100,
+        {});
+    ASSERT_TRUE(giver->equip(InventorySlots::rightWeapon, saber));
+    EXPECT_TRUE(saber->isAttuned());
+
+    // Moving equipped item to same owner's backpack preserves attunement.
+    EXPECT_TRUE(transferItemTo(*_game, saber, *giver));
+    EXPECT_TRUE(saber->isAttuned());
+    EXPECT_FALSE(saber->isEquipped());
+
+    // Transferring to another creature clears kCraftFlagAttuned while keeping kCraftFlagRequiresAttunement.
+    EXPECT_TRUE(transferItemTo(*_game, saber, *receiver));
+    EXPECT_FALSE(saber->isAttuned());
+    EXPECT_TRUE(saber->requiresAttunement());
+
+    // Moving a keyed item into a placeable container also clears attunement.
+    saber->setCraftAttuned(true);
+    EXPECT_TRUE(saber->isAttuned());
+    EXPECT_TRUE(transferItemTo(*_game, saber, *chest));
+    EXPECT_FALSE(saber->isAttuned());
+    EXPECT_TRUE(saber->requiresAttunement());
+}
+
+TEST_F(CraftForgeTest, gear3_remaining_ownership_transfers_clear_attunement_while_self_swap_keeps_it) {
+    auto giver = addCreature();
+    auto receiver = addCreature();
+    auto chest = _game->newPlaceable();
+    _area->add(chest);
+    giver->attributes().addFeat(FeatType::WeaponProficiencyLightsaber);
+    receiver->attributes().addFeat(FeatType::WeaponProficiencyLightsaber);
+
+    auto makeKeyedSaber = [&](const std::string &cid, const std::string &tag, bool attuned = true) {
+        auto it = makeBaseItem(kLightsaber, tag);
+        it->setDropable(true);
+        Item::PropertyEntry tough;
+        tough.chanceAppear = 100;
+        tough.propertyName = static_cast<uint16_t>(ItemProperty::BonusFeat);
+        tough.subtype = static_cast<uint16_t>(FeatType::Toughness);
+        const uint8_t flags = Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement |
+                              (attuned ? Item::kCraftFlagAttuned : 0);
+        it->setCraftMetadata(cid, "Keyed " + cid, "Forged by Vex", flags, 100, {tough});
+        return it;
+    };
+
+    // 1. giveItemToContainer preserves on same owner, clears on different container.
+    auto s1 = makeKeyedSaber("cr_cont_1", "gear3_cont_1");
+    giver->addItem(s1);
+    const uint32_t selfId = giveItemToContainer(*_game, *giver, s1, *giver);
+    auto selfClone = _game->getObjectById<Item>(selfId);
+    ASSERT_TRUE(selfClone);
+    EXPECT_TRUE(selfClone->isAttuned());
+    const uint32_t chestId = giveItemToContainer(*_game, *giver, selfClone, *chest);
+    auto chestClone = _game->getObjectById<Item>(chestId);
+    ASSERT_TRUE(chestClone);
+    EXPECT_TRUE(chestClone->requiresAttunement());
+    EXPECT_FALSE(chestClone->isAttuned());
+    EXPECT_TRUE(chestClone->isAttenuated());
+
+    // 2. Object::moveDropableItemTo & moveDropableItemsTo preserve on self, clear on other.
+    auto dropSelf = makeKeyedSaber("cr_drop_self", "gear3_drop_self");
+    auto dropOther = makeKeyedSaber("cr_drop_other", "gear3_drop_other");
+    auto dropBulk = makeKeyedSaber("cr_drop_bulk", "gear3_drop_bulk");
+    giver->addItem(dropSelf);
+    giver->addItem(dropOther);
+    giver->addItem(dropBulk);
+    ASSERT_TRUE(giver->moveDropableItemTo(dropSelf->id(), *giver));
+    EXPECT_TRUE(dropSelf->isAttuned());
+    ASSERT_TRUE(giver->moveDropableItemTo(dropOther->id(), *receiver));
+    EXPECT_FALSE(dropOther->isAttuned());
+    EXPECT_TRUE(dropOther->isAttenuated());
+    giver->moveDropableItemsTo(*receiver);
+    EXPECT_FALSE(dropSelf->isAttuned());
+    EXPECT_FALSE(dropBulk->isAttuned());
+    EXPECT_TRUE(dropBulk->isAttenuated());
+
+    // 3. Creature::moveEquippedItemTo & Creature::replaceEquipment.
+    auto eqSelf = makeKeyedSaber("cr_eq_self", "gear3_eq_self");
+    ASSERT_TRUE(giver->equip(InventorySlots::rightWeapon, eqSelf));
+    ASSERT_TRUE(giver->moveEquippedItemTo(eqSelf, *giver));
+    EXPECT_TRUE(eqSelf->isAttuned());
+
+    auto replIn = makeKeyedSaber("cr_repl_in", "gear3_repl_in");
+    giver->addItem(replIn);
+    ASSERT_EQ(EquipmentOperationOutcome::Applied,
+              applyEquipmentOperation(*_game, *giver, *giver, replIn, InventorySlots::rightWeapon));
+    EXPECT_TRUE(replIn->isAttuned());
+    EXPECT_TRUE(giver->hasEffectiveFeat(FeatType::Toughness));
+
+    // Self-replace leaves displaced previous item attuned in giver's pack.
+    auto replSwap = makeKeyedSaber("cr_repl_swap", "gear3_repl_swap", false);
+    ASSERT_TRUE(giver->replaceEquipment(InventorySlots::rightWeapon, replSwap, *giver));
+    EXPECT_TRUE(replIn->isAttuned());
+
+    // Cross-creature replace clears attunement on displaced item moving to receiver.
+    replSwap->setCraftAttuned(true);
+    auto replNext = makeKeyedSaber("cr_repl_next", "gear3_repl_next", false);
+    ASSERT_TRUE(giver->replaceEquipment(InventorySlots::rightWeapon, replNext, *receiver));
+    EXPECT_FALSE(replSwap->isAttuned());
+    EXPECT_TRUE(replSwap->isAttenuated());
+
+    // moveEquippedItemTo another creature clears attunement.
+    replNext->setCraftAttuned(true);
+    ASSERT_TRUE(giver->moveEquippedItemTo(replNext, *receiver));
+    EXPECT_FALSE(replNext->isAttuned());
+    EXPECT_TRUE(replNext->isAttenuated());
+
+    // 4. applyEquipmentOperation & EquipItemAction across owners clear attunement before effect grant.
+    auto crossOpItem = makeKeyedSaber("cr_op_cross", "gear3_op_cross");
+    chest->addItem(crossOpItem);
+    // Clear giver's equipped hand first.
+    if (auto cur = giver->getEquippedItem(InventorySlots::rightWeapon)) {
+        giver->moveEquippedItemTo(cur, *chest);
+    }
+    ASSERT_EQ(EquipmentOperationOutcome::Applied,
+              applyEquipmentOperation(*_game, *giver, *chest, crossOpItem, InventorySlots::rightWeapon));
+    EXPECT_FALSE(crossOpItem->isAttuned());
+    EXPECT_TRUE(crossOpItem->isAttenuated());
+    EXPECT_FALSE(giver->hasEffectiveFeat(FeatType::Toughness));
+    ASSERT_TRUE(giver->moveEquippedItemTo(crossOpItem, *chest));
+
+    // EquipItemAction cross-owner vs self-owner.
+    auto actionCross = makeKeyedSaber("cr_act_cross", "gear3_act_cross");
+    chest->addItem(actionCross);
+    auto actCross = std::make_shared<EquipItemAction>(*_game, _engine.services(), actionCross, InventorySlots::rightWeapon, true);
+    actCross->execute(actCross, *receiver, 0.0f);
+    EXPECT_EQ(actionCross, receiver->getEquippedItem(InventorySlots::rightWeapon));
+    EXPECT_FALSE(actionCross->isAttuned());
+    EXPECT_FALSE(receiver->hasEffectiveFeat(FeatType::Toughness));
+
+    auto actionSelf = makeKeyedSaber("cr_act_self", "gear3_act_self");
+    giver->addItem(actionSelf);
+    auto actSelf = std::make_shared<EquipItemAction>(*_game, _engine.services(), actionSelf, InventorySlots::rightWeapon, true);
+    actSelf->execute(actSelf, *giver, 0.0f);
+    EXPECT_EQ(actionSelf, giver->getEquippedItem(InventorySlots::rightWeapon));
+    EXPECT_TRUE(actionSelf->isAttuned());
+    EXPECT_TRUE(giver->hasEffectiveFeat(FeatType::Toughness));
+
+    // 5. StoreSession::buy & StoreSession::sell clear kCraftFlagAttuned on both directions.
+    _game->party().addMember(kNpcPlayer, giver);
+    _game->party().setPlayer(giver);
+    _game->party().giveGold(1000);
+    auto store = _game->newStore();
+    store->setTag("gear3_session_store");
+    store->setPosition(giver->position());
+    store->setBuySellFlag(Store::kSellsToPlayer | Store::kBuysFromPlayer);
+    store->setMarkUp(100);
+    store->setMarkDown(50);
+    _area->add(store);
+
+    auto storeStock = makeKeyedSaber("cr_store_buy", "gear3_store_buy");
+    store->addItem(storeStock);
+    _game->storeSession().open(store, giver, 0, 0);
+    ASSERT_EQ(StoreSession::Result::Ok, _game->storeSession().buy(storeStock, giver.get()));
+    auto bought = giver->getItemByTag("gear3_store_buy");
+    ASSERT_TRUE(bought);
+    EXPECT_TRUE(bought->requiresAttunement());
+    EXPECT_FALSE(bought->isAttuned());
+    EXPECT_TRUE(bought->isAttenuated());
+
+    auto mineSell = makeKeyedSaber("cr_store_sell", "gear3_store_sell");
+    giver->addItem(mineSell);
+    ASSERT_EQ(StoreSession::Result::Ok, _game->storeSession().sell(mineSell, giver.get()));
+    auto sold = store->getItemByTag("gear3_store_sell");
+    ASSERT_TRUE(sold);
+    EXPECT_TRUE(sold->requiresAttunement());
+    EXPECT_FALSE(sold->isAttuned());
+    EXPECT_TRUE(sold->isAttenuated());
 }

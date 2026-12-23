@@ -3,11 +3,11 @@ id: COMBAT-6
 title: SW5e Weapon-Focus Critical Riders on KotOR's Weapon Focus Feats, and Three Class Improvements (Steady Aim, Channel for FP, Scout's Second Wind)
 repo: kotor-unscripted
 milestone: v0.9.0-physics-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, d20, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/tacticalabilities.h,object/creature.h},src/libs/{game/{attack.cpp,d20/tacticalabilities.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/mmo_crafting.py; SW5e (sw5e.com), Player's Handbook: Customization Options (Weapon Focus) and Class Improvements, as inspiration
+source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/sw5erules.h,d20/tacticalabilities.h,object/creature.h},include/reone/resource/k2merge.h,src/libs/{game/{action/castspellatobject.cpp,attack.cpp,autolevel.cpp,companionbrainrunner.cpp,coopfree.cpp,coopgame.cpp,d20/{sw5erules.cpp,tacticalabilities.cpp},object/{area.cpp,creature.cpp}},resource/k2merge.cpp}}, kotor-coop/kotor_player2/mmo_crafting.py; SW5e (sw5e.com), Player's Handbook: Customization Options (Weapon Focus) and Class Improvements, as inspiration
 commits: -
-validation: Pending
+validation: Passed (2026-12-19): build_force2.bat exit 0; focused GTests 155/155 (8 suites); full tests.exe 4380 passed / 13 skipped / 0 failed (639 suites); verify_combat6_live.py 4/4 passed + 3 captured 1280x720 PNGs inspected; run_friend_checks.py SMOKE_FREE 32/32, SMOKE_STORY 24/24, FRIEND_SEAT 9/9, CLEANUP_JUNC_EXISTS=False, STRAY_ENGINE=0; Independent Challenger R2 VERDICT: CLEAN
 ---
 
 # [COMBAT-6] SW5e Weapon-Focus Critical Riders and Three Class Improvements
@@ -79,3 +79,10 @@ These overlap the character-progression group's class capstones and class featur
 - GTests: the rider per group and the no-rider cases, multiplier ordering, 6 s edge expiry, Steady Aim's movement test, the Channel pool and rest refill, Second Wind with COND-1.
 - Hidden-game check: a rifle critical on a host-side Persistent Galaxy enemy shows the extra die in both clients' logs. Look at the captured frames before reporting.
 - Friend checks after engine changes: `tools/smoke_reone.py` (free and story) and `tools/friend_seat_bot_check.py`.
+
+## Progress
+
+- **2026-12-19 (`codex/galaxy-stability`, pre-review candidate):**
+  - Implemented all 5 SW5e Weapon-Focus Critical Riders (`Sidearm`, `Rifle`, `Heavy`, `Blade`, `Crushing`, excluding `WeaponFocusLightsaber`, any `isLightsaber()` weapon, `WeaponFocusGrenade`, and `ItemProperty::NoDamage`) plus the three class improvements (`SW_STEADY_AIM` row `341`, `SW_CHANNEL_FORCE_POINTS` row `342`, `SW_SECOND_WIND` row `343`), CompanionBrain category/guard integration, `coopfree` respec/promote/down-level reconciliation, and `autoLevelCreature` spell grants.
+  - **Verification:** `tests.exe --gtest_filter="Combat6Test.*:K2Merge.*:K2Forms.*:CoopSessionTest.coopBuildVersion*:CoopDedicatedSessionTest.combat6_*:C08Test.*:AutoLevel.*:CompanionBrain*"` `155/155` passed (`8` suites); full `tests.exe` `4380` passed, `13` skipped, `0` failed (`639` suites); live hidden-game `verify_combat6_live.py` `4/4` passed (`SUMMARY: 4/4 passed`, `CLEANUP_DONE`) with all 3 `1280x720` PNG captures visually inspected (`01_combat6_rifle_crit_valen.png` / `02_combat6_rifle_crit_lyra.png` confirming synced `[Combat] Critical (Rifle focus): +1d8 (+7)`, `03_combat6_second_wind_valen.png` confirming `Exhausted 4 -> 3` + `[Combat] Valen uses Second Wind (+16 Temp HP, -1 Exhaustion)`); `run_friend_checks.py` passed (`SMOKE_FREE 32/32`, `SMOKE_STORY 24/24`, `FRIEND_SEAT 9/9`, `CLEANUP_JUNC_EXISTS=False`, `STRAY_ENGINE=0`); Independent Challenger R2 reported `VERDICT: CLEAN`.
+  - Ready on `codex/galaxy-stability` awaiting Ken's review before closing `COMBAT-6` -> `Done` and merging to `main`.

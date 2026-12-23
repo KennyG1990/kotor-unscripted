@@ -30,9 +30,6 @@ SLACK_SECONDS = 2          # the game's count going back by more than this means
 # A game found this near its beginning, after something else, is a new one. Seen in a hidden game, 2026-11-14: at 90
 # a save made a minute and a half into a journey was taken for a new game when it was loaded, and they were made nobody.
 NEW_GAME_SECONDS = 10
-FINE_SECONDS = 1800        # every change is kept for this much play; older ones are thinned to one a minute
-THIN_EVERY = 200           # states kept between two thinnings
-
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS states (
     id INTEGER PRIMARY KEY AUTOINCREMENT, branch INTEGER NOT NULL, played INTEGER NOT NULL, wall REAL NOT NULL,
@@ -42,6 +39,11 @@ CREATE TABLE IF NOT EXISTS bodies (
     id INTEGER PRIMARY KEY AUTOINCREMENT, branch INTEGER NOT NULL, played INTEGER NOT NULL, wall REAL NOT NULL,
     name TEXT NOT NULL, digest TEXT NOT NULL, data BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS bodies_by_time ON bodies (branch, played);
+CREATE TABLE IF NOT EXISTS save_points (
+    mark TEXT PRIMARY KEY, branch INTEGER NOT NULL, state_id INTEGER NOT NULL,
+    body_id INTEGER NOT NULL, entry_id INTEGER NOT NULL,
+    UNIQUE(branch, state_id, body_id, entry_id));
+CREATE INDEX IF NOT EXISTS pinned_states ON save_points (state_id);
 '''
 
 
@@ -93,7 +95,6 @@ class Timeline:
         self.db.execute('PRAGMA synchronous=NORMAL')
         with self.lock, self.db:
             self.db.executescript(SCHEMA)
-        self.since_thin = 0
 
     def close(self):
         with self.lock:
@@ -109,28 +110,14 @@ class Timeline:
             if last and last[2] == digest and last[1] <= played:
                 return False
             blob = zlib.compress(json.dumps(state).encode('utf-8'), 6)
-            if last and last[1] == played:
+            if last and last[1] == played and not self.db.execute(
+                    'SELECT 1 FROM save_points WHERE state_id = ? LIMIT 1', (last[0],)).fetchone():
                 self.db.execute('UPDATE states SET wall = ?, digest = ?, data = ? WHERE id = ?', (time.time(), digest, blob, last[0]))
             else:
                 self.db.execute('INSERT INTO states (branch, played, wall, digest, data) VALUES (?, ?, ?, ?, ?)',
                                 (branch, played, time.time(), digest, blob))
-            self.since_thin += 1
-            if self.since_thin >= THIN_EVERY:
-                self.since_thin = 0
-                self._thin(branch, played)
+            # Save creation is invisible here. Any changed second could be the next load target.
             return True
-
-    def _thin(self, branch, played):
-        """Of the states older than the fine stretch, the last of each minute of play is kept."""
-        rows = self.db.execute('SELECT id, played FROM states WHERE branch = ? AND played < ? ORDER BY played, id',
-                               (branch, played - FINE_SECONDS)).fetchall()
-        last_of = {}
-        for row_id, at in rows:
-            last_of[at // 60] = row_id
-        gone = [row_id for row_id, at in rows if last_of[at // 60] != row_id]
-        for start in range(0, len(gone), 400):
-            part = gone[start:start + 400]
-            self.db.execute('DELETE FROM states WHERE id IN (' + ','.join('?' * len(part)) + ')', part)
 
     def _newest(self, table, columns, lineage, played):
         for branch, limit in lineage:
@@ -155,12 +142,13 @@ class Timeline:
         if not branches:
             return None
         with self.lock:
+            # Stream compressed states so finding the first companion does not load a whole campaign.
             rows = self.db.execute('SELECT data, played FROM states WHERE branch IN (' + ','.join('?' * len(branches)) +
-                                   ') ORDER BY played, id', branches).fetchall()
-        for data, played in rows:
-            state = json.loads(zlib.decompress(data).decode('utf-8'))
-            if state.get('sheet'):
-                return state, played
+                                   ') ORDER BY played, id', branches)
+            for data, played in rows:
+                state = json.loads(zlib.decompress(data).decode('utf-8'))
+                if state.get('sheet'):
+                    return state, played
         return None
 
     def first_body(self, branches, name):

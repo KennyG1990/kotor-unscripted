@@ -780,6 +780,13 @@ struct CharacterSheet {
     int16_t baseFp {0};
     uint16_t activeForm {0};
     std::vector<SheetEquipment> equipment;
+    std::string originId;           // tag 2 (ORIGIN-1): empty when none
+    uint8_t originSkillMask {0};    // tag 2: bitmask over SkillType 0..7
+    uint8_t destinyFlags {0};       // tag 3 (PROG-2): bit0=configured, bit1=point, bit2=enemy_point, bit3=final
+    uint8_t destinySkillMask {0};   // tag 3 (PROG-2): Education proficiency bitmask over SkillType 0..7
+    uint8_t destinyAllSavesBonus {0}; // tag 3 (PROG-2): all-saves permanent bonus (0..5)
+    uint8_t alignBoonFlags {0};       // tag 4 (ALIGN-1): bits 0..2 LightTier5Boon (0..3), bits 3..5 DarkTier5Boon (0..5)
+    uint16_t alignMasterySpell {0};   // tag 4 (ALIGN-1): PowerMastery spell id (valid when DarkTier5Boon == 5)
 };
 
 /** A guest's item: slot is an equipment slot, or kGuestInventory for the bag. */
@@ -831,6 +838,9 @@ struct GuestCharacter {
     int32_t chemicals {0};
     SpeciesLookData species;
     std::vector<GuestChargePool> chargePools; // tag 4, written only when there are any
+    uint8_t exhaustionLevel {0}; // tag 5, written only when > 0
+    std::string originId;        // tag 6 (ORIGIN-1): written only when set
+    uint8_t originSkillMask {0}; // tag 6: bitmask over SkillType 0..7
 };
 
 struct StoreEntry {

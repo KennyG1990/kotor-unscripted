@@ -8,6 +8,7 @@
 // the host gets and trade with their own credits.
 
 #include "reone/game/coopsession.h"
+#include "reone/game/vendorcapacity.h"
 
 #include <algorithm>
 #include <cctype>
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 
 #include <boost/algorithm/string.hpp>
 
@@ -26,15 +28,21 @@
 #include "reone/game/d20/attributes.h"
 #include "reone/game/d20/class.h"
 #include "reone/game/d20/classes.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/feats.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/gearcheck.h"
+#include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/effect/blind.h"
 #include "reone/game/effect/damage.h"
+#include "reone/game/effect/entangle.h"
 #include "reone/game/effect/frightened.h"
 #include "reone/game/effect/knockdown.h"
 #include "reone/game/effect/poison.h"
+#include "reone/game/effect/stunned.h"
 #include "reone/system/randomutil.h"
 #include "reone/game/equipmentrules.h"
 #include "reone/game/experience.h"
@@ -58,6 +66,11 @@
 #include "reone/game/object/store.h"
 #include "reone/game/party.h"
 #include "reone/game/partyseats.h"
+#include "reone/game/pathfinder.h"
+#include "reone/scene/collision.h"
+#include "reone/scene/graph.h"
+#include "reone/scene/graphs.h"
+#include "reone/scene/types.h"
 #include "reone/game/species.h"
 #include "reone/game/storesession.h"
 #include "reone/game/tacticalbrain.h"
@@ -86,6 +99,23 @@ constexpr int kAbilityCount = 6;
 constexpr uint64_t kGuestSyncTicks = 30;
 constexpr int32_t kMaxGuestCredits = 10000000;
 
+template <typename DestinyState>
+void snapshotDestinyTransient(const Creature &creature, DestinyState &st, double clockSec) {
+    st.windowUntilSec = creature.destinyWindowRemaining() > 0.0f
+                            ? (clockSec + creature.destinyWindowRemaining())
+                            : 0.0;
+    st.finalCooldownUntilSec = creature.destinyFinalCooldownRemaining() > 0.0f
+                                   ? (clockSec + creature.destinyFinalCooldownRemaining())
+                                   : 0.0;
+    st.selfAdvantageUntilSec = creature.hasDestinySelfAdvantage()
+                                   ? (clockSec + creature.destinySelfAdvantageRemaining())
+                                   : 0.0;
+    st.guardTargetId = creature.destinyGuardSeconds() > 0.0f ? creature.destinyGuardTargetId() : 0u;
+    st.guardUntilSec = creature.destinyGuardSeconds() > 0.0f
+                           ? (clockSec + creature.destinyGuardSeconds())
+                           : 0.0;
+}
+
 CreatureAttributes guestAttributes(Game &game, const GuestCharacter &guest) {
     auto &classes = game.services().game.classes;
     CreatureAttributes attributes;
@@ -106,6 +136,7 @@ CreatureAttributes guestAttributes(Game &game, const GuestCharacter &guest) {
     for (auto spell : guest.spells) {
         attributes.addSpell(static_cast<SpellType>(spell));
     }
+    tactical_abilities::grantNonForceClassCapstoneIfDue(attributes);
     if (game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
         for (int sid : tactical_abilities::abilitiesDue(attributes, guest.goodEvil)) {
             attributes.addSpell(static_cast<SpellType>(sid));
@@ -135,6 +166,10 @@ void writeAttributes(const CreatureAttributes &attributes, GuestCharacter &guest
     }
     guest.spells.clear();
     for (auto spell : attributes.spells()) {
+        if (tactical_abilities::isDestinyAbility(static_cast<int>(spell)) ||
+            tactical_abilities::isAlignmentBoonAbility(static_cast<int>(spell))) {
+            continue;
+        }
         if (static_cast<int>(spell) >= 0 && guest.spells.size() < kMaxSheetEntries) {
             guest.spells.push_back(static_cast<uint16_t>(spell));
         }
@@ -222,7 +257,7 @@ GuestCharacter coopGuestFromCharacter(Game &game, const Character &character) {
 
 // Host
 
-std::string CoopSession::hostCheckGuest(const GuestCharacter &guest) const {
+std::string CoopSession::hostCheckGuest(const GuestCharacter &guest, bool trustedVault) const {
     // Design, "Guest characters": level within the cap, valid items, stats
     // consistent with its class and level.
     auto &services = _game.services().game;
@@ -236,9 +271,10 @@ std::string CoopSession::hostCheckGuest(const GuestCharacter &guest) const {
     if (level < 1 || level > kCoopGuestLevelCap) {
         return "level " + std::to_string(level) + " is outside 1-" + std::to_string(kCoopGuestLevelCap);
     }
+    const int capstoneHeadroom = trustedVault ? 4 : 2;
     for (int ability = 0; ability < kAbilityCount; ++ability) {
-        // 3-18 at creation, one point every fourth level, and item-free.
-        if (guest.abilities[ability] < 3 || guest.abilities[ability] > 18 + level / 4 + 2) {
+        // 3-18 at creation, one point every fourth level, and item-free (+PROG-1/+PROG-2 caps on trusted vault).
+        if (guest.abilities[ability] < 3 || guest.abilities[ability] > 18 + level / 4 + capstoneHeadroom) {
             return "ability score out of range";
         }
     }
@@ -265,6 +301,15 @@ std::string CoopSession::hostCheckGuest(const GuestCharacter &guest) const {
     if (!guest.species.empty()) {
         if (!findPlayableSpecies(guest.species.speciesId) || guest.species.headResRef.size() > 32) {
             return "unknown species";
+        }
+    }
+    if (!guest.originId.empty() || guest.originSkillMask != 0) {
+        if (!sw5e::isKnownOriginBackground(guest.originId)) {
+            return "unknown origin";
+        }
+        const int bits = sw5e::countSkillMaskBits(guest.originSkillMask);
+        if (bits < 1 || bits > sw5e::kMaxOriginSkills) {
+            return "invalid origin skills";
         }
     }
     for (const auto &item : guest.items) {
@@ -381,10 +426,9 @@ GuestCharacter sanitizeNewDedicatedGuest(Game &game, const GuestCharacter &raw) 
     auto hasFeatInClean = [&clean](uint16_t id) {
         return std::find(clean.feats.begin(), clean.feats.end(), id) != clean.feats.end();
     };
+    // Keep tempAttrs at aggregate level 0 (pre-level-1) so Feats::isLevelUpCandidate
+    // evaluates Lv1 creation (nextCharacterLevel == 1, martialLevel == 1).
     CreatureAttributes tempAttrs;
-    if (cls) {
-        tempAttrs.addClassLevels(cls.get(), 1);
-    }
     for (int i = 0; i < kAbilityCount; ++i) {
         tempAttrs.setAbilityScore(static_cast<Ability>(i), clean.abilities[i]);
     }
@@ -416,6 +460,7 @@ GuestCharacter sanitizeNewDedicatedGuest(Game &game, const GuestCharacter &raw) 
             }
         }
         clean.feats.push_back(feat);
+        tempAttrs.addFeat(fType);
         ++bonusPicked;
     }
     clean.spells.clear();
@@ -480,6 +525,19 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
         hostRetireGuest(lookupName, true);
     }
     GuestCharacter accepted = _authoritativeVault ? sanitizeNewDedicatedGuest(_game, guest) : guest;
+    for (auto &item : accepted.items) {
+        item.craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+    }
+    // ORIGIN-1: hosts/servers assign backgrounds; clients cannot self-grant one on join.
+    accepted.originId.clear();
+    accepted.originSkillMask = 0;
+    // PROG-2 / ALIGN-1: hosts/servers own Destiny & Tier V alignment action-bar rows; strip client-forged rows on join.
+    accepted.spells.erase(
+        std::remove_if(accepted.spells.begin(), accepted.spells.end(), [](uint16_t sid) {
+            return tactical_abilities::isDestinyAbility(static_cast<int>(sid)) ||
+                   tactical_abilities::isAlignmentBoonAbility(static_cast<int>(sid));
+        }),
+        accepted.spells.end());
     auto why = hostCheckGuest(accepted);
     if (!why.empty()) {
         warn("Co-op: refused " + client.name + "'s character: " + why);
@@ -620,7 +678,7 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         }
         creature->setFaction(Faction::Player);
         creature->attributes() = guestAttributes(_game, guest);
-        creature->setGoodEvil(guest.goodEvil);
+        creature->setGoodEvilQuiet(guest.goodEvil);
         if (!guest.species.empty()) {
             if (const auto *spec = findPlayableSpecies(guest.species.speciesId)) {
                 SpeciesLook look;
@@ -631,6 +689,11 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
                 creature->setSpeciesLook(look);
             }
         }
+        if (!guest.originId.empty() && guest.originSkillMask != 0) {
+            creature->setOrigin(guest.originId, guest.originSkillMask);
+        }
+        creature->restoreExhaustionLevel(
+            std::min<int>(guest.exhaustionLevel, Creature::kMaxExhaustionLevel - 1));
         creature->setMaxHitPoints(guest.baseHp);
         int maximum = creature->maxHitPoints();
         creature->setCurrentHitPoints(guest.currentHp > 0 ? std::min<int>(guest.currentHp, maximum) : maximum);
@@ -642,9 +705,12 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
             }
             creature->setChargePools(pools);
         }
+        creature->syncSuperiorityPool();
         creature->addBaseForcePoints(guest.baseFp);
         creature->setCurrentForcePoints(creature->maxForcePoints());
         creature->setXP(guest.xp);
+        hostApplyDestinyToGuest(client.name, creature.get(), &record->second);
+        hostApplyAlignBoonsToGuest(client.name, creature.get(), &record->second);
         auto &unloaded = _unloadedGuestItems[client.name];
         unloaded.clear();
         for (const auto &entry : guest.items) {
@@ -693,15 +759,130 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         return nullptr;
     }
     // Back after a scene or a save: where it stood, while that spot still
-    // joins the leader; else beside the leader.
+    // joins the leader; else beside the leader without overlapping NPCs or guests.
+    auto minCreatureClearance = [&](const glm::vec3 &pos) -> float {
+        float best = std::numeric_limits<float>::infinity();
+        for (const auto &obj : area.objects()) {
+            if (!obj || obj.get() == creature.get() || obj->type() != ObjectType::Creature || obj->isDead() ||
+                !obj->visible() || isDedicatedHostDummy(*obj)) {
+                continue;
+            }
+            float d = glm::distance(glm::vec2(pos.x, pos.y), glm::vec2(obj->position().x, obj->position().y));
+            best = std::min(best, d);
+        }
+        return best;
+    };
+    auto isReachableFrom = [&](const glm::vec3 &from, const glm::vec3 &to) -> bool {
+        auto &pathfinder = area.pathfinder();
+        if (pathfinder.uni.regions.empty()) {
+            return true;
+        }
+        if (!pathExists(pathfinder, from, to)) {
+            return false;
+        }
+        area.refreshPathBarriers();
+        bool slot = std::any_of(pathfinder.paths.begin(), pathfinder.paths.end(), [](const AStarPath &path) { return !path.active; });
+        if (!slot) {
+            return true;
+        }
+        if (auto path = createPath(pathfinder, from, to)) {
+            releasePath(pathfinder, *path);
+            return true;
+        }
+        return false;
+    };
+    auto trySnapClearSpot = [&](const glm::vec3 &anchor, const glm::vec3 &cand, float radiusLimit, glm::vec3 &outPos, float &outClearance) -> bool {
+        creature->setPosition(cand);
+        if (!area.snapObjectToWalkmeshSafe(*creature, 0.75f, radiusLimit)) {
+            return false;
+        }
+        glm::vec3 snapped = creature->position();
+        if (glm::distance(glm::vec2(snapped.x, snapped.y), glm::vec2(cand.x, cand.y)) > radiusLimit + 0.5f) {
+            return false;
+        }
+        if (std::abs(snapped.z - anchor.z) > 0.65f) {
+            return false;
+        }
+        auto &sceneGraph = _game.services().scene.graphs.get(kSceneMain);
+        scene::Collision walkCol;
+        if (sceneGraph.testWalk(
+                glm::vec3(anchor.x, anchor.y, anchor.z + 0.5f),
+                glm::vec3(snapped.x, snapped.y, snapped.z + 0.5f),
+                creature.get(), walkCol)) {
+            return false;
+        }
+        if (!isReachableFrom(snapped, leader.position())) {
+            return false;
+        }
+        outPos = snapped;
+        outClearance = minCreatureClearance(snapped);
+        return true;
+    };
+
     bool returned = hostPlaceAtAwaySpot(client, *creature, leader);
     bool placed = returned;
-    for (const auto &offset : coopStandInOffsets(leader.getFacing(), index)) {
-        if (placed) {
-            break;
+    if (returned && minCreatureClearance(creature->position()) < 1.15f) {
+        glm::vec3 basePos = creature->position();
+        glm::vec3 bestPos = basePos;
+        float bestClearance = minCreatureClearance(basePos);
+        bool adjusted = false;
+        for (float ring : {1.6f, 2.4f}) {
+            for (int k = 0; k < 8 && !adjusted; ++k) {
+                float ang = static_cast<float>((k + index) % 8) * (glm::two_pi<float>() / 8.0f);
+                glm::vec3 cand(basePos.x + ring * std::cos(ang), basePos.y + ring * std::sin(ang), basePos.z);
+                glm::vec3 snapped;
+                float clr = 0.0f;
+                if (trySnapClearSpot(basePos, cand, 2.5f, snapped, clr) && clr > bestClearance) {
+                    bestClearance = clr;
+                    bestPos = snapped;
+                    if (clr >= 1.25f) {
+                        adjusted = true;
+                    }
+                }
+            }
+            if (adjusted) {
+                break;
+            }
         }
-        creature->setPosition(leader.position() + glm::vec3(offset, 0.0f));
-        if (area.snapObjectToWalkmeshSafe(*creature, 0.75f, 14.0f)) {
+        creature->setPosition(bestPos);
+    }
+    if (!placed) {
+        std::vector<glm::vec2> candidates = coopStandInOffsets(leader.getFacing(), index);
+        for (float ring : {1.8f, 2.8f}) {
+            for (int k = 0; k < 8; ++k) {
+                float ang = static_cast<float>((k + index) % 8) * (glm::two_pi<float>() / 8.0f);
+                candidates.emplace_back(ring * std::cos(ang), ring * std::sin(ang));
+            }
+        }
+        bool haveBest = false;
+        bool bestClearOk = false;
+        float bestClearance = -1.0f;
+        float bestLeaderDist = std::numeric_limits<float>::infinity();
+        glm::vec3 bestPos = leader.position();
+        for (const auto &offset : candidates) {
+            glm::vec3 cand = leader.position() + glm::vec3(offset, 0.0f);
+            glm::vec3 snapped;
+            float clr = 0.0f;
+            if (!trySnapClearSpot(leader.position(), cand, 2.5f, snapped, clr)) {
+                continue;
+            }
+            bool clearOk = clr >= 1.35f;
+            float ldist = glm::distance(glm::vec2(snapped.x, snapped.y), glm::vec2(leader.position().x, leader.position().y));
+            bool better = !haveBest ||
+                          (clearOk != bestClearOk ? clearOk : (clearOk ? ldist < bestLeaderDist : clr > bestClearance));
+            if (better) {
+                haveBest = true;
+                bestClearOk = clearOk;
+                bestClearance = clr;
+                bestLeaderDist = ldist;
+                bestPos = snapped;
+                if (clearOk && ldist <= 3.5f) {
+                    break;
+                }
+            }
+        }
+        if (haveBest) {
+            creature->setPosition(bestPos);
             placed = true;
         }
     }
@@ -738,9 +919,14 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         writeAttributes(creature->attributes(), guest);
         guest.xp = static_cast<int32_t>(creature->xp());
         guest.baseHp = static_cast<int16_t>(std::clamp(creature->hitPoints(), 1, 32767));
-        guest.currentHp = creature->isDead() ? 1 : static_cast<int16_t>(std::clamp(creature->currentHitPoints(), 1, 32767));
+        const int realHp = creature->currentHitPoints() - creature->temporaryHitPoints();
+        guest.currentHp = creature->isDead() ? 1 : static_cast<int16_t>(std::clamp(realHp, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(creature->forcePoints(), 0, 32767));
         guest.goodEvil = static_cast<uint8_t>(creature->goodEvil());
+        const int syncedEx = creature->isDead()
+                                 ? std::min(creature->exhaustionLevel(), Creature::kMaxExhaustionLevel - 1)
+                                 : creature->exhaustionLevel();
+        guest.exhaustionLevel = static_cast<uint8_t>(std::clamp(syncedEx, 0, Creature::kMaxExhaustionLevel));
         // COMBAT-2: pools ride in the record, so a reconnect does not refill them.
         guest.chargePools.clear();
         for (const auto &pool : creature->chargePools()) {
@@ -761,6 +947,48 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
             guest.species.accentVariant = sp.accentVariant;
         } else {
             guest.species = net::SpeciesLookData {};
+        }
+        guest.originId = creature->originId();
+        guest.originSkillMask = creature->originSkillMask();
+        if (creature->destinyConfigured()) {
+            auto dit = _destinyState.find(boost::to_lower_copy(client.name));
+            if (dit != _destinyState.end() && dit->second.configured) {
+                dit->second.point = creature->hasDestinyPoint();
+                dit->second.enemyPoint = creature->hasDestinyEnemyPoint();
+                dit->second.finalActive = creature->destinyFinal();
+                dit->second.windowUntilSec = creature->destinyWindowRemaining() > 0.0f
+                                                 ? (_destinyClockSec + creature->destinyWindowRemaining())
+                                                 : 0.0;
+                dit->second.finalCooldownUntilSec = creature->destinyFinalCooldownRemaining() > 0.0f
+                                                        ? (_destinyClockSec + creature->destinyFinalCooldownRemaining())
+                                                        : 0.0;
+                dit->second.selfAdvantageUntilSec = creature->hasDestinySelfAdvantage()
+                                                        ? (_destinyClockSec + creature->destinySelfAdvantageRemaining())
+                                                        : 0.0;
+                dit->second.guardTargetId = creature->destinyGuardSeconds() > 0.0f ? creature->destinyGuardTargetId() : 0u;
+                dit->second.guardUntilSec = creature->destinyGuardSeconds() > 0.0f
+                                                ? (_destinyClockSec + creature->destinyGuardSeconds())
+                                                : 0.0;
+                dit->second.skillMask = creature->destinySkillMask();
+                dit->second.allSavesBonus = creature->destinyAllSavesBonus();
+            }
+        }
+        if (creature->lightTier5Boon() != sw5e::LightTier5Boon::None ||
+            creature->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+            auto &ab = _alignBoonState[boost::to_lower_copy(client.name)];
+            if (ab.light == sw5e::LightTier5Boon::None &&
+                creature->lightTier5Boon() != sw5e::LightTier5Boon::None) {
+                ab.light = creature->lightTier5Boon();
+            }
+            if (ab.dark == sw5e::DarkTier5Boon::None &&
+                creature->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+                ab.dark = creature->darkTier5Boon();
+            }
+            if (ab.dark == sw5e::DarkTier5Boon::PowerMastery &&
+                ab.masterySpell == 0 &&
+                creature->alignMasterySpell() != 0) {
+                ab.masterySpell = creature->alignMasterySpell();
+            }
         }
         guest.items.clear();
         for (const auto &[slot, item] : creature->equipment()) {
@@ -826,6 +1054,13 @@ void CoopSession::hostDespawnGuest(HostClient &client) {
     auto module = _game.module();
     if (creature && module && module->area()) {
         hostRememberAwaySpot(client, *creature);
+        if (creature->destinyConfigured()) {
+            auto dit = _destinyState.find(boost::to_lower_copy(client.name));
+            if (dit != _destinyState.end()) {
+                snapshotDestinyTransient(*creature, dit->second, _destinyClockSec);
+            }
+        }
+        tactical_abilities::clearProjectedGuardianAuras(_game, *creature);
         creature->clearAllActions();
         module->area()->destroyObject(*creature);
         flushDestroyedObjects(*module->area());
@@ -1019,6 +1254,7 @@ CommandReject CoopSession::hostStoreCommand(HostClient &client, const Command &c
         bought->setStackSize(1);
         bought->setInfinite(false);
         bought->setOwner(0);
+        bought->setCraftAttuned(false);
         inventoryOwner->addItem(bought);
         if (!item->isInfinite()) {
             bool last = false;
@@ -1042,6 +1278,7 @@ CommandReject CoopSession::hostStoreCommand(HostClient &client, const Command &c
         sold->setStackSize(1);
         sold->setInfinite(false);
         sold->setOwner(0);
+        sold->setCraftAttuned(false);
         store->addItem(sold);
         bool last = false;
         inventoryOwner->removeItem(item, last);
@@ -1604,6 +1841,7 @@ bool handOverOne(Game &game, const std::shared_ptr<Item> &item, Object &receiver
         return false;
     }
     cloned->setStackSize(1);
+    cloned->setCraftAttuned(false);
     receiver.addItem(cloned);
     item->setStackSize(item->stackSize() - 1);
     return true;
@@ -1942,6 +2180,7 @@ std::string CoopSession::hostAwakenGuest(const std::string &who, int spellId, in
         }
         creature->attributes().addFeat(FeatType::ForceSensitive);
         creature->attributes().addSpell(static_cast<SpellType>(spellId));
+        creature->syncAlignmentBoonAbilities();
         if (creature->forcePoints() < baseFp) {
             creature->addBaseForcePoints(baseFp - creature->forcePoints());
         } else {
@@ -2218,17 +2457,62 @@ int parseSkillName(const std::string &raw) {
     return -1;
 }
 
-int parseSaveSubtype(const std::string &raw) {
+struct ParsedSaveSubtype {
+    bool valid {false};
+    bool byType {false};
+    int subtype {0};
+};
+
+ParsedSaveSubtype parseSaveSubtype(const std::string &raw) {
     std::string low = boost::to_lower_copy(boost::trim_copy(raw));
-    if (low == "all") return 0;
-    if (low == "fort" || low == "fortitude") return 1;
-    if (low == "ref" || low == "reflex") return 2;
-    if (low == "will") return 3;
-    return -1;
+    if (low == "all") return {true, false, 0};
+    if (low == "fort" || low == "fortitude") return {true, false, 1};
+    if (low == "ref" || low == "reflex") return {true, false, 2};
+    if (low == "will") return {true, false, 3};
+    static const std::pair<const char *, SavingThrowType> kTypeMap[] = {
+        {"vs_all", SavingThrowType::All},
+        {"vs_acid", SavingThrowType::Acid},
+        {"vs_sneak_attack", SavingThrowType::SneakAttack},
+        {"vs_sneak", SavingThrowType::SneakAttack},
+        {"vs_cold", SavingThrowType::Cold},
+        {"vs_death", SavingThrowType::Death},
+        {"vs_disease", SavingThrowType::Disease},
+        {"vs_light_side", SavingThrowType::LightSide},
+        {"vs_light", SavingThrowType::LightSide},
+        {"vs_electrical", SavingThrowType::Electrical},
+        {"vs_fear", SavingThrowType::Fear},
+        {"vs_fire", SavingThrowType::Fire},
+        {"vs_mind_affecting", SavingThrowType::MindAffecting},
+        {"vs_mind", SavingThrowType::MindAffecting},
+        {"vs_dark_side", SavingThrowType::DarkSide},
+        {"vs_dark", SavingThrowType::DarkSide},
+        {"vs_poison", SavingThrowType::Poison},
+        {"vs_sonic", SavingThrowType::Sonic},
+        {"vs_trap", SavingThrowType::Trap},
+        {"vs_force_power", SavingThrowType::ForcePower},
+        {"vs_force", SavingThrowType::ForcePower},
+        {"vs_ion", SavingThrowType::Ion},
+        {"vs_blaster", SavingThrowType::Blaster},
+        {"vs_paralysis", SavingThrowType::Paralysis},
+    };
+    for (const auto &[k, svType] : kTypeMap) {
+        if (low == k) {
+            return {true, true, static_cast<int>(svType)};
+        }
+    }
+    return {};
 }
 
-bool allowlistedBonusFeat(const std::string &raw, FeatType &outFeat) {
+bool allowlistedBonusFeat(const std::string &raw, FeatType &outFeat, bool k2Available, std::string &err) {
     std::string low = boost::to_lower_copy(boost::trim_copy(raw));
+    if (low == "evasion") {
+        if (!k2Available) {
+            err = "bonus_feat 'evasion' requires KotOR II content";
+            return false;
+        }
+        outFeat = FeatType::Evasion;
+        return true;
+    }
     static const std::pair<const char *, FeatType> kFeats[] = {
         {"toughness", FeatType::Toughness},
         {"double_weapon_fighting", FeatType::DoubleWeaponFighting},
@@ -2262,6 +2546,7 @@ bool allowlistedBonusFeat(const std::string &raw, FeatType &outFeat) {
             return true;
         }
     }
+    err = "bonus_feat '" + raw + "' not allowlisted";
     return false;
 }
 
@@ -2310,7 +2595,9 @@ bool buildAllowlistedCraftProperty(
     ServicesView &services,
     const boost::json::object &obj,
     Item::PropertyEntry &entry,
-    std::string &err) {
+    std::string &err,
+    bool k2Available = false,
+    bool npc = false) {
 
     entry = Item::PropertyEntry();
     entry.chanceAppear = 100;
@@ -2443,14 +2730,15 @@ bool buildAllowlistedCraftProperty(
     }
 
     if (kind == "save_bonus") {
-        int sv = parseSaveSubtype(subtypeStr);
+        ParsedSaveSubtype sv = parseSaveSubtype(subtypeStr);
         int v = intVal(0);
-        if (sv < 0 || v < 1 || v > 4) {
+        if (!sv.valid || v < 1 || v > 4) {
             err = "invalid save_bonus subtype or value (1..4)";
             return false;
         }
-        entry.propertyName = static_cast<uint16_t>(ItemProperty::ImprovedSavingThrowSpecific);
-        entry.subtype = static_cast<uint16_t>(sv);
+        entry.propertyName = static_cast<uint16_t>(
+            sv.byType ? ItemProperty::ImprovedSavingThrow : ItemProperty::ImprovedSavingThrowSpecific);
+        entry.subtype = static_cast<uint16_t>(sv.subtype);
         entry.costTable = findCostTableIndex(twoDas, "iprp_bonuscost", 1);
         if (!findCostRowByInt(twoDas, "iprp_bonuscost", {"value", "cost"}, v, entry.costValue)) {
             err = "iprp_bonuscost missing row for save " + std::to_string(v);
@@ -2563,12 +2851,34 @@ bool buildAllowlistedCraftProperty(
 
     if (kind == "bonus_feat") {
         FeatType feat = FeatType::Invalid;
-        if (!allowlistedBonusFeat(subtypeStr, feat)) {
-            err = "bonus_feat '" + subtypeStr + "' not allowlisted";
+        if (!allowlistedBonusFeat(subtypeStr, feat, k2Available, err)) {
             return false;
         }
         entry.propertyName = static_cast<uint16_t>(ItemProperty::BonusFeat);
         entry.subtype = static_cast<uint16_t>(feat);
+        return true;
+    }
+
+    if (kind == "damage_immunity_pct") {
+        if (!npc) {
+            err = "damage_immunity_pct is restricted to NPC traits";
+            return false;
+        }
+        int v = intVal(0);
+        if (v != 25 && v != 50) {
+            err = "damage_immunity_pct value must be 25 or 50";
+            return false;
+        }
+        entry.propertyName = static_cast<uint16_t>(ItemProperty::ImmunityDamageType);
+        if (!findDamageTypeSubtype(twoDas, subtypeStr, entry.subtype)) {
+            err = "invalid damage_immunity_pct subtype '" + subtypeStr + "'";
+            return false;
+        }
+        entry.costTable = findCostTableIndex(twoDas, "iprp_immuncost", 5);
+        if (!findCostRowByInt(twoDas, "iprp_immuncost", {"value", "cost"}, v, entry.costValue)) {
+            err = "iprp_immuncost missing row for " + std::to_string(v);
+            return false;
+        }
         return true;
     }
 
@@ -2591,19 +2901,26 @@ bool buildAllowlistedCraftProperty(
         }
         bool isHardCc = (ohKind == OnHitKind::Stun || ohKind == OnHitKind::Paralyze ||
                          ohKind == OnHitKind::Confusion || ohKind == OnHitKind::Fear);
-        int maxDc = isHardCc ? 14 : 18;
+        int maxDc = npc ? 40 : (isHardCc ? 14 : 18);
         if (rawDc < 10 || rawDc > maxDc) {
-            err = isHardCc
-                      ? "on_hit hard-CC DC must be 10..14 (boss stunlock cap)"
-                      : "on_hit DC must be 10..18";
+            err = npc
+                      ? "on_hit NPC DC must be 10..40"
+                      : (isHardCc
+                             ? "on_hit hard-CC DC must be 10..14 (boss stunlock cap)"
+                             : "on_hit DC must be 10..18");
             return false;
         }
         entry.propertyName = static_cast<uint16_t>(ItemProperty::OnHitProperties);
         entry.subtype = static_cast<uint16_t>(ohKind);
-        entry.costTable = findCostTableIndex(twoDas, "iprp_onhitdc", 25);
-        if (!findClosestRowByInt(twoDas, "iprp_onhitdc", {"value", "cost"}, rawDc, 10, maxDc, entry.costValue)) {
-            err = "iprp_onhitdc missing DC row";
-            return false;
+        if (npc) {
+            entry.costTable = Item::kDirectOnHitDCCostTable;
+            entry.costValue = static_cast<uint16_t>(rawDc);
+        } else {
+            entry.costTable = findCostTableIndex(twoDas, "iprp_onhitdc", 25);
+            if (!findClosestRowByInt(twoDas, "iprp_onhitdc", {"value", "cost"}, rawDc, 10, maxDc, entry.costValue)) {
+                err = "iprp_onhitdc missing DC row";
+                return false;
+            }
         }
         if (timed) {
             entry.paramTable = 1;
@@ -2622,12 +2939,12 @@ bool buildAllowlistedCraftProperty(
             entry.paramTable = 0;
             entry.paramValue = static_cast<uint8_t>(std::clamp(ab, 0, 5));
         } else {
-            int p = 0;
+            int p = npc ? 3 : 0;
             if (obj.contains("param") && (obj.at("param").is_int64() || obj.at("param").is_uint64())) {
                 p = static_cast<int>(obj.at("param").to_number<int64_t>());
             }
             entry.paramTable = 0;
-            entry.paramValue = static_cast<uint8_t>(std::clamp(p, 0, 5));
+            entry.paramValue = static_cast<uint8_t>(std::clamp(p, 0, npc ? 255 : 5));
         }
         return true;
     }
@@ -2668,19 +2985,43 @@ bool buildAllowlistedCraftProperty(
     }
 
     if (kind == "decreased_save") {
-        int sv = parseSaveSubtype(subtypeStr);
+        ParsedSaveSubtype sv = parseSaveSubtype(subtypeStr);
         int v = intVal(0);
-        if (sv < 0 || v < 1 || v > 4) {
+        if (!sv.valid || v < 1 || v > 4) {
             err = "invalid decreased_save subtype or value (1..4)";
             return false;
         }
-        entry.propertyName = static_cast<uint16_t>(ItemProperty::DecreasedSavingThrowsSpecific);
-        entry.subtype = static_cast<uint16_t>(sv);
+        entry.propertyName = static_cast<uint16_t>(
+            sv.byType ? ItemProperty::DecreasedSavingThrows : ItemProperty::DecreasedSavingThrowsSpecific);
+        entry.subtype = static_cast<uint16_t>(sv.subtype);
         entry.costTable = findCostTableIndex(twoDas, "iprp_neg5cost", 12);
         if (!findCostRowByInt(twoDas, "iprp_neg5cost", {"value", "cost"}, -v, entry.costValue)) {
             err = "iprp_neg5cost missing row for -" + std::to_string(v);
             return false;
         }
+        return true;
+    }
+
+    if (kind == "save_edge") {
+        ParsedSaveSubtype sv = parseSaveSubtype(subtypeStr);
+        if (!sv.valid) {
+            err = "invalid save_edge subtype '" + subtypeStr + "'";
+            return false;
+        }
+        std::string valStr = (obj.contains("value") && obj.at("value").is_string())
+                                 ? boost::to_lower_copy(boost::trim_copy(std::string(obj.at("value").as_string())))
+                                 : std::string();
+        const bool isAdv = (valStr == "adv" || valStr == "advantage");
+        const bool isDis = (valStr == "dis" || valStr == "disadvantage");
+        if (!isAdv && !isDis) {
+            err = "save_edge value must be adv or dis";
+            return false;
+        }
+        entry.propertyName = static_cast<uint16_t>(ItemProperty::SaveEdge);
+        entry.subtype = static_cast<uint16_t>(sv.subtype);
+        entry.paramTable = sv.byType ? 1 : 0;
+        entry.costTable = 0;
+        entry.costValue = isAdv ? Item::kSaveEdgeAdvantage : Item::kSaveEdgeDisadvantage;
         return true;
     }
 
@@ -2724,6 +3065,15 @@ bool buildAllowlistedCraftProperty(
     return false;
 }
 
+bool isCraftMetaAttenuated(const net::ItemCraftMeta &craft) {
+    if ((craft.durability != Item::kNoDurability && craft.durability < 20) ||
+        (craft.flags & Item::kCraftFlagAttenuated) != 0) {
+        return true;
+    }
+    return (craft.flags & Item::kCraftFlagRequiresAttunement) != 0 &&
+           (craft.flags & Item::kCraftFlagAttuned) == 0;
+}
+
 void attachCraftFieldsToInventoryJson(boost::json::object &entry, const net::ItemCraftMeta &craft, bool attenuated) {
     if (craft.empty()) {
         return;
@@ -2732,6 +3082,8 @@ void attachCraftFieldsToInventoryJson(boost::json::object &entry, const net::Ite
     entry["makerMark"] = craft.makerMark;
     entry["durability"] = static_cast<int>(craft.durability);
     entry["craftFlags"] = static_cast<int>(craft.flags);
+    entry["requiresAttunement"] = (craft.flags & Item::kCraftFlagRequiresAttunement) != 0;
+    entry["attuned"] = (craft.flags & Item::kCraftFlagAttuned) != 0;
     entry["attenuated"] = attenuated;
     boost::json::array parr;
     for (const auto &p : craft.customProps) {
@@ -2833,6 +3185,9 @@ std::string parseAoeEffects(const std::string &spec, std::vector<AoeEffectPart> 
             // COND-1: slowed:<levels 1..4>[:<seconds>], default 6 s.
             ok = fields.size() >= 2 && fields.size() <= 3 && number(1, 1.0f, 1.0f, 4.0f, part.first) &&
                  number(2, 6.0f, 0.5f, 60.0f, part.second);
+        } else if (part.kind == "exhaustion") {
+            // COND-1: exhaustion[:<levels 1..6>], default 1.
+            ok = fields.size() <= 2 && number(1, 1.0f, 1.0f, 6.0f, part.first);
         } else if (part.kind == "check") {
             // GEARCHECK-1: applies nothing; reports who is protected by the named immunity,
             // or (check:force_resistance:<dc>, the Void check) by Force resistance of at least dc.
@@ -2902,7 +3257,248 @@ int applyKraytVenom(Creature &creature, int stacks, int saveDC) {
     return countKraytVenom(creature);
 }
 
+bool parseSandboxInt(const std::string &s, int &val) {
+    try {
+        size_t idx = 0;
+        val = std::stoi(s, &idx);
+        return idx == s.size();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 } // namespace
+
+void CoopSession::hostApplyAlignBoonsToGuest(
+    const std::string &playerKey,
+    Creature *creature,
+    GuestCharacter *guest) {
+    (void)guest;
+    if (!creature) {
+        return;
+    }
+    const std::string key = boost::to_lower_copy(boost::trim_copy(playerKey));
+    auto it = _alignBoonState.find(key);
+    if (it != _alignBoonState.end()) {
+        creature->setAlignmentTier5Boons(it->second.light, it->second.dark, it->second.masterySpell);
+    } else {
+        creature->syncAlignmentBoonAbilities();
+        creature->recalculateForcePoints();
+    }
+}
+
+void CoopSession::hostApplyDestinyToGuest(const std::string &playerKey, Creature *creature, GuestCharacter *guest) {
+    (void)guest;
+    const std::string key = boost::to_lower_copy(boost::trim_copy(playerKey));
+    auto it = _destinyState.find(key);
+    const bool active = it != _destinyState.end() && it->second.configured;
+    const auto callId = static_cast<SpellType>(tactical_abilities::kCallOnDestiny);
+    const auto fpId = static_cast<SpellType>(tactical_abilities::kDestinyChannelForce);
+    const auto hasLoadedCall = _game.services().game.spells.get(callId) != nullptr;
+    const auto hasLoadedFp = _game.services().game.spells.get(fpId) != nullptr;
+
+    if (!active) {
+        if (creature) {
+            creature->clearDestinyState();
+            creature->attributes().removeSpell(callId);
+            creature->attributes().removeSpell(fpId);
+        }
+        return;
+    }
+
+    HostDestinyState &st = it->second;
+    bool forceUser = false;
+    if (creature) {
+        const bool wasConfigured = creature->destinyConfigured();
+        if (wasConfigured) {
+            snapshotDestinyTransient(*creature, st, _destinyClockSec);
+        }
+        forceUser = tactical_abilities::isForceCapable(creature->attributes()) || creature->maxForcePoints() > 0;
+        creature->setDestinyState(true, st.point, st.enemyPoint, st.finalActive);
+        if (!wasConfigured) {
+            creature->restoreDestinyTransientState(
+                static_cast<float>(std::max(0.0, st.windowUntilSec - _destinyClockSec)),
+                static_cast<float>(std::max(0.0, st.finalCooldownUntilSec - _destinyClockSec)),
+                static_cast<float>(std::max(0.0, st.selfAdvantageUntilSec - _destinyClockSec)),
+                st.guardUntilSec > _destinyClockSec ? st.guardTargetId : 0u,
+                static_cast<float>(std::max(0.0, st.guardUntilSec - _destinyClockSec)));
+        }
+        creature->setDestinySkillMask(st.skillMask);
+        creature->setDestinyAllSavesBonus(st.allSavesBonus);
+        if (hasLoadedCall) {
+            creature->attributes().addSpell(callId);
+        }
+        if (forceUser && hasLoadedFp) {
+            creature->attributes().addSpell(fpId);
+        } else {
+            creature->attributes().removeSpell(fpId);
+        }
+    }
+}
+
+void CoopSession::onDestinySpend(Creature &caster, const std::string &mode, uint32_t targetId, float distance, bool targetAlive) {
+    if (!isHost()) {
+        return;
+    }
+    HostClient *owner = nullptr;
+    for (auto &[connection, client] : _clients) {
+        (void)connection;
+        if (client.welcomed && (client.guestId == caster.id() || hostControlledId(client) == caster.id())) {
+            owner = &client;
+            break;
+        }
+    }
+    std::string playerName = owner ? owner->name : caster.name();
+    std::string key;
+    if (owner) {
+        key = boost::to_lower_copy(owner->name);
+    } else if (_game.party().actualPlayer().get() == &caster) {
+        key = "__leader__";
+    } else {
+        key = boost::to_lower_copy(playerName);
+    }
+    if (auto it = _destinyState.find(key); it != _destinyState.end()) {
+        it->second.point = caster.hasDestinyPoint();
+        it->second.enemyPoint = caster.hasDestinyEnemyPoint();
+        it->second.finalActive = caster.destinyFinal();
+        snapshotDestinyTransient(caster, it->second, _destinyClockSec);
+    }
+    if (_sandboxInteractions.size() >= 128) {
+        _sandboxInteractions.pop_front();
+    }
+    _sandboxInteractions.push_back(SandboxInteraction {
+        owner ? owner->clientId : 0u,
+        playerName,
+        caster.id(),
+        targetId,
+        targetAlive ? "alive" : "dead",
+        "destiny_spend",
+        mode,
+        -1,
+        distance,
+    });
+    if (owner) {
+        owner->sheetSent.clear();
+        owner->guestSent.clear();
+        hostSyncGuest(*owner, true);
+        hostSendSheets();
+    }
+}
+
+void CoopSession::onDestinyEnemyPointConsumed(const Creature &victim, const Creature &attacker) {
+    if (!isHost()) {
+        return;
+    }
+    HostClient *owner = nullptr;
+    for (auto &[connection, client] : _clients) {
+        (void)connection;
+        if (client.welcomed && (client.guestId == victim.id() || hostControlledId(client) == victim.id())) {
+            owner = &client;
+            break;
+        }
+    }
+    std::string playerName = owner ? owner->name : victim.name();
+    std::string key = owner ? boost::to_lower_copy(owner->name)
+                            : (_game.party().actualPlayer().get() == &victim ? "__leader__" : boost::to_lower_copy(playerName));
+    if (auto it = _destinyState.find(key); it != _destinyState.end()) {
+        it->second.enemyPoint = false;
+    }
+    _game.floatingText().addMessage(victim, "ENEMY DESTINY EDGE!");
+    hostSendCombatLog(&attacker, &victim,
+                      attacker.name() + " claims Destiny Advantage against " + victim.name());
+    if (_sandboxInteractions.size() >= 128) {
+        _sandboxInteractions.pop_front();
+    }
+    _sandboxInteractions.push_back(SandboxInteraction {
+        owner ? owner->clientId : 0u,
+        playerName,
+        victim.id(),
+        attacker.id(),
+        "consumed",
+        "destiny_enemy_consumed",
+        "enemy_point",
+        -1,
+        0.0f,
+    });
+    if (owner) {
+        owner->sheetSent.clear();
+        owner->guestSent.clear();
+        hostSyncGuest(*owner, true);
+        hostSendSheets();
+    }
+}
+
+std::string CoopSession::hostVendorCredits(const std::vector<std::string> &args, boost::json::object &out) {
+    // Single host tick. Never infer the result from a later balance, which
+    // may include spending or income unrelated to this trade.
+    int expected = 0, delta = 0;
+    if (args.size() != 7 || args[4].size() != 32 ||
+        args[4].find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !parseSandboxInt(args[5], expected) || !parseSandboxInt(args[6], delta) || delta == 0) {
+        return "Usage: coopsandbox vendor_credits <client> <name> <previous|-> <id> <expected> <delta>";
+    }
+    for (auto &[connection, client] : _clients) {
+        if (!client.welcomed || !client.guestReceived || client.replaced ||
+            std::to_string(client.clientId) != args[1] || client.name != args[2]) {
+            continue;
+        }
+        auto record = _guests.find(client.name);
+        if (record == _guests.end()) {
+            break;
+        }
+        auto &last = client.vendorCredits;
+        if (!last.empty() && last.at("id").as_string() == args[4]) {
+            if (last.at("previous").as_string() != args[3] ||
+                last.at("expected").as_int64() != expected || last.at("delta").as_int64() != delta) {
+                return "vendor_credits: conflicting operation";
+            }
+        } else {
+            if (last.empty() ? args[3] != "-" : last.at("id").as_string() != args[3]) {
+                return "vendor_credits: stale operation";
+            }
+            auto &wallet = record->second.credits;
+            const int64_t after = static_cast<int64_t>(wallet) + delta;
+            const bool apply = wallet == expected && after >= 0 && after <= kMaxGuestCredits;
+            last = {{"id", args[4]}, {"previous", args[3]}, {"expected", expected}, {"delta", delta}, {"applied", apply}};
+            if (apply) {
+                wallet = static_cast<int32_t>(after);
+                client.sheetSent.clear();
+                client.inventorySent.clear();
+                client.guestSent.clear();
+                hostSyncGuest(client, true);
+                hostSendGuestInventory(client);
+                hostSendSheets();
+            }
+        }
+        out["ok"] = true;
+        out["guest"] = client.name;
+        out["clientId"] = client.clientId;
+        out["vendorCredits"] = last;
+        return "";
+    }
+    return "vendor_credits: guest unavailable";
+}
+
+static void restoreLiveGuestVitalityAfterBuildChange(
+    Creature &creature,
+    int16_t baseHp,
+    const std::string &fallbackName = std::string()) {
+    const bool wasDead = creature.isDead();
+    if (wasDead && creature.exhaustionLevel() >= Creature::kMaxExhaustionLevel) {
+        creature.restoreExhaustionLevel(Creature::kMaxExhaustionLevel - 1);
+    }
+    creature.setMaxHitPoints(baseHp);
+    if (wasDead) {
+        creature.setRaiseable(true);
+        if (!creature.resurrect(100)) {
+            creature.setCurrentHitPoints(creature.maxHitPoints());
+        }
+        if (creature.name().empty() && !fallbackName.empty()) {
+            creature.setName(fallbackName);
+        }
+    }
+    creature.setCurrentHitPoints(creature.maxHitPoints() + creature.temporaryHitPoints());
+}
 
 std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boost::json::object &out) {
     if (args.empty()) {
@@ -2964,19 +3560,16 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             obj["channel"] = mmoChannelId(item.channel);
             obj["text"] = item.text;
             obj["phase"] = item.phaseId;
+            if (isSandboxHost() && item.channel == MmoChatChannel::Party) {
+                obj["senderGuest"] = item.senderGuest;
+                obj["senderGeneration"] = item.senderGeneration;
+                obj["senderParty"] = item.senderParty;
+            }
             arr.push_back(std::move(obj));
         }
         return arr;
     };
-    auto parseInt = [](const std::string &s, int &val) -> bool {
-        try {
-            size_t idx = 0;
-            val = std::stoi(s, &idx);
-            return idx == s.size();
-        } catch (const std::exception &) {
-            return false;
-        }
-    };
+    auto parseInt = parseSandboxInt;
     auto appendPollEventsFields = [&](boost::json::object &target) {
         boost::json::array chatArr;
         boost::json::array chatEventsArr;
@@ -2994,6 +3587,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         target["chat"] = std::move(chatArr);
         target["chat_events"] = std::move(chatEventsArr);
         target["events"] = drainInteractionsJson();
+        target["partyChatIds"] = isSandboxHost();
+        target["partyMemberIds"] = isSandboxHost();
+        target["phaseClientIds"] = isSandboxHost();
+        target["alignmentClientIds"] = isSandboxHost();
         target["messages"] = drainClusterChatJson();
     };
 
@@ -3088,6 +3685,80 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    // Bank operations opt in with a trailing marker and connection. Verify both
+    // on this tick, before a numeric name could redirect the ordinary command.
+    const size_t bankArg = op == "forge_item" ? 3 : 5;
+    const bool bank = (op == "grant" || op == "forge_item" || op == "take_item") &&
+                      args.size() > bankArg && args[bankArg] == "bank";
+    const bool bankDeposit = bank && op == "take_item" && args.size() == 8;
+    if (bank) {
+        auto *client = findClient(args[1]);
+        if ((!bankDeposit && args.size() != bankArg + 2) || !client || client->name != args[bankArg + 1] ||
+            std::to_string(client->clientId) != args[1] || !client->welcomed ||
+            !client->guestReceived || client->replaced) {
+            return "bank: guest unavailable";
+        }
+        hostSyncGuest(*client, false);
+    }
+
+    if (op == "vendor_item") {
+        if (args.size() != 6 || (args[4] != "grant" && args[4] != "forge_item") ||
+            args[5].empty() || args[5].find(',') != std::string::npos) {
+            return "Usage: coopsandbox vendor_item <client> <name> <debit> <grant|forge_item> <item>";
+        }
+        // Resolve by exact name first, then require the original live ID.
+        // The inner command uses that same name on this same host tick.
+        auto *client = findClient(args[2]);
+        if (!client || client->name != args[2] || std::to_string(client->clientId) != args[1] ||
+            !client->welcomed || !client->guestReceived || client->replaced) {
+            return "vendor_item: guest unavailable";
+        }
+        auto &debit = client->vendorCredits;
+        if (debit.empty() || debit.at("id").as_string() != args[3] ||
+            !debit.at("applied").as_bool() || debit.at("delta").as_int64() >= 0 || debit.contains("item")) {
+            return "vendor_item: no unused debit";
+        }
+        // Reserve before calling into the existing delivery code. An exception
+        // leaves a consumed request with no verdict, never a second delivery.
+        debit["item"] = nullptr;
+        boost::json::object result;
+        const bool forge = args[4] == "forge_item";
+        hostSyncGuest(*client, false);
+        auto record = _guests.find(client->name);
+        if (record == _guests.end()) {
+            return "vendor_item: guest unavailable";
+        }
+        std::string error;
+        if (forge) {
+            error = hostSandboxOp({"forge_item", client->name, args[5], "vendor"}, result);
+        } else if (args[5].size() > 16 || !vendorItemFits(record->second, GuestItem {args[5]})) {
+            error = "vendor_item: no saved inventory space";
+        } else {
+            error = hostSandboxOp({"grant", client->name, "0", "0", args[5]}, result);
+        }
+        const bool applied = error.empty() && result.at("ok").as_bool() &&
+                             (forge || result.at("items").as_array().size() == 1);
+        boost::json::object item;
+        item["kind"] = args[4];
+        item["applied"] = applied;
+        if (applied) {
+            item["resref"] = forge ? result.at("resref") : result.at("items").as_array().front();
+            if (forge) {
+                item["craftId"] = result.at("craftId");
+            }
+        }
+        debit["item"] = std::move(item);
+        out["ok"] = true;
+        out["guest"] = client->name;
+        out["clientId"] = client->clientId;
+        out["vendorCredits"] = debit;
+        return "";
+    }
+
+    if (op == "vendor_credits") {
+        return hostVendorCredits(args, out);
+    }
+
     if (op == "grant") {
         if (args.size() < 4) {
             return "Usage: coopsandbox grant <who> <xp_delta> <credit_delta> [csv_items]";
@@ -3105,6 +3776,26 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "coopsandbox grant: invalid xp or credit delta";
         }
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        if (bank) {
+            std::vector<std::string> batch;
+            boost::split(batch, args[4], boost::is_any_of(","));
+            if (xpDelta || crDelta || batch.empty() || batch.size() > 20 ||
+                batch.front().empty() || batch.front().size() > 16 ||
+                !std::all_of(batch.begin(), batch.end(), [&](const auto &s) { return s == batch.front(); })) {
+                return "bank: invalid batch";
+            }
+            if (!vendorItemFits(record->second, GuestItem {batch.front()}, batch.size())) {
+                boost::json::array skipped;
+                for (const auto &item : batch) {
+                    skipped.emplace_back(item);
+                }
+                out["ok"] = true;
+                out["guest"] = client->name;
+                out["items"] = boost::json::array {};
+                out["skipped"] = std::move(skipped);
+                return "";
+            }
+        }
         if (xpDelta > 0) {
             if (creature && creature->isRuntimeLive()) {
                 creature->giveXP(xpDelta);
@@ -3212,7 +3903,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 return "coopsandbox move: invalid hp";
             }
             if (hpVal > 0 && !creature->isDead()) {
-                creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())));
+                creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())) + creature->temporaryHitPoints());
             }
         }
         const glm::vec3 finalPos = creature->position();
@@ -3255,7 +3946,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
         } else {
             int targetHp = std::max(1, static_cast<int>((static_cast<int64_t>(creature->maxHitPoints()) * hpPct) / 100));
-            creature->setCurrentHitPoints(std::max(creature->currentHitPoints(), targetHp));
+            creature->setCurrentHitPoints(std::max(creature->currentHitPoints(), targetHp + creature->temporaryHitPoints()));
         }
         creature->deactivateCombat(0.0f);
         creature->clearAllActions();
@@ -3488,16 +4179,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         std::string hpSpec = boost::trim_copy(args[2]);
         int desiredMaxHp = creature->maxHitPoints();
+        bool healBlocked = false;
         if (!hpSpec.empty() && hpSpec != "-") {
             if (hpSpec.front() == '+') {
                 int healDelta = 0;
                 if (!parseInt(hpSpec.substr(1), healDelta) || healDelta <= 0) {
                     return "coopsandbox tune_npc: invalid heal delta";
                 }
-                healDelta = std::clamp(healDelta, 1, 50000);
-                int actualMax = std::max(1, creature->maxHitPoints());
-                int curHp = std::max(0, creature->currentHitPoints());
-                creature->setCurrentHitPoints(std::min(actualMax, curHp + healDelta));
+                if (creature->isHealBlocked()) {
+                    _game.floatingText().addMessage(*creature, "HEAL BLOCKED");
+                    healBlocked = true;
+                } else {
+                    healDelta = std::clamp(healDelta, 1, 50000);
+                    int actualCap = std::max(1, creature->maxHitPoints()) + creature->temporaryHitPoints();
+                    int curHp = std::max(0, creature->currentHitPoints());
+                    creature->setCurrentHitPoints(std::min(actualCap, curHp + healDelta));
+                }
             } else {
                 bool isMult = false;
                 std::string numStr = hpSpec;
@@ -3523,15 +4220,16 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
                 desiredMaxHp = std::clamp(desiredMaxHp, 50, 50000);
                 int curMax = std::max(1, creature->maxHitPoints());
-                int curHp = std::max(0, creature->currentHitPoints());
+                int tempHp = creature->temporaryHitPoints();
+                int curRealHp = std::max(0, creature->currentHitPoints() - tempHp);
                 int safeBase = std::min(desiredMaxHp, 30000);
                 creature->setMaxHitPoints(safeBase);
                 int actualMax = creature->maxHitPoints();
-                if (curHp >= curMax) {
-                    creature->setCurrentHitPoints(actualMax);
-                } else if (curHp > 0) {
-                    int scaledCur = std::max(1, static_cast<int>(std::lround(static_cast<double>(curHp) * actualMax / curMax)));
-                    creature->setCurrentHitPoints(std::min(actualMax, scaledCur));
+                if (curRealHp >= curMax) {
+                    creature->setCurrentHitPoints(actualMax + tempHp);
+                } else if (curRealHp > 0) {
+                    int scaledCur = std::max(1, static_cast<int>(std::lround(static_cast<double>(curRealHp) * actualMax / curMax)));
+                    creature->setCurrentHitPoints(std::min(actualMax, scaledCur) + tempHp);
                 }
             }
         }
@@ -3653,6 +4351,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
             }
         }
+        creature->syncSuperiorityPool();
         if (args.size() >= 9 && !args[8].empty() && args[8] != "-") {
             float dmgMult = 1.0f;
             if (!parseFloat(args[8], dmgMult) || !std::isfinite(dmgMult) || dmgMult <= 0.0f) {
@@ -3700,26 +4399,49 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ai_profile"] = tactical::tacticalAIProfileName(creature->tacticalAIProfile());
         out["spells_added"] = std::move(spellsAdded);
         out["feats_added"] = std::move(featsAdded);
+        if (healBlocked) {
+            out["healBlocked"] = true;
+        }
         return "";
     }
+
+    auto resolveCreatureArg = [&](const std::string &arg, std::shared_ptr<Creature> &creature, std::string &err, const std::string &opName) -> bool {
+        if (auto *client = findClient(arg)) {
+            creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+            if (!creature || !creature->isRuntimeLive()) {
+                err = "no such creature";
+                return false;
+            }
+            return true;
+        }
+        int objIdInt = 0;
+        if (!parseInt(arg, objIdInt) || objIdInt <= 0) {
+            err = "coopsandbox " + opName + ": invalid object id";
+            return false;
+        }
+        creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
+        if (!creature || !creature->isRuntimeLive()) {
+            err = "no such creature";
+            return false;
+        }
+        return true;
+    };
 
     // COMBAT-2: a timed advantage or disadvantage on a creature's attack or
     // save rolls. Does nothing unless called.
     if (op == "grant_edge") {
         if (args.size() < 5) {
-            return "Usage: coopsandbox grant_edge <obj_id> <attack|save> <adv|dis|none> <seconds>";
-        }
-        int objIdInt = 0;
-        if (!parseInt(args[1], objIdInt) || objIdInt <= 0) {
-            return "coopsandbox grant_edge: invalid object id";
+            return "Usage: coopsandbox grant_edge <obj_id|player> <attack|save|skill> <adv|dis|none> <seconds>";
         }
         sw5e::RollKind kind;
         if (args[2] == "attack") {
             kind = sw5e::RollKind::Attack;
         } else if (args[2] == "save") {
             kind = sw5e::RollKind::Save;
+        } else if (args[2] == "skill") {
+            kind = sw5e::RollKind::Skill;
         } else {
-            return "coopsandbox grant_edge: expected attack or save";
+            return "coopsandbox grant_edge: expected attack, save or skill";
         }
         float seconds = 0.0f;
         try {
@@ -3730,9 +4452,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!(seconds >= 0.0f) || seconds > 3600.0f) {
             return "coopsandbox grant_edge: seconds must be 0-3600";
         }
-        auto creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
-        if (!creature || !creature->isRuntimeLive() || creature->isDead()) {
-            return "no such creature";
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op) || creature->isDead()) {
+            return err.empty() ? "no such creature" : err;
         }
         if (args[3] == "none") {
             creature->clearEdgeGrants();
@@ -3752,16 +4475,13 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     // COMBAT-2: a creature's reaction, its pools and its rests. Each does nothing unless called.
     if (op == "reaction" || op == "charge_pool" || op == "rest") {
         if (args.size() < 2) {
-            return "Usage: coopsandbox reaction <obj_id> [use [chain]] | charge_pool <obj_id> "
-                   "[set <pool> <max> <short|long> [refill] | spend <pool> [n] | clear <pool>] | rest <obj_id>";
+            return "Usage: coopsandbox reaction <obj_id|player> [use [chain]] | charge_pool <obj_id|player> "
+                   "[set <pool> <max> <short|long> [refill] | spend <pool> [n] | clear <pool>] | rest <obj_id|player> [short|long]";
         }
-        int objIdInt = 0;
-        if (!parseInt(args[1], objIdInt) || objIdInt <= 0) {
-            return "coopsandbox " + op + ": invalid object id";
-        }
-        auto creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
-        if (!creature || !creature->isRuntimeLive()) {
-            return "no such creature";
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
         }
         auto restState = [&]() {
             boost::json::array pools;
@@ -3795,6 +4515,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "";
         }
         if (op == "rest") {
+            sw5e::RestKind restKind = sw5e::RestKind::Long;
+            if (args.size() >= 3) {
+                if (args.size() > 3 || !sw5e::parseRestKind(args[2], restKind)) {
+                    return "Usage: coopsandbox rest <obj_id|player> [short|long]";
+                }
+            }
             // The game's own rest (finishRest, the long-rest signal); refused as RestAction refuses it.
             if (creature->isDead()) {
                 return "coopsandbox rest: the creature is dead";
@@ -3805,7 +4531,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 restState();
                 return "";
             }
-            creature->finishRest();
+            if (restKind == sw5e::RestKind::Short) {
+                creature->onRested(sw5e::RestKind::Short);
+            } else {
+                creature->finishRest();
+            }
             out["ok"] = true;
             out["rested"] = true;
             restState();
@@ -3846,6 +4576,1071 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    // COMBAT-3: maneuver state inspection and verification harness.
+    if (op == "maneuver") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox maneuver <obj_id|player> [status | sync | grant <feat_300_309> | cast <spell> [target_obj]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto writeStatus = [&]() {
+            int martial = creature->superiorityMartialLevel();
+            const auto *sup = creature->chargePool(sw5e::kSuperiorityPoolId);
+            out["id"] = creature->id();
+            out["martial_level"] = martial;
+            out["die_sides"] = sw5e::superiorityDieSides(martial);
+            out["dice_current"] = sup ? sup->current : 0;
+            out["dice_max"] = sup ? sup->max : 0;
+            out["maneuvers_known_limit"] = sw5e::maneuversKnownLimit(martial);
+            out["maneuvers_owned"] = tactical_abilities::ownedManeuverCount(creature->attributes());
+            out["armed"] = creature->armedManeuver();
+            out["ready_reaction"] = creature->readyReactionManeuver();
+            out["reaction_ready"] = creature->reactionReady();
+            out["reaction_cooldown"] = creature->reactionCooldown();
+            out["commander_forfeit"] = creature->attackRoundForfeitPending();
+            out["distracted"] = creature->isCurrentlyDistracted();
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "sync") {
+            creature->syncSuperiorityPool();
+            syncOwnerSheet();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            int fid = -1;
+            if (args.size() < 4 || !parseInt(args[3], fid)) {
+                return "Usage: coopsandbox maneuver <obj_id|player> grant <feat_300_309>";
+            }
+            auto feat = static_cast<FeatType>(fid);
+            if (!tactical_abilities::isManeuverFeat(feat)) {
+                return "coopsandbox maneuver grant: feat must be 300..309";
+            }
+            creature->attributes().addFeat(feat);
+            int sid = tactical_abilities::maneuverSpellForFeat(feat);
+            if (sid > 0) {
+                creature->attributes().addSpell(static_cast<SpellType>(sid));
+            }
+            creature->syncSuperiorityPool();
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = fid;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox maneuver <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isManeuverSpell(sid)) {
+                return "coopsandbox maneuver cast: unknown maneuver '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox maneuver cast: maneuver spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox maneuver: expected status, sync, grant, or cast";
+    }
+
+    // COMBAT-5: luck/leadership state inspection, granting, casting, and deterministic d20 injection.
+    if (op == "combat5") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox combat5 <obj_id|player> [status | sync | grant <feat_310_315> | cast <spell> [target_obj] | force_d20 <0..20>]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto poolCur = [&](const char *id) {
+            const auto *p = creature->chargePool(id);
+            return p ? p->current : 0;
+        };
+        auto poolMax = [&](const char *id) {
+            const auto *p = creature->chargePool(id);
+            return p ? p->max : 0;
+        };
+        auto writeStatus = [&]() {
+            out["id"] = creature->id();
+            out["luck_current"] = poolCur(sw5e::kLuckPoolId);
+            out["luck_max"] = poolMax(sw5e::kLuckPoolId);
+            out["luck_lockout"] = creature->luckLockoutRemaining();
+            out["galvanizing_current"] = poolCur(sw5e::kGalvanizingPoolId);
+            out["snappy_current"] = poolCur(sw5e::kSnappyInterjectionPoolId);
+            out["temp_hp"] = creature->temporaryHitPoints();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["inspired_since_rest"] = creature->inspiringLeaderReceivedSinceRest();
+            out["bonus_attack_ready"] = creature->critKillBonusAttackReady();
+            out["reaction_ready"] = creature->reactionReady();
+            out["reaction_cooldown"] = creature->reactionCooldown();
+            out["forced_d20"] = creature->forcedNextD20();
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "sync") {
+            creature->syncCombat5Pools();
+            syncOwnerSheet();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            int fid = -1;
+            if (args.size() < 4 || !parseInt(args[3], fid)) {
+                return "Usage: coopsandbox combat5 <obj_id|player> grant <feat_310_315>";
+            }
+            auto feat = static_cast<FeatType>(fid);
+            if (!tactical_abilities::isCombat5Feat(feat)) {
+                return "coopsandbox combat5 grant: feat must be 310..315";
+            }
+            creature->attributes().addFeat(feat);
+            if (fid == tactical_abilities::kFeatInspiringLeader) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kInspiringLeader));
+            } else if (fid == tactical_abilities::kFeatGalvanizingPresence) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kGalvanizingPresence));
+            }
+            creature->syncCombat5Pools();
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = fid;
+            writeStatus();
+            return "";
+        }
+        if (verb == "force_d20") {
+            int val = -1;
+            if (args.size() < 4 || !parseInt(args[3], val) || val < 0 || val > 20) {
+                return "Usage: coopsandbox combat5 <obj_id|player> force_d20 <0..20>";
+            }
+            creature->setForcedNextD20(val);
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat5 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (sid != tactical_abilities::kInspiringLeader && sid != tactical_abilities::kGalvanizingPresence) {
+                return "coopsandbox combat5 cast: unknown COMBAT-5 spell '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox combat5 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox combat5: expected status, sync, grant, force_d20, or cast";
+    }
+
+    // COMBAT-4: Fighting Styles & Masteries inspection, granting, and casting.
+    if (op == "combat4") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox combat4 <obj_id|player> [status [target_obj] | grant <feat_316_325> | cast <spell> [target_obj]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto armorWeightName = [](sw5e::ArmorWeight w) -> const char * {
+            switch (w) {
+            case sw5e::ArmorWeight::Light:
+                return "light";
+            case sw5e::ArmorWeight::Medium:
+                return "medium";
+            case sw5e::ArmorWeight::Heavy:
+                return "heavy";
+            default:
+                return "none";
+            }
+        };
+        auto mainWeapon = creature->getEquippedItem(InventorySlots::rightWeapon);
+        auto writeStatus = [&](const Object *tgtObj) {
+            const bool defActive = creature->isStyleMarkActive(sw5e::StyleMarkKind::Defense, tgtObj);
+            const bool eqActive = creature->isStyleMarkActive(sw5e::StyleMarkKind::Equilibrium, tgtObj);
+            out["id"] = creature->id();
+            out["armor_weight"] = armorWeightName(creature->equippedArmorWeight());
+            out["single_weapon_wield"] = creature->isSingleWeaponWield();
+            out["two_handed_melee"] = creature->isTwoHandedMeleeWeapon(mainWeapon.get());
+            out["style_mark_active"] = defActive || eqActive;
+            out["defense_mark_active"] = defActive;
+            out["equilibrium_mark_active"] = eqActive;
+            out["defense_mark_reduction"] = creature->defenseStyleMarkReduction(tgtObj);
+            out["equilibrium_mark_bonus"] = creature->equilibriumMarkBonus(tgtObj);
+            out["duelist_feint_active"] = creature->duelistFeintActiveFor(tgtObj);
+            out["duelist_reroll_ready"] = creature->duelistRerollReady();
+            out["gwm_repeat_ready"] = creature->gwmRepeatReady();
+            out["bonus_attack_ready"] = creature->critKillBonusAttackReady();
+            out["reaction_ready"] = creature->reactionReady();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            std::shared_ptr<Object> tgtHolder;
+            const Object *tgtPtr = nullptr;
+            if (args.size() >= 4 && !args[3].empty() && args[3] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[3], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgtHolder = tgtCreature;
+                tgtPtr = tgtHolder.get();
+            } else if (auto currentTgt = creature->getAttackTarget()) {
+                tgtHolder = currentTgt;
+                tgtPtr = tgtHolder.get();
+            }
+            out["ok"] = true;
+            writeStatus(tgtPtr);
+            return "";
+        }
+        if (verb == "grant") {
+            int fid = -1;
+            if (args.size() < 4 || !parseInt(args[3], fid)) {
+                return "Usage: coopsandbox combat4 <obj_id|player> grant <feat_316_325>";
+            }
+            auto feat = static_cast<FeatType>(fid);
+            if (!tactical_abilities::isCombat4Feat(feat)) {
+                return "coopsandbox combat4 grant: feat must be 316..325";
+            }
+            creature->attributes().addFeat(feat);
+            if (fid == tactical_abilities::kFeatStyleDuelist) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kDuelistFeint));
+            } else if (fid == tactical_abilities::kFeatStyleDefense) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kDefenseMark));
+            } else if (fid == tactical_abilities::kFeatStyleEquilibrium) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kEquilibriumMark));
+            }
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = fid;
+            writeStatus(creature->getAttackTarget().get());
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat4 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (sid != tactical_abilities::kDuelistFeint &&
+                sid != tactical_abilities::kDefenseMark &&
+                sid != tactical_abilities::kEquilibriumMark) {
+                return "coopsandbox combat4 cast: unknown COMBAT-4 spell '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox combat4 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus(tgt.get());
+            return "";
+        }
+        return "coopsandbox combat4: expected status, grant, or cast";
+    }
+
+    // FORCE-2: SW5e Co-op Force Powers inspection, granting, and casting.
+    if (op == "force2") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox force2 <obj_id|player> [status [target_obj] | grant <spell_327_331> | cast <spell> [target_obj]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto writeStatus = [&](const Object *tgtObj) {
+            const auto &sp = creature->shatterpointState();
+            out["id"] = creature->id();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["fp"] = creature->currentForce();
+            out["max_fp"] = creature->maxForcePoints();
+            out["concentrating"] = creature->isConcentrating();
+            out["concentration_spell"] = creature->concentrationSpellId();
+            out["beacon_active"] = creature->hasBeaconOfHope();
+            out["shatterpoint_kind"] = static_cast<int>(sp.kind);
+            out["shatterpoint_target"] = sp.targetId;
+            out["shatterpoint_attacks"] = sp.remainingAttacks;
+            out["shatterpoint_seconds"] = sp.seconds;
+            out["shatterpoint_adv"] = tgtObj ? creature->hasShatterpointAdvantageOn(tgtObj) : false;
+            out["reaction_ready"] = creature->reactionReady();
+            out["x"] = creature->position().x;
+            out["y"] = creature->position().y;
+            out["z"] = creature->position().z;
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+                hostSyncGuest(*owner, true);
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            std::shared_ptr<Object> tgtHolder;
+            const Object *tgtPtr = nullptr;
+            if (args.size() >= 4 && !args[3].empty() && args[3] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[3], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgtHolder = tgtCreature;
+                tgtPtr = tgtHolder.get();
+            } else if (auto currentTgt = creature->getAttackTarget()) {
+                tgtHolder = currentTgt;
+                tgtPtr = tgtHolder.get();
+            }
+            out["ok"] = true;
+            writeStatus(tgtPtr);
+            return "";
+        }
+        if (verb == "grant") {
+            int sid = 0;
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force2 <obj_id|player> grant <spell_327_331>";
+            }
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isForce2Spell(sid)) {
+                return "coopsandbox force2 grant: spell must be 327..331";
+            }
+            creature->attributes().addSpell(static_cast<SpellType>(sid));
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["spell"] = sid;
+            writeStatus(creature->getAttackTarget().get());
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force2 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isForce2Spell(sid)) {
+                return "coopsandbox force2 cast: spell must be 327..331";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox force2 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus(tgt.get());
+            return "";
+        }
+        return "coopsandbox force2: expected status, grant, or cast";
+    }
+
+    // FORCE-3: SW5e Guardian Auras inspection, granting, guard targeting, and pulse.
+    if (op == "force3") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox force3 <obj_id|player> [status | grant <aura|326_332> | guard [target_obj] | tick]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto auraFeatFromArg = [](const std::string &token) -> int {
+            int fid = 0;
+            try {
+                size_t used = 0;
+                int parsed = std::stoi(token, &used);
+                if (used == token.size() &&
+                    parsed >= tactical_abilities::kFirstGuardianAuraFeat &&
+                    parsed <= tactical_abilities::kLastGuardianAuraFeat) {
+                    return parsed;
+                }
+            } catch (...) {
+            }
+            std::string key = boost::to_lower_copy(token);
+            if (key == "conquest" || key == "aura_of_conquest" || key == "sw_aura_conquest") {
+                fid = tactical_abilities::kFeatAuraConquest;
+            } else if (key == "conviction" || key == "aura_of_conviction" || key == "sw_aura_conviction") {
+                fid = tactical_abilities::kFeatAuraConviction;
+            } else if (key == "hatred" || key == "aura_of_hatred" || key == "sw_aura_hatred") {
+                fid = tactical_abilities::kFeatAuraHatred;
+            } else if (key == "presence" || key == "aura_of_presence" || key == "sw_aura_presence") {
+                fid = tactical_abilities::kFeatAuraPresence;
+            } else if (key == "protection" || key == "aura_of_protection" || key == "sw_aura_protection") {
+                fid = tactical_abilities::kFeatAuraProtection;
+            } else if (key == "vigor" || key == "aura_of_vigor" || key == "sw_aura_vigor") {
+                fid = tactical_abilities::kFeatAuraVigor;
+            } else if (key == "warding" || key == "aura_of_warding" || key == "sw_aura_warding") {
+                fid = tactical_abilities::kFeatAuraWarding;
+            }
+            return fid;
+        };
+        auto writeStatus = [&]() {
+            const int gLevel = tactical_abilities::guardianLineLevel(creature->attributes());
+            boost::json::array auras;
+            for (int f = tactical_abilities::kFirstGuardianAuraFeat;
+                 f <= tactical_abilities::kLastGuardianAuraFeat;
+                 ++f) {
+                if (creature->hasEffectiveFeat(static_cast<FeatType>(f))) {
+                    auras.push_back(f);
+                }
+            }
+            out["id"] = creature->id();
+            out["guardian_level"] = gLevel;
+            out["auras_limit"] = sw5e::guardianAurasKnownLimit(gLevel);
+            out["aura_radius"] = sw5e::guardianAuraRadiusMeters(gLevel);
+            out["auras"] = std::move(auras);
+            out["active_aura"] = creature->hasActiveGuardianAura();
+            out["guard_target"] = creature->guardianGuardTargetId();
+            out["conviction"] = creature->hasAuraOfConviction();
+            out["hatred_bonus"] = creature->auraHatredBonus();
+            out["presence_bonus"] = creature->auraPresenceBonus();
+            out["warding"] = creature->hasAuraOfWarding();
+            out["temp_hp"] = creature->temporaryHitPoints();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["reaction_ready"] = creature->reactionReady();
+            out["x"] = creature->position().x;
+            out["y"] = creature->position().y;
+            out["z"] = creature->position().z;
+        };
+        auto syncForce3OwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+                hostSyncGuest(*owner, true);
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force3 <obj_id|player> grant <aura|326_332>";
+            }
+            int fid = auraFeatFromArg(args[3]);
+            if (fid < tactical_abilities::kFirstGuardianAuraFeat ||
+                fid > tactical_abilities::kLastGuardianAuraFeat) {
+                return "coopsandbox force3 grant: aura must be 326..332 or aura name";
+            }
+            creature->attributes().addFeat(static_cast<FeatType>(fid));
+            if (fid == tactical_abilities::kFeatAuraProtection) {
+                creature->attributes().addSpell(static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+            }
+            syncForce3OwnerSheet();
+            if (creature->hasActiveGuardianAura()) {
+                creature->forceGuardianAuraPulse();
+            }
+            out["ok"] = true;
+            out["feat"] = fid;
+            writeStatus();
+            return "";
+        }
+        if (verb == "guard") {
+            if (args.size() >= 4 && (args[3] == "clear" || args[3] == "0")) {
+                creature->setGuardianGuardTarget(0);
+                out["ok"] = true;
+                out["reason"] = "cleared";
+                writeStatus();
+                return "";
+            }
+            auto spell = _game.services().game.spells.get(
+                static_cast<SpellType>(tactical_abilities::kGuardianGuard));
+            if (!spell) {
+                return "coopsandbox force3 guard: SW_GUARDIAN_GUARD not loaded";
+            }
+            std::shared_ptr<Object> tgt;
+            if (args.size() >= 4 && !args[3].empty() && args[3] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[3], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = tactical_abilities::kGuardianGuard;
+            writeStatus();
+            return "";
+        }
+        if (verb == "tick") {
+            creature->forceGuardianAuraPulse();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox force3: expected status, grant, guard, or tick";
+    }
+
+    if (op == "force4") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox force4 <obj_id|player> [status | grant <opt|333_340> | toggle <opt|333_340> | clear]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto writeStatus = [&]() {
+            const int cLevel = empower::consularLineLevel(creature->attributes());
+            boost::json::array known;
+            for (int f = empower::kFirstEmpowerFeat; f <= empower::kLastEmpowerFeat; ++f) {
+                if (creature->attributes().hasFeat(static_cast<FeatType>(f))) {
+                    known.push_back(f);
+                }
+            }
+            boost::json::array armed;
+            for (const auto &nm : empower::maskNames(creature->armedEmpowerMask())) {
+                armed.push_back(boost::json::string(nm));
+            }
+            out["id"] = creature->id();
+            out["consular_level"] = cLevel;
+            out["options_limit"] = sw5e::forceEmpowerOptionsKnownLimit(cLevel);
+            out["known"] = std::move(known);
+            out["armed_mask"] = static_cast<unsigned>(creature->armedEmpowerMask());
+            out["armed"] = std::move(armed);
+            out["fp"] = creature->currentForce();
+            out["max_fp"] = creature->maxForcePoints();
+            out["reaction_ready"] = creature->reactionReady();
+            out["concentrating"] = creature->isConcentrating();
+            out["conc_spell"] = creature->concentrationSpellId();
+            out["x"] = creature->position().x;
+            out["y"] = creature->position().y;
+            out["z"] = creature->position().z;
+        };
+        auto syncForce4OwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+                hostSyncGuest(*owner, true);
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force4 <obj_id|player> grant <opt|333_340>";
+            }
+            auto opt = empower::optionFromName(args[3]);
+            if (!opt) {
+                return "coopsandbox force4 grant: option must be 333..340 or option name";
+            }
+            creature->attributes().addFeat(empower::featForOption(*opt));
+            creature->attributes().addSpell(static_cast<SpellType>(empower::spellForOption(*opt)));
+            syncForce4OwnerSheet();
+            out["ok"] = true;
+            out["feat"] = static_cast<int>(empower::featForOption(*opt));
+            out["spell"] = empower::spellForOption(*opt);
+            out["option"] = empower::optionName(*opt);
+            writeStatus();
+            return "";
+        }
+        if (verb == "toggle") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox force4 <obj_id|player> toggle <opt|333_340>";
+            }
+            auto opt = empower::optionFromName(args[3]);
+            if (!opt) {
+                return "coopsandbox force4 toggle: option must be 333..340 or option name";
+            }
+            const bool toggled = creature->toggleEmpowerOption(*opt);
+            out["ok"] = toggled;
+            out["option"] = empower::optionName(*opt);
+            writeStatus();
+            if (!toggled) {
+                out["reason"] = (creature->isDead() || creature->isDebilitated())
+                                    ? "creature_incapacitated"
+                                    : "option_not_owned";
+            }
+            return "";
+        }
+        if (verb == "clear") {
+            creature->resetForce4State();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox force4: expected status, grant, toggle, or clear";
+    }
+
+    // COMBAT-6: Weapon-Focus riders & Class Improvements inspection, focus grants, and casting.
+    if (op == "combat6") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox combat6 <obj_id|player> [status | sync | grant_focus <feat> | cast <spell> [target_obj] | spend_fp <amount>]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        auto poolCur = [&](const char *id) {
+            const auto *p = creature->chargePool(id);
+            return p ? p->current : 0;
+        };
+        auto poolMax = [&](const char *id) {
+            const auto *p = creature->chargePool(id);
+            return p ? p->max : 0;
+        };
+        auto writeStatus = [&]() {
+            out["id"] = creature->id();
+            out["channel_current"] = poolCur(sw5e::kChannelForcePoolId);
+            out["channel_max"] = poolMax(sw5e::kChannelForcePoolId);
+            out["second_wind_current"] = poolCur(sw5e::kSecondWindPoolId);
+            out["second_wind_max"] = poolMax(sw5e::kSecondWindPoolId);
+            out["fp"] = creature->currentForce();
+            out["max_fp"] = creature->maxForcePoints();
+            out["hp"] = creature->currentHitPoints();
+            out["max_hp"] = creature->maxHitPoints();
+            out["temp_hp"] = creature->temporaryHitPoints();
+            out["exhaustion_level"] = creature->exhaustionLevel();
+            out["steady_aim_adv"] = creature->hasSteadyAimAdvantage();
+            out["steady_aim_rooted"] = creature->isSteadyAimRooted();
+            out["moved_recently"] = creature->movedRecentlyForSteadyAim();
+            out["next_incoming_adv"] = creature->hasNextIncomingAttackAdvantage();
+            out["next_attack_dis"] = creature->hasNextAttackDisadvantage();
+            out["speed_factor"] = creature->getMovementSpeedFactor();
+            out["slowed_level"] = creature->slowedLevel();
+        };
+        auto syncOwnerSheet = [&]() {
+            HostClient *owner = findClient(args[1]);
+            if (!owner) {
+                for (auto &[connection, client] : _clients) {
+                    if (client.welcomed &&
+                        (client.guestId == creature->id() || hostControlledId(client) == creature->id())) {
+                        owner = &client;
+                        break;
+                    }
+                }
+            }
+            if (owner) {
+                owner->sheetSent.clear();
+                hostSendSheets();
+            }
+        };
+        std::string verb = args.size() >= 3 ? args[2] : "status";
+        if (verb == "status") {
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "sync") {
+            if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+                for (int sid : tactical_abilities::abilitiesDue(creature->attributes(), creature->goodEvil())) {
+                    creature->attributes().addSpell(static_cast<SpellType>(sid));
+                }
+            }
+            creature->syncCombat6Pools();
+            syncOwnerSheet();
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "grant_focus") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat6 <obj_id|player> grant_focus <feat_32_38|name>";
+            }
+            const std::string key = boost::to_lower_copy(boost::trim_copy(args[3]));
+            FeatType ft = FeatType::Invalid;
+            int fid = -1;
+            if (parseInt(key, fid) &&
+                fid >= static_cast<int>(FeatType::WeaponFocusBlaster) &&
+                fid <= static_cast<int>(FeatType::WeaponFocusSimpleWeapons)) {
+                ft = static_cast<FeatType>(fid);
+            } else if (key == "blaster" || key == "sidearm" || key == "pistol") {
+                ft = FeatType::WeaponFocusBlaster;
+            } else if (key == "rifle" || key == "blaster_rifle") {
+                ft = FeatType::WeaponFocusBlasterRifle;
+            } else if (key == "grenade") {
+                ft = FeatType::WeaponFocusGrenade;
+            } else if (key == "heavy" || key == "heavy_weapons") {
+                ft = FeatType::WeaponFocusHeavyWeapons;
+            } else if (key == "lightsaber") {
+                ft = FeatType::WeaponFocusLightsaber;
+            } else if (key == "melee" || key == "blade") {
+                ft = FeatType::WeaponFocusMeleeWeapons;
+            } else if (key == "simple" || key == "crushing") {
+                ft = FeatType::WeaponFocusSimpleWeapons;
+            } else {
+                return "coopsandbox combat6 grant_focus: unknown focus feat '" + args[3] + "'";
+            }
+            creature->attributes().addFeat(ft);
+            syncOwnerSheet();
+            out["ok"] = true;
+            out["feat"] = static_cast<int>(ft);
+            writeStatus();
+            return "";
+        }
+        if (verb == "spend_fp") {
+            int amt = 0;
+            if (args.size() < 4 || !parseInt(args[3], amt) || amt < 0) {
+                return "Usage: coopsandbox combat6 <obj_id|player> spend_fp <amount>";
+            }
+            creature->setCurrentForcePoints(std::max(0, creature->currentForce() - amt));
+            out["ok"] = true;
+            writeStatus();
+            return "";
+        }
+        if (verb == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox combat6 <obj_id|player> cast <spell> [target_obj]";
+            }
+            int sid = 0;
+            if (!parseInt(args[3], sid) || sid <= 0) {
+                sid = tactical_abilities::abilityFromName(args[3]);
+            }
+            if (!tactical_abilities::isCombat6Ability(sid)) {
+                return "coopsandbox combat6 cast: unknown COMBAT-6 spell '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox combat6 cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt = creature;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-") {
+                std::shared_ptr<Creature> tgtCreature;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["ok"] = res.ok;
+            out["reason"] = res.reason;
+            out["spell"] = sid;
+            writeStatus();
+            return "";
+        }
+        return "coopsandbox combat6: expected status, sync, grant_focus, spend_fp, or cast";
+    }
+
+    // COMBAT-2: caster concentration inspection and verification harness.
+    if (op == "concentration") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox concentration <obj_id|player> [begin <spell_id> [target...] | target <id> | damage <n> | check <n> | end [reason]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        if (args.size() >= 3) {
+            const std::string &verb = args[2];
+            if (verb == "begin") {
+                int spellId = -1;
+                if (args.size() < 4 || !parseInt(args[3], spellId) || spellId < 0) {
+                    return "Usage: coopsandbox concentration <target> begin <spell_id> [target...]";
+                }
+                std::vector<uint32_t> targetIds;
+                for (size_t i = 4; i < args.size(); ++i) {
+                    std::shared_ptr<Creature> tgt;
+                    std::string terr;
+                    if (resolveCreatureArg(args[i], tgt, terr, op)) {
+                        targetIds.push_back(tgt->id());
+                    } else {
+                        int rawId = 0;
+                        if (!parseInt(args[i], rawId) || rawId <= 0) {
+                            return terr;
+                        }
+                        targetIds.push_back(static_cast<uint32_t>(rawId));
+                    }
+                }
+                creature->beginConcentration(spellId, std::move(targetIds));
+            } else if (verb == "target") {
+                if (args.size() < 4) {
+                    return "Usage: coopsandbox concentration <target> target <obj_id|player>";
+                }
+                std::shared_ptr<Creature> tgt;
+                std::string terr;
+                if (resolveCreatureArg(args[3], tgt, terr, op)) {
+                    creature->addConcentrationTarget(tgt->id());
+                } else {
+                    int rawId = 0;
+                    if (!parseInt(args[3], rawId) || rawId <= 0) {
+                        return terr;
+                    }
+                    creature->addConcentrationTarget(static_cast<uint32_t>(rawId));
+                }
+            } else if (verb == "damage" || verb == "check") {
+                int dmg = 0;
+                if (args.size() < 4 || !parseInt(args[3], dmg) || dmg < 1 || dmg > 100000) {
+                    return "Usage: coopsandbox concentration <target> " + verb + " <amount>";
+                }
+                if (verb == "damage") {
+                    creature->damage(dmg, nullptr);
+                } else {
+                    out["saved"] = creature->checkConcentrationOnDamage(dmg);
+                }
+            } else if (verb == "end") {
+                creature->endConcentration(args.size() >= 4 ? args[3].c_str() : nullptr);
+            } else {
+                return "coopsandbox concentration: expected begin, target, damage, check or end";
+            }
+        }
+        boost::json::array targetsJson;
+        for (uint32_t tid : creature->concentrationTargetIds()) {
+            targetsJson.push_back(tid);
+        }
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["concentrating"] = creature->isConcentrating();
+        out["spell_id"] = creature->concentrationSpellId();
+        out["targets"] = std::move(targetsJson);
+        out["hp"] = creature->currentHitPoints();
+        return "";
+    }
+
+    // COMBAT-2: single-pass d20 roll hook registration and testing.
+    if (op == "roll_hook") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox roll_hook <obj_id|player> [add <reroll [tag] [oneshot]|bonus <n> [tag] [oneshot]|turn [tag] [oneshot]> | clear | test <attack|save> <d20> [mod] [target]]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op)) {
+            return err;
+        }
+        if (args.size() >= 3) {
+            const std::string &verb = args[2];
+            if (verb == "add") {
+                if (args.size() < 4) {
+                    return "coopsandbox roll_hook: expected reroll, bonus or turn";
+                }
+                const std::string &kindStr = args[3];
+                if (kindStr == "reroll") {
+                    std::string tag = (args.size() >= 5 && args[4] != "oneshot") ? args[4] : "reroll";
+                    bool consume = (args.size() >= 5 && args[4] == "oneshot") ||
+                                   (args.size() >= 6 && args[5] == "oneshot");
+                    int id = creature->registerRollHook([tag, consume](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, consume, tag};
+                    });
+                    out["hook_id"] = id;
+                } else if (kindStr == "bonus") {
+                    int bonus = 0;
+                    if (args.size() < 5 || !parseInt(args[4], bonus) || bonus < -50 || bonus > 50) {
+                        return "Usage: coopsandbox roll_hook <target> add bonus <n> [tag] [oneshot]";
+                    }
+                    std::string tag = (args.size() >= 6 && args[5] != "oneshot") ? args[5] : "";
+                    bool consume = (args.size() >= 6 && args[5] == "oneshot") ||
+                                   (args.size() >= 7 && args[6] == "oneshot");
+                    int id = creature->registerRollHook([bonus, tag, consume](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::AddBonus, bonus, consume, tag};
+                    });
+                    out["hook_id"] = id;
+                } else if (kindStr == "turn") {
+                    std::string tag = (args.size() >= 5 && args[4] != "oneshot") ? args[4] : "turned";
+                    bool consume = (args.size() >= 5 && args[4] == "oneshot") ||
+                                   (args.size() >= 6 && args[5] == "oneshot");
+                    int id = creature->registerRollHook([tag, consume](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, consume, tag};
+                    });
+                    out["hook_id"] = id;
+                } else {
+                    return "coopsandbox roll_hook: expected reroll, bonus or turn";
+                }
+            } else if (verb == "clear") {
+                creature->clearRollHooks();
+            } else if (verb == "test") {
+                if (args.size() < 5) {
+                    return "Usage: coopsandbox roll_hook <target> test <attack|save> <d20> [mod] [target]";
+                }
+                sw5e::RollKind rkind;
+                if (args[3] == "attack") {
+                    rkind = sw5e::RollKind::Attack;
+                } else if (args[3] == "save") {
+                    rkind = sw5e::RollKind::Save;
+                } else {
+                    return "coopsandbox roll_hook: expected attack or save";
+                }
+                int d20 = 0;
+                int mod = 0;
+                int tgtNum = 10;
+                if (!parseInt(args[4], d20) || d20 < 1 || d20 > 20 ||
+                    (args.size() >= 6 && !parseInt(args[5], mod)) ||
+                    (args.size() >= 7 && !parseInt(args[6], tgtNum))) {
+                    return "coopsandbox roll_hook test: invalid numbers";
+                }
+                sw5e::D20Roll initRoll {d20, d20, 0, sw5e::Edge::None};
+                bool initialPassing = (rkind == sw5e::RollKind::Attack)
+                                          ? (d20 == 20 || (d20 != 1 && (d20 + mod) >= tgtNum))
+                                          : ((d20 + mod) >= tgtNum);
+                auto res = creature->applyRollHooks(rkind, initRoll, nullptr, 1, mod, tgtNum, initialPassing);
+                out["hook_applied"] = res.hookApplied;
+                out["kept"] = res.roll.kept;
+                out["original_kept"] = res.originalKept;
+                out["bonus"] = res.bonus;
+                out["turned"] = res.turnedOutcome;
+                out["log"] = sw5e::describeD20WithHook(res);
+            } else {
+                return "coopsandbox roll_hook: expected add, clear or test";
+            }
+        }
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["hook_count"] = static_cast<int>(creature->rollHookCount());
+        return "";
+    }
+
     // A layered raid boss (EVENT-2): while on, damage stops at 1 HP (retail
     // Min1HP), so the host can refill the next layer with sethp.
     if (op == "min_one_hp") {
@@ -3875,7 +5670,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
     // unless a host feature does.
     if (op == "condition") {
         if (args.size() < 5) {
-            return "Usage: coopsandbox condition <who_or_id> <slowed|shocked> <levels|-> <seconds>";
+            return "Usage: coopsandbox condition <who_or_id> "
+                   "<slowed|shocked|stunned|knockdown|frightened|entangle|blinded|restrained|exhaustion> "
+                   "<levels|clear|-> <seconds|-> [from_id|-] [sw5e] [repeat:<fort|ref|will>:<dc>]";
         }
         auto *client = findClient(args[1]);
         std::shared_ptr<Creature> creature;
@@ -3892,28 +5689,176 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         const std::string kind = boost::to_lower_copy(args[2]);
         float seconds = 0.0f;
-        if (!parseFloat(args[4], seconds) || !(seconds > 0.0f) || seconds > 600.0f) {
+        if (kind == "exhaustion") {
+            if (args[4] != "-" && (!parseFloat(args[4], seconds) || !std::isfinite(seconds) || seconds < 0.0f || seconds > 600.0f)) {
+                return "coopsandbox condition: invalid seconds (0..600 or -)";
+            }
+        } else if (!parseFloat(args[4], seconds) || !std::isfinite(seconds) || !(seconds > 0.0f) || seconds > 600.0f) {
             return "coopsandbox condition: invalid seconds (0..600)";
         }
+        std::shared_ptr<Creature> source;
+        if (args.size() >= 6 && args[5] != "-") {
+            int fromId = 0;
+            if (!parseInt(args[5], fromId) || fromId <= 0) {
+                return "coopsandbox condition: invalid from_id";
+            }
+            source = _game.getObjectById<Creature>(static_cast<uint32_t>(fromId));
+            if (!source || !source->isRuntimeLive()) {
+                return "coopsandbox condition: unknown source";
+            }
+        }
+        bool sw5eDerived = false;
+        RepeatSaveSpec repeatSave;
+        for (size_t i = 6; i < args.size(); ++i) {
+            std::string opt = boost::to_lower_copy(boost::trim_copy(args[i]));
+            if (opt == "sw5e") {
+                sw5eDerived = true;
+            } else if (boost::starts_with(opt, "repeat:")) {
+                std::vector<std::string> fields;
+                boost::split(fields, opt, boost::is_any_of(":"));
+                if (fields.size() != 3) {
+                    return "coopsandbox condition: expected repeat:<fort|ref|will>:<dc>";
+                }
+                int saveKind = 0;
+                if (fields[1] == "fort" || fields[1] == "fortitude") {
+                    saveKind = static_cast<int>(sw5e::SaveKind::Fortitude);
+                } else if (fields[1] == "ref" || fields[1] == "reflex") {
+                    saveKind = static_cast<int>(sw5e::SaveKind::Reflex);
+                } else if (fields[1] == "will") {
+                    saveKind = static_cast<int>(sw5e::SaveKind::Will);
+                } else {
+                    return "coopsandbox condition: repeat save must be fort, ref or will";
+                }
+                int dc = 0;
+                if (!parseInt(fields[2], dc) || dc < 1 || dc > 99) {
+                    return "coopsandbox condition: repeat save DC must be 1..99";
+                }
+                repeatSave.savingThrow = saveKind;
+                repeatSave.dc = dc;
+                repeatSave.saveType = (kind == "frightened") ? SavingThrowType::Fear : SavingThrowType::None;
+                repeatSave.intervalSeconds = sw5e::kRoundSeconds;
+                sw5eDerived = true;
+            } else {
+                return "coopsandbox condition: unknown option '" + args[i] + "'";
+            }
+        }
+        if (!(kind == "stunned" || kind == "knockdown" || kind == "frightened" ||
+              kind == "entangle" || kind == "blinded" || kind == "restrained") &&
+            (sw5eDerived || repeatSave.savingThrow > 0)) {
+            return "coopsandbox condition: sw5e/repeat options are not supported for " + kind;
+        }
         bool applied = false;
-        if (kind == "slowed") {
+        float appliedSeconds = 0.0f;
+        std::shared_ptr<Effect> ccEffect;
+        if (kind == "stunned") {
+            ccEffect = _game.newEffect<StunnedEffect>();
+        } else if (kind == "knockdown") {
+            ccEffect = _game.newEffect<KnockdownEffect>();
+        } else if (kind == "frightened") {
+            ccEffect = _game.newEffect<FrightenedEffect>();
+        } else if (kind == "entangle") {
+            ccEffect = _game.newEffect<EntangleEffect>();
+        } else if (kind == "blinded") {
+            ccEffect = _game.newEffect<BlindEffect>();
+        }
+        if (ccEffect) {
+            ccEffect->setSaveFacingCreator(source);
+            if (sw5eDerived) {
+                ccEffect->setSw5eDerived(true);
+            }
+            if (repeatSave.savingThrow > 0) {
+                ccEffect->setRepeatSave(
+                    repeatSave.savingThrow,
+                    repeatSave.dc,
+                    repeatSave.saveType,
+                    repeatSave.intervalSeconds);
+            }
+            const size_t count = creature->effects().size();
+            creature->applyEffect(ccEffect, DurationType::Temporary, seconds);
+            applied = creature->effects().size() > count;
+            if (applied) {
+                for (auto it = creature->effects().rbegin(); it != creature->effects().rend(); ++it) {
+                    if (it->effect == ccEffect) {
+                        appliedSeconds = it->remainingDuration.value_or(0.0f);
+                        break;
+                    }
+                }
+            }
+        } else if (kind == "restrained") {
+            applied = creature->applyRestrained(
+                seconds,
+                source,
+                -1,
+                repeatSave.savingThrow > 0 ? &repeatSave : nullptr);
+            if (applied && !creature->effects().empty()) {
+                const EffectId linkId = creature->effects().back().id;
+                float effectiveSeconds = 0.0f;
+                for (const EffectInstance *child : creature->flatEffects()) {
+                    if (child && child->id == linkId && child->remainingDuration) {
+                        effectiveSeconds = std::max(effectiveSeconds, *child->remainingDuration);
+                    }
+                }
+                appliedSeconds = effectiveSeconds > 0.0f
+                                     ? effectiveSeconds
+                                     : creature->effects().back().remainingDuration.value_or(0.0f);
+            }
+        } else if (kind == "slowed") {
             int levels = 0;
             if (!parseInt(args[3], levels) || levels < 1 || levels > 4) {
                 return "coopsandbox condition: invalid slowed levels (1..4)";
             }
-            applied = creature->applySlowedLevels(levels, seconds);
+            applied = creature->applySlowedLevels(levels, seconds, source);
         } else if (kind == "shocked") {
             applied = creature->applyShocked(seconds);
+        } else if (kind == "exhaustion") {
+            const std::string arg = boost::to_lower_copy(boost::trim_copy(args[3]));
+            if (arg == "clear") {
+                applied = creature->removeExhaustionLevels(creature->exhaustionLevel());
+            } else {
+                int levels = 0;
+                if (!parseInt(arg, levels) || levels == 0 || levels < -6 || levels > 6) {
+                    return "coopsandbox condition: invalid exhaustion levels (-6..-1, 1..6 or clear)";
+                }
+                applied = levels > 0
+                              ? creature->applyExhaustionLevels(levels)
+                              : creature->removeExhaustionLevels(-levels);
+            }
         } else {
-            return "coopsandbox condition: unknown condition (slowed, shocked)";
+            return "coopsandbox condition: unknown condition (slowed, shocked, stunned, knockdown, frightened, "
+                   "entangle, blinded, restrained, exhaustion)";
         }
+        auto edgeStr = [](sw5e::Edge e) {
+            return e == sw5e::Edge::Advantage ? "adv" : e == sw5e::Edge::Disadvantage ? "dis" : "none";
+        };
         out["ok"] = true;
         out["id"] = creature->id();
         out["applied"] = applied;
+        if (ccEffect || kind == "restrained") {
+            out["appliedSeconds"] = appliedSeconds;
+        }
+        {
+            boost::json::object cc;
+            cc["stun"] = creature->ccRecentCount(0);
+            cc["knockdown"] = creature->ccRecentCount(1);
+            cc["fear"] = creature->ccRecentCount(2);
+            cc["root"] = creature->ccRecentCount(3);
+            out["ccRecent"] = std::move(cc);
+        }
         out["slowedLevel"] = creature->slowedLevel();
         out["shocked"] = creature->isShocked();
         out["shockedSeconds"] = creature->shockedSecondsLeft();
         out["speedFactor"] = creature->getMovementSpeedFactor();
+        out["exhaustionLevel"] = creature->exhaustionLevel();
+        out["maxhp"] = creature->maxHitPoints();
+        out["hp"] = creature->currentHitPoints();
+        out["dead"] = creature->isDead();
+        out["revivable_downed"] = creature->isDead() && isRevivableCoopAlly(*creature);
+        out["attackEdge"] = edgeStr(creature->edgeFor(sw5e::RollKind::Attack, source.get()));
+        out["saveEdge"] = edgeStr(creature->edgeFor(
+            sw5e::RollKind::Save, source.get(), static_cast<int>(sw5e::SaveKind::Fortitude)));
+        out["reflexSaveEdge"] = edgeStr(creature->edgeFor(
+            sw5e::RollKind::Save, source.get(), static_cast<int>(sw5e::SaveKind::Reflex)));
+        out["skillEdge"] = edgeStr(creature->edgeFor(sw5e::RollKind::Skill, source.get()));
         return "";
     }
 
@@ -3944,10 +5889,34 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["defenseBonusTuned"] = creature->mmoDefenseBonus();
         out["legendaryResist"] = creature->legendaryResistanceLeft();
         out["legendaryResistUsed"] = creature->legendaryResistanceUsed();
+        // Observe actual landed stuns, including the creator and remaining
+        // time of each overlapping hit, without changing combat state.
+        boost::json::array stuns;
+        for (const auto &instance : creature->effects()) {
+            if (instance.effect && instance.effect->type() == EffectType::Stunned && instance.remainingDuration) {
+                auto source = instance.boundCreator();
+                boost::json::object stun;
+                stun["creator"] = source ? source->id() : 0;
+                stun["seconds"] = instance.duration;
+                stun["left"] = *instance.remainingDuration;
+                stuns.push_back(std::move(stun));
+            }
+        }
+        out["stuns"] = std::move(stuns);
         out["debilitated"] = creature->isDebilitated();   // stunned, or held by combat (RAID-3 evidence)
         out["slowedLevel"] = creature->slowedLevel();      // COND-1
         out["shocked"] = creature->isShocked();
         out["speedFactor"] = creature->getMovementSpeedFactor();
+        out["exhaustionLevel"] = creature->exhaustionLevel();
+        out["revivable_downed"] = creature->isDead() && isRevivableCoopAlly(*creature);
+        {
+            boost::json::object cc;   // COND-1 diminishing returns: landed in the window, per category
+            cc["stun"] = creature->ccRecentCount(0);
+            cc["knockdown"] = creature->ccRecentCount(1);
+            cc["fear"] = creature->ccRecentCount(2);
+            cc["root"] = creature->ccRecentCount(3);
+            out["ccRecent"] = std::move(cc);
+        }
         out["faction"] = static_cast<int>(creature->faction());
         // RAID-3: with a second id, whether that creature counts as this one's enemy, which Legendary Resistance needs.
         int versusId = 0;
@@ -3974,6 +5943,28 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["downed"] = creature->isDead();
         out["being_revived"] = _reviveManager.isTargetBeingRevived(creature->id());
         out["revive_grace_active"] = creature->isReviveGraceActive();
+        out["pack_tactics"] = creature->hasPackTactics();
+        out["heal_blocked"] = creature->isHealBlocked();
+        out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
+        if (!creature->originId().empty()) {
+            out["origin"] = creature->originId();
+            out["originSkillMask"] = static_cast<int>(creature->originSkillMask());
+        }
+        out["destiny_configured"] = creature->destinyConfigured();
+        out["destiny_point"] = creature->hasDestinyPoint();
+        out["destiny_enemy_point"] = creature->hasDestinyEnemyPoint();
+        out["destiny_final"] = creature->destinyFinal();
+        out["destiny_window"] = creature->destinyWindowRemaining();
+        out["destiny_self_adv"] = creature->hasDestinySelfAdvantage();
+        out["destiny_disadv"] = creature->hasDestinyDisadvantage();
+        out["destiny_guard_target"] = creature->destinyGuardTargetId();
+        {
+            boost::json::object skillsObj;
+            for (int i = 0; i < 8; ++i) {
+                skillsObj[sw5e::canonicalSkillName(i)] = creature->getSkillValue(static_cast<SkillType>(i));
+            }
+            out["skills"] = std::move(skillsObj);
+        }
         return "";
     }
 
@@ -3997,6 +5988,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->setGoodEvil(val);
         }
         hostSyncGuest(*client, true);
+        client->sheetSent.clear();
+        hostSendSheets();
         out["ok"] = true;
         out["player"] = client->name;
         out["good_evil"] = val;
@@ -4063,6 +6056,309 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["player"] = client->name;
         out["species"] = look.speciesId;
         out["skin_variant"] = static_cast<int>(look.skinVariant);
+        return "";
+    }
+
+    if (op == "set_origin") {
+        if (args.size() < 3) {
+            return "Usage: coopsandbox set_origin <who> <background_id|clear> [skills_csv|-]";
+        }
+        auto *client = findClient(args[1]);
+        if (!client) {
+            return "no such player";
+        }
+        const std::string bg = boost::to_lower_copy(boost::trim_copy(args[2]));
+        auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        if (bg == "clear" || bg == "none") {
+            if (auto rec = _guests.find(client->name); rec != _guests.end()) {
+                rec->second.originId.clear();
+                rec->second.originSkillMask = 0;
+            }
+            if (creature) {
+                creature->clearOrigin();
+            }
+            client->sheetSent.clear();
+            hostSyncGuest(*client, true);
+            hostSendSheets();
+            out["ok"] = true;
+            out["player"] = client->name;
+            out["origin"] = "";
+            out["originSkillMask"] = 0;
+            out["skills"] = boost::json::array {};
+            out["proficiency_bonus"] = 0;
+            if (creature) {
+                boost::json::object skillVals;
+                for (int i = 0; i < 8; ++i) {
+                    skillVals[sw5e::canonicalSkillName(i)] = creature->getSkillValue(static_cast<SkillType>(i));
+                }
+                out["skill_values"] = std::move(skillVals);
+            }
+            return "";
+        }
+        if (!sw5e::isKnownOriginBackground(bg)) {
+            return "coopsandbox set_origin: unknown background '" + bg + "'";
+        }
+        uint8_t mask = 0;
+        if (args.size() >= 4 && args[3] != "-" && !args[3].empty()) {
+            if (!sw5e::parseOriginSkillMask(args[3], mask)) {
+                return "coopsandbox set_origin: invalid skills '" + args[3] + "'";
+            }
+        } else {
+            mask = sw5e::defaultOriginSkillMask(bg);
+        }
+        int guestLevel = 1;
+        if (auto rec = _guests.find(client->name); rec != _guests.end()) {
+            rec->second.originId = bg;
+            rec->second.originSkillMask = mask;
+            int summed = 0;
+            for (const auto &c : rec->second.classes) {
+                summed += c.level;
+            }
+            if (summed > 0) {
+                guestLevel = summed;
+            }
+        }
+        if (creature) {
+            creature->setOrigin(bg, mask);
+            const int clvl = creature->attributes().getAggregateLevel();
+            if (clvl > 0) {
+                guestLevel = clvl;
+            }
+        }
+        client->sheetSent.clear();
+        hostSyncGuest(*client, true);
+        hostSendSheets();
+        boost::json::array skillsArr;
+        for (int i = 0; i < 8; ++i) {
+            if ((mask & static_cast<uint8_t>(1u << i)) != 0) {
+                skillsArr.push_back(boost::json::value(sw5e::canonicalSkillName(i)));
+            }
+        }
+        out["ok"] = true;
+        out["player"] = client->name;
+        out["origin"] = bg;
+        out["originSkillMask"] = static_cast<int>(mask);
+        out["skills"] = std::move(skillsArr);
+        out["proficiency_bonus"] = sw5e::proficiencyBonus(guestLevel);
+        if (creature) {
+            boost::json::object skillVals;
+            for (int i = 0; i < 8; ++i) {
+                skillVals[sw5e::canonicalSkillName(i)] = creature->getSkillValue(static_cast<SkillType>(i));
+            }
+            out["skill_values"] = std::move(skillVals);
+        }
+        return "";
+    }
+
+    if (op == "destiny") {
+        if (args.size() < 3) {
+            return "Usage: coopsandbox destiny <who> <point 0|1> <enemy 0|1> <final 0|1> | status | clear | cast <call|fp|344|345> [target] | reward <attr|all_saves|skill> <val>";
+        }
+        HostClient *client = findClient(args[1]);
+        std::shared_ptr<Creature> creature;
+        net::GuestCharacter *guestRec = nullptr;
+        std::string playerKey;
+        std::string playerName;
+        if (client) {
+            playerName = client->name;
+            playerKey = boost::to_lower_copy(playerName);
+            if (auto it = _guests.find(client->name); it != _guests.end()) {
+                guestRec = &it->second;
+            }
+            creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        } else {
+            auto actual = _game.party().actualPlayer();
+            int oid = 0;
+            const std::string lowWho = boost::to_lower_copy(boost::trim_copy(args[1]));
+            const bool matchesLeader =
+                actual && actual->isRuntimeLive() &&
+                (lowWho == "player" || lowWho == "leader" ||
+                 boost::iequals(actual->name(), args[1]) ||
+                 (parseInt(args[1], oid) && oid > 0 && static_cast<uint32_t>(oid) == actual->id()));
+            if (matchesLeader) {
+                playerName = actual->name();
+                playerKey = "__leader__";
+                creature = actual;
+            } else {
+                if (parseInt(args[1], oid) && oid > 0) {
+                    if (auto other = _game.getObjectById<Creature>(static_cast<uint32_t>(oid))) {
+                        return "coopsandbox destiny: companions and NPCs cannot hold a destiny";
+                    }
+                }
+                return "no such player";
+            }
+        }
+
+        auto writeStatus = [&]() {
+            const auto stIt = _destinyState.find(playerKey);
+            const bool conf = creature ? creature->destinyConfigured() : (stIt != _destinyState.end() && stIt->second.configured);
+            out["ok"] = true;
+            out["player"] = playerName;
+            out["configured"] = conf;
+            out["point"] = creature ? creature->hasDestinyPoint() : (conf && stIt->second.point);
+            out["enemy_point"] = creature ? creature->hasDestinyEnemyPoint() : (conf && stIt->second.enemyPoint);
+            out["final"] = creature ? creature->destinyFinal() : (conf && stIt->second.finalActive);
+            out["window_remaining"] = creature ? creature->destinyWindowRemaining()
+                                               : (conf ? static_cast<float>(std::max(0.0, stIt->second.windowUntilSec - _destinyClockSec)) : 0.0f);
+            out["self_adv"] = creature ? creature->hasDestinySelfAdvantage() : false;
+            out["guard_target"] = creature ? creature->destinyGuardTargetId() : 0u;
+            out["skill_mask"] = static_cast<int>(creature ? creature->destinySkillMask() : (stIt != _destinyState.end() ? stIt->second.skillMask : 0u));
+            out["all_saves_bonus"] = creature ? creature->destinyAllSavesBonus() : (stIt != _destinyState.end() ? stIt->second.allSavesBonus : 0);
+            if (creature) {
+                out["id"] = creature->id();
+                out["fp"] = creature->currentForce();
+                out["max_fp"] = creature->maxForcePoints();
+                out["has_call_spell"] = creature->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kCallOnDestiny));
+                out["has_fp_spell"] = creature->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kDestinyChannelForce));
+            }
+        };
+
+        auto syncClientOut = [&]() {
+            if (client) {
+                client->sheetSent.clear();
+                client->guestSent.clear();
+                hostSyncGuest(*client, true);
+                hostSendSheets();
+            }
+        };
+
+        const std::string sub = boost::to_lower_copy(boost::trim_copy(args[2]));
+        if (sub == "status") {
+            writeStatus();
+            return "";
+        }
+        if (sub == "clear") {
+            _destinyState.erase(playerKey);
+            hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+            syncClientOut();
+            writeStatus();
+            return "";
+        }
+        if (sub == "cast") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox destiny <who> cast <call|fp|344|345> [target_obj|self]";
+            }
+            if (!creature || !creature->isRuntimeLive()) {
+                return "no live creature";
+            }
+            const std::string skey = boost::to_lower_copy(boost::trim_copy(args[3]));
+            int sid = 0;
+            if (skey == "call" || skey == "call_on_destiny" || skey == "344" || skey == "sw_call_on_destiny") {
+                sid = tactical_abilities::kCallOnDestiny;
+            } else if (skey == "fp" || skey == "channel" || skey == "destiny_fp" || skey == "345" || skey == "sw_destiny_channel_force") {
+                sid = tactical_abilities::kDestinyChannelForce;
+            } else {
+                return "coopsandbox destiny cast: unknown destiny row '" + args[3] + "'";
+            }
+            auto spell = _game.services().game.spells.get(static_cast<SpellType>(sid));
+            if (!spell) {
+                return "coopsandbox destiny cast: spell not loaded";
+            }
+            std::shared_ptr<Object> tgt = creature;
+            if (args.size() >= 5 && !args[4].empty() && args[4] != "-" && !boost::iequals(args[4], "self")) {
+                std::shared_ptr<Creature> tgtCreature;
+                std::string err;
+                if (!resolveCreatureArg(args[4], tgtCreature, err, op)) {
+                    return err;
+                }
+                tgt = tgtCreature;
+            }
+            auto res = tactical_abilities::executeCustomAbility(_game, *creature, tgt, *spell, false);
+            out["spell"] = sid;
+            out["reason"] = res.reason;
+            writeStatus();
+            out["ok"] = res.ok;
+            return "";
+        }
+        if (sub == "reward") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox destiny <who> reward <str|dex|con|int|wis|cha|all_saves|skill> <val>";
+            }
+            auto &st = _destinyState[playerKey];
+            st.configured = true;
+            const std::string what = boost::to_lower_copy(boost::trim_copy(args[3]));
+            if (what == "skill") {
+                int sidx = sw5e::parseSkillIndex(args[4]);
+                if (sidx < 0 || sidx >= 8) {
+                    return "coopsandbox destiny reward: unknown skill '" + args[4] + "'";
+                }
+                const uint8_t bit = static_cast<uint8_t>(1u << sidx);
+                st.skillMask = static_cast<uint8_t>(st.skillMask | bit);
+                if (creature && creature->isRuntimeLive()) {
+                    creature->addDestinySkillProficiency(bit);
+                }
+                hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+                syncClientOut();
+                writeStatus();
+                out["reward"] = "skill";
+                out["skill"] = sw5e::canonicalSkillName(sidx);
+                return "";
+            }
+            int val = 0;
+            if (!parseInt(args[4], val) || val < 1 || val > 2) {
+                return "coopsandbox destiny reward: delta must be 1 or 2";
+            }
+            if (what == "all_saves") {
+                st.allSavesBonus = std::clamp(val, 1, 2);
+                hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+                syncClientOut();
+                writeStatus();
+                out["reward"] = "all_saves";
+                out["delta"] = val;
+                return "";
+            }
+            Ability ab = Ability::Strength;
+            if (what == "str" || what == "strength") {
+                ab = Ability::Strength;
+            } else if (what == "dex" || what == "dexterity") {
+                ab = Ability::Dexterity;
+            } else if (what == "con" || what == "constitution") {
+                ab = Ability::Constitution;
+            } else if (what == "int" || what == "intelligence") {
+                ab = Ability::Intelligence;
+            } else if (what == "wis" || what == "wisdom") {
+                ab = Ability::Wisdom;
+            } else if (what == "cha" || what == "charisma") {
+                ab = Ability::Charisma;
+            } else {
+                return "coopsandbox destiny reward: unknown reward '" + args[3] + "'";
+            }
+            if (creature && creature->isRuntimeLive()) {
+                int cur = creature->attributes().getAbilityScore(ab);
+                int next = std::min(38, cur + val);
+                creature->attributes().setAbilityScore(ab, next);
+                if (guestRec) {
+                    writeAttributes(creature->attributes(), *guestRec);
+                }
+            } else if (guestRec) {
+                int idx = static_cast<int>(ab);
+                guestRec->abilities[idx] = static_cast<uint8_t>(std::min(38, static_cast<int>(guestRec->abilities[idx]) + val));
+            }
+            hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+            syncClientOut();
+            writeStatus();
+            out["reward"] = what;
+            out["delta"] = val;
+            return "";
+        }
+
+        if (args.size() < 5) {
+            return "Usage: coopsandbox destiny <who> <point 0|1> <enemy 0|1> <final 0|1>";
+        }
+        int pt = 0, en = 0, fn = 0;
+        if (!parseInt(args[2], pt) || (pt != 0 && pt != 1) ||
+            !parseInt(args[3], en) || (en != 0 && en != 1) ||
+            !parseInt(args[4], fn) || (fn != 0 && fn != 1)) {
+            return "coopsandbox destiny: expected 0 or 1 flags";
+        }
+        auto &st = _destinyState[playerKey];
+        st.configured = true;
+        st.point = (pt == 1);
+        st.enemyPoint = (en == 1);
+        st.finalActive = (fn == 1);
+        hostApplyDestinyToGuest(playerKey, creature.get(), guestRec);
+        syncClientOut();
+        writeStatus();
         return "";
     }
 
@@ -4485,6 +6781,227 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    if (op == "gear2") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox gear2 <who> [save <fort|ref|will> <dc> [vs_type] | damage <amount> <type> | unequip_body | equip_body [resref] | equip_implant <craft_id>]";
+        }
+        std::shared_ptr<Creature> creature;
+        std::string err;
+        if (!resolveCreatureArg(args[1], creature, err, op) || !creature->isRuntimeLive()) {
+            return err.empty() ? "no such creature" : err;
+        }
+        HostClient *owner = findClient(args[1]);
+        if (!owner) {
+            for (auto &[connId, c] : _clients) {
+                (void)connId;
+                if (c.guestId == creature->id()) {
+                    owner = &c;
+                    break;
+                }
+            }
+        }
+        auto syncOwner = [&]() {
+            if (!owner) {
+                return;
+            }
+            owner->sheetSent.clear();
+            owner->inventorySent.clear();
+            owner->guestSent.clear();
+            hostSyncGuest(*owner, true);
+            hostSendGuestInventory(*owner);
+            hostSendSheets();
+        };
+        auto takeSingleFromBag = [&](const std::shared_ptr<Item> &found) -> std::shared_ptr<Item> {
+            bool last = false;
+            if (!creature->removeItem(found, last)) {
+                return nullptr;
+            }
+            if (last) {
+                return found;
+            }
+            auto single = _game.newItem();
+            single->clone(*found);
+            single->setStackSize(1);
+            return single;
+        };
+        std::string action = args.size() >= 3 ? boost::to_lower_copy(boost::trim_copy(args[2])) : "";
+        if (!action.empty() && creature->isDead()) {
+            return "coopsandbox gear2: creature is dead";
+        }
+        if (action == "save") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox gear2 <who> save <fort|ref|will> <dc> [vs_type]";
+            }
+            std::string saveStr = boost::to_lower_copy(boost::trim_copy(args[3]));
+            int saveIdx = (saveStr == "fort" || saveStr == "fortitude") ? 1
+                        : (saveStr == "ref" || saveStr == "reflex")     ? 2
+                        : (saveStr == "will")                           ? 3
+                                                                        : 0;
+            int dc = 0;
+            if (saveIdx == 0 || !parseInt(args[4], dc) || dc < -100 || dc > 500) {
+                return "coopsandbox gear2 save: invalid save type or dc";
+            }
+            SavingThrowType svType = SavingThrowType::All;
+            if (args.size() >= 6) {
+                std::string rawType = boost::to_lower_copy(boost::trim_copy(args[5]));
+                ParsedSaveSubtype parsed = parseSaveSubtype(rawType);
+                if (!parsed.valid || !parsed.byType) {
+                    parsed = parseSaveSubtype("vs_" + rawType);
+                }
+                if (!parsed.valid || !parsed.byType) {
+                    return "coopsandbox gear2 save: invalid saving throw type '" + args[5] + "'";
+                }
+                svType = static_cast<SavingThrowType>(parsed.subtype);
+            }
+            bool saved = false;
+            try {
+                saved = creature->rollSavingThrow(saveIdx, dc, svType);
+            } catch (const std::logic_error &e) {
+                return std::string("coopsandbox gear2 save: ") + e.what();
+            }
+            out["save_result"] = saved;
+        } else if (action == "damage") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox gear2 <who> damage <amount> <type>";
+            }
+            int amount = 0;
+            if (!parseInt(args[3], amount) || amount <= 0 || amount > 10000) {
+                return "coopsandbox gear2 damage: invalid amount";
+            }
+            std::string rawDmg = boost::to_lower_copy(boost::trim_copy(args[4]));
+            DamageType dmgType = DamageType::Universal;
+            if (rawDmg == "physical") {
+                dmgType = DamageType::Physical;
+            } else if (rawDmg == "bludgeoning") {
+                dmgType = DamageType::Bludgeoning;
+            } else if (rawDmg == "piercing") {
+                dmgType = DamageType::Piercing;
+            } else if (rawDmg == "slashing") {
+                dmgType = DamageType::Slashing;
+            } else if (rawDmg == "energy") {
+                dmgType = DamageType::Blaster;
+            } else if (rawDmg != "universal") {
+                const auto &dtMap = gearCheckDamageTypes();
+                auto it = dtMap.find(rawDmg);
+                if (it == dtMap.end()) {
+                    return "coopsandbox gear2 damage: unknown type '" + args[4] + "'";
+                }
+                dmgType = it->second;
+            }
+            int hpBefore = creature->currentHitPoints();
+            creature->applyEffect(
+                std::make_shared<DamageEffect>(amount, dmgType, DamagePower::Normal),
+                DurationType::Instant);
+            out["damage_dealt"] = hpBefore - creature->currentHitPoints();
+        } else if (action == "unequip_body") {
+            auto body = creature->getEquippedItem(InventorySlots::body);
+            bool unequipped = body && creature->moveEquippedItemTo(body, *creature);
+            creature->refreshEquippedItems();
+            syncOwner();
+            out["unequipped_body"] = unequipped;
+        } else if (action == "equip_body") {
+            if (creature->getEquippedItem(InventorySlots::body)) {
+                return "coopsandbox gear2 equip_body: body slot already occupied";
+            }
+            std::string wantRes = args.size() >= 4 ? boost::to_lower_copy(boost::trim_copy(args[3])) : "";
+            std::shared_ptr<Item> found;
+            for (const auto &it : creature->items()) {
+                if (!it || !it->isEquippable(InventorySlots::body)) {
+                    continue;
+                }
+                if (getItemUseRestriction(*creature, *it) != EquipmentCandidateReason::None) {
+                    continue;
+                }
+                if (wantRes.empty() || boost::iequals(it->blueprintResRef(), wantRes)) {
+                    found = it;
+                    break;
+                }
+            }
+            if (!found) {
+                return "coopsandbox gear2 equip_body: matching wearable body item not in inventory";
+            }
+            auto toEquip = takeSingleFromBag(found);
+            if (!toEquip || !creature->equip(InventorySlots::body, toEquip)) {
+                if (toEquip) {
+                    creature->addItem(toEquip);
+                }
+                return "coopsandbox gear2 equip_body: equip failed";
+            }
+            creature->refreshEquippedItems();
+            syncOwner();
+            out["equipped_body"] = true;
+        } else if (action == "equip_implant") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox gear2 <who> equip_implant <craft_id>";
+            }
+            std::string wantCid = boost::trim_copy(args[3]);
+            if (wantCid.empty()) {
+                return "coopsandbox gear2 equip_implant: craft_id required";
+            }
+            auto curImp = creature->getEquippedItem(InventorySlots::implant);
+            if (curImp && boost::iequals(curImp->craftId(), wantCid)) {
+                out["equipped_implant"] = true;
+            } else {
+                std::shared_ptr<Item> found;
+                for (const auto &it : creature->items()) {
+                    if (it && boost::iequals(it->craftId(), wantCid)) {
+                        found = it;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return "coopsandbox gear2 equip_implant: craft_id not in inventory";
+                }
+                if (!found->isEquippable(InventorySlots::implant) ||
+                    getItemUseRestriction(*creature, *found) != EquipmentCandidateReason::None) {
+                    return "coopsandbox gear2 equip_implant: missing required Implant feat or slot incompatible";
+                }
+                auto toEquip = takeSingleFromBag(found);
+                if (!toEquip) {
+                    return "coopsandbox gear2 equip_implant: item unavailable";
+                }
+                const bool ok = curImp
+                    ? creature->replaceEquipment(InventorySlots::implant, toEquip, *creature)
+                    : creature->equip(InventorySlots::implant, toEquip);
+                if (!ok) {
+                    creature->addItem(toEquip);
+                    return "coopsandbox gear2 equip_implant: equip failed";
+                }
+                creature->refreshEquippedItems();
+                syncOwner();
+                out["equipped_implant"] = true;
+            }
+        } else if (!action.empty()) {
+            return "coopsandbox gear2: unknown subcommand '" + action + "'";
+        }
+
+        auto edgeStr = [](sw5e::Edge e) -> const char * {
+            return e == sw5e::Edge::Advantage ? "adv" : e == sw5e::Edge::Disadvantage ? "dis" : "none";
+        };
+        auto body = creature->getEquippedItem(InventorySlots::body);
+        auto implant = creature->getEquippedItem(InventorySlots::implant);
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["name"] = creature->name();
+        out["defense"] = creature->getDefense();
+        out["hp"] = creature->currentHitPoints();
+        out["maxhp"] = creature->maxHitPoints();
+        out["dead"] = creature->isDead();
+        out["body_equipped"] = (body != nullptr);
+        out["body_resref"] = body ? body->blueprintResRef() : "";
+        out["implant_equipped"] = (implant != nullptr);
+        out["implant_craft_id"] = implant ? implant->craftId() : "";
+        out["implant_unarmoured_only"] = (implant && implant->isUnarmouredOnly());
+        out["implant_suppressed"] = (implant && implant->isUnarmouredSuppressed());
+        out["has_evasion"] = k2feats::hasEvasion([&](FeatType f) { return creature->hasEffectiveFeat(f); });
+        out["save_edge_ion"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::Ion));
+        out["save_edge_fort"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::None));
+        out["save_edge_ref"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 2, SavingThrowType::None));
+        out["save_edge_will"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::None));
+        out["save_edge_force"] = edgeStr(creature->edgeFor(sw5e::RollKind::Save, nullptr, 3, SavingThrowType::ForcePower));
+        return "";
+    }
+
     if (op == "damage") {
         if (args.size() < 3) {
             return "Usage: coopsandbox damage <obj_id> <amount>";
@@ -4519,7 +7036,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!creature || !creature->isRuntimeLive()) {
             return "no such creature";
         }
-        creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())));
+        creature->setCurrentHitPoints(std::clamp(hpVal, 1, std::max(1, creature->maxHitPoints())) + creature->temporaryHitPoints());
         out["ok"] = true;
         out["id"] = creature->id();
         out["hp"] = creature->currentHitPoints();
@@ -4650,6 +7167,40 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    if (op == "stage_restart" || op == "cancel_restart") {
+        const bool stage = op == "stage_restart";
+        if (!_config.dedicated || args.size() < (stage ? 3u : 2u) || args[1].size() != 32 ||
+            args[1].find_first_not_of("0123456789abcdef") != std::string::npos) {
+            return "Expected dedicated restart request and attempt ID";
+        }
+        if (_restartingServer && (stage || _pendingRestartId != args[1])) {
+            return "Another restart is already pending";
+        }
+        if (_restartingServer || stage) {
+            _restartingServer = stage;
+            _pendingRestartId = stage ? args[1] : "";
+            _restartByePayload.clear();
+            if (stage) {
+                std::string reason = args[2];
+                for (size_t i = 3; i < args.size(); ++i) {
+                    reason += " " + args[i];
+                }
+                std::replace(reason.begin(), reason.end(), '|', '/');
+                _restartByePayload = "server_restarting:180|" + reason.substr(0, 140);
+            }
+            const auto flags = hostSessionFlagsPayload() + (stage ? "|stage=" : "|cancel=") + args[1];
+            for (auto &[connection, client] : _clients) {
+                if (client.welcomed) {
+                    hostNotice(client, NoticeKind::SessionFlags, flags);
+                }
+            }
+        }
+        out["ok"] = true;
+        out["restartPending"] = _restartingServer;
+        out["attempt"] = args[1];
+        return "";
+    }
+
     if (op == "prepare_restart") {
         int eta = 180;
         if (args.size() >= 2) {
@@ -4684,6 +7235,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         out["ok"] = true;
         out["strict"] = _authoritativeVault;
+        out["vaultArrival"] = true;
         return "";
     }
 
@@ -4725,7 +7277,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "vault_import") {
+    const bool arrival = op == "vault_arrive";
+    if (arrival || op == "vault_import") {
+        if (arrival && (args.size() != 5 || args[4].size() > 48 * 1024)) {
+            return "coopsandbox vault_arrive: missing or oversized roster";
+        }
         if (args.size() < 4) {
             return "Usage: coopsandbox vault_import <player_name> <token_u64> <b64>";
         }
@@ -4754,9 +7310,41 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!decode(raw, g)) {
             return "coopsandbox vault_import: malformed guest record";
         }
-        auto why = hostCheckGuest(g);
+        auto why = hostCheckGuest(g, /*trustedVault=*/true);
         if (!why.empty()) {
             return "coopsandbox vault_import: " + why;
+        }
+        if (arrival) {
+            if (!tok || args[2] != std::to_string(tok) || boost::trim_copy(g.name).empty()) {
+                return "coopsandbox vault_arrive: incomplete identity";
+            }
+            // Match the exact statusJson() identities that Python checked with Unicode
+            // case folding. Never accept even an unrelated roster change without retry.
+            boost::json::array roster;
+            for (const auto &[connection, client] : _clients) {
+                if (boost::iequals(boost::trim_copy(client.name), boost::trim_copy(pname)) ||
+                    client.rejoinToken == tok) {
+                    return "coopsandbox vault_arrive: connection occupied";
+                }
+                boost::json::value character = nullptr;
+                if (client.guestReceived) {
+                    auto live = _guests.find(client.name);
+                    if (live == _guests.end() || boost::trim_copy(live->second.name).empty() ||
+                        boost::iequals(boost::trim_copy(live->second.name), boost::trim_copy(g.name))) {
+                        return "coopsandbox vault_arrive: character occupied or unavailable";
+                    }
+                    character = live->second.name;
+                }
+                roster.push_back(boost::json::array {client.clientId, client.name, character});
+            }
+            try {
+                const auto expected = boost::json::parse(decodeBase64(args[4]));
+                if (expected != boost::json::array {g.name, roster}) {
+                    return "coopsandbox vault_arrive: character or roster changed";
+                }
+            } catch (const std::exception &) {
+                return "coopsandbox vault_arrive: invalid roster";
+            }
         }
         auto eraseCaseVariants = [](auto &map, const std::string &canonical) {
             for (auto it = map.begin(); it != map.end();) {
@@ -4770,6 +7358,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         eraseCaseVariants(_guests, pname);
         eraseCaseVariants(_unloadedGuestItems, pname);
         eraseCaseVariants(_guestOwners, pname);
+        _destinyState.erase(boost::to_lower_copy(pname));
         _guests[pname] = std::move(g);
         _unloadedGuestItems.erase(pname);
         _guestOwners[pname] = tok;
@@ -4796,6 +7385,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["name"] = pname;
         out["token"] = std::to_string(tok);
+        if (arrival) {
+            out["arrived"] = true;
+            out["character"] = _guests.at(pname).name;
+        }
         return "";
     }
 
@@ -4932,6 +7525,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["dump"] = boost::json::parse(_game.dumpStateJson(radius));
         out["net"] = statusJson();
+        out["hudClientIds"] = true;
         appendPollEventsFields(out);
         boost::json::object guestActions;
         if (includeActions != 0) {
@@ -4940,14 +7534,33 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     continue;
                 }
                 auto obj = _game.getObjectById(client.guestId);
-                if (!obj || !obj->isRuntimeLive() || obj->actions().empty()) {
+                if (!obj || !obj->isRuntimeLive()) {
                     continue;
                 }
-                auto dumped = boost::json::parse(_game.dumpObjectJson(*obj, false));
-                if (dumped.is_object()) {
-                    if (auto it = dumped.as_object().find("actions"); it != dumped.as_object().end()) {
-                        guestActions[std::to_string(client.guestId)] = it->value();
+                auto *cr = dynamic_cast<Creature *>(obj.get());
+                const int landedSpell = cr ? cr->lastLandedManeuverSpellId() : 0;
+                const uint32_t landedTarget = cr ? cr->lastLandedManeuverTargetId() : 0u;
+                const bool hasLanded = landedSpell > 0 && landedTarget > 0;
+                if (obj->actions().empty() && !hasLanded) {
+                    continue;
+                }
+                boost::json::array acts;
+                if (!obj->actions().empty()) {
+                    auto dumped = boost::json::parse(_game.dumpObjectJson(*obj, false));
+                    if (dumped.is_object()) {
+                        if (auto it = dumped.as_object().find("actions"); it != dumped.as_object().end() && it->value().is_array()) {
+                            acts = it->value().as_array();
+                        }
                     }
+                }
+                if (hasLanded) {
+                    acts.push_back(boost::json::object {
+                        {"type", "cast_spell_at_object"},
+                        {"spell", landedSpell},
+                        {"target", landedTarget}});
+                }
+                if (!acts.empty()) {
+                    guestActions[std::to_string(client.guestId)] = std::move(acts);
                 }
             }
         }
@@ -5080,11 +7693,26 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "mmo_hud_to") {
+    // Legacy console commands resolve names before numbers. The daemon can
+    // opt into a connection-only address without changing those commands.
+    const bool hudById = op == "mmo_hud_to_id" || op == "mmo_hud_batch_ids";
+    auto hudRecipient = [&](const std::string &who) -> HostClient * {
+        if (!hudById) {
+            return findClient(who);
+        }
+        for (auto &[connection, client] : _clients) {
+            if (client.welcomed && std::to_string(client.clientId) == who) {
+                return &client;
+            }
+        }
+        return nullptr;
+    };
+
+    if (op == "mmo_hud_to" || op == "mmo_hud_to_id") {
         if (args.size() < 3) {
             return "Usage: coopsandbox mmo_hud_to <who> <base64_json>";
         }
-        auto *client = findClient(args[1]);
+        auto *client = hudRecipient(args[1]);
         if (!client) {
             return "no such player";
         }
@@ -5103,11 +7731,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         hostNotice(*client, NoticeKind::MmoHudState, args[2]);
         out["ok"] = true;
         out["guest"] = client->name;
+        if (hudById) {
+            out["clientId"] = client->clientId;
+        }
         out["updates"] = _mmoHudUpdates;
         return "";
     }
 
-    if (op == "mmo_hud_batch") {
+    if (op == "mmo_hud_batch" || op == "mmo_hud_batch_ids") {
         if (args.size() < 2) {
             return "Usage: coopsandbox mmo_hud_batch <base64_json_array>";
         }
@@ -5144,7 +7775,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             if (!pair[0].is_string() || !pair[1].is_string()) {
                 return "coopsandbox mmo_hud_batch: invalid entry types";
             }
-            std::string who(pair[0].as_string().c_str());
+            const auto &target = pair[0].as_string();
+            std::string who(target.c_str(), target.size());
             std::string b64(pair[1].as_string().c_str());
             if (who.empty() || who.size() > 64) {
                 return "coopsandbox mmo_hud_batch: invalid player identifier";
@@ -5167,7 +7799,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         int sent = 0;
         int skipped = 0;
         for (const auto &entry : entries) {
-            auto *client = findClient(entry.who);
+            auto *client = hudRecipient(entry.who);
             if (!client || !client->welcomed) {
                 ++skipped;
                 continue;
@@ -5202,6 +7834,54 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["primersCount"] = _mmoHudState.primers.size();
         out["carrierHostId"] = _mmoHudState.carrierHostId;
         out["remoteMenuActive"] = _remoteModMenuActive;
+        return "";
+    }
+
+    auto loadedGuest = [&](int id, int actor, int visit) -> HostClient * {
+        if (!isSandboxHost() || id <= 0 || actor <= 0 || visit <= 0 || _generation != static_cast<uint32_t>(visit)) {
+            return nullptr;
+        }
+        for (auto &[connection, client] : _clients) {
+            if (client.clientId == static_cast<uint32_t>(id) && client.welcomed && hostApproved(client) &&
+                client.guestId == static_cast<uint32_t>(actor) && client.moduleGeneration == _generation &&
+                client.loadedGeneration == _generation) {
+                return &client;
+            }
+        }
+        return nullptr;
+    };
+
+    if (op == "set_alignment_id") {
+        int cid, actor, visit, value;
+        if (args.size() != 7 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
+            !parseInt(args[3], visit) || !parseInt(args[6], value) || value < 0 || value > 100) {
+            return "Usage: coopsandbox set_alignment_id <client> <guest> <generation> <player64> <character64> <0..100>";
+        }
+        auto *client = loadedGuest(cid, actor, visit);
+        if (!client || client->name.empty() || encodeBase64(client->name) != args[4]) {
+            return "coopsandbox set_alignment_id: guest changed or not loaded";
+        }
+        auto record = _guests.find(client->name);
+        auto creature = _game.getObjectById<Creature>(client->guestId);
+        if (!creature || !creature->isRuntimeLive() || record == _guests.end() || record->second.name.empty() ||
+            creature->name() != record->second.name || encodeBase64(record->second.name) != args[5]) {
+            return "coopsandbox set_alignment_id: character unavailable or changed";
+        }
+        creature->setGoodEvil(value);
+        hostSyncGuest(*client, true);
+        client->sheetSent.clear();
+        hostSendSheets();
+        const int observed = creature->goodEvil();
+        if (observed != value || record->second.goodEvil != observed) {
+            return "coopsandbox set_alignment_id: character update unconfirmed";
+        }
+        out["ok"] = true;
+        out["clientId"] = client->clientId;
+        out["guestId"] = client->guestId;
+        out["generation"] = _generation;
+        out["player"] = client->name;
+        out["character"] = record->second.name;
+        out["good_evil"] = observed;
         return "";
     }
 
@@ -5270,16 +7950,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             out["phase_id"] = pid;
             return "";
         }
-        if (sub == "set") {
+        if (sub == "set" || sub == "set_id") {
+            const bool exact = sub == "set_id";
+            int cid = 0, actor = 0, visit = 0;
+            if (exact && (args.size() != 6 || !parseInt(args[2], cid) ||
+                          !parseInt(args[3], actor) || !parseInt(args[4], visit))) {
+                return "Usage: coopsandbox phase set_id <client> <guest> <generation> <phase_id>";
+            }
             if (args.size() < 4) {
                 return "Usage: coopsandbox phase set <who> <phase_id>";
             }
-            auto *client = findClient(args[2]);
+            auto *client = exact ? loadedGuest(cid, actor, visit) : findClient(args[2]);
             if (!client) {
                 return "no such player";
             }
             uint32_t pid = 0;
-            if (!parseUint(args[3], pid)) {
+            if (!parseUint(args[exact ? 5 : 3], pid)) {
                 return "coopsandbox phase set: invalid phase_id";
             }
             std::string key = boost::to_lower_copy(client->name);
@@ -5291,7 +7977,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             hostSetClientPhase(*client, pid);
             out["ok"] = true;
             out["player"] = client->name;
-            out["phase_id"] = pid;
+            out["phase_id"] = client->phaseId;
+            if (exact) {
+                out["clientId"] = client->clientId;
+                out["guestId"] = client->guestId;
+                out["generation"] = _generation;
+            }
             return "";
         }
         if (sub == "clear_all") {
@@ -5439,6 +8130,39 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
+    auto reconcileCombat6Membership = [&](CreatureAttributes &attrs,
+                                          std::vector<net::GuestChargePool> &storedPools,
+                                          int goodEvil,
+                                          const std::shared_ptr<Creature> &liveCreature,
+                                          bool resetLiveState) {
+        const bool wantSteady = attrs.getClassLevel(ClassType::Scoundrel) >= sw5e::kCombat6SteadyAimMinLevel;
+        const bool wantChannel = tactical_abilities::guardianLineLevel(attrs) >= sw5e::kCombat6ChannelForceMinLevel;
+        const bool wantSecondWind = attrs.getClassLevel(ClassType::Scout) >= sw5e::kCombat6SecondWindMinLevel;
+        if (!wantSteady) {
+            attrs.removeSpell(static_cast<SpellType>(tactical_abilities::kSteadyAim));
+        }
+        if (!wantChannel) {
+            attrs.removeSpell(static_cast<SpellType>(tactical_abilities::kChannelForcePoints));
+        }
+        if (!wantSecondWind) {
+            attrs.removeSpell(static_cast<SpellType>(tactical_abilities::kSecondWind));
+        }
+        if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+            for (int sid : tactical_abilities::abilitiesDue(attrs, goodEvil)) {
+                attrs.addSpell(static_cast<SpellType>(sid));
+            }
+        }
+        storedPools.erase(
+            std::remove_if(storedPools.begin(), storedPools.end(), [&](const auto &p) {
+                return (!wantChannel && p.id == sw5e::kChannelForcePoolId) ||
+                       (!wantSecondWind && p.id == sw5e::kSecondWindPoolId);
+            }),
+            storedPools.end());
+        if (liveCreature && liveCreature->isRuntimeLive() && resetLiveState) {
+            liveCreature->resetCombat6State();
+        }
+    };
+
     if (op == "promote_class") {
         if (args.size() < 3) {
             return "Usage: coopsandbox promote_class <who> <class_id>";
@@ -5508,7 +8232,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "target class did not load";
         }
 
-        if (targetNonForce && (attrs.hasFeat(FeatType::ForceSensitive) || !attrs.spells().empty())) {
+        const bool hasForceSpell = std::any_of(attrs.spells().begin(), attrs.spells().end(), [&](SpellType st) {
+            return tactical_abilities::isForcePowerSpell(_game, static_cast<uint32_t>(st));
+        });
+        if (targetNonForce && (tactical_abilities::isForceCapable(attrs) || hasForceSpell)) {
             return "force users cannot take non-force advanced classes";
         }
 
@@ -5587,6 +8314,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             attrs.addClassLevels(targetClazz.get(), 1);
             targetClazz->grantFeatsUpToLevel(attrs, 1);
+            tactical_abilities::grantNonForceClassCapstoneIfDue(attrs);
             hpDelta += targetClazz->hitdie();
         }
 
@@ -5597,21 +8325,25 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         guest.baseHp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseHp) + hpDelta, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseFp) + fpDelta, 0, 32767));
         guest.xp = std::max(guest.xp, minXp);
+        reconcileCombat6Membership(attrs, guest.chargePools, guest.goodEvil, creature, curLvl >= kCoopGuestLevelCap);
 
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
-            creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints());
+            restoreLiveGuestVitalityAfterBuildChange(*creature, guest.baseHp, guest.name);
             if (fpDelta > 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
             }
             creature->setXP(guest.xp);
+            creature->syncSuperiorityPool();
         } else {
             guest.currentHp = guest.baseHp;
         }
         writeAttributes(attrs, guest);
-        guest.currentHp = creature && creature->isRuntimeLive() ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints())) : guest.baseHp;
+        hostApplyDestinyToGuest(client->name, creature.get(), &guest);
+        guest.currentHp = (creature && creature->isRuntimeLive())
+                              ? static_cast<int16_t>(std::clamp(creature->currentHitPoints() - creature->temporaryHitPoints(), 1, 32767))
+                              : guest.baseHp;
 
         client->sheetSent.clear();
         client->inventorySent.clear();
@@ -5677,25 +8409,93 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                     }
                 }
             }
+            tactical_abilities::grantNonForceClassCapstoneIfDue(attrs);
+            if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+                for (int sid : tactical_abilities::abilitiesDue(attrs, guest.goodEvil)) {
+                    attrs.addSpell(static_cast<SpellType>(sid));
+                }
+            }
+        } else if (targetLvl < curLvl) {
+            const auto &levelsList = attrs.classLevels();
+            int remaining = curLvl - targetLvl;
+            for (size_t idx = levelsList.size(); idx-- > 0 && remaining > 0;) {
+                const auto *cls = levelsList[idx].first;
+                const int minKeep = (idx == 0) ? 1 : 0;
+                const int drop = std::min(remaining, std::max(0, levelsList[idx].second - minKeep));
+                if (cls && drop > 0) {
+                    hpDelta -= drop * cls->hitdie();
+                    fpDelta -= drop * cls->forcePointsPerLevel();
+                    remaining -= drop;
+                }
+            }
+            attrs.trimClassLevelsTo(targetLvl);
+            if (targetLvl < sw5e::kClassCapstoneLevel) {
+                tactical_abilities::revokeNonForceClassCapstone(attrs);
+            }
+            Ability primary = effClazz->primaryAbility().value_or(Ability::Strength);
+            for (int lv = targetLvl + 1; lv <= curLvl; ++lv) {
+                if (lv % 4 == 0) {
+                    attrs.setAbilityScore(primary, std::max(8, attrs.getAbilityScore(primary) - 1));
+                }
+            }
+            const int capLimit = sw5e::abilityCapstoneFeatsLimit(targetLvl);
+            int keptCapstones = 0;
+            auto meetsCapstonePrereq = [&](FeatType ft) {
+                for (int a = 0; a < 6; ++a) {
+                    const int req = tactical_abilities::featMinAbility(ft, static_cast<Ability>(a));
+                    if (req > 0 && attrs.getAbilityScore(static_cast<Ability>(a)) < req) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            for (int f = tactical_abilities::kFirstAbilityCapstoneFeat;
+                 f <= tactical_abilities::kLastAbilityCapstoneFeat;
+                 ++f) {
+                auto ft = static_cast<FeatType>(f);
+                if (attrs.hasFeat(ft)) {
+                    if (meetsCapstonePrereq(ft) && keptCapstones < capLimit) {
+                        ++keptCapstones;
+                    } else {
+                        attrs.removeFeat(ft);
+                    }
+                }
+            }
+            if (!attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)) ||
+                !attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneOverwhelmingPresence))) {
+                guest.chargePools.erase(
+                    std::remove_if(guest.chargePools.begin(), guest.chargePools.end(), [&](const auto &p) {
+                        return (!attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)) &&
+                                p.id == sw5e::kStrokeOfLuckPoolId) ||
+                               (!attrs.hasFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneOverwhelmingPresence)) &&
+                                p.id == sw5e::kOverwhelmingPresencePoolId);
+                    }),
+                    guest.chargePools.end());
+            }
+            reconcileCombat6Membership(attrs, guest.chargePools, guest.goodEvil, creature, true);
         }
         int newAgg = attrs.getAggregateLevel();
         int32_t minXp = static_cast<int32_t>(newAgg * (newAgg - 1) * 500);
         guest.baseHp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseHp) + hpDelta, 1, 32767));
         guest.baseFp = static_cast<int16_t>(std::clamp(static_cast<int>(guest.baseFp) + fpDelta, 0, 32767));
-        guest.xp = std::max(guest.xp, minXp);
+        guest.xp = (targetLvl < curLvl) ? minXp : std::max(guest.xp, minXp);
 
         if (creature && creature->isRuntimeLive()) {
             creature->attributes() = attrs;
-            creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints());
-            if (fpDelta > 0) {
+            restoreLiveGuestVitalityAfterBuildChange(*creature, guest.baseHp, guest.name);
+            if (fpDelta != 0) {
                 creature->addBaseForcePoints(fpDelta);
                 creature->setCurrentForcePoints(creature->maxForcePoints());
             }
             creature->setXP(guest.xp);
+            creature->resetProg1State();
+            creature->syncSuperiorityPool();
         }
         writeAttributes(attrs, guest);
-        guest.currentHp = creature && creature->isRuntimeLive() ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints())) : guest.baseHp;
+        hostApplyDestinyToGuest(client->name, creature.get(), &guest);
+        guest.currentHp = (creature && creature->isRuntimeLive())
+                              ? static_cast<int16_t>(std::clamp(creature->currentHitPoints() - creature->temporaryHitPoints(), 1, 32767))
+                              : guest.baseHp;
 
         client->sheetSent.clear();
         client->inventorySent.clear();
@@ -5713,7 +8513,65 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
 
     if (op == "chat_poll") {
         out["ok"] = true;
+        out["partyChatIds"] = isSandboxHost();
         out["messages"] = drainClusterChatJson();
+        return "";
+    }
+
+    if (op == "party_member") {
+        int cid = 0, actor = 0, visit = 0, pid = 0;
+        if (args.size() != 6 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
+            !parseInt(args[3], visit) || !parseInt(args[4], pid) || pid < 0 ||
+            (args[5] != "0" && args[5] != "1")) {
+            return "Usage: coopsandbox party_member <client> <guest> <generation> <party> <peace>";
+        }
+        auto *client = loadedGuest(cid, actor, visit);
+        if (!client) {
+            return "party_member: guest changed";
+        }
+        auto &reputes = _game.services().game.reputes;
+        const auto guest = client->guestId;
+        const auto party = static_cast<uint32_t>(pid);
+        if (party != reputes.customPartyOf(guest)) {
+            if (party) {
+                reputes.setPvpGuest(guest, true);
+            }
+            reputes.setCustomParty(guest, party);
+            // A repeated request after a lost reply must preserve later hostility.
+            if (!party || args[5] == "1") {
+                reputes.clearPvpHostilityFor(guest);
+            }
+        }
+        out["ok"] = true;
+        out["clientId"] = client->clientId;
+        out["guestId"] = guest;
+        out["generation"] = _generation;
+        out["party_id"] = reputes.customPartyOf(guest);
+        return "";
+    }
+
+    if (op == "chat_party_to") {
+        int cid = 0, actor = 0, visit = 0, party = 0, colour = 0;
+        if (args.size() != 8 || !parseInt(args[1], cid) || !parseInt(args[2], actor) ||
+            !parseInt(args[3], visit) || !parseInt(args[4], party) || party <= 0 ||
+            !parseInt(args[5], colour) || colour < 0 || colour >= static_cast<int>(net::kChatColours)) {
+            return "chat_party_to: invalid recipient or colour";
+        }
+        auto *client = loadedGuest(cid, actor, visit);
+        if (!client || _game.services().game.reputes.customPartyOf(client->guestId) != static_cast<uint32_t>(party)) {
+            return "chat_party_to: recipient changed";
+        }
+        try {
+            if (!injectChat(MmoChatChannel::Party, decodeBase64(args[6]), static_cast<uint8_t>(colour),
+                            decodeBase64(args[7]), {}, client->clientId)) {
+                return "chat_party_to: no delivery";
+            }
+        } catch (const std::exception &) {
+            return "chat_party_to: invalid message";
+        }
+        out["ok"] = true;
+        out["clientId"] = client->clientId;
+        out["guestId"] = client->guestId;
         return "";
     }
 
@@ -6021,6 +8879,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                         creature->applySlowedLevels(static_cast<int>(part.first), part.second); // COND-1
                     }
                     hit = true;
+                } else if (part.kind == "exhaustion") {
+                    if (!creature->isDead()) {
+                        creature->applyExhaustionLevels(static_cast<int>(part.first)); // COND-1
+                    }
+                    hit = true;
                 } else if (part.kind == "check") {
                     if (creature->isDead()) {
                         continue;
@@ -6226,7 +9089,20 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (args.size() < 2) {
             return "Usage: coopsandbox inventory <who>";
         }
-        auto *client = findClient(args[1]);
+        const bool vendor = args.size() == 3 && args[2] == "vendor";
+        HostClient *client = nullptr;
+        if (vendor) {
+            // Generic name-first lookup can select a guest whose name is a number.
+            for (auto &[connection, candidate] : _clients) {
+                if (candidate.welcomed && candidate.guestReceived && !candidate.replaced &&
+                    std::to_string(candidate.clientId) == args[1]) {
+                    client = &candidate;
+                    break;
+                }
+            }
+        } else {
+            client = findClient(args[1]);
+        }
         if (!client) {
             return "no such player";
         }
@@ -6285,9 +9161,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 entry["equipped"] = (stored.slot != kGuestInventory);
                 entry["slot"] = static_cast<int>(stored.slot);
                 if (!stored.craft.empty()) {
-                    bool att = (stored.craft.durability != Item::kNoDurability && stored.craft.durability < 20) ||
-                               (stored.craft.flags & Item::kCraftFlagAttenuated) != 0;
-                    attachCraftFieldsToInventoryJson(entry, stored.craft, att);
+                    attachCraftFieldsToInventoryJson(entry, stored.craft, isCraftMetaAttenuated(stored.craft));
                 }
                 itemsOut.push_back(std::move(entry));
             }
@@ -6296,10 +9170,22 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["guest"] = client->name;
         out["credits"] = record->second.credits;
         out["items"] = std::move(itemsOut);
+        if (args.size() == 3 && args[2] == "bank") {
+            out["bankItems"] = true;
+            out["clientId"] = client->clientId;
+        }
+        if (vendor) {
+            out["clientId"] = client->clientId;
+            out["vendorCredits"] = client->vendorCredits;
+            out["vendorItem"] = true;
+        }
         return "";
     }
 
-    if (op == "take_item") {
+    if (op == "take_item" && !bankDeposit) {
+        if (bank && args[4] != "-") {
+            return "bank: expected a forged recipe";
+        }
         if (args.size() < 3) {
             return "Usage: coopsandbox take_item <who> <resref> [count] [craft_id]";
         }
@@ -6345,6 +9231,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         };
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
         int removed = 0;
+        bool clearedAttuned = false;
         if (creature && creature->isRuntimeLive()) {
             int backpackTotal = 0;
             for (const auto &it : creature->items()) {
@@ -6372,6 +9259,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
                 if (!found) {
                     break;
+                }
+                if (found->isAttuned()) {
+                    found->setCraftAttuned(false);
+                    clearedAttuned = true;
                 }
                 bool last = false;
                 if (!creature->removeItem(found, last)) {
@@ -6405,6 +9296,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             int remaining = count;
             for (auto it = record->second.items.begin(); it != record->second.items.end() && remaining > 0;) {
                 if (it->slot == kGuestInventory && matchesStoredItem(*it)) {
+                    if ((it->craft.flags & Item::kCraftFlagAttuned) != 0) {
+                        it->craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+                        clearedAttuned = true;
+                    }
                     int stack = std::max(1, static_cast<int>(it->stack));
                     int take = std::min(stack, remaining);
                     remaining -= take;
@@ -6430,11 +9325,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!targetCraftId.empty()) {
             out["craftId"] = targetCraftId;
         }
+        if (clearedAttuned) {
+            out["attunedCleared"] = true;
+        }
         out["removed"] = removed;
         return "";
     }
 
-    if (op == "forge_item") {
+    if (op == "forge_item" || bankDeposit) {
         if (args.size() < 3) {
             return "Usage: coopsandbox forge_item <who> <base64_json>";
         }
@@ -6446,12 +9344,13 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (record == _guests.end()) {
             return "guest record not found";
         }
-        if (args[2].size() > 8192) {
+        const auto &recipe = bankDeposit ? args[7] : args[2];
+        if (recipe.size() > 8192) {
             return "coopsandbox forge_item: payload too large";
         }
         boost::json::value parsed;
         try {
-            parsed = boost::json::parse(decodeBase64(args[2]));
+            parsed = boost::json::parse(decodeBase64(recipe));
         } catch (const std::exception &e) {
             return std::string("coopsandbox forge_item: ") + e.what();
         }
@@ -6468,9 +9367,24 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         std::string craftId = boost::trim_copy(reqStr("craft_id"));
         std::string customName = boost::trim_copy(reqStr("name"));
         std::string makerMark = boost::trim_copy(reqStr("maker_mark"));
-        if (resref.empty() || resref.size() > 16 ||
-            !_game.services().resource.gffs.get(resref, resource::ResType::Uti)) {
+        auto utiGff = (resref.empty() || resref.size() > 16)
+                          ? nullptr
+                          : _game.services().resource.gffs.get(resref, resource::ResType::Uti);
+        if (!utiGff) {
             return "coopsandbox forge_item: invalid or unknown item blueprint '" + resref + "'";
+        }
+        constexpr int kCreatureNaturalSlotMask =
+            (1 << InventorySlots::cWeaponL) |
+            (1 << InventorySlots::cWeaponR) |
+            (1 << InventorySlots::cWeaponB) |
+            (1 << InventorySlots::cArmour);
+        const int baseItem = utiGff->getInt("BaseItem", -1);
+        if (baseItem >= 0) {
+            if (auto baseItems = _game.services().resource.twoDas.get("baseitems")) {
+                if ((baseItems->getInt(baseItem, "equipableslots", 0) & kCreatureNaturalSlotMask) != 0) {
+                    return "coopsandbox forge_item: creature natural item blueprint '" + resref + "' is forbidden";
+                }
+            }
         }
         if (craftId.empty() || craftId.size() > kMaxCraftIdBytes ||
             customName.size() > kMaxCraftNameBytes || makerMark.size() > kMaxMakerMarkBytes) {
@@ -6498,7 +9412,18 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (spec.contains("flags") && (spec.at("flags").is_int64() || spec.at("flags").is_uint64())) {
             flags = static_cast<int>(spec.at("flags").to_number<int64_t>());
         }
-        flags &= (Item::kCraftFlagCorrupted | Item::kCraftFlagMasterwork | Item::kCraftFlagAttenuated);
+        const bool rawAttunedFlag = (flags & Item::kCraftFlagAttuned) != 0;
+        if (spec.contains("requires_attunement") && spec.at("requires_attunement").is_bool() &&
+            spec.at("requires_attunement").as_bool()) {
+            flags |= Item::kCraftFlagRequiresAttunement;
+        }
+        flags &= Item::kCraftFlagKnownMask;
+        if ((flags & Item::kCraftFlagRequiresAttunement) == 0) {
+            flags &= ~static_cast<int>(Item::kCraftFlagAttuned);
+        }
+        if ((bank && !bankDeposit) || (args.size() == 4 && args[3] == "vendor")) {
+            flags &= ~static_cast<int>(Item::kCraftFlagAttuned);
+        }
         int modelVar = -1;
         if (spec.contains("model_var") && (spec.at("model_var").is_int64() || spec.at("model_var").is_uint64())) {
             modelVar = static_cast<int>(spec.at("model_var").to_number<int64_t>());
@@ -6517,13 +9442,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             if (parr.size() > Item::kMaxCustomProperties) {
                 return "coopsandbox forge_item: props exceeds max " + std::to_string(Item::kMaxCustomProperties);
             }
+            const bool k2Available = _game.isTSL() || _game.services().resource.k2Merge != nullptr;
             for (const auto &pv : parr) {
                 if (!pv.is_object()) {
                     return "coopsandbox forge_item: each prop must be object";
                 }
                 Item::PropertyEntry entry;
                 std::string perr;
-                if (!buildAllowlistedCraftProperty(_game.services(), pv.as_object(), entry, perr)) {
+                if (!buildAllowlistedCraftProperty(_game.services(), pv.as_object(), entry, perr, k2Available)) {
                     return "coopsandbox forge_item: " + perr;
                 }
                 customProps.push_back(entry);
@@ -6556,10 +9482,49 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             });
         }
 
+        if (bankDeposit) {
+            // The recipe is interpreted by the withdrawal parser above. Compare
+            // the actual saved properties, including proc chances, before removal.
+            // Bank deposits strip kCraftFlagAttuned on transfer, so normalize that
+            // bit on the stored copy and reject recipes attempting to keep it set.
+            const auto &items = record->second.items;
+            auto sameId = [&](const GuestItem &item) { return boost::iequals(item.craft.craftId, craftId); };
+            const auto it = std::find_if(items.begin(), items.end(), sameId);
+            net::ItemCraftMeta storedNorm;
+            if (it != items.end()) {
+                storedNorm = it->craft;
+                storedNorm.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+            }
+            if (args[2] != resref || args[3] != "1" || args[4] != craftId ||
+                it == items.end() || std::count_if(items.begin(), items.end(), sameId) != 1 ||
+                it->slot != kGuestInventory || it->stack != 1 || !boost::iequals(it->resref, resref) ||
+                rawAttunedFlag || (meta.flags & Item::kCraftFlagAttuned) != 0 || !(storedNorm == meta)) {
+                out["ok"] = true;
+                out["guest"] = client->name;
+                out["resref"] = resref;
+                out["craftId"] = craftId;
+                out["removed"] = 0;
+                return "";
+            }
+            return hostSandboxOp({"take_item", args[1], resref, "1", craftId}, out);
+        }
+        if ((bank || (args.size() == 4 && args[3] == "vendor")) &&
+            !vendorItemFits(record->second, GuestItem {resref, 1, kGuestInventory, 0, static_cast<int16_t>(modelVar), meta})) {
+            if (bank) {
+                out["ok"] = true;
+                out["guest"] = client->name;
+                out["resref"] = resref;
+                out["craftId"] = craftId;
+                out["noSpace"] = true;
+                return "";
+            }
+            return "coopsandbox forge_item: no saved inventory space";
+        }
         auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
         uint32_t itemId = 0;
         bool equippedNow = false;
         bool attenuatedNow = false;
+        uint8_t finalFlags = meta.flags;
         std::string finalName = !customName.empty() ? customName : resref;
         if (creature && creature->isRuntimeLive()) {
             auto item = _game.newItemFromBlueprint(resref);
@@ -6572,6 +9537,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             applyItemCraftMeta(*item, meta);
             itemId = item->id();
             finalName = item->localizedName();
+            finalFlags = item->craftFlags();
             attenuatedNow = item->isAttenuated();
             if (wantEquip) {
                 if (item->isEquippable(InventorySlots::body) &&
@@ -6580,6 +9546,10 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 } else if (item->isEquippable(InventorySlots::rightWeapon) &&
                            !creature->getEquippedItem(InventorySlots::rightWeapon)) {
                     equippedNow = creature->equip(InventorySlots::rightWeapon, item);
+                } else if (item->isEquippable(InventorySlots::implant) &&
+                           !creature->getEquippedItem(InventorySlots::implant) &&
+                           getItemUseRestriction(*creature, *item) == EquipmentCandidateReason::None) {
+                    equippedNow = creature->equip(InventorySlots::implant, item);
                 }
             }
             if (!equippedNow) {
@@ -6587,6 +9557,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             creature->refreshEquippedItems();
         } else if (record->second.items.size() < kMaxGuestItems) {
+            attenuatedNow = isCraftMetaAttenuated(meta);
             record->second.items.push_back({
                 resref,
                 1,
@@ -6612,6 +9583,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["name"] = finalName;
         out["propCount"] = static_cast<int>(customProps.size());
         out["equipped"] = equippedNow;
+        out["flags"] = static_cast<int>(finalFlags);
+        out["requiresAttunement"] = (finalFlags & Item::kCraftFlagRequiresAttunement) != 0;
+        out["attuned"] = (finalFlags & Item::kCraftFlagAttuned) != 0;
         out["durability"] = durability;
         out["attenuated"] = attenuatedNow;
         return "";
@@ -6700,7 +9674,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 row["craftId"] = stored.craft.craftId;
                 row["name"] = !stored.craft.customName.empty() ? stored.craft.customName : stored.resref;
                 row["durability"] = static_cast<int>(next);
-                row["attenuated"] = next < 20;
+                row["attenuated"] = isCraftMetaAttenuated(stored.craft);
                 updated.push_back(std::move(row));
             }
         }
@@ -6715,6 +9689,99 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["guest"] = client->name;
         out["updated"] = std::move(updated);
+        return "";
+    }
+
+    if (op == "item_attune") {
+        if (args.size() != 4) {
+            return "Usage: coopsandbox item_attune <who> <craft_id> <on|off>";
+        }
+        auto *client = findClient(args[1]);
+        if (!client) {
+            return "no such player";
+        }
+        auto record = _guests.find(client->name);
+        if (record == _guests.end()) {
+            return "guest record not found";
+        }
+        std::string targetCraftId = boost::trim_copy(args[2]);
+        std::string mode = boost::to_lower_copy(boost::trim_copy(args[3]));
+        if (targetCraftId.empty() || targetCraftId == "-" || targetCraftId.size() > kMaxCraftIdBytes) {
+            return "coopsandbox item_attune: invalid craft_id";
+        }
+        if (mode != "on" && mode != "off") {
+            return "coopsandbox item_attune: expected on or off";
+        }
+        const bool wantAttuned = (mode == "on");
+        auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr;
+        std::string itemName;
+        uint8_t resultFlags = 0;
+        bool resultAttenuated = false;
+        if (creature && creature->isRuntimeLive()) {
+            std::shared_ptr<Item> matched;
+            for (const auto &[slot, eq] : creature->equipment()) {
+                (void)slot;
+                if (eq && eq->hasCraftMetadata() && boost::iequals(eq->craftId(), targetCraftId)) {
+                    matched = eq;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (const auto &it : creature->items()) {
+                    if (it && it->hasCraftMetadata() && boost::iequals(it->craftId(), targetCraftId)) {
+                        matched = it;
+                        break;
+                    }
+                }
+            }
+            if (!matched) {
+                return "coopsandbox item_attune: forged item '" + targetCraftId + "' not found on " + client->name;
+            }
+            if (wantAttuned && !matched->requiresAttunement()) {
+                return "coopsandbox item_attune: item '" + targetCraftId + "' does not require attunement";
+            }
+            matched->setCraftAttuned(wantAttuned);
+            creature->refreshEquippedItems();
+            itemName = matched->localizedName();
+            resultFlags = matched->craftFlags();
+            resultAttenuated = matched->isAttenuated();
+        } else {
+            GuestItem *matched = nullptr;
+            for (auto &stored : record->second.items) {
+                if (!stored.craft.empty() && boost::iequals(stored.craft.craftId, targetCraftId)) {
+                    matched = &stored;
+                    break;
+                }
+            }
+            if (!matched) {
+                return "coopsandbox item_attune: forged item '" + targetCraftId + "' not found on " + client->name;
+            }
+            if (wantAttuned && (matched->craft.flags & Item::kCraftFlagRequiresAttunement) == 0) {
+                return "coopsandbox item_attune: item '" + targetCraftId + "' does not require attunement";
+            }
+            if (wantAttuned) {
+                matched->craft.flags |= Item::kCraftFlagAttuned;
+            } else {
+                matched->craft.flags &= static_cast<uint8_t>(~Item::kCraftFlagAttuned);
+            }
+            itemName = !matched->craft.customName.empty() ? matched->craft.customName : matched->resref;
+            resultFlags = matched->craft.flags;
+            resultAttenuated = isCraftMetaAttenuated(matched->craft);
+        }
+        client->sheetSent.clear();
+        client->inventorySent.clear();
+        client->guestSent.clear();
+        hostSyncGuest(*client, true);
+        hostSendGuestInventory(*client);
+        hostSendSheets();
+        out["ok"] = true;
+        out["guest"] = client->name;
+        out["craftId"] = targetCraftId;
+        out["name"] = itemName;
+        out["craftFlags"] = static_cast<int>(resultFlags);
+        out["requiresAttunement"] = (resultFlags & Item::kCraftFlagRequiresAttunement) != 0;
+        out["attuned"] = (resultFlags & Item::kCraftFlagAttuned) != 0;
+        out["attenuated"] = resultAttenuated;
         return "";
     }
 
@@ -6756,6 +9823,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             fresh.setAbilityScore(ab, std::clamp(score, 8, 18));
         }
         baseClazz->grantFeatsUpToLevel(fresh, 1);
+        if (_game.services().game.spells.get(static_cast<SpellType>(tactical_abilities::kTacticalRoll))) {
+            for (int sid : tactical_abilities::abilitiesDue(fresh, guest.goodEvil)) {
+                fresh.addSpell(static_cast<SpellType>(sid));
+            }
+        }
 
         int newBaseHp = std::clamp(baseClazz->hitdie(), 1, 32767);
         int newBaseFp = std::clamp(baseClazz->forcePointsPerLevel(), 0, 32767);
@@ -6763,6 +9835,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         guest.baseFp = static_cast<int16_t>(newBaseFp);
 
         if (creature && creature->isRuntimeLive()) {
+            if (creature->temporaryHitPoints() > 0 &&
+                creature->currentHitPoints() <= creature->temporaryHitPoints()) {
+                creature->setCurrentHitPoints(creature->temporaryHitPoints() + 1);
+            }
+            creature->resetForce3State();
+            creature->resetForce4State();
             creature->attributes() = fresh;
             int fpDelta = newBaseFp - creature->forcePoints();
             if (fpDelta != 0) {
@@ -6770,13 +9848,48 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             creature->recalculateForcePoints();
             creature->setCurrentForcePoints(creature->maxForcePoints());
-            creature->setMaxHitPoints(guest.baseHp);
-            creature->setCurrentHitPoints(creature->maxHitPoints());
+            restoreLiveGuestVitalityAfterBuildChange(*creature, guest.baseHp, guest.name);
             creature->setXP(guest.xp);
+            creature->removeChargePool(sw5e::kSuperiorityPoolId);
+            creature->removeChargePool(sw5e::kLuckPoolId);
+            creature->removeChargePool(sw5e::kGalvanizingPoolId);
+            creature->removeChargePool(sw5e::kSnappyInterjectionPoolId);
+            creature->removeChargePool(sw5e::kStrokeOfLuckPoolId);
+            creature->removeChargePool(sw5e::kOverwhelmingPresencePoolId);
+            creature->removeChargePool(sw5e::kChannelForcePoolId);
+            creature->removeChargePool(sw5e::kSecondWindPoolId);
+            creature->armManeuver(0, 0.0f);
+            creature->clearReactionManeuver();
+            creature->setCommanderAttackForfeit(false);
+            creature->recordLandedManeuver(0, 0);
+            creature->resetCombat5State();
+            creature->resetCombat4State();
+            creature->resetProg1State();
+            creature->resetCombat6State();
+            creature->endConcentration(nullptr);
+            creature->resetForce2State();
+            creature->clearOrigin();
+            creature->syncSuperiorityPool();
         }
+        guest.chargePools.erase(
+            std::remove_if(guest.chargePools.begin(), guest.chargePools.end(), [](const auto &p) {
+                return p.id == sw5e::kSuperiorityPoolId ||
+                       p.id == sw5e::kLuckPoolId ||
+                       p.id == sw5e::kGalvanizingPoolId ||
+                       p.id == sw5e::kSnappyInterjectionPoolId ||
+                       p.id == sw5e::kStrokeOfLuckPoolId ||
+                       p.id == sw5e::kOverwhelmingPresencePoolId ||
+                       p.id == sw5e::kChannelForcePoolId ||
+                       p.id == sw5e::kSecondWindPoolId;
+            }),
+            guest.chargePools.end());
         writeAttributes(fresh, guest);
+        guest.originId.clear();
+        guest.originSkillMask = 0;
+        hostApplyDestinyToGuest(client->name, creature.get(), &guest);
+        hostApplyAlignBoonsToGuest(client->name, creature.get(), &guest);
         guest.currentHp = (creature && creature->isRuntimeLive())
-                              ? static_cast<int16_t>(std::min(32767, creature->currentHitPoints()))
+                              ? static_cast<int16_t>(std::min(32767, std::max(1, creature->currentHitPoints() - creature->temporaryHitPoints())))
                               : guest.baseHp;
 
         client->sheetSent.clear();
@@ -6875,6 +9988,330 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->resetCombatStats();
             out["reset"] = true;
         }
+        return "";
+    }
+
+    if (op == "npc_trait") {
+        if (args.size() < 3) {
+            return "Usage: coopsandbox npc_trait <obj_id> <base64_json>";
+        }
+        int objIdInt = 0;
+        if (!parseInt(args[1], objIdInt) || objIdInt <= 0) {
+            return "coopsandbox npc_trait: invalid object id";
+        }
+        auto creature = _game.getObjectById<Creature>(static_cast<uint32_t>(objIdInt));
+        if (!creature || !creature->isRuntimeLive()) {
+            return "coopsandbox npc_trait: no such creature";
+        }
+        if (isPlayerControlled(creature->id()) || isStandIn(creature->id()) || _game.party().isMember(*creature)) {
+            return "coopsandbox npc_trait: cannot apply traits to a player or party member";
+        }
+        const auto mercIt = _sandboxInteractables.find(creature->id());
+        if ((mercIt != _sandboxInteractables.end() && boost::istarts_with(mercIt->second, "merc_")) ||
+            boost::istarts_with(creature->tag(), "merc_")) {
+            return "coopsandbox npc_trait: cannot apply traits to a mercenary";
+        }
+        if (creature->faction() == Faction::Player ||
+            creature->faction() == Faction::Friendly1 ||
+            creature->faction() == Faction::Friendly2) {
+            return "coopsandbox npc_trait: cannot apply traits to a friendly or player-faction creature";
+        }
+        if (creature->isDead()) {
+            return "coopsandbox npc_trait: creature is dead";
+        }
+
+        auto isCreatureWeaponItem = [](const Item &it) {
+            return it.isEquippable(InventorySlots::cWeaponL) ||
+                   it.isEquippable(InventorySlots::cWeaponR) ||
+                   it.isEquippable(InventorySlots::cWeaponB);
+        };
+        auto existingHide = creature->getEquippedItem(InventorySlots::cArmour);
+        std::vector<std::shared_ptr<Item>> claws;
+        for (int slot : {InventorySlots::cWeaponL, InventorySlots::cWeaponR, InventorySlots::cWeaponB}) {
+            auto claw = creature->getEquippedItem(slot);
+            if (claw && std::find(claws.begin(), claws.end(), claw) == claws.end()) {
+                claws.push_back(std::move(claw));
+            }
+        }
+        // Retail creature UTC claws (baseitems rows 81-83, equipableslots 0x1C030) are loaded by
+        // Creature::deserializeEquipment into rightWeapon/leftWeapon; accept only creature-slottable weapons here.
+        for (int slot : {InventorySlots::rightWeapon, InventorySlots::leftWeapon}) {
+            auto w = creature->getEquippedItem(slot);
+            if (w && isCreatureWeaponItem(*w) && std::find(claws.begin(), claws.end(), w) == claws.end()) {
+                claws.push_back(std::move(w));
+            }
+        }
+        if (!existingHide && claws.empty()) {
+            return "coopsandbox npc_trait: creature has no hide and no claws";
+        }
+
+        if (args[2].size() > 8192) {
+            return "coopsandbox npc_trait: payload too large";
+        }
+        boost::json::value parsed;
+        try {
+            parsed = boost::json::parse(decodeBase64(args[2]));
+        } catch (const std::exception &e) {
+            return std::string("coopsandbox npc_trait: ") + e.what();
+        }
+        if (!parsed.is_object()) {
+            return "coopsandbox npc_trait: expected json object";
+        }
+        const auto &spec = parsed.as_object();
+        for (const auto &kv : spec) {
+            const auto k = kv.key();
+            if (k != "hide" && k != "claws" && k != "pack_tactics" &&
+                k != "no_heal" && k != "half_damage_when_bloodied") {
+                return "coopsandbox npc_trait: unknown key '" + std::string(k) + "'";
+            }
+        }
+
+        const bool k2Available = _game.isTSL() || _game.services().resource.k2Merge != nullptr;
+        auto parsePropArray = [&](const char *fieldName, std::vector<Item::PropertyEntry> &dst) -> std::string {
+            if (!spec.contains(fieldName)) {
+                return "";
+            }
+            const auto &val = spec.at(fieldName);
+            if (!val.is_array()) {
+                return std::string("coopsandbox npc_trait: ") + fieldName + " must be array";
+            }
+            const auto &arr = val.as_array();
+            if (arr.size() > Item::kMaxCustomProperties) {
+                return std::string("coopsandbox npc_trait: ") + fieldName +
+                       " exceeds max " + std::to_string(Item::kMaxCustomProperties);
+            }
+            for (const auto &pv : arr) {
+                if (!pv.is_object()) {
+                    return std::string("coopsandbox npc_trait: each ") + fieldName + " prop must be object";
+                }
+                Item::PropertyEntry entry;
+                std::string perr;
+                if (!buildAllowlistedCraftProperty(_game.services(), pv.as_object(), entry, perr, k2Available, /*npc=*/true)) {
+                    return std::string("coopsandbox npc_trait: ") + perr;
+                }
+                dst.push_back(entry);
+            }
+            return "";
+        };
+
+        std::vector<Item::PropertyEntry> hideProps;
+        if (std::string perr = parsePropArray("hide", hideProps); !perr.empty()) {
+            return perr;
+        }
+        std::vector<Item::PropertyEntry> clawProps;
+        if (std::string perr = parsePropArray("claws", clawProps); !perr.empty()) {
+            return perr;
+        }
+        if (!clawProps.empty() && claws.empty()) {
+            return "coopsandbox npc_trait: creature has no claws for claw properties";
+        }
+
+        auto parseBoolOpt = [&](const char *fieldName, bool &hasVal, bool &valOut) -> std::string {
+            if (!spec.contains(fieldName)) {
+                return "";
+            }
+            if (!spec.at(fieldName).is_bool()) {
+                return std::string("coopsandbox npc_trait: ") + fieldName + " must be boolean";
+            }
+            hasVal = true;
+            valOut = spec.at(fieldName).as_bool();
+            return "";
+        };
+        bool hasPackTactics = false, packTactics = false;
+        bool hasNoHeal = false, noHeal = false;
+        bool hasHalfDamageBloodied = false, halfDamageBloodied = false;
+        if (std::string perr = parseBoolOpt("pack_tactics", hasPackTactics, packTactics); !perr.empty()) {
+            return perr;
+        }
+        if (std::string perr = parseBoolOpt("no_heal", hasNoHeal, noHeal); !perr.empty()) {
+            return perr;
+        }
+        if (std::string perr = parseBoolOpt("half_damage_when_bloodied", hasHalfDamageBloodied, halfDamageBloodied); !perr.empty()) {
+            return perr;
+        }
+
+        if (!hideProps.empty() && (!existingHide || existingHide->craftId() != "foe1_hide")) {
+            // Always synthesize a clean zero-base-property hide from baseitems.2da so retail g_i_crhide001
+            // built-in DR/immunities never contaminate FOE-1 creature trait packages.
+            std::shared_ptr<Item> hide;
+            if (auto baseItems = _game.services().resource.twoDas.get("baseitems")) {
+                int hideBaseRow = -1;
+                const int wantSlotMask = 1 << InventorySlots::cArmour;
+                for (int row = 0; row < baseItems->getRowCount(); ++row) {
+                    if ((baseItems->getInt(row, "equipableslots", 0) & wantSlotMask) != 0) {
+                        hideBaseRow = row;
+                        break;
+                    }
+                }
+                if (hideBaseRow >= 0) {
+                    auto gff = resource::Gff::Builder()
+                                   .field(resource::Gff::Field::newInt("BaseItem", hideBaseRow))
+                                   .field(resource::Gff::Field::newCExoString("Tag", "foe1_hide"))
+                                   .build();
+                    hide = _game.newItem(*gff, SerializedIdentityContext::templateResource("foe1_hide"));
+                }
+            }
+            if (!hide || !hide->isEquippable(InventorySlots::cArmour)) {
+                if (hide && hide->isRuntimeLive()) {
+                    _game.destroyRuntimeObjectGraph(hide);
+                }
+                return "coopsandbox npc_trait: failed to equip creature hide";
+            }
+            std::shared_ptr<Item> retiredHide;
+            if (existingHide) {
+                retiredHide = creature->takeEquippedItem(existingHide);
+            }
+            if (!creature->equip(InventorySlots::cArmour, hide)) {
+                if (hide->isRuntimeLive()) {
+                    _game.destroyRuntimeObjectGraph(hide);
+                }
+                if (retiredHide) {
+                    creature->equip(InventorySlots::cArmour, retiredHide);
+                }
+                return "coopsandbox npc_trait: failed to equip creature hide";
+            }
+            if (retiredHide && retiredHide->isRuntimeLive()) {
+                _game.destroyRuntimeObjectGraph(retiredHide);
+            }
+            existingHide = std::move(hide);
+        }
+
+        if (!hideProps.empty() && existingHide) {
+            existingHide->setCraftMetadata("foe1_hide", "", "", 0, Item::kNoDurability, hideProps);
+        }
+        if (!clawProps.empty()) {
+            for (const auto &claw : claws) {
+                claw->setCraftMetadata("foe1_claw", "", "", 0, Item::kNoDurability, clawProps);
+            }
+        }
+        if (hasPackTactics) {
+            creature->setPackTactics(packTactics);
+        }
+        if (hasNoHeal) {
+            creature->setPermanentHealBlock(noHeal);
+        }
+        if (hasHalfDamageBloodied) {
+            creature->setHalfDamageWhenBloodied(halfDamageBloodied);
+        }
+        creature->refreshEquippedItems();
+
+        out["ok"] = true;
+        out["id"] = creature->id();
+        out["hide_props"] = static_cast<int>(hideProps.size());
+        out["claw_props"] = static_cast<int>(clawProps.size());
+        out["claw_slots"] = static_cast<int>(claws.size());
+        out["pack_tactics"] = creature->hasPackTactics();
+        out["no_heal"] = creature->permanentHealBlock();
+        out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
+        return "";
+    }
+
+    if (op == "align_boons") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox align_boons <0|1|status|set_boon> ...";
+        }
+        std::string sub = boost::to_lower_copy(args[1]);
+        if (sub == "status") {
+            out["ok"] = true;
+            out["enabled"] = _game.alignmentBoonsEnabled();
+            return "";
+        }
+        if (sub == "set_boon") {
+            if (args.size() < 5) {
+                return "Usage: coopsandbox align_boons set_boon <who> <light 0..3> <dark 0..5> [masterySpell]";
+            }
+            int lightVal = 0;
+            int darkVal = 0;
+            int masteryVal = 0;
+            if (!parseInt(args[3], lightVal) || lightVal < 0 || lightVal > 3 ||
+                !parseInt(args[4], darkVal) || darkVal < 0 || darkVal > 5) {
+                return "coopsandbox align_boons set_boon: invalid boon index (light 0..3, dark 0..5)";
+            }
+            if (args.size() >= 6 &&
+                (!parseInt(args[5], masteryVal) || masteryVal < 0 || masteryVal > 65535)) {
+                return "coopsandbox align_boons set_boon: invalid masterySpell";
+            }
+            if (masteryVal != 0 && darkVal != static_cast<int>(sw5e::DarkTier5Boon::PowerMastery)) {
+                return "coopsandbox align_boons set_boon: masterySpell requires dark boon 5 (PowerMastery)";
+            }
+            auto *client = findClient(args[2]);
+            int cidParsed = 0;
+            if (!client || (parseInt(args[2], cidParsed) && cidParsed > 0 &&
+                            (client->loadedGeneration != _generation || client->moduleGeneration != _generation))) {
+                return "no such player";
+            }
+            auto &ab = _alignBoonState[boost::to_lower_copy(client->name)];
+            ab.light = static_cast<sw5e::LightTier5Boon>(lightVal);
+            ab.dark = static_cast<sw5e::DarkTier5Boon>(darkVal);
+            ab.masterySpell = static_cast<uint16_t>(masteryVal);
+            if (auto creature = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr) {
+                creature->setAlignmentTier5Boons(ab.light, ab.dark, ab.masterySpell);
+            }
+            hostSyncGuest(*client, true);
+            client->sheetSent.clear();
+            hostSendSheets();
+            out["ok"] = true;
+            out["player"] = client->name;
+            out["lightBoon"] = lightVal;
+            out["darkBoon"] = darkVal;
+            out["masterySpell"] = masteryVal;
+            return "";
+        }
+
+        bool enabled = false;
+        if (sub == "1" || sub == "true" || sub == "on" || sub == "yes") {
+            enabled = true;
+        } else if (sub == "0" || sub == "false" || sub == "off" || sub == "no") {
+            enabled = false;
+        } else {
+            return "Usage: coopsandbox align_boons <0|1|status|set_boon> ...";
+        }
+        _game.setAlignmentBoonsEnabled(enabled);
+        for (auto &[conn, cl] : _clients) {
+            if (cl.guestId) {
+                if (auto cr = _game.getObjectById<Creature>(cl.guestId)) {
+                    if (enabled) {
+                        cr->ensureTier5AlignmentBoonRolled();
+                    }
+                    cr->syncAlignmentBoonAbilities();
+                    cr->recalculateForcePoints();
+                    if (cr->lightTier5Boon() != sw5e::LightTier5Boon::None ||
+                        cr->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+                        auto &ab = _alignBoonState[boost::to_lower_copy(cl.name)];
+                        if (ab.light == sw5e::LightTier5Boon::None &&
+                            cr->lightTier5Boon() != sw5e::LightTier5Boon::None) {
+                            ab.light = cr->lightTier5Boon();
+                        }
+                        if (ab.dark == sw5e::DarkTier5Boon::None &&
+                            cr->darkTier5Boon() != sw5e::DarkTier5Boon::None) {
+                            ab.dark = cr->darkTier5Boon();
+                        }
+                        if (ab.dark == sw5e::DarkTier5Boon::PowerMastery &&
+                            ab.masterySpell == 0 &&
+                            cr->alignMasterySpell() != 0) {
+                            ab.masterySpell = cr->alignMasterySpell();
+                        }
+                    }
+                }
+                hostSyncGuest(cl, true);
+            }
+            cl.sheetSent.clear();
+            if (cl.welcomed) {
+                hostNotice(cl, NoticeKind::SessionFlags, hostSessionFlagsPayload());
+            }
+        }
+        for (auto &member : _game.party().members()) {
+            if (member.creature) {
+                if (enabled) {
+                    member.creature->ensureTier5AlignmentBoonRolled();
+                }
+                member.creature->syncAlignmentBoonAbilities();
+                member.creature->recalculateForcePoints();
+            }
+        }
+        hostSendSheets();
+        out["ok"] = true;
+        out["enabled"] = enabled;
         return "";
     }
 

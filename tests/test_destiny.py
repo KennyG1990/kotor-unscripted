@@ -479,6 +479,140 @@ class DestinyTests(unittest.TestCase):
             finally:
                 store2.close()
 
+    def test_phase2_engine_sync_fulfillment_reward_once_arrivals_and_poll_events(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon, host = _make_daemon(Path(td), level=6, awakened=True)
+            g1 = host.clients[0]
+
+            # 1. Inert when no destiny chosen
+            idle_sync = destiny_mod.sync_destiny_to_engine(daemon, 'Kaelen', g1)
+            self.assertTrue(idle_sync.get('skipped'))
+            self.assertFalse(any(c.startswith('coopsandbox destiny ') for c in host.commands))
+
+            # 2. Choose Champion -> pushes coopsandbox destiny 7 0 0 0
+            host.commands.clear()
+            daemon._choose_destiny('Kaelen', g1, 'champion')
+            dest_cmds = [c for c in host.commands if c.startswith('coopsandbox destiny ')]
+            self.assertIn('coopsandbox destiny 7 0 0 0', dest_cmds)
+
+            # 3. Deed award -> enemy point -> clear -> award -> poll_events spend + enemy consumed
+            prec = daemon._ensure_player('Kaelen')
+            story_mod.record_deed(prec, 'peace_brokered', title='Peace', planet='Taris', rng=random.Random(1))
+            destiny_mod.sync_destiny_to_engine(daemon, 'Kaelen', g1)
+            self.assertIn('coopsandbox destiny 7 1 0 0', host.commands)
+
+            # Poll event: destiny_spend(self) consumes point and re-syncs 7 0 0 0
+            host.commands.clear()
+            daemon._poll_interactions(
+                host.clients,
+                {},
+                100.0,
+                polled_events=[{
+                    'clientId': 7,
+                    'player': 'Kaelen',
+                    'actorId': 100,
+                    'targetId': 100,
+                    'tag': 'alive',
+                    'role': 'destiny_spend',
+                    'action': 'self',
+                    'skill': -1,
+                    'distance': 0.0,
+                }],
+            )
+            self.assertFalse(prec['destiny']['point'])
+            self.assertIn('coopsandbox destiny 7 0 0 0', host.commands)
+
+            # Poll event: destiny_enemy_consumed clears enemy_point cleanly and syncs
+            destiny_mod.apply_deed_to_player(prec, 'bribed')
+            self.assertTrue(prec['destiny']['enemy_point'])
+            host.commands.clear()
+            daemon._poll_interactions(
+                host.clients,
+                {},
+                108.0,
+                polled_events=[{
+                    'clientId': 7,
+                    'player': 'Kaelen',
+                    'actorId': 100,
+                    'targetId': 200,
+                    'tag': 'consumed',
+                    'role': 'destiny_enemy_consumed',
+                    'action': 'enemy_point',
+                    'skill': -1,
+                    'distance': 0.0,
+                }],
+            )
+            self.assertFalse(prec['destiny']['enemy_point'])
+            self.assertIn('coopsandbox destiny 7 0 0 0', host.commands)
+
+            # 4. Fulfillment permanent ability reward applies ONCE even across repeated syncs / restarts
+            destiny_mod.begin_final(prec)
+            destiny_mod.fulfil(prec)
+            host.commands.clear()
+            r1 = destiny_mod.sync_destiny_to_engine(daemon, 'Kaelen', g1)
+            self.assertTrue(r1.get('ok'))
+            self.assertTrue(prec['destiny']['engine_reward_applied'])
+            reward_cmds_1 = [c for c in host.commands if c.startswith('coopsandbox destiny 7 reward ')]
+            self.assertEqual(reward_cmds_1, ['coopsandbox destiny 7 reward cha 2'])
+
+            # Second sync & simulated restart: ability reward NOT re-applied
+            daemon._save_players(names=['Kaelen'])
+            daemon.shutdown()
+            daemon2, host2 = _make_daemon(Path(td), level=6, awakened=True)
+            g2 = host2.clients[0]
+            host2.commands.clear()
+            r2 = destiny_mod.sync_destiny_to_engine(daemon2, 'Kaelen', g2)
+            self.assertTrue(r2['reward_sync'].get('already_applied'))
+            self.assertFalse(any(c.startswith('coopsandbox destiny 7 reward ') for c in host2.commands))
+
+            # 5. Education skill_proficiency idempotently re-syncs non-origin skill across restarts, and daemon_arrivals syncs on arrive
+            edu_dir = Path(td) / 'edu_srv'
+            edu_dir.mkdir()
+            edaemon, ehost = _make_daemon(edu_dir, level=6, awakened=False)
+            eg = ehost.clients[0]
+            eprec = edaemon._ensure_player('Kaelen', mark_dirty=True)
+            eprec['background'] = 'soldier'
+            edaemon._choose_destiny('Kaelen', eg, 'education')
+            destiny_mod.begin_final(eprec)
+            destiny_mod.fulfil(eprec)
+            ehost.commands.clear()
+            destiny_mod.sync_destiny_to_engine(edaemon, 'Kaelen', eg)
+            self.assertTrue(any(c.startswith('coopsandbox destiny 7 reward skill ') for c in ehost.commands))
+            # Soldier already has persuade + repair -> defaults to computer_use
+            self.assertIn('coopsandbox destiny 7 reward skill computer_use', ehost.commands)
+
+            # Arrival re-sync invokes sync_destiny_to_engine for players with a Destiny
+            ehost.commands.clear()
+            edaemon._active_guest_names.discard('Kaelen')
+            edaemon._provision_new_guests(ehost.clients)
+            self.assertIn('coopsandbox destiny 7 0 0 0', ehost.commands)
+            self.assertIn('coopsandbox destiny 7 reward skill computer_use', ehost.commands)
+
+    def test_force_points_spend_uses_netstatus_force_telemetry_without_awakened(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon, host = _make_daemon(Path(td), level=8, awakened=False)
+            g_entry = host.clients[0]
+            prec = daemon._ensure_player('Kaelen', mark_dirty=True)
+            prec['awakened'] = False
+            prec['class_key'] = 'soldier'
+            daemon._choose_destiny('Kaelen', g_entry, 'champion')
+
+            # Without Force telemetry (forceUser=False, maxFp=0), 10 FP spend rejects preserving point
+            prec['destiny']['point'] = True
+            g_entry['guest'] = {'id': 100, 'name': 'Kaelen', 'level': 8, 'forceUser': False, 'maxFp': 0}
+            res_nonforce = daemon._handle_destiny_spend_event('Kaelen', g_entry, 'force_points', now=100.0)
+            self.assertFalse(res_nonforce.get('ok'))
+            self.assertEqual(res_nonforce.get('reason'), 'not_force_user')
+            self.assertTrue(prec['destiny']['point'])
+
+            # With engine netstatus Force telemetry (forceUser=True, maxFp=13) and no guest['classes'],
+            # 10 FP spend succeeds and clears the Destiny point.
+            g_entry['guest'] = {'id': 100, 'name': 'Kaelen', 'level': 8, 'forceUser': True, 'maxFp': 13}
+            res_force = daemon._handle_destiny_spend_event('Kaelen', g_entry, 'force_points', now=110.0)
+            self.assertTrue(res_force.get('ok'))
+            self.assertEqual(res_force.get('force_points_gain'), 10)
+            self.assertFalse(prec['destiny']['point'])
+
 
 if __name__ == '__main__':
     unittest.main()

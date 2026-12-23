@@ -74,7 +74,15 @@ EquipmentOperationOutcome applyEquipmentOperation(
         auto candidate = takeEquipmentCandidate(game, sourceInventory, item);
         if (!candidate)
             return EquipmentOperationOutcome::Failed;
+        const bool crossOwner = (&sourceInventory != &subject);
+        const bool wasAttuned = candidate->isAttuned();
+        if (crossOwner && wasAttuned) {
+            candidate->setCraftAttuned(false);
+        }
         if (paired && !subject.moveEquippedItemTo(paired, sourceInventory)) {
+            if (crossOwner && wasAttuned) {
+                candidate->setCraftAttuned(true);
+            }
             sourceInventory.addItem(candidate);
             return EquipmentOperationOutcome::Failed;
         }
@@ -82,6 +90,9 @@ EquipmentOperationOutcome applyEquipmentOperation(
                            ? subject.replaceEquipment(decision.actualSlot, candidate, sourceInventory)
                            : subject.equip(decision.actualSlot, candidate);
         if (!applied) {
+            if (crossOwner && wasAttuned) {
+                candidate->setCraftAttuned(true);
+            }
             sourceInventory.addItem(candidate);
             return EquipmentOperationOutcome::Failed;
         }

@@ -535,6 +535,7 @@ def clean_passed(value):
 class ProfileStore:
     def __init__(self, path):
         self.path = Path(path)
+        self._registration = ''
         self.lock = threading.RLock()
         if self.path.is_symlink():
             raise ValueError('Linked profile refused.')
@@ -688,9 +689,17 @@ class ProfileStore:
             self._save()
             return self.snapshot()
 
+    def bind_registration(self, game_id):
+        # Keep the shipped ID out of the player's save, including later unrelated edits.
+        with self.lock:
+            self._registration = game_id
+
     def snapshot(self):
         with self.lock:
-            return copy.deepcopy(self.data)
+            result = copy.deepcopy(self.data)
+            if self._registration:
+                result['game_client_id'] = self._registration
+            return result
 
     def _save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -723,7 +732,9 @@ class ProfileStore:
                 if not isinstance(text, str) or not 10 <= len(text) <= 4000:
                     raise ValueError('Personality must contain 10-4000 characters.')
                 update['personality'] = text
-            if 'game_client_id' in changes:
+            # The panel sends this field even on unrelated edits. A package registration
+            # is a runtime override, never a replacement for the player's stored value.
+            if 'game_client_id' in changes and not self._registration:
                 value = changes['game_client_id']
                 if not isinstance(value, str):
                     raise ValueError('Game Client ID must be a UUID.')

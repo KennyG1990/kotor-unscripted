@@ -34,6 +34,7 @@
 #include "reone/game/tacticalbrain.h"
 #include "reone/game/coopcontrol_policy.h"
 #include "reone/game/coopsession.h"
+#include "reone/game/conditionfeedback.h"
 
 #include "reone/game/d20/skills.h"
 #include "reone/game/darksidecorrupt.h"
@@ -46,6 +47,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cstring>
 #include <limits>
 #include <set>
 
@@ -90,6 +93,7 @@
 #include "reone/game/effect/savingthrowdecrease.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/disguise.h"
+#include "reone/game/effect/entangle.h"
 #include "reone/game/effect/linkeffects.h"
 #include "reone/game/effect/movementspeeddecrease.h"
 #include "reone/game/effect/movementspeedincrease.h"
@@ -419,6 +423,39 @@ static bool equippedItemAppliesToAttack(
     }
 }
 
+static bool isCreatureNaturalSlot(int slot) {
+    return slot == InventorySlots::cWeaponL ||
+           slot == InventorySlots::cWeaponR ||
+           slot == InventorySlots::cWeaponB ||
+           slot == InventorySlots::cArmour;
+}
+
+static bool isCreatureNaturalItem(const Creature &creature, const Item *item) {
+    if (!item) {
+        return false;
+    }
+    if (creature.game().party().isMember(creature)) {
+        return false;
+    }
+    if (auto *coop = creature.game().coop()) {
+        if (coop->isPlayerControlled(creature.id()) || coop->isStandIn(creature.id())) {
+            return false;
+        }
+    }
+    if (item->craftId() == "foe1_hide" || item->craftId() == "foe1_claw") {
+        return true;
+    }
+    for (int slot : {InventorySlots::cWeaponL,
+                     InventorySlots::cWeaponR,
+                     InventorySlots::cWeaponB,
+                     InventorySlots::cArmour}) {
+        if (creature.getEquippedItem(slot).get() == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool isHandSpecificAttackModifierSlot(int slot) {
     switch (slot) {
     case InventorySlots::rightWeapon:
@@ -509,6 +546,20 @@ static bool savingThrowPropertyApplies(
     default:
         return false;
     }
+}
+
+static bool saveEdgePropertyApplies(
+    const Item::PropertyEntry &prop,
+    int requestedSave,
+    SavingThrowType requestedType) {
+
+    return savingThrowPropertyApplies(
+        prop.paramTable == 1
+            ? ItemProperty::ImprovedSavingThrow
+            : ItemProperty::ImprovedSavingThrowSpecific,
+        prop.subtype,
+        requestedSave,
+        requestedType);
 }
 
 struct DamageModifier {
@@ -688,6 +739,7 @@ void Creature::retireAreaRuntime(
     setMovementType(MovementType::None);
     clearFormAuraVisual();
     clearForceBlades();
+    clearGuardianAuraVisual();
     _blockingDoorId = script::kObjectInvalid;
     _blockedEventDoorId = script::kObjectInvalid;
 
@@ -706,6 +758,7 @@ void Creature::retireAreaRuntime(
     _blockingCreature.reset();
     _foundEnemyCreature.reset();
     _lastAttackResult = AttackResultType::Invalid;
+    _activeEmpowerCasts.clear();
 
     _perception.seen.clear();
     _perception.heard.clear();
@@ -801,6 +854,9 @@ void forEachLiveEffect(const std::deque<EffectInstance> &effects, F &&fn) {
 } // namespace
 
 float Creature::getMovementSpeedFactor() const {
+    if (!_dead && _steadyAimRootSeconds > 0.0f) {
+        return 0.0f; // COMBAT-6 Steady Aim roots without stacking slowed levels
+    }
     // The largest increase and the largest decrease apply (nwscript notes:
     // an increase under 100 adds to 100 %; a decrease of 100 or more does
     // nothing, a negative one is an increase).
@@ -811,7 +867,7 @@ float Creature::getMovementSpeedFactor() const {
         percent = percent < 100 ? 100 + percent : percent;
         increase = std::max(increase, percent);
     });
-    int slowed = 0;
+    int slowed = exhaustionSlowedLevels();
     forEachLiveEffect<MovementSpeedDecreaseEffect>(effects(), [&](const MovementSpeedDecreaseEffect &effect) {
         if (effect.slowedLevels() > 0) {
             slowed += effect.slowedLevels();
@@ -851,27 +907,43 @@ float Creature::slowedSpeedCut(int level) {
     }
 }
 
+int Creature::exhaustionSlowedLevels() const {
+    if (_exhaustionLevel >= 5) {
+        return 4;
+    }
+    if (_exhaustionLevel >= 2) {
+        return 1;
+    }
+    return 0;
+}
+
 int Creature::slowedLevel() const {
-    int slowed = 0;
+    int slowed = exhaustionSlowedLevels();
     forEachLiveEffect<MovementSpeedDecreaseEffect>(effects(), [&](const MovementSpeedDecreaseEffect &effect) {
         slowed += effect.slowedLevels();
     });
     return std::min(slowed, 4);
 }
 
-bool Creature::applySlowedLevels(int levels, float seconds) {
+bool Creature::applySlowedLevels(int levels, float seconds, const std::shared_ptr<Object> &source) {
     if (levels <= 0 || !(seconds > 0.0f) || isDead() || plotFlag()) {
         return false;
     }
     const int before = slowedLevel();
-    applyEffect(_game.newEffect<MovementSpeedDecreaseEffect>(0, std::clamp(levels, 1, 4)), DurationType::Temporary,
-                seconds);
+    auto slow = _game.newEffect<MovementSpeedDecreaseEffect>(0, std::clamp(levels, 1, 4));
+    if (source) {
+        slow->setSaveFacingCreator(source);
+    }
+    applyEffect(slow, DurationType::Temporary, seconds);
+    if (!findEffectInstance(*slow)) {
+        return false;
+    }
     const int after = slowedLevel();
     if (after != before) {
         const std::string line = name() + " is slowed (" + std::to_string(after) + ")";
-        _game.floatingText().addMessage(*this, "Slowed " + std::to_string(after));
+        _game.floatingText().addCondition(*this, "Slowed " + std::to_string(after));
         if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
-            coop->hostSendCombatLog(nullptr, this, line);
+            coop->hostSendCombatLog(nullptr, this, line, conditionfeedback::slowedLabel(after));
         }
     }
     return true;
@@ -884,12 +956,189 @@ bool Creature::applyShocked(float seconds) {
     const bool was = isShocked();
     _shockedSeconds = std::max(_shockedSeconds, std::min(seconds, 60.0f));
     if (!was) {
-        _game.floatingText().addMessage(*this, "Shocked");
+        _game.floatingText().addCondition(*this, "Shocked");
         if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
-            coop->hostSendCombatLog(nullptr, this, name() + " is shocked");
+            coop->hostSendCombatLog(nullptr, this, name() + " is shocked", conditionfeedback::Label::Shocked);
         }
     }
     return true;
+}
+
+bool Creature::applyExhaustionLevels(int levels) {
+    if (levels <= 0 || isDead() || plotFlag()) {
+        return false;
+    }
+    const int before = _exhaustionLevel;
+    const int maxAllowed = (_immortal || _minOneHP) ? (kMaxExhaustionLevel - 1) : kMaxExhaustionLevel;
+    const int after = std::clamp(before + levels, 0, maxAllowed);
+    if (after == before) {
+        return false;
+    }
+    const std::string displayName = name();
+    _exhaustionLevel = after;
+    if (before < 4 && after >= 4) {
+        _maxHitPoints = derivePermanentMaxHitPoints();
+        const int cap = static_cast<int>(_maxHitPoints) + _temporaryHitPoints;
+        _currentHitPoints = static_cast<int16_t>(std::min<int>(_currentHitPoints, cap));
+    }
+    if (after >= 5) {
+        clearPath();
+        setMovementType(MovementType::None);
+    }
+    _game.floatingText().addCondition(*this, "Exhausted " + std::to_string(after));
+    if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+        coop->hostSendCombatLog(
+            nullptr,
+            this,
+            displayName + " is exhausted (" + std::to_string(after) + ")",
+            conditionfeedback::exhaustedLabel(after));
+    }
+    if (after >= kMaxExhaustionLevel) {
+        auto *coop = _game.coop();
+        const bool downedCapable = coop && coop->isRevivableCoopAlly(*this);
+        if (downedCapable) {
+            setRaiseable(true);
+        }
+        damage(std::numeric_limits<int>::max(), nullptr);
+        if (!isDead()) {
+            _exhaustionLevel = kMaxExhaustionLevel - 1;
+        } else if (coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                nullptr,
+                this,
+                displayName + (downedCapable ? " collapses from exhaustion (downed)" : " dies from exhaustion"));
+        }
+    }
+    return true;
+}
+
+bool Creature::removeExhaustionLevels(int levels) {
+    if (levels <= 0 || _exhaustionLevel <= 0) {
+        return false;
+    }
+    const int before = _exhaustionLevel;
+    const int after = std::max(0, before - levels);
+    _exhaustionLevel = after;
+    if (before >= 4 && after < 4) {
+        _maxHitPoints = derivePermanentMaxHitPoints();
+    }
+    if (after > 0) {
+        _game.floatingText().addCondition(*this, "Exhausted " + std::to_string(after));
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                nullptr,
+                this,
+                name() + " is exhausted (" + std::to_string(after) + ")",
+                conditionfeedback::exhaustedLabel(after));
+        }
+    } else if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+        coop->hostSendCombatLog(nullptr, this, name() + " is no longer exhausted");
+    }
+    return true;
+}
+
+void Creature::clearExhaustion() {
+    removeExhaustionLevels(_exhaustionLevel);
+}
+
+void Creature::restoreExhaustionLevel(int level) {
+    _exhaustionLevel = std::clamp(level, 0, kMaxExhaustionLevel);
+}
+
+bool Creature::applyRestrained(
+    float seconds,
+    const std::shared_ptr<Object> &source,
+    int32_t spellId,
+    const RepeatSaveSpec *repeatSave) {
+    if (!(seconds > 0.0f) || isDead() || plotFlag() ||
+        hasEffectImmunity(ImmunityType::Entangle, source ? dyn_cast<Creature>(source.get()) : nullptr)) {
+        return false;
+    }
+    auto entangle = _game.newEffect<EntangleEffect>();
+    const Effect *entangleRaw = entangle.get();
+    auto slow = _game.newEffect<MovementSpeedDecreaseEffect>(0, 4);
+    entangle->setSw5eDerived(true);
+    slow->setSw5eDerived(true);
+    if (source) {
+        entangle->setSaveFacingCreator(source);
+        slow->setSaveFacingCreator(source);
+    }
+    if (spellId >= 0) {
+        entangle->setSaveFacingSpellId(spellId);
+        slow->setSaveFacingSpellId(spellId);
+    }
+    auto link = _game.newEffect<LinkEffectsEffect>(std::move(slow), std::move(entangle));
+    link->setSw5eDerived(true);
+    if (source) {
+        link->setSaveFacingCreator(source);
+    }
+    if (spellId >= 0) {
+        link->setSaveFacingSpellId(spellId);
+    }
+    if (repeatSave && repeatSave->savingThrow >= 1 && repeatSave->savingThrow <= 3) {
+        link->setRepeatSave(
+            repeatSave->savingThrow,
+            repeatSave->dc,
+            repeatSave->saveType,
+            repeatSave->intervalSeconds);
+    }
+    applyEffect(link, DurationType::Temporary, seconds);
+    const EffectInstance *inst = findEffectInstance(*link);
+    if (!inst) {
+        return false;
+    }
+    if (!link->accepts(inst->id, *entangleRaw)) {
+        removeEffectsById(inst->id);
+        return false;
+    }
+    return true;
+}
+
+bool Creature::crowdControlDiminishes(uint32_t sourceId) const {
+    auto *coop = _game.coop();
+    if (!coop || !coop->isSandboxHost() || isDead()) {
+        return false;
+    }
+    if (tactical_abilities::isBossLike(*this)) {
+        return true;
+    }
+    const auto &reputes = _game.services().game.reputes;
+    return sourceId != 0 && sourceId != id() && reputes.isPvpGuest(id()) && reputes.isPvpGuest(sourceId);
+}
+
+float Creature::diminishCrowdControl(int category, float baseSec) {
+    if (category < 0 || category >= tactical_abilities::kCcCategoryCount || !(baseSec > 0.0f)) {
+        return baseSec;
+    }
+    const int recent = _ccRecentCount[category];
+    const float seconds = tactical_abilities::ccDuration(baseSec, recent);
+    const std::string what = tactical_abilities::ccCategoryName(static_cast<tactical_abilities::CcCategory>(category));
+    auto *coop = _game.coop();
+    const bool log = coop && coop->isHost() && coop->freeMode();
+    if (!(seconds > 0.0f)) {
+        _game.floatingText().addCondition(*this, "Immune");
+        if (log) {
+            coop->hostSendCombatLog(nullptr, this, name() + " is immune to " + what + " for now", conditionfeedback::Label::Immune);
+        }
+        return 0.0f;
+    }
+    if (recent > 0) {
+        _game.floatingText().addCondition(*this, "Diminished");
+        if (log) {
+            coop->hostSendCombatLog(nullptr, this, name() + "'s " + what + " is diminished", conditionfeedback::Label::Diminished);
+        }
+    }
+    ++_ccRecentCount[category];
+    _ccWindowTimer[category] = tactical_abilities::kCcWindowSec;
+    return seconds;
+}
+
+int Creature::ccRecentCount(int category) const {
+    return category >= 0 && category < tactical_abilities::kCcCategoryCount ? _ccRecentCount[category] : 0;
+}
+
+float Creature::ccWindowLeft(int category) const {
+    return category >= 0 && category < tactical_abilities::kCcCategoryCount ? _ccWindowTimer[category] : 0.0f;
 }
 
 void Creature::onInstantAbilityUsed() {
@@ -899,6 +1148,10 @@ void Creature::onInstantAbilityUsed() {
 }
 
 bool Creature::consumeAttackRoundForfeit() const {
+    if (_commanderAttackForfeit) {
+        _commanderAttackForfeit = false;
+        return true;
+    }
     if (!_attackRoundForfeit) {
         return false;
     }
@@ -1134,7 +1387,8 @@ static std::shared_ptr<Texture> resolveNativePcHumanOverride(
     bool female,
     uint8_t skinVariant,
     uint8_t accentVariant,
-    int dsStage) {
+    int dsStage,
+    int lightStage = 0) {
     std::string head = boost::to_lower_copy(female ? spec.defaultFemaleHead : spec.defaultMaleHead);
     std::string stem;
     std::string k2Stem;
@@ -1183,13 +1437,15 @@ static std::shared_ptr<Texture> resolveNativePcHumanOverride(
 
     bool heavyPalette = !spec.palettes.empty() &&
                         spec.palettes[skinVariant % spec.palettes.size()].hueBlend > 0.35f;
-    if (heavyPalette || skinVariant > 0 || dsStage > 0) {
+    const int effLightStage = (dsStage > 0) ? 0 : lightStage;
+    if (heavyPalette || skinVariant > 0 || dsStage > 0 || effLightStage > 0) {
         bool darkBase = dsStage > 0 && spec.authoredDarkBase && chosen != stem && chosen != k2Stem;
         std::string synName = "__species_pc_port:" + spec.id + ":" + (female ? "f" : "m") + ":" +
-                              std::to_string(skinVariant) + ":" + std::to_string(dsStage);
+                              std::to_string(skinVariant) + ":" + std::to_string(dsStage) + ":" +
+                              std::to_string(effLightStage);
         if (auto syn = synthesizeSpeciesTexture(
                 *basePort, synName, spec, skinVariant, accentVariant,
-                dsStage, CorruptionRegion::Portrait, darkBase)) {
+                dsStage, CorruptionRegion::Portrait, darkBase, effLightStage)) {
             return syn;
         }
     }
@@ -1203,7 +1459,8 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
     int effectiveApp,
     const SpeciesSpec &spec,
     const SpeciesLook &look,
-    int dsStage) {
+    int dsStage,
+    int lightStage = 0) {
     static thread_local bool sInPortraitStudio = false;
     if (sInPortraitStudio || graphics::isNoGpuMode()) {
         return nullptr;
@@ -1215,6 +1472,7 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
         return nullptr;
     }
 
+    const int effLightStage = (dsStage > 0) ? 0 : lightStage;
     const bool isFemale = resolveSpeciesFemaleBody(gender, spec, look);
     const std::string cacheKey =
         std::to_string(reinterpret_cast<uintptr_t>(realCtx)) + "|" +
@@ -1222,6 +1480,7 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
         std::to_string(look.skinVariant) + "|" +
         std::to_string(look.accentVariant) + "|" +
         std::to_string(dsStage) + "|" +
+        std::to_string(effLightStage) + "|" +
         boost::to_lower_copy(look.headResRef);
 
     static std::unordered_map<std::string, std::weak_ptr<Texture>> sPortraitCache;
@@ -1257,8 +1516,10 @@ static std::shared_ptr<Texture> renderSpeciesModelPortrait(
             studio->equip("g_a_clothes01");
         }
         studio->loadAppearance();
-        int previewGE = dsStage <= 0 ? 50 : std::max(0, 40 - (dsStage - 1) * 10);
-        studio->setGoodEvil(previewGE);
+        int previewGE = dsStage > 0
+                            ? std::max(0, 40 - (dsStage - 1) * 10)
+                            : (effLightStage > 0 ? std::min(100, 50 + effLightStage * 10) : 50);
+        studio->setGoodEvilQuiet(previewGE);
         studio->setSpeciesLook(look);
         studio->updateModelAnimation();
 
@@ -1381,7 +1642,8 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
     int effectiveApp,
     const SpeciesSpec *speciesSpec,
     const SpeciesLook &look,
-    int dsStage) {
+    int dsStage,
+    int lightStage = 0) {
     if (!speciesSpec) {
         return resolveCreaturePortrait(services.game.portraits, portraitId, effectiveApp, dsStage);
     }
@@ -1389,6 +1651,7 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
         return nullptr;
     }
 
+    const int effLightStage = (dsStage > 0) ? 0 : lightStage;
     const bool isFemale = resolveSpeciesFemaleBody(gender, *speciesSpec, look);
     auto policy = resolveSpeciesPortraitPolicy(*speciesSpec, isFemale, look.skinVariant, dsStage);
     bool heavyPalette = !speciesSpec->palettes.empty() &&
@@ -1397,17 +1660,18 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
     if (policy.mode == SpeciesPortraitMode::NativePcHuman) {
         if (auto ovr = resolveNativePcHumanOverride(
                 services.resource, *speciesSpec, isFemale,
-                look.skinVariant, look.accentVariant, dsStage)) {
+                look.skinVariant, look.accentVariant, dsStage, effLightStage)) {
             return ovr;
         }
         auto port = resolveCreaturePortrait(services.game.portraits, portraitId, effectiveApp, dsStage);
-        if (port && (heavyPalette || look.skinVariant > 0)) {
+        if (port && (heavyPalette || look.skinVariant > 0 || (effLightStage > 0 && speciesSpec->id == "human"))) {
             std::string synName = "__species_port:" + speciesSpec->id + ":" +
-                                  std::to_string(look.skinVariant) + ":" + std::to_string(dsStage);
+                                  std::to_string(look.skinVariant) + ":" + std::to_string(dsStage) + ":" +
+                                  std::to_string(effLightStage);
             if (auto synPort = synthesizeSpeciesTexture(
                     *port, synName, *speciesSpec,
                     look.skinVariant, look.accentVariant,
-                    dsStage, CorruptionRegion::Portrait, dsStage > 0 && speciesSpec->authoredDarkBase)) {
+                    dsStage, CorruptionRegion::Portrait, dsStage > 0 && speciesSpec->authoredDarkBase, effLightStage)) {
                 return synPort;
             }
         }
@@ -1429,11 +1693,12 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
             const bool darkBase = dsStage > 0 && (endsWithLower(chosen, "d1") || endsWithLower(chosen, "d2"));
             if (policy.tintNative && !skipHanharrTint && (heavyPalette || look.skinVariant > 0)) {
                 std::string synName = "__species_comp_port:" + speciesSpec->id + ":" +
-                                      std::to_string(look.skinVariant) + ":" + std::to_string(dsStage);
+                                      std::to_string(look.skinVariant) + ":" + std::to_string(dsStage) + ":" +
+                                      std::to_string(effLightStage);
                 if (auto syn = synthesizeSpeciesTexture(
                         *compTex, synName, *speciesSpec,
                         look.skinVariant, look.accentVariant,
-                        dsStage, CorruptionRegion::Portrait, darkBase)) {
+                        dsStage, CorruptionRegion::Portrait, darkBase, effLightStage)) {
                     return syn;
                 }
             }
@@ -1442,7 +1707,7 @@ static std::shared_ptr<Texture> resolveAndSynthesizeSpeciesPortrait(
     }
 
     if (auto rendered = renderSpeciesModelPortrait(
-            game, services, gender, effectiveApp, *speciesSpec, look, dsStage)) {
+            game, services, gender, effectiveApp, *speciesSpec, look, dsStage, effLightStage)) {
         return rendered;
     }
     return resolveCreaturePortrait(services.game.portraits, portraitId, effectiveApp, dsStage);
@@ -1511,9 +1776,11 @@ void Creature::loadAppearanceProperties() {
         _envmap = boost::to_lower_copy(appearances->getString(_appearance, "envmap"));
     }
 
+    int dsStage = darkSideStage();
+    int lsStage = (dsStage > 0) ? 0 : lightSideStage();
     _portrait = resolveAndSynthesizeSpeciesPortrait(
         _game, _services, _sceneName, _portraitId, _gender,
-        effectiveApp, speciesSpec, _speciesLook, darkSideStage());
+        effectiveApp, speciesSpec, _speciesLook, dsStage, lsStage);
 }
 
 void Creature::loadAppearance() {
@@ -1521,8 +1788,8 @@ void Creature::loadAppearance() {
 
     auto modelSceneNode = buildModel();
     if (modelSceneNode) {
+        _sceneNode = modelSceneNode;
         finalizeModel(*modelSceneNode);
-        _sceneNode = std::move(modelSceneNode);
         _sceneNode->setUser(*this);
         _sceneNode->setLocalTransform(_transform);
         _sceneNode->setEnabled(_visible);
@@ -1926,8 +2193,15 @@ bool Creature::resurrect(int hpPercent) {
     if (restored.empty() && !_preDeathName.empty()) {
         restored = _preDeathName;
     }
-    _name = std::move(restored);
+    if (!restored.empty()) {
+        _name = std::move(restored);
+    } else if (!_name.empty() && _name == _services.resource.strings.getText(kStrRefRemains)) {
+        _name.clear();
+    }
     _replicaDowned = false;
+    if (_exhaustionLevel >= kMaxExhaustionLevel) {
+        _exhaustionLevel = kMaxExhaustionLevel - 1;
+    }
     _animFireForget = false;
     _animDirty = true;
     playAnimation("getupdead", AnimationProperties::fromFlags(AnimationFlags::blend));
@@ -1937,6 +2211,9 @@ bool Creature::resurrect(int hpPercent) {
 bool Creature::isSelectable() const {
     if (!_visible || (_game.coop() && _game.coop()->isDedicatedHostDummy(*this))) {
         return false;
+    }
+    if (_replicaDowned || (_dead && _game.party().isMember(*this))) {
+        return true;
     }
     bool hasDropableItems = false;
     for (auto &item : _items) {
@@ -1969,6 +2246,7 @@ void Creature::update(float dt) {
         updateLightsaberSoundPositions();
         updateLightsaberPresentationEffects(dt);
         updateFormAuraVisual(dt);
+        updateGuardianAuraVisual(dt);
     }
     updateLightsaberStow(false);
     updateDecay(dt);
@@ -2229,6 +2507,9 @@ void Creature::updateModelAnimation() {
 
 int Creature::derivePermanentMaxHitPoints() const {
     int result = _attributes.getPermanentMaxHitPoints(_hitPoints);
+    if (_exhaustionLevel >= 4 && result > 0) {
+        result = std::max(1, result / 2);
+    }
     return std::clamp<int>(
         result,
         0,
@@ -2343,18 +2624,20 @@ int Creature::getSkillValue(SkillType skill) const {
     SkillUser user;
     user.ranks = _attributes.getSkillRank(skill);
     user.droid = _race == RacialType::Droid;
-    user.partyMember = _game.party().isMember(*this);
+    const auto *coop = _game.coop();
+    user.partyMember = _game.party().isMember(*this) ||
+                       (coop && (coop->isPlayerControlled(_id) || coop->isStandIn(_id)));
     if (auto armor = getEquippedItem(InventorySlots::body)) {
         user.armorCheckPenalty = armor->armorCheckPenalty();
     }
     std::shared_ptr<Skill> info(_services.game.skills.get(skill));
     int value = user.ranks;
     if (info) {
+        if ((user.droid && !info->droidCanUse) || (!user.partyMember && !info->npcCanUse)) {
+            return -1; // unusable by this creature: effects and proficiency do not make it usable
+        }
         user.keyAbilityModifier = getEffectiveAbilityModifier(info->keyAbility);
         value = computeSkillValue(*info, user);
-    }
-    if (value < 0) {
-        return value; // unusable untrained: effects do not make it usable
     }
     // One spell's effects do not add up with themselves; different sources do.
     EffectModifierReducer reducer;
@@ -2372,7 +2655,23 @@ int Creature::getSkillValue(SkillType skill) const {
     }
     constexpr int kUncapped = std::numeric_limits<int>::max() / 2;
     int modifier = reducer.totalIncrease(kUncapped) - reducer.totalDecrease(kUncapped);
-    return std::max(0, value + modifier);
+    int bonus = 0;
+    if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneCunningIntellect)) &&
+        (skill == SkillType::ComputerUse ||
+         skill == SkillType::Demolitions ||
+         skill == SkillType::Repair ||
+         skill == SkillType::Security)) {
+        bonus += sw5e::proficiencyBonus(_attributes.getAggregateLevel()) / 2;
+    }
+    if (hasSkillProficiency(skill)) {
+        bonus += sw5e::proficiencyBonus(_attributes.getAggregateLevel());
+    }
+    if (skill == SkillType::Persuade &&
+        _game.alignmentBoonsEnabled() &&
+        static_cast<int>(_goodEvil) >= 60) {
+        bonus += sw5e::kAlignBenevolence1PersuadeBonus;
+    }
+    return std::max(0, value + modifier + bonus);
 }
 
 void Creature::drainForcePoints(int amount) {
@@ -2391,10 +2690,14 @@ int Creature::deriveMaxForcePoints() const {
     subject.basePoints = _forcePoints;
     subject.droid = _race == RacialType::Droid;
     subject.playerProgression = _isPC;
+    int maxFp = computeMaxForcePoints(_attributes, subject);
+    if (_race != RacialType::Droid &&
+        (hasActiveLightTier5Boon(sw5e::LightTier5Boon::Lightbringer) ||
+         hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Deathbringer))) {
+        maxFp += sw5e::kAlignTier5BonusForcePoints;
+    }
     // Temporary force points are a separate pool, not part of the maximum.
-    return std::min(
-        computeMaxForcePoints(_attributes, subject),
-        static_cast<int>(std::numeric_limits<int16_t>::max()));
+    return std::min(maxFp, static_cast<int>(std::numeric_limits<int16_t>::max()));
 }
 
 void Creature::addBaseForcePoints(int amount) {
@@ -2471,6 +2774,16 @@ void Creature::setIsPC(bool isPC) {
 }
 
 int Creature::forcePowerCost(const Spell &spell) const {
+    const int spellId = static_cast<int>(spell.type);
+    const float baseRange = tactical_abilities::isCustomAbility(spellId)
+                                ? tactical_abilities::customAbilityCastRange(spellId, spell.range)
+                                : spell.range;
+    const uint8_t mask = empower::filterQualifyingMask(
+        _armedEmpowerMask, spell, baseRange, /*alreadyInstant=*/false, /*targetingSelf=*/false);
+    return forcePowerCostForMask(spell, mask);
+}
+
+int Creature::forcePowerCostForMask(const Spell &spell, uint8_t appliedMask) const {
     ForcePowerPayer payer;
     payer.playerCharacter = _isPC;
     payer.goodEvil = _goodEvil;
@@ -2478,6 +2791,10 @@ int Creature::forcePowerCost(const Spell &spell) const {
     payer.waiveOppositeSurcharge = prestige::waivesOppositeAlignmentSurcharge(
         _services.resource.k2Merge != nullptr, _goodEvil);
     payer.formMultiplier = forms::forcePointCostMultiplier(_activeForm);
+    payer.empowerSurcharge = empower::computeSurchargeForMask(spell, appliedMask);
+    payer.zeroBaseCost = hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::PowerMastery) &&
+                         _alignMasterySpell != 0 &&
+                         static_cast<uint16_t>(spell.type) == _alignMasterySpell;
     std::shared_ptr<TwoDA> forceAdjust;
     if (spell.forcePoints > 0 && _isPC && (spell.goodEvil == 'G' || spell.goodEvil == 'E')) {
         forceAdjust = _services.resource.twoDas.get("forceadjust");
@@ -2498,8 +2815,22 @@ bool Creature::canAffordForcePower(const Spell &spell) const {
     return forcePowerCost(spell) <= _currentForce;
 }
 
+bool Creature::canAffordForcePowerForMask(const Spell &spell, uint8_t appliedMask) const {
+    return forcePowerCostForMask(spell, appliedMask) <= _currentForce;
+}
+
 void Creature::spendForcePoints(const Spell &spell) {
-    int cost = forcePowerCost(spell);
+    const int spellId = static_cast<int>(spell.type);
+    const float baseRange = tactical_abilities::isCustomAbility(spellId)
+                                ? tactical_abilities::customAbilityCastRange(spellId, spell.range)
+                                : spell.range;
+    const uint8_t mask = empower::filterQualifyingMask(
+        _armedEmpowerMask, spell, baseRange, /*alreadyInstant=*/false, /*targetingSelf=*/false);
+    spendForcePointsForMask(spell, mask);
+}
+
+void Creature::spendForcePointsForMask(const Spell &spell, uint8_t appliedMask) {
+    int cost = forcePowerCostForMask(spell, appliedMask);
     drainForcePoints(cost);
     // Force Body pays the same share in hit points; Body Fuel costs hit
     // points equal to the force points paid. Neither kills: the creature
@@ -2515,6 +2846,10 @@ void Creature::spendForcePoints(const Spell &spell) {
 
 void Creature::recordSpellForcePointCost(const Spell &spell) {
     _recordedSpellCost = std::make_pair(spell.type, forcePowerCost(spell));
+}
+
+void Creature::recordSpellForcePointCostForMask(const Spell &spell, uint8_t appliedMask) {
+    _recordedSpellCost = std::make_pair(spell.type, forcePowerCostForMask(spell, appliedMask));
 }
 
 std::optional<int> Creature::recordedSpellForcePointCost(SpellType spell) const {
@@ -2545,26 +2880,166 @@ bool Creature::addMultiClass(ClassType classType) {
     return true;
 }
 
-void Creature::adjustGoodEvil(int delta) {
-    int prevStage = darkSideStage();
+void Creature::setGoodEvilQuiet(int value) {
+    int prevDark = darkSideStage();
+    int prevLight = lightSideStage();
     _alignmentVisualsEnabled = true;
-    _goodEvil = static_cast<uint8_t>(std::clamp(static_cast<int>(_goodEvil) + delta, 0, 100));
-    if (_sceneNode && darkSideStage() != prevStage) {
+    _goodEvil = static_cast<uint8_t>(std::clamp(value, 0, 100));
+    if (_sceneNode && (darkSideStage() != prevDark || lightSideStage() != prevLight)) {
         refreshSpeciesAndDarkSideVisuals();
     }
 }
 
+void Creature::adjustGoodEvil(int delta) {
+    int prevDark = darkSideStage();
+    int prevLight = lightSideStage();
+    _alignmentVisualsEnabled = true;
+    _goodEvil = static_cast<uint8_t>(std::clamp(static_cast<int>(_goodEvil) + delta, 0, 100));
+    if (_sceneNode && (darkSideStage() != prevDark || lightSideStage() != prevLight)) {
+        refreshSpeciesAndDarkSideVisuals();
+    }
+    if (_game.alignmentBoonsEnabled()) {
+        ensureTier5AlignmentBoonRolled();
+        syncAlignmentBoonAbilities();
+        recalculateForcePoints();
+    }
+}
+
 void Creature::setGoodEvil(int value) {
-    int prevStage = darkSideStage();
+    int prevDark = darkSideStage();
+    int prevLight = lightSideStage();
     _alignmentVisualsEnabled = true;
     _goodEvil = static_cast<uint8_t>(std::clamp(value, 0, 100));
-    if (_sceneNode && darkSideStage() != prevStage) {
+    if (_sceneNode && (darkSideStage() != prevDark || lightSideStage() != prevLight)) {
         refreshSpeciesAndDarkSideVisuals();
+    }
+    if (_game.alignmentBoonsEnabled()) {
+        ensureTier5AlignmentBoonRolled();
+        syncAlignmentBoonAbilities();
+        recalculateForcePoints();
     }
 }
 
 int Creature::darkSideStage() const {
     return _alignmentVisualsEnabled ? darkSideStageFromGoodEvil(_goodEvil) : 0;
+}
+
+int Creature::lightSideStage() const {
+    return _alignmentVisualsEnabled ? lightSideStageFromGoodEvil(_goodEvil) : 0;
+}
+
+void Creature::setAlignmentTier5Boons(
+    sw5e::LightTier5Boon lightBoon,
+    sw5e::DarkTier5Boon darkBoon,
+    uint16_t masterySpell) {
+    _lightTier5Boon = lightBoon;
+    _darkTier5Boon = darkBoon;
+    _alignMasterySpell = (darkBoon == sw5e::DarkTier5Boon::PowerMastery) ? masterySpell : 0;
+    syncAlignmentBoonAbilities();
+    recalculateForcePoints();
+}
+
+bool Creature::hasActiveLightTier5Boon(sw5e::LightTier5Boon boon) const {
+    return _game.alignmentBoonsEnabled() &&
+           static_cast<int>(_goodEvil) >= 100 &&
+           boon != sw5e::LightTier5Boon::None &&
+           _lightTier5Boon == boon;
+}
+
+bool Creature::hasActiveDarkTier5Boon(sw5e::DarkTier5Boon boon) const {
+    return _game.alignmentBoonsEnabled() &&
+           static_cast<int>(_goodEvil) <= 0 &&
+           boon != sw5e::DarkTier5Boon::None &&
+           _darkTier5Boon == boon;
+}
+
+bool Creature::ensureTier5AlignmentBoonRolled() {
+    if (!_game.alignmentBoonsEnabled()) {
+        return false;
+    }
+    bool changed = false;
+    if (static_cast<int>(_goodEvil) >= 100 && _lightTier5Boon == sw5e::LightTier5Boon::None) {
+        _lightTier5Boon = static_cast<sw5e::LightTier5Boon>(randomInt(1, 3));
+        changed = true;
+    }
+    if (static_cast<int>(_goodEvil) <= 0 && _darkTier5Boon == sw5e::DarkTier5Boon::None) {
+        _darkTier5Boon = static_cast<sw5e::DarkTier5Boon>(randomInt(1, 5));
+        changed = true;
+    }
+    if (static_cast<int>(_goodEvil) <= 0 &&
+        _darkTier5Boon == sw5e::DarkTier5Boon::PowerMastery &&
+        _alignMasterySpell == 0) {
+        std::vector<uint16_t> candidates;
+        for (SpellType st : _attributes.spells()) {
+            const int sid = static_cast<int>(st);
+            if (sid <= 0 || sid > 65535 || tactical_abilities::isAlignmentBoonAbility(sid)) {
+                continue;
+            }
+            if (auto sp = _services.game.spells.get(st);
+                sp && sp->userType == 1 && sp->goodEvil == 'E' &&
+                sp->prerequisites.empty() && sp->forcePoints > 0) {
+                candidates.push_back(static_cast<uint16_t>(sid));
+            }
+        }
+        if (!candidates.empty()) {
+            const int pick = randomInt(0, static_cast<int>(candidates.size()) - 1);
+            _alignMasterySpell = candidates[static_cast<size_t>(pick)];
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void Creature::syncAlignmentBoonAbilities() {
+    if (!_game.alignmentBoonsEnabled()) {
+        removeChargePool(sw5e::kAlignProtectionPoolId);
+        removeChargePool(sw5e::kAlignInvincibilityPoolId);
+        removeChargePool(sw5e::kAlignLayOnHandsPoolId);
+        removeChargePool(sw5e::kAlignRecoveryPoolId);
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+        return;
+    }
+    if (static_cast<int>(_goodEvil) <= 0 &&
+        _darkTier5Boon == sw5e::DarkTier5Boon::PowerMastery &&
+        _alignMasterySpell == 0) {
+        ensureTier5AlignmentBoonRolled();
+    }
+    auto ensureBinaryPool = [&](const char *poolId, bool owned, sw5e::RestKind refill) {
+        if (!owned) {
+            return;
+        }
+        if (!chargePool(poolId)) {
+            setChargePool(poolId, 1, refill, 1);
+        }
+    };
+    ensureBinaryPool(
+        sw5e::kAlignProtectionPoolId,
+        _lightTier5Boon == sw5e::LightTier5Boon::Protection,
+        sw5e::RestKind::Short);
+    ensureBinaryPool(
+        sw5e::kAlignInvincibilityPoolId,
+        _darkTier5Boon == sw5e::DarkTier5Boon::Invincibility,
+        sw5e::RestKind::Short);
+    ensureBinaryPool(
+        sw5e::kAlignLayOnHandsPoolId,
+        _lightTier5Boon == sw5e::LightTier5Boon::LayOnHands,
+        sw5e::RestKind::Long);
+    ensureBinaryPool(
+        sw5e::kAlignRecoveryPoolId,
+        _darkTier5Boon == sw5e::DarkTier5Boon::Recovery,
+        sw5e::RestKind::Long);
+
+    if (hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands)) {
+        _attributes.addSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+    } else {
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignLayOnHands));
+    }
+    if (hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery)) {
+        _attributes.addSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+    } else {
+        _attributes.removeSpell(static_cast<SpellType>(tactical_abilities::kAlignRecovery));
+    }
 }
 
 void Creature::setSpeciesLook(const SpeciesLook &look) {
@@ -2599,8 +3074,36 @@ void Creature::clearSpeciesLook() {
     }
 }
 
+void Creature::setOrigin(const std::string &originId, uint8_t skillMask) {
+    std::string norm = originId;
+    std::transform(norm.begin(), norm.end(), norm.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    const int bits = sw5e::countSkillMaskBits(skillMask);
+    if (norm.empty() || !sw5e::isKnownOriginBackground(norm) || bits <= 0 || bits > sw5e::kMaxOriginSkills) {
+        clearOrigin();
+        return;
+    }
+    _originId = std::move(norm);
+    _originSkillMask = skillMask;
+}
+
+void Creature::clearOrigin() {
+    _originId.clear();
+    _originSkillMask = 0;
+}
+
+bool Creature::hasSkillProficiency(SkillType skill) const {
+    const int idx = static_cast<int>(skill);
+    if (idx < 0 || idx >= 8) {
+        return false;
+    }
+    return (effectiveSkillProficiencyMask() & static_cast<uint8_t>(1u << idx)) != 0;
+}
+
 void Creature::refreshSpeciesAndDarkSideVisuals() {
     int dsStage = darkSideStage();
+    int lsStage = (dsStage > 0) ? 0 : lightSideStage();
     const SpeciesSpec *speciesSpec = !_speciesLook.empty() ? findPlayableSpecies(_speciesLook.speciesId) : nullptr;
     int effectiveApp = _appearance;
     if (speciesSpec && speciesSpec->tier == SpeciesTier::Tier1FullArmor) {
@@ -2613,7 +3116,7 @@ void Creature::refreshSpeciesAndDarkSideVisuals() {
     }
     _portrait = resolveAndSynthesizeSpeciesPortrait(
         _game, _services, _sceneName, _portraitId, _gender,
-        effectiveApp, speciesSpec, _speciesLook, dsStage);
+        effectiveApp, speciesSpec, _speciesLook, dsStage, lsStage);
     if (_sceneNode) {
         applySpeciesAndDarkSideTextures();
     }
@@ -2661,6 +3164,10 @@ void Creature::damage(
     }
 
     if (amount < 0) {
+        if (isHealBlocked()) {
+            _game.floatingText().addMessage(*this, "HEAL BLOCKED");
+            return;
+        }
         // Heal instead of damage.
         int previousHitPoints = _currentHitPoints;
         // Healing restores real hit points only: up to the maximum plus the
@@ -2716,10 +3223,24 @@ void Creature::damage(
         if (amount > 0 && !deathEffect && damager && dyn_cast<Creature>(damager) && _currentHitPoints > 0) {
             bark(cosmeticRandomInt(0, 1) == 0 ? SoundSetEntry::PainGrunt1 : SoundSetEntry::PainGrunt2, 20);
         }
+        if (amount > 0 && !_dead) {
+            if (isDebilitated()) {
+                endConcentration("incapacitated");
+            } else {
+                checkConcentrationOnDamage(amount);
+            }
+        }
         return;
     }
 
     if (!deathEffect && _darkRegenTimer > 0.0f && !_darkRegenCheatUsed) {
+        if (amount > 0) {
+            if (isDebilitated()) {
+                endConcentration("incapacitated");
+            } else {
+                checkConcentrationOnDamage(amount);
+            }
+        }
         _darkRegenCheatUsed = true;
         _darkRegenTimer = 0.0f;
         int reviveHp = std::max(1, static_cast<int>(maxHitPoints()) * 25 / 100);
@@ -2743,6 +3264,9 @@ void Creature::damage(
     _lightsaberPowerOverride.reset();
     setLightsabersPowered(false, true);
     clearFormAuraVisual();
+    clearGuardianAuraVisual();
+    tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+    endConcentration("death");
     clearForceBlades();
     // Death takes every effect but the equipped, innate and removefxondeath ones.
     removeEffectsOnDeath(_services.resource.twoDas, *this);
@@ -2752,6 +3276,7 @@ void Creature::damage(
         if (auto *killer = damager ? dyn_cast<Creature>(damager.get()) : nullptr) {
             killer->addFuryKill();
         }
+        tactical_abilities::onCreatureDroppedToZeroHp(_game, *this);
     }
     awardKillExperience();
     {
@@ -3055,6 +3580,7 @@ bool Creature::equip(int slot, const std::shared_ptr<Item> &item) {
     _equipment[slot] = item;
     item->setEquipped(true);
     item->setOwner(_id);
+    syncUnarmouredImplantProperties();
     replaceEffectState(std::move(replacementEffects));
     if (auto module = _game.module()) {
         module->setLastItemEquipped(item->id());
@@ -3073,6 +3599,7 @@ bool Creature::equip(int slot, const std::shared_ptr<Item> &item) {
         setLightsabersPowered(*_lightsaberPowerOverride, false);
     }
 
+    validateStyleStateForEquipment();
     return true;
 }
 
@@ -3118,12 +3645,18 @@ bool Creature::replaceEquipment(
     previous->powerDown(_position);
     previous->setEquipped(false);
     previous->setOwner(0);
+    previous->setUnarmouredSuppressed(false);
     _equipment[slot] = item;
     item->setEquipped(true);
     item->setOwner(_id);
+    syncUnarmouredImplantProperties();
+    if (&displacedReceiver != this && previous->isAttuned()) {
+        previous->setCraftAttuned(false);
+    }
     displacedReceiver.addItem(previous);
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
+    validateStyleStateForEquipment();
     return true;
 }
 
@@ -3139,9 +3672,12 @@ std::shared_ptr<Item> Creature::takeEquippedItem(
     result->powerDown(_position);
     result->setEquipped(false);
     result->setOwner(0);
+    result->setUnarmouredSuppressed(false);
     _equipment.erase(equipped);
+    syncUnarmouredImplantProperties();
     replaceEffectState(std::move(replacementEffects));
     updateEquipmentPresentation();
+    validateStyleStateForEquipment();
     return result;
 }
 
@@ -3155,6 +3691,9 @@ bool Creature::moveEquippedItemTo(
     }
     auto taken = takeEquippedItem(item);
     if (!taken) return false;
+    if (&receiver != this && taken->isAttuned()) {
+        taken->setCraftAttuned(false);
+    }
     receiver.addItem(taken);
     return true;
 }
@@ -3232,6 +3771,7 @@ bool Creature::swapWeaponSets() {
     if (_sceneNode && _combatState.active) {
         setLightsabersPowered(true, true);
     }
+    validateStyleStateForEquipment();
     return true;
 }
 
@@ -3706,13 +4246,17 @@ void Creature::runDisturbedScript(InventoryDisturbType type, uint32_t disturberI
 }
 
 void Creature::finishRest() {
-    if (_currentHitPoints < maxHitPoints()) {
-        setCurrentHitPoints(maxHitPoints());
+    onRested(sw5e::RestKind::Long); // COMBAT-2: the long-rest signal (before healing so L4->L3 restores max HP)
+    const int fullHitPoints = maxHitPoints() + _temporaryHitPoints;
+    if (_currentHitPoints < fullHitPoints) {
+        setCurrentHitPoints(fullHitPoints);
     }
-    if (_currentForce < _maxForcePoints) {
-        _currentForce = _maxForcePoints;
+    const int fullForcePoints = _maxForcePoints + _temporaryForce;
+    if (_currentForce < fullForcePoints) {
+        _currentForce = static_cast<int16_t>(std::min(
+            fullForcePoints,
+            static_cast<int>(std::numeric_limits<int16_t>::max())));
     }
-    onRested(sw5e::RestKind::Long); // COMBAT-2: the long-rest signal
     runRestedScript();
 }
 
@@ -4523,7 +5067,7 @@ bool Creature::hasEffectImmunity(
             // of the two crafted kinds that are active.
             if (applied.durationType() == DurationType::Equipped) {
                 auto item = std::dynamic_pointer_cast<Item>(applied.boundCreator());
-                if (item && item->hasCraftMetadata()) {
+                if (item && item->hasCraftMetadata() && !isCreatureNaturalItem(*this, item.get())) {
                     if (!craftedCounts) {
                         auto active = craftedImmunities();
                         craftedCounts = std::find(active.begin(), active.end(), immunityType) != active.end();
@@ -4614,7 +5158,8 @@ std::vector<ImmunityType> Creature::craftedImmunities(std::vector<ImmunityType> 
     std::vector<std::vector<int>> perItem;
     std::set<const Item *> seen;
     for (const auto &[slot, item] : _equipment) {
-        if (!item || !seen.insert(item.get()).second || !item->hasCraftMetadata() ||
+        if (!item || isCreatureNaturalSlot(slot) || isCreatureNaturalItem(*this, item.get()) ||
+            !seen.insert(item.get()).second || !item->hasCraftMetadata() ||
             !equippedItemPropertiesAreActive(slot)) {
             continue;
         }
@@ -4882,7 +5427,18 @@ std::deque<EffectInstance> Creature::effectsWithoutEquippedSource(
     return result;
 }
 
+void Creature::syncUnarmouredImplantProperties() {
+    const bool bodyFilled = getEquippedItem(InventorySlots::body) != nullptr;
+    for (const auto &[slot, item] : _equipment) {
+        (void)slot;
+        if (item) {
+            item->setUnarmouredSuppressed(item->isUnarmouredOnly() && bodyFilled);
+        }
+    }
+}
+
 void Creature::refreshEquippedItems() {
+    syncUnarmouredImplantProperties();
     replaceEffectState(rebuildEquippedItemEffects(_equipment));
     updateEquipmentPresentation();
 }
@@ -4925,6 +5481,11 @@ AttackBonusBreakdown Creature::getAttackBonusBreakdown(
         switch (weapon->weaponWield()) {
         case WeaponWield::StunBaton:
         case WeaponWield::SingleSword:
+            finesse = finesse ||
+                      hasEffectiveFeat(FeatType::FinesseMeleeWeapons) ||
+                      (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneBlindingAgility)) &&
+                       !isTwoHandedMeleeWeapon(weapon));
+            break;
         case WeaponWield::DoubleBladedSword:
             finesse = finesse ||
                       hasEffectiveFeat(FeatType::FinesseMeleeWeapons);
@@ -5240,6 +5801,10 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
             auto propertyType = static_cast<ItemProperty>(property.propertyName);
             switch (propertyType) {
             case ItemProperty::AcBonus:
+                if (item->isUnarmouredOnly() && getEquippedItem(InventorySlots::body) != nullptr) {
+                    continue;
+                }
+                [[fallthrough]];
             case ItemProperty::AcBonusVsAlignmentGroup:
             case ItemProperty::AcBonusVsDamageType:
             case ItemProperty::AcBonusVsRacialGroup: {
@@ -5256,9 +5821,13 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
                     property.costValue,
                     "value",
                     0);
+                ACBonus bonusType = item->acBonusType();
+                if (bonusType == ACBonus::Invalid && item->hasCraftMetadata()) {
+                    bonusType = ACBonus::Dodge;
+                }
                 addDefenseModifier(
                     value,
-                    item->acBonusType(),
+                    bonusType,
                     modifierBonuses);
                 break;
             }
@@ -5307,7 +5876,8 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
                   dexterityModifier +
                   defenseModifier +
                   getDuelingBonus() +
-                  _mmoDefenseBonus;
+                  _mmoDefenseBonus +
+                  equilibriumMarkBonus(attacker);
 
     // K2 lightsaber forms: the "current target" is the creature this one is
     // attacking (or trying to).
@@ -5339,7 +5909,28 @@ int Creature::gearCheckSavingThrow(int savingThrow) const {
 int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType, bool craftedItemsOnly) const {
     // Effects from one spell cast on this creature again do not add up; those
     // of different spells, items and scripts do.
+    auto isBmOrValorSpellId = [&](uint32_t spellId) -> bool {
+        if (spellId == static_cast<uint32_t>(SpellType::BattleMeditation) ||
+            spellId == static_cast<uint32_t>(SpellType::BattleMeditationPC) ||
+            spellId == static_cast<uint32_t>(SpellType::ImprovedBattleMeditationPC) ||
+            spellId == static_cast<uint32_t>(SpellType::MasterBattleMeditationPC) ||
+            spellId == static_cast<uint32_t>(SpellType::ForceMind) ||
+            spellId == static_cast<uint32_t>(SpellType::KnightMind) ||
+            spellId == static_cast<uint32_t>(SpellType::MindMastery)) {
+            return true;
+        }
+        if (auto *merge = _services.resource.k2Merge) {
+            for (int k2Row : {138, 139, 140}) {
+                int mapped = merge->mapK2Row("spells", k2Row);
+                if (mapped >= 0 && spellId == static_cast<uint32_t>(mapped)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     EffectModifierReducer effectModifiers;
+    EffectModifierReducer bmValorModifiers;
     for (const EffectInstance *appliedPtr : flatEffects()) {
         const EffectInstance &applied = *appliedPtr;
         if (!applied.hasLiveRuntimeSource()) {
@@ -5358,7 +5949,8 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
                     static_cast<SavingThrowType>(applied.integerParameter(2)),
                     savingThrow,
                     savingThrowType)) {
-                effectModifiers.addIncrease(
+                auto &targetReducer = isBmOrValorSpellId(applied.spellId) ? bmValorModifiers : effectModifiers;
+                targetReducer.addIncrease(
                     getEffectSourceKey(applied), applied.integerParameter(1), applied.integerParameter(0));
             }
             break;
@@ -5379,7 +5971,8 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
         }
     }
     constexpr int kUncapped = std::numeric_limits<int>::max() / 2;
-    int modifier = effectModifiers.totalIncrease(kUncapped) - effectModifiers.totalDecrease(kUncapped);
+    const int bmOrPresenceBonus = std::max(bmValorModifiers.totalIncrease(kUncapped), auraPresenceBonus());
+    int modifier = effectModifiers.totalIncrease(kUncapped) + bmOrPresenceBonus - effectModifiers.totalDecrease(kUncapped);
 
     for (const auto &[slot, item] : _equipment) {
         if (!item || !equippedItemPropertiesAreActive(slot)) {
@@ -5469,24 +6062,245 @@ int Creature::savingThrowTotal(int savingThrow, SavingThrowType savingThrowType,
         int grey = merge->ownRowIndex("feat", prestige::kGreyFeatLabel);
         k2Bonus += prestige::greySavingThrowBonus(grey >= 0 && hasEffectiveFeat(static_cast<FeatType>(grey)), _goodEvil);
     }
+    k2Bonus += tactical_abilities::abilityCapstoneSaveBonus(*this, savingThrow);
+    k2Bonus += _destinyAllSavesBonus;
     return save + conditioningBonus + modifier + k2Bonus;
 }
 
 // COMBAT-2: a save's d20 goes through the creature's edge. With no edge it
 // draws one die exactly as randomInt(1, 20) did; with one, the host combat
 // log shows both dice.
-static int rollSaveD20(const Creature &creature, int savingThrow) {
-    auto edge = creature.edgeFor(sw5e::RollKind::Save);
-    auto roll = sw5e::rollD20(edge);
-    if (roll.twoDice()) {
-        if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
-            const char *kind = savingThrow == 1 ? "Fortitude" : savingThrow == 2 ? "Reflex" : "Will";
-            coop->hostSendCombatLog(&creature, nullptr,
-                                    creature.name() + " " + kind + " save (d20 " +
-                                        sw5e::describeD20(roll.kept, roll.first, roll.second, roll.edge) + ")");
+static bool isHostileCombatSave(
+    const Creature &creature,
+    SavingThrowType type,
+    const Creature *versus,
+    tactical_abilities::CcCategory ccCategory = tactical_abilities::CcCategory::None) {
+    if (creature.plotFlag() || (versus && versus->plotFlag())) {
+        return false;
+    }
+    if (versus && versus != &creature && creature.game().services().game.reputes.getIsEnemy(*versus, creature)) {
+        return true;
+    }
+    if (!versus) {
+        if (ccCategory == tactical_abilities::CcCategory::Fear) {
+            return true;
+        }
+        switch (type) {
+        case SavingThrowType::Poison:
+        case SavingThrowType::Fear:
+        case SavingThrowType::Disease:
+        case SavingThrowType::MindAffecting:
+        case SavingThrowType::Paralysis:
+        case SavingThrowType::Trap:
+        case SavingThrowType::ForcePower:
+        case SavingThrowType::Death:
+            return true;
+        default:
+            break;
         }
     }
-    return roll.kept;
+    return false;
+}
+
+static bool isCrowdControlSave(
+    SavingThrowType type,
+    tactical_abilities::CcCategory explicitCategory) {
+    if (explicitCategory != tactical_abilities::CcCategory::None) {
+        return true;
+    }
+    return type == SavingThrowType::Fear ||
+           type == SavingThrowType::MindAffecting ||
+           type == SavingThrowType::Paralysis;
+}
+
+static bool resolveSaveRoll(
+    const Creature &creature,
+    int savingThrow,
+    int totalModifier,
+    int difficultyClass,
+    SavingThrowType savingThrowType,
+    const Creature *versus,
+    tactical_abilities::CcCategory ccCategory,
+    bool forcedMovement,
+    uint32_t castSerial = 0,
+    int32_t castSpellId = -1) {
+
+    const bool hostileSave = isHostileCombatSave(creature, savingThrowType, versus, ccCategory);
+    const bool isFearSave = (savingThrowType == SavingThrowType::Fear ||
+                             ccCategory == tactical_abilities::CcCategory::Fear);
+    auto sources = creature.edgeSourcesFor(
+        sw5e::RollKind::Save, versus, savingThrow, savingThrowType, isFearSave);
+    if (savingThrowType != SavingThrowType::ForcePower &&
+        castSpellId >= 0 &&
+        tactical_abilities::isForcePowerSpell(creature.game(), static_cast<uint32_t>(castSpellId))) {
+        auto forceSources = creature.edgeSourcesFor(
+            sw5e::RollKind::Save, versus, savingThrow, SavingThrowType::ForcePower, isFearSave);
+        sources.advantage = sources.advantage || forceSources.advantage;
+        sources.disadvantage = sources.disadvantage || forceSources.disadvantage;
+    }
+    // ALIGN-1 Corruption III: Advantage on saves vs Dark-Side ('E') Force powers at goodEvil <= 20.
+    if (creature.game().alignmentBoonsEnabled() &&
+        static_cast<int>(creature.goodEvil()) <= 20 &&
+        castSpellId >= 0) {
+        if (auto sp = creature.game().services().game.spells.get(static_cast<SpellType>(castSpellId));
+            sp && sp->goodEvil == 'E') {
+            sources.advantage = true;
+        }
+    }
+    if (versus && castSerial != 0 &&
+        versus->tryConsumeHeightenedDisadvantage(castSerial, castSpellId, creature.id())) {
+        sources.disadvantage = true;
+        creature.game().floatingText().addMessage(creature, "HEIGHTENED!");
+        if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(&creature, versus,
+                                    creature.name() + " suffers Heightened Disadvantage on save");
+        }
+    }
+    if (forcedMovement && creature.hasForcedMovementSaveAdvantage()) {
+        sources.advantage = true;
+    }
+    if (savingThrow == kWillSavingThrow && creature.hasBeaconOfHope()) {
+        sources.advantage = true;
+    }
+    if (creature.hasAuraOfConviction() &&
+        (savingThrowType == SavingThrowType::Fear ||
+         savingThrowType == SavingThrowType::MindAffecting ||
+         ccCategory == tactical_abilities::CcCategory::Fear)) {
+        sources.advantage = true;
+    }
+    if (hostileSave &&
+        isCrowdControlSave(savingThrowType, ccCategory) &&
+        !sources.advantage &&
+        !creature.isDead()) {
+        auto module = creature.game().module();
+        auto area = module ? module->area() : nullptr;
+        if (area) {
+            std::shared_ptr<Creature> helper;
+            uint32_t bestId = std::numeric_limits<uint32_t>::max();
+            const float maxDist2 = sw5e::kSnappyInterjectionRangeMeters * sw5e::kSnappyInterjectionRangeMeters;
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto ally = std::static_pointer_cast<Creature>(obj);
+                if (!ally || ally.get() == &creature || ally->isDead() ||
+                    ally->faction() != creature.faction() ||
+                    creature.game().services().game.reputes.getIsEnemy(*ally, creature)) {
+                    continue;
+                }
+                if (creature.getSquareDistanceTo(*ally) > maxDist2) {
+                    continue;
+                }
+                if (!ally->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection)) ||
+                    !ally->reactionReady()) {
+                    continue;
+                }
+                const auto *pool = ally->chargePool(sw5e::kSnappyInterjectionPoolId);
+                if (!pool || pool->current < 1) {
+                    continue;
+                }
+                if (ally->id() < bestId) {
+                    bestId = ally->id();
+                    helper = std::move(ally);
+                }
+            }
+            if (helper && helper->tryConsumeReaction(&creature, false) &&
+                helper->spendCharge(sw5e::kSnappyInterjectionPoolId, 1)) {
+                sources.advantage = true;
+                creature.game().floatingText().addMessage(*helper, "SNAPPY INTERJECTION!");
+                if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(&*helper, &creature,
+                                            helper->name() + " interjects to aid " + creature.name() + "'s save (Advantage)");
+                }
+            }
+        }
+    }
+    const sw5e::Edge edge = sw5e::combineEdge(sources.advantage, sources.disadvantage);
+    creature.consumeDestinySelfAdvantage();
+    creature.consumeDestinyDisadvantage();
+    auto d20 = creature.rollD20ForCombat(edge);
+    bool initialPassing = (d20.kept + totalModifier) >= difficultyClass;
+    auto hooked = creature.applyRollHooks(
+        sw5e::RollKind::Save,
+        d20,
+        versus,
+        savingThrow,
+        totalModifier,
+        difficultyClass,
+        initialPassing,
+        false,
+        hostileSave,
+        false,
+        savingThrowType,
+        isFearSave);
+    bool passing = (hooked.roll.kept + totalModifier + hooked.bonus) >= difficultyClass;
+    if (hooked.turnedOutcome) {
+        passing = !passing;
+    }
+    if (savingThrow == kWillSavingThrow &&
+        hostileSave &&
+        !passing &&
+        !creature.isDead()) {
+        auto module = creature.game().module();
+        auto area = module ? module->area() : nullptr;
+        if (area) {
+            std::shared_ptr<Creature> helper;
+            int bestChaMod = 0;
+            uint32_t bestId = std::numeric_limits<uint32_t>::max();
+            const float maxDist2 = sw5e::kOverwhelmingPresenceRangeMeters * sw5e::kOverwhelmingPresenceRangeMeters;
+            const auto &reputes = creature.game().services().game.reputes;
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto ally = std::static_pointer_cast<Creature>(obj);
+                if (!ally || ally.get() == &creature || ally->isDead() || ally->isDebilitated() ||
+                    reputes.phasesConflict(creature.id(), ally->id())) {
+                    continue;
+                }
+                const bool friendly =
+                    creature.game().coop()
+                        ? tactical_abilities::isCoopAllyOf(creature.game(), *ally, creature)
+                        : (ally->faction() == creature.faction() && !reputes.getIsEnemy(*ally, creature));
+                if (!friendly || creature.getSquareDistanceTo(*ally) > maxDist2) {
+                    continue;
+                }
+                if (!ally->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneOverwhelmingPresence))) {
+                    continue;
+                }
+                const auto *pool = ally->chargePool(sw5e::kOverwhelmingPresencePoolId);
+                if (!pool || pool->current < 1) {
+                    continue;
+                }
+                const int chaMod = ally->getEffectiveAbilityModifier(Ability::Charisma);
+                if (chaMod <= 0 ||
+                    (hooked.roll.kept + totalModifier + hooked.bonus + chaMod) < difficultyClass) {
+                    continue;
+                }
+                if (chaMod > bestChaMod || (chaMod == bestChaMod && ally->id() < bestId)) {
+                    bestChaMod = chaMod;
+                    bestId = ally->id();
+                    helper = std::move(ally);
+                }
+            }
+            if (helper && helper->spendCharge(sw5e::kOverwhelmingPresencePoolId, 1)) {
+                passing = true;
+                creature.game().floatingText().addMessage(
+                    *helper,
+                    "OVERWHELMING PRESENCE (+" + std::to_string(bestChaMod) + ")!");
+                if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        &*helper,
+                        &creature,
+                        helper->name() + " grants Overwhelming Presence (+" + std::to_string(bestChaMod) +
+                            ") to turn " + creature.name() + "'s Will save");
+                }
+            }
+        }
+    }
+    if (hooked.roll.twoDice() || hooked.hookApplied) {
+        if (auto *coop = creature.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+            const char *kind = savingThrow == 1 ? "Fortitude" : savingThrow == 2 ? "Reflex" : "Will";
+            coop->hostSendCombatLog(&creature, versus,
+                                    creature.name() + " " + kind + " save (d20 " +
+                                        sw5e::describeD20WithHook(hooked) + ")");
+        }
+    }
+    return passing;
 }
 
 int Creature::getFortitudeSave(SavingThrowType savingThrowType) const {
@@ -5503,27 +6317,36 @@ bool Creature::rollFortitudeSave(
 bool Creature::rollSavingThrow(
     int savingThrow,
     int difficultyClass,
-    SavingThrowType savingThrowType) const {
+    SavingThrowType savingThrowType,
+    tactical_abilities::CcCategory ccCategory,
+    bool forcedMovement) const {
 
-    return rollSaveD20(*this, savingThrow) + getSavingThrow(savingThrow, savingThrowType) >= difficultyClass;
+    return resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType), difficultyClass, savingThrowType, nullptr, ccCategory, forcedMovement);
 }
 
 bool Creature::rollSavingThrowVersus(
     int savingThrow,
     int difficultyClass,
     SavingThrowType savingThrowType,
-    const Creature *versus) const {
+    const Creature *versus,
+    tactical_abilities::CcCategory ccCategory,
+    bool forcedMovement,
+    uint32_t castSerial,
+    int32_t castSpellId) const {
 
     int modifier = 0;
     if (versus && savingThrowType == SavingThrowType::ForcePower) {
         modifier = forms::opponentForceSaveModifier(versus->activeForm());
+    }
+    if (savingThrow == static_cast<int>(sw5e::SaveKind::Reflex) && versus) {
+        modifier += equilibriumMarkBonus(versus);
     }
     if (savingThrowType == SavingThrowType::ForcePower &&
         !hasEffectiveFeat(FeatType::ForceSensitive) &&
         (_faction == Faction::Player || _puppet)) {
         modifier += 4 + (_attributes.getAggregateLevel() / 4);
     }
-    if (rollSaveD20(*this, savingThrow) + getSavingThrow(savingThrow, savingThrowType) + modifier >= difficultyClass) {
+    if (resolveSaveRoll(*this, savingThrow, getSavingThrow(savingThrow, savingThrowType) + modifier, difficultyClass, savingThrowType, versus, ccCategory, forcedMovement, castSerial, castSpellId)) {
         return true;
     }
     return spendLegendaryResistance(savingThrow, versus);
@@ -5620,6 +6443,45 @@ void Creature::updateFormAuraVisual(float dt) {
     _formAuraActive = true;
 }
 
+void Creature::clearGuardianAuraVisual() {
+    if (!_guardianAuraVisualActive) {
+        return;
+    }
+    _guardianAuraVisualActive = false;
+    if (!graphics::isNoGpuMode() && !_sceneName.empty()) {
+        _services.scene.graphs.get(_sceneName).removeGroundTelegraph("guardian_aura_" + std::to_string(_id));
+    }
+}
+
+void Creature::updateGuardianAuraVisual(float dt) {
+    if (graphics::isNoGpuMode() || _sceneName.empty()) {
+        return;
+    }
+    const bool show = hasActiveGuardianAura() && visible() && _sceneNode != nullptr;
+    if (!show) {
+        clearGuardianAuraVisual();
+        return;
+    }
+    constexpr float kTwoPi = 6.28318530718f;
+    _guardianAuraPhase = std::fmod(_guardianAuraPhase + std::max(0.0f, dt) * 1.15f, kTwoPi);
+    if (_guardianAuraPhase < 0.0f) {
+        _guardianAuraPhase += kTwoPi;
+    }
+    scene::GroundTelegraph aura;
+    aura.id = "guardian_aura_" + std::to_string(_id);
+    aura.shape = 4;
+    aura.center = _position;
+    aura.radius = 1.18f;
+    aura.innerRadius = 0.88f;
+    aura.facingRad = kTwoPi - _guardianAuraPhase;
+    aura.arcRad = 1.25f;
+    aura.elapsed = 0.0f;
+    aura.duration = 0.35f;
+    aura.color = glm::vec3(0.95f, 0.84f, 0.34f);
+    _services.scene.graphs.get(_sceneName).upsertGroundTelegraph(std::move(aura));
+    _guardianAuraVisualActive = true;
+}
+
 void Creature::updateEnemyFormAI(float dt) {
     if (_dead || _puppet || _faction == Faction::Player || _game.party().isMember(*this) || !isInCombat()) {
         return;
@@ -5714,7 +6576,9 @@ int Creature::getPhysicalDamageBonus(
         }
     } else if (strengthModifier > 0) {
         if (offHand) {
-            abilityModifier = strengthModifier / 2;
+            abilityModifier = hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDualWield))
+                                  ? strengthModifier
+                                  : strengthModifier / 2;
         } else if (weapon &&
                    weapon->weaponWield() != WeaponWield::DoubleBladedSword &&
                    static_cast<int>(weapon->weaponSize()) ==
@@ -6710,9 +7574,13 @@ int Creature::getTwoWeaponAttackPenalty(
 
     bool balanced = doubleBladed;
     if (!balanced) {
-        int relativeSize = getRelativeWeaponSize(
-            mainHand->isRanged() ? *mainHand : *offHandWeapon);
-        balanced = mainHand->isRanged() ? relativeSize <= -1 : relativeSize == -1;
+        if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDualWield))) {
+            balanced = true;
+        } else {
+            int relativeSize = getRelativeWeaponSize(
+                mainHand->isRanged() ? *mainHand : *offHandWeapon);
+            balanced = mainHand->isRanged() ? relativeSize <= -1 : relativeSize == -1;
+        }
     }
 
     if (balanced && smallOffhandBonus) {
@@ -6729,12 +7597,7 @@ int Creature::getTwoWeaponAttackPenalty(
 }
 
 int Creature::getDuelingBonus() const {
-    auto mainHand = getEquippedItem(InventorySlots::rightWeapon);
-    if (!mainHand || getEquippedItem(InventorySlots::leftWeapon)) {
-        return 0;
-    }
-    if (mainHand->weaponWield() != WeaponWield::SingleSword &&
-        mainHand->weaponWield() != WeaponWield::BlasterPistol) {
+    if (!isSingleWeaponWield()) {
         return 0;
     }
 
@@ -6953,11 +7816,14 @@ void Creature::applySpeciesAndDarkSideTextures() {
         return;
     }
     int stage = darkSideStage();
+    int lightStage = (stage > 0) ? 0 : lightSideStage();
     const SpeciesSpec *speciesSpec = !_speciesLook.empty() ? findPlayableSpecies(_speciesLook.speciesId) : nullptr;
-    if (stage == 0 && (!speciesSpec || (speciesSpec->id == "human" && _speciesLook.skinVariant == 0))) {
+    if (stage == 0 && lightStage == 0 && (!speciesSpec || (speciesSpec->id == "human" && _speciesLook.skinVariant == 0))) {
         _speciesVisualTextures.clear();
         for (const auto &[meshNode, origTex] : _originalMeshTextures) {
-            meshNode->setMainTexture(origTex);
+            if (origTex) {
+                meshNode->setLocalMainTexture(origTex);
+            }
         }
         return;
     }
@@ -7013,7 +7879,16 @@ void Creature::applySpeciesAndDarkSideTextures() {
     auto classifyMesh = [&](const MeshSceneNode &meshNode) -> std::optional<CorruptionRegion> {
         std::string n = boost::to_lower_copy(meshNode.modelNode().name());
         bool isSubHeadModel = (_sceneNode != nullptr && &meshNode.model() != _sceneNode.get());
-        if (meshNode.isEyeMesh()) {
+        const bool isEyeballMesh =
+            meshNode.model().usage() == ModelUsage::Creature &&
+            !meshNode.modelNode().isSkinMesh() &&
+            n.find("eye") != std::string::npos &&
+            n.find("lid") == std::string::npos &&
+            n.find("brow") == std::string::npos &&
+            n.find("lash") == std::string::npos &&
+            n.find("socket") == std::string::npos &&
+            n.find("_g") == std::string::npos;
+        if (isEyeballMesh) {
             return (isSubHeadModel || effectiveSpec->tier == SpeciesTier::Tier2FixedAttire)
                        ? std::optional<CorruptionRegion>(CorruptionRegion::Eyeball)
                        : std::nullopt;
@@ -7065,7 +7940,6 @@ void Creature::applySpeciesAndDarkSideTextures() {
     std::unordered_map<std::string, std::shared_ptr<Texture>> cacheByKey;
     for (const auto &[meshNode, origTex] : _originalMeshTextures) {
         if (!origTex) {
-            meshNode->setMainTexture(origTex);
             continue;
         }
         bool isSubHeadModel = (_sceneNode != nullptr && &meshNode->model() != _sceneNode.get());
@@ -7073,34 +7947,36 @@ void Creature::applySpeciesAndDarkSideTextures() {
         // Vanilla human (or un-tinted Zabrak/Echani/Miraluka with default palette) at Dark Side stage > 0:
         // apply BioWare/Obsidian authored head texture verbatim across the entire head model.
         if (isSubHeadModel && authoredDarkHeadTex && skinVar == 0 && !heavyPalette) {
-            meshNode->setMainTexture(authoredDarkHeadTex.get());
+            meshNode->setLocalMainTexture(authoredDarkHeadTex.get());
             continue;
         }
 
         auto region = classifyMesh(*meshNode);
         if (!region) {
-            meshNode->setMainTexture(origTex);
+            meshNode->setLocalMainTexture(origTex);
             continue;
         }
 
         bool useAuthoredBase = (isSubHeadModel && static_cast<bool>(authoredDarkHeadTex));
         Texture *sourceTex = useAuthoredBase ? authoredDarkHeadTex.get() : origTex;
+        int texLightStage = (*region == CorruptionRegion::Eyeball || effectiveSpec->id == "human") ? lightStage : 0;
         std::string key = sourceTex->name() + "|" + effectiveSpec->id + "|" +
                           std::to_string(skinVar) + "|" + std::to_string(accentVar) + "|" +
-                          std::to_string(stage) + "|" + std::to_string(static_cast<int>(*region)) +
+                          std::to_string(stage) + "|" + std::to_string(texLightStage) + "|" +
+                          std::to_string(static_cast<int>(*region)) +
                           (useAuthoredBase ? "|A" : "|P");
         auto it = cacheByKey.find(key);
         if (it == cacheByKey.end()) {
             std::string synName = "__species:" + key;
             auto syn = synthesizeSpeciesTexture(
                 *sourceTex, synName, *effectiveSpec, skinVar, accentVar,
-                stage, *region, useAuthoredBase);
+                stage, *region, useAuthoredBase, texLightStage);
             it = cacheByKey.emplace(key, std::move(syn)).first;
             if (it->second) {
                 _speciesVisualTextures.push_back(it->second);
             }
         }
-        meshNode->setMainTexture(it->second ? it->second.get() : origTex);
+        meshNode->setLocalMainTexture(it->second ? it->second.get() : origTex);
     }
 }
 
@@ -7451,6 +8327,11 @@ void Creature::deserializeAll(
     gff.readDword(_xp, "Experience");
     // COMBAT-2: charge pools a save carries (absent from blueprints and retail saves).
     setChargePools(chargePoolsFromSave(gff));
+    // COND-1: exhaustion level stored alongside save record (must load before restoreSerializedVitality).
+    uint8_t exhaustion = 0;
+    _exhaustionLevel = gff.readByte(exhaustion, "COOPExhaustion")
+                           ? std::clamp<int>(exhaustion, 0, kMaxExhaustionLevel)
+                           : 0;
 
     gff.readResRef(_onNotice, "ScriptOnNotice");
     gff.readResRef(_onSpellAt, "ScriptSpellAt");
@@ -7476,6 +8357,7 @@ void Creature::deserializeAll(
     deserializeSoundSet(gff);
     deserializeBodyBag(gff);
     deserializeAttributes(gff);
+    syncSuperiorityPool();
     deserializePerception(gff);
     deserializeOwnedItemsAndEquipment(gff, identityContext);
 }
@@ -8020,9 +8902,721 @@ void Creature::clearForceBlades() {
     }
 }
 
-sw5e::Edge Creature::edgeFor(sw5e::RollKind kind, const Object *opponent) const {
-    (void)opponent; // COND-1 and later specs read the opponent (e.g. a Shocked target).
-    return sw5e::edgeFromGrants(_edgeGrants, kind);
+static bool hasActiveSpellEffect(const Object &object, int32_t spellId, uint32_t creatorId = 0) {
+    if (spellId < 0) {
+        return false;
+    }
+    const uint32_t targetId = static_cast<uint32_t>(spellId);
+    for (const auto &applied : object.effects()) {
+        if (applied.spellId != targetId || applied.id == kUnassignedEffectId) {
+            continue;
+        }
+        if (creatorId == 0 || creatorId == kSavedEffectInvalidObjectId) {
+            return true;
+        }
+        auto bound = applied.boundCreator();
+        uint32_t effCreator = bound ? bound->id() : applied.creatorId;
+        if (effCreator == 0 || effCreator == kSavedEffectInvalidObjectId || effCreator == creatorId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int Creature::registerRollHook(sw5e::RollHookFn hook) {
+    if (!hook) {
+        return 0;
+    }
+    int id = _nextRollHookId++;
+    _rollHooks.push_back(sw5e::RegisteredRollHook {id, std::move(hook)});
+    return id;
+}
+
+bool Creature::unregisterRollHook(int hookId) {
+    auto it = std::remove_if(
+        _rollHooks.begin(),
+        _rollHooks.end(),
+        [hookId](const sw5e::RegisteredRollHook &entry) { return entry.id == hookId; });
+    bool removed = (it != _rollHooks.end());
+    _rollHooks.erase(it, _rollHooks.end());
+    return removed;
+}
+
+void Creature::clearRollHooks() {
+    _rollHooks.clear();
+}
+
+sw5e::D20Roll Creature::rollD20ForCombat(sw5e::Edge edge) const {
+    if (_forcedNextD20 >= 1 && _forcedNextD20 <= 20) {
+        int val = _forcedNextD20;
+        _forcedNextD20 = 0;
+        return sw5e::D20Roll {val, val, edge == sw5e::Edge::None ? 0 : val, edge};
+    }
+    return sw5e::rollD20(edge);
+}
+
+sw5e::RollHookResult Creature::applyRollHooks(
+    sw5e::RollKind kind,
+    const sw5e::D20Roll &initialRoll,
+    const Object *opponent,
+    int savingThrow,
+    int modifier,
+    int targetNumber,
+    bool currentlyPassing,
+    bool criticalThreat,
+    bool hostileRoll,
+    bool suppressStyleReroll,
+    SavingThrowType savingThrowType,
+    bool isFearSave) const {
+
+    sw5e::RollHookContext ctx;
+    ctx.kind = kind;
+    ctx.roller = this;
+    ctx.opponent = opponent;
+    ctx.savingThrow = savingThrow;
+    ctx.d20 = initialRoll.kept;
+    ctx.modifier = modifier;
+    ctx.targetNumber = targetNumber;
+    ctx.currentlyPassing = currentlyPassing;
+    ctx.rerollCount = 0;
+    ctx.criticalThreat = criticalThreat;
+    ctx.hostileRoll = hostileRoll;
+    ctx.savingThrowType = static_cast<int>(savingThrowType);
+    ctx.isFearSave = isFearSave;
+
+    sw5e::RollHookResult registeredResult;
+    if (!_rollHooks.empty()) {
+        // Snapshot first so a hook may safely unregister itself inside its callback.
+        auto snapshot = _rollHooks;
+        registeredResult = sw5e::applyRollHooks(snapshot, initialRoll, ctx);
+        if (registeredResult.hookApplied) {
+            if (registeredResult.consumed && registeredResult.appliedHookId > 0) {
+                int removeId = registeredResult.appliedHookId;
+                _rollHooks.erase(
+                    std::remove_if(_rollHooks.begin(), _rollHooks.end(),
+                                   [removeId](const sw5e::RegisteredRollHook &entry) { return entry.id == removeId; }),
+                    _rollHooks.end());
+            }
+            if (registeredResult.action != sw5e::RollHookAction::AddBonus) {
+                return registeredResult;
+            }
+        }
+    }
+
+    const int carriedBonus =
+        (registeredResult.hookApplied && registeredResult.action == sw5e::RollHookAction::AddBonus)
+            ? registeredResult.bonus
+            : 0;
+
+    // COMBAT-5: passive automatic Luck & Bountiful Luck (at most one die hook per roll, never on plot rolls).
+    if (hostileRoll && !isDead()) {
+        const bool saveCurrentlyPassing = (carriedBonus != 0)
+                                              ? ((initialRoll.kept + modifier + carriedBonus) >= targetNumber)
+                                              : currentlyPassing;
+        if (kind == sw5e::RollKind::Save &&
+            !saveCurrentlyPassing &&
+            !isLuckLocked() &&
+            hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky)) &&
+            spendCharge(sw5e::kLuckPoolId, 1)) {
+            std::vector<sw5e::RegisteredRollHook> luckyHook {
+                sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                    return sw5e::RollHookDecision {sw5e::RollHookAction::ExtraDieKeepHigher, 0, false, "Lucky"};
+                }}};
+            auto luckyRes = sw5e::applyRollHooks(luckyHook, initialRoll, ctx);
+            luckyRes.bonus += carriedBonus;
+            _game.floatingText().addMessage(*this, "Lucky!");
+            return luckyRes;
+        }
+
+        // COMBAT-4: Duelist Style once-per-round miss reroll with a single-weapon wield.
+        if (kind == sw5e::RollKind::Attack && !suppressStyleReroll) {
+            const bool attackPassing =
+                currentlyPassing ||
+                ((carriedBonus != 0) &&
+                 (initialRoll.kept == 20 ||
+                  (initialRoll.kept != 1 &&
+                   (initialRoll.kept + modifier + carriedBonus) >= targetNumber)));
+            if (!attackPassing &&
+                isSingleWeaponWield() &&
+                hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist)) &&
+                tryConsumeDuelistReroll()) {
+                std::vector<sw5e::RegisteredRollHook> duelistHook {
+                    sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Duelist"};
+                    }}};
+                auto duelistRes = sw5e::applyRollHooks(duelistHook, initialRoll, ctx);
+                duelistRes.bonus += carriedBonus;
+                _game.floatingText().addMessage(*this, "DUELIST!");
+                return duelistRes;
+            }
+        }
+
+        if (initialRoll.kept == 1) {
+            auto module = _game.module();
+            auto area = module ? module->area() : nullptr;
+            if (area) {
+                std::shared_ptr<Creature> helper;
+                uint32_t bestId = std::numeric_limits<uint32_t>::max();
+                const float maxDist2 = sw5e::kBountifulLuckRangeMeters * sw5e::kBountifulLuckRangeMeters;
+                for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                    auto ally = std::static_pointer_cast<Creature>(obj);
+                    if (!ally || ally.get() == this || ally->isDead() ||
+                        ally->faction() != _faction ||
+                        _services.game.reputes.getIsEnemy(*ally, *this)) {
+                        continue;
+                    }
+                    if (getSquareDistanceTo(*ally) > maxDist2) {
+                        continue;
+                    }
+                    if (!ally->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatBountifulLuck)) ||
+                        ally->isLuckLocked() ||
+                        !ally->reactionReady()) {
+                        continue;
+                    }
+                    const auto *pool = ally->chargePool(sw5e::kLuckPoolId);
+                    if (!pool || pool->current < 1) {
+                        continue;
+                    }
+                    if (ally->id() < bestId) {
+                        bestId = ally->id();
+                        helper = std::move(ally);
+                    }
+                }
+                if (helper &&
+                    helper->tryConsumeReaction(this, false) &&
+                    helper->spendCharge(sw5e::kLuckPoolId, 1)) {
+                    helper->startLuckLockout(sw5e::kBountifulLuckLockoutSeconds);
+                    std::vector<sw5e::RegisteredRollHook> bHook {
+                        sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                            return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Bountiful Luck"};
+                        }}};
+                    auto bRes = sw5e::applyRollHooks(bHook, initialRoll, ctx);
+                    bRes.bonus += carriedBonus;
+                    _game.floatingText().addMessage(*helper, "Lucky!");
+                    _game.floatingText().addMessage(*this, "Lucky!");
+                    return bRes;
+                }
+            }
+        }
+
+        // ALIGN-1: Benevolence II (failed Fear save, ally >= 70 within 9 m, 5 FP) &
+        // Benevolence III (natural 1 save, ally >= 80 within 9 m, 5 FP).
+        if (kind == sw5e::RollKind::Save && _game.alignmentBoonsEnabled()) {
+            const bool ben2Eligible =
+                !saveCurrentlyPassing &&
+                (isFearSave || savingThrowType == SavingThrowType::Fear);
+            const bool ben3Eligible = initialRoll.natural1();
+            if (ben2Eligible || ben3Eligible) {
+                auto module = _game.module();
+                auto area = module ? module->area() : nullptr;
+                auto findHelper = [&](int minGoodEvil) -> std::shared_ptr<Creature> {
+                    if (!area) {
+                        return nullptr;
+                    }
+                    std::shared_ptr<Creature> best;
+                    uint32_t bestId = std::numeric_limits<uint32_t>::max();
+                    const float maxDist2 = sw5e::kAlignBoonRangeMeters * sw5e::kAlignBoonRangeMeters;
+                    for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                        auto ally = std::static_pointer_cast<Creature>(obj);
+                        if (!ally || ally.get() == this || ally->isDead() ||
+                            ally->isReplicaDowned() || ally->isDebilitated() || !ally->isRuntimeLive()) {
+                            continue;
+                        }
+                        if (!tactical_abilities::isCoopAllyOf(_game, *ally, *this)) {
+                            continue;
+                        }
+                        if (getSquareDistanceTo(*ally) > maxDist2) {
+                            continue;
+                        }
+                        if (static_cast<int>(ally->goodEvil()) < minGoodEvil ||
+                            ally->currentForce() < sw5e::kAlignRerollForcePoints) {
+                            continue;
+                        }
+                        if (ally->id() < bestId) {
+                            bestId = ally->id();
+                            best = std::move(ally);
+                        }
+                    }
+                    return best;
+                };
+                std::shared_ptr<Creature> helper;
+                const char *reason = nullptr;
+                if (ben2Eligible) {
+                    helper = findHelper(70);
+                    if (helper) {
+                        reason = "Benevolence II";
+                    }
+                }
+                if (!helper && ben3Eligible) {
+                    helper = findHelper(80);
+                    if (helper) {
+                        reason = "Benevolence III";
+                    }
+                }
+                if (helper && reason) {
+                    helper->setCurrentForcePoints(
+                        helper->currentForce() - sw5e::kAlignRerollForcePoints);
+                    std::vector<sw5e::RegisteredRollHook> alignHook {
+                        sw5e::RegisteredRollHook {0, [reason](const sw5e::RollHookContext &) {
+                            return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, reason};
+                        }}};
+                    auto aRes = sw5e::applyRollHooks(alignHook, initialRoll, ctx);
+                    aRes.bonus += carriedBonus;
+                    _game.floatingText().addMessage(*helper, "BENEVOLENCE!");
+                    _game.floatingText().addMessage(*this, "BENEVOLENCE!");
+                    return aRes;
+                }
+            }
+        }
+
+        if (kind == sw5e::RollKind::Attack) {
+            const bool attackPassing =
+                currentlyPassing ||
+                ((carriedBonus != 0) &&
+                 (initialRoll.kept == 20 ||
+                  (initialRoll.kept != 1 &&
+                   (initialRoll.kept + modifier + carriedBonus) >= targetNumber)));
+            if (!attackPassing &&
+                hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneStrokeOfLuck)) &&
+                spendCharge(sw5e::kStrokeOfLuckPoolId, 1)) {
+                std::vector<sw5e::RegisteredRollHook> strokeHook {
+                    sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::TurnOutcome, 0, false, "Stroke of Luck"};
+                    }}};
+                auto strokeRes = sw5e::applyRollHooks(strokeHook, initialRoll, ctx);
+                strokeRes.bonus += carriedBonus;
+                _game.floatingText().addMessage(*this, "STROKE OF LUCK!");
+                return strokeRes;
+            }
+        }
+
+        if (kind == sw5e::RollKind::Attack && criticalThreat) {
+            if (const auto *defender = dynamic_cast<const Creature *>(opponent);
+                defender && !defender->isDead() && !defender->plotFlag() &&
+                !defender->isLuckLocked() &&
+                defender->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatLucky)) &&
+                defender->spendCharge(sw5e::kLuckPoolId, 1)) {
+                std::vector<sw5e::RegisteredRollHook> defHook {
+                    sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                        return sw5e::RollHookDecision {sw5e::RollHookAction::ExtraDieKeepLower, 0, false, "Lucky"};
+                    }}};
+                auto defRes = sw5e::applyRollHooks(defHook, initialRoll, ctx);
+                defRes.bonus += carriedBonus;
+                _game.floatingText().addMessage(*defender, "Lucky!");
+                return defRes;
+            }
+        }
+    }
+
+    if (registeredResult.hookApplied) {
+        return registeredResult;
+    }
+    sw5e::RollHookResult plain;
+    plain.roll = initialRoll;
+    plain.originalKept = initialRoll.kept;
+    return plain;
+}
+
+void Creature::beginConcentration(
+    int32_t spellId,
+    std::vector<uint32_t> targetIds,
+    bool lingering,
+    bool refocusedAvailable) {
+    if (_concentration.spellId >= 0) {
+        endConcentration("replaced");
+    }
+    if (spellId < 0 || _dead || isDebilitated()) {
+        return;
+    }
+    _concentration.spellId = spellId;
+    _concentration.targetIds.clear();
+    _concentration.observedActiveEffect = false;
+    _concentration.lingering = lingering;
+    _concentration.refocusedAvailable = refocusedAvailable;
+    for (uint32_t targetId : targetIds) {
+        if (targetId == 0) {
+            continue;
+        }
+        if (std::find(_concentration.targetIds.begin(), _concentration.targetIds.end(), targetId) == _concentration.targetIds.end()) {
+            _concentration.targetIds.push_back(targetId);
+        }
+    }
+    if (_concentration.targetIds.empty()) {
+        if (hasActiveSpellEffect(*this, spellId, _id)) {
+            _concentration.observedActiveEffect = true;
+        }
+    } else {
+        for (uint32_t targetId : _concentration.targetIds) {
+            if (auto target = _game.getObjectById(targetId)) {
+                if (hasActiveSpellEffect(*target, spellId, _id)) {
+                    _concentration.observedActiveEffect = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void Creature::addConcentrationTarget(uint32_t targetId) {
+    if (_concentration.spellId < 0 || targetId == 0) {
+        return;
+    }
+    if (std::find(_concentration.targetIds.begin(), _concentration.targetIds.end(), targetId) == _concentration.targetIds.end()) {
+        _concentration.targetIds.push_back(targetId);
+    }
+    if (!_concentration.observedActiveEffect) {
+        if (auto target = _game.getObjectById(targetId)) {
+            if (hasActiveSpellEffect(*target, _concentration.spellId, _id)) {
+                _concentration.observedActiveEffect = true;
+            }
+        }
+    }
+}
+
+void Creature::endConcentration(const char *reason) {
+    if (_concentration.spellId < 0) {
+        return;
+    }
+    const int32_t spellId = _concentration.spellId;
+    const bool isReplaced = (reason != nullptr && std::strcmp(reason, "replaced") == 0);
+    const bool keepLingering = (reason != nullptr && *reason != '\0' && !isReplaced && _concentration.lingering);
+    auto targets = std::move(_concentration.targetIds);
+    // Reset before effect removal so re-entrant removals cannot recurse.
+    _concentration = {};
+    if (keepLingering) {
+        if ((spellId == tactical_abilities::kSenseShatterpoint ||
+             spellId == tactical_abilities::kRevealShatterpoint) &&
+            _shatterpoint.kind != sw5e::ShatterpointKind::None) {
+            _shatterpoint.lingering = true;
+            _shatterpoint.seconds = std::min(_shatterpoint.seconds, sw5e::kLingeringGraceSeconds);
+        }
+        bool clampedSelf = false;
+        for (uint32_t targetId : targets) {
+            if (targetId == _id) {
+                clampedSelf = true;
+            }
+            if (auto target = _game.getObjectById(targetId)) {
+                target->clampEffectsDurationBySpellFromCreator(spellId, _id, sw5e::kLingeringGraceSeconds);
+            }
+        }
+        if (!clampedSelf) {
+            clampEffectsDurationBySpellFromCreator(spellId, _id, sw5e::kLingeringGraceSeconds);
+        }
+        _game.floatingText().addMessage(*this, "LINGERING (6s)");
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(this, nullptr,
+                                    name() + " lost concentration (" + std::string(reason) + "; Lingering: 6s remaining)");
+        }
+        return;
+    }
+    if (spellId == tactical_abilities::kSenseShatterpoint ||
+        spellId == tactical_abilities::kRevealShatterpoint) {
+        clearShatterpoint();
+    }
+
+    bool strippedSelf = false;
+    for (uint32_t targetId : targets) {
+        if (targetId == _id) {
+            strippedSelf = true;
+        }
+        if (auto target = _game.getObjectById(targetId)) {
+            tactical_abilities::removeEffectsBySpellIdFromCreator(*target, spellId, _id);
+        }
+    }
+    if (!strippedSelf) {
+        tactical_abilities::removeEffectsBySpellIdFromCreator(*this, spellId, _id);
+    }
+    if (reason && *reason) {
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(this, nullptr, name() + " lost concentration (" + std::string(reason) + ")");
+        }
+    }
+}
+
+bool Creature::checkConcentrationOnDamage(int damage) {
+    if (_concentration.spellId < 0 || damage <= 0) {
+        return true;
+    }
+    int dc = sw5e::concentrationDC(damage);
+    if (!rollSavingThrow(1 /* Fortitude */, dc, SavingThrowType::None)) {
+        if (reactionReady()) {
+            if (_concentration.refocusedAvailable && tryConsumeReaction(nullptr, false)) {
+                _concentration.refocusedAvailable = false;
+                _game.floatingText().addMessage(*this, "REFOCUSED!");
+                if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(this, nullptr, name() + " spends reaction via Refocused to hold concentration");
+                }
+                return true;
+            }
+            if (isEmpowerArmed(empower::Option::Refocused) &&
+                _currentForce >= sw5e::kEmpowerRefocusedFp &&
+                tryConsumeReaction(nullptr, false)) {
+                drainForcePoints(sw5e::kEmpowerRefocusedFp);
+                disarmEmpowerMask(empower::bit(empower::Option::Refocused));
+                _game.floatingText().addMessage(*this, "REFOCUSED!");
+                if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(this, nullptr, name() + " spends reaction & 10 FP via Refocused to hold concentration");
+                }
+                return true;
+            }
+        }
+        endConcentration("damage");
+        return false;
+    }
+    return true;
+}
+
+void Creature::updateConcentrationState() {
+    if (_concentration.spellId < 0) {
+        return;
+    }
+    if (_dead) {
+        endConcentration("death");
+        return;
+    }
+    if (isDebilitated()) {
+        endConcentration("incapacitated");
+        return;
+    }
+    bool anyActive = false;
+    if (_concentration.targetIds.empty()) {
+        anyActive = hasActiveSpellEffect(*this, _concentration.spellId, _id);
+    } else {
+        for (uint32_t targetId : _concentration.targetIds) {
+            if (auto target = _game.getObjectById(targetId)) {
+                if (hasActiveSpellEffect(*target, _concentration.spellId, _id)) {
+                    anyActive = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (anyActive) {
+        _concentration.observedActiveEffect = true;
+    } else if (_concentration.observedActiveEffect) {
+        // Natural effect expiry: clear silently with no break combat-log line.
+        const int32_t prevSpellId = _concentration.spellId;
+        _concentration = {};
+        if (prevSpellId == tactical_abilities::kSenseShatterpoint ||
+            prevSpellId == tactical_abilities::kRevealShatterpoint) {
+            clearShatterpoint();
+        }
+    }
+}
+
+Creature::EdgeSources Creature::edgeSourcesFor(
+    sw5e::RollKind kind,
+    const Object *opponent,
+    int savingThrow,
+    SavingThrowType savingThrowType,
+    bool isFearSave) const {
+    EdgeSources sources;
+    if (kind == sw5e::RollKind::Skill && _exhaustionLevel >= 1) {
+        sources.disadvantage = true;
+    }
+    if ((kind == sw5e::RollKind::Attack || kind == sw5e::RollKind::Save) && _exhaustionLevel >= 3) {
+        sources.disadvantage = true;
+    }
+    for (const auto &grant : _edgeGrants) {
+        if (grant.kind != kind || grant.remaining <= 0.0f) {
+            continue;
+        }
+        if (grant.edge == sw5e::Edge::Advantage) {
+            sources.advantage = true;
+        } else if (grant.edge == sw5e::Edge::Disadvantage) {
+            sources.disadvantage = true;
+        }
+    }
+    if (kind == sw5e::RollKind::Save) {
+        if (_game.alignmentBoonsEnabled()) {
+            const int ge = static_cast<int>(_goodEvil);
+            if (ge <= 30) {
+                if (isFearSave || savingThrowType == SavingThrowType::Fear) {
+                    sources.advantage = true;
+                } else if (savingThrowType == SavingThrowType::MindAffecting) {
+                    sources.disadvantage = true;
+                }
+            }
+            if (ge <= 20 && savingThrowType == SavingThrowType::DarkSide) {
+                sources.advantage = true;
+            }
+        }
+        for (const auto &[slot, item] : _equipment) {
+            if (!item || !equippedItemPropertiesAreActive(slot)) {
+                continue;
+            }
+            for (const auto &property : item->properties()) {
+                if (!item->isPropertyActive(property) ||
+                    static_cast<ItemProperty>(property.propertyName) != ItemProperty::SaveEdge) {
+                    continue;
+                }
+                if (!saveEdgePropertyApplies(property, savingThrow, savingThrowType)) {
+                    continue;
+                }
+                if (property.costValue == Item::kSaveEdgeAdvantage) {
+                    sources.advantage = true;
+                } else if (property.costValue == Item::kSaveEdgeDisadvantage) {
+                    sources.disadvantage = true;
+                }
+            }
+        }
+    }
+    if (kind == sw5e::RollKind::Attack || kind == sw5e::RollKind::Save) {
+        if (hasDestinySelfAdvantage()) {
+            sources.advantage = true;
+        }
+        if (hasDestinyDisadvantage()) {
+            sources.disadvantage = true;
+        }
+    }
+    if (kind == sw5e::RollKind::Attack) {
+        if (hasSteadyAimAdvantage()) {
+            sources.advantage = true;
+        }
+        if (hasNextAttackDisadvantage()) {
+            sources.disadvantage = true;
+        }
+    }
+    if (kind == sw5e::RollKind::Attack && opponent) {
+        if (_packTactics) {
+            const auto &reputes = _game.services().game.reputes;
+            if (!reputes.phasesConflict(id(), opponent->id())) {
+                if (auto module = _game.module(); module && module->area()) {
+                    for (const auto &obj : module->area()->getObjectsByType(ObjectType::Creature)) {
+                        auto ally = std::static_pointer_cast<const Creature>(obj);
+                        if (!ally || ally.get() == this || ally.get() == opponent ||
+                            !ally->isRuntimeLive() ||
+                            ally->faction() != _faction || ally->isDead() ||
+                            ally->isTemporarilyDead() ||
+                            reputes.phasesConflict(id(), ally->id()) ||
+                            ally->isDebilitated() ||
+                            ally->isKnockedDown() ||
+                            ally->isChoked() ||
+                            ally->hasEffect(EffectType::Stunned) ||
+                            ally->hasEffect(EffectType::CutSceneStunned) ||
+                            ally->hasEffect(EffectType::Paralyze) ||
+                            ally->hasEffect(EffectType::CutSceneParalyze) ||
+                            ally->hasEffect(EffectType::DroidStun) ||
+                            ally->hasEffect(EffectType::Sleep) ||
+                            ally->hasEffect(EffectType::Horrified) ||
+                            ally->hasEffect(EffectType::CutSceneHorrified) ||
+                            ally->hasEffect(EffectType::WhirlWind) ||
+                            ally->hasEffect(EffectType::Crush) ||
+                            ally->hasEffect(EffectType::Dazed) ||
+                            ally->hasEffect(EffectType::Confused) ||
+                            ally->hasEffect(EffectType::DroidConfused) ||
+                            ally->hasEffect(EffectType::Charmed) ||
+                            ally->hasEffect(EffectType::Dominated)) {
+                            continue;
+                        }
+                        if (ally->getSquareDistanceTo(*opponent) <= 2.5f * 2.5f) {
+                            sources.advantage = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (isSingleWeaponWield() && duelistFeintActiveFor(opponent)) {
+            sources.advantage = true;
+        }
+        if (hasShatterpointAdvantageOn(opponent)) {
+            sources.advantage = true;
+        }
+        if (const auto *tgt = dynamic_cast<const Creature *>(opponent)) {
+            if (tgt->hasDestinyEnemyPoint() &&
+                _game.services().game.reputes.getIsEnemy(*this, *tgt)) {
+                sources.advantage = true;
+            }
+            if (tgt->hasNextIncomingAttackAdvantage()) {
+                sources.advantage = true;
+            }
+            if (tgt->isDistractedFor(*this)) {
+                sources.advantage = true;
+            }
+            if (tgt->hasRevealShatterpointDebuffOn(*this)) {
+                sources.disadvantage = true;
+            }
+            const auto weapon = getEquippedItem(InventorySlots::rightWeapon);
+            const bool ranged = weapon && weapon->isRanged();
+            const float closeLimit = ranged ? sw5e::kMetersPerFiveFeet
+                                            : std::max(sw5e::kMetersPerFiveFeet, kDefaultAttackRange);
+            for (const EffectInstance *applied : tgt->flatEffects()) {
+                if (!applied || !applied->hasLiveRuntimeSource() ||
+                    !tactical_abilities::isSw5eDerivedEffect(*applied)) {
+                    continue;
+                }
+                const EffectType et = applied->type();
+                if (et == EffectType::Blindness || et == EffectType::Entangle) {
+                    sources.advantage = true;
+                } else if (et == EffectType::Knockdown) {
+                    if (getDistanceTo(*tgt) <= closeLimit) {
+                        sources.advantage = true;
+                    } else {
+                        sources.disadvantage = true;
+                    }
+                }
+            }
+        }
+    }
+    for (const EffectInstance *applied : flatEffects()) {
+        if (!applied || !applied->hasLiveRuntimeSource() ||
+            !tactical_abilities::isSw5eDerivedEffect(*applied)) {
+            continue;
+        }
+        const EffectType et = applied->type();
+        if (et == EffectType::Frightened &&
+            (kind == sw5e::RollKind::Attack || kind == sw5e::RollKind::Skill)) {
+            auto creator = applied->boundCreator();
+            if (!creator && applied->creatorId != 0 && applied->creatorId != kSavedEffectInvalidObjectId) {
+                creator = _game.getObjectById(applied->creatorId);
+            }
+            bool seen = false;
+            if (creator) {
+                if (!creator->isDead()) {
+                    if (auto module = _game.module(); module && module->area()) {
+                        seen = module->area()->isObjectSeen(*this, *creator);
+                        if (seen) {
+                            if (const auto *creatorCreature = dyn_cast<Creature>(creator.get());
+                                creatorCreature && creatorCreature->isStealthed() &&
+                                _game.services().game.reputes.getIsEnemy(*this, *creatorCreature) &&
+                                !module->area()->hasDetectedStealthed(id(), creatorCreature->id())) {
+                                seen = false;
+                            }
+                        }
+                    } else {
+                        seen = true;
+                    }
+                }
+            } else if (applied->creatorId == 0) {
+                seen = true;
+            }
+            if (seen) {
+                sources.disadvantage = true;
+            }
+        } else if (et == EffectType::Knockdown && kind == sw5e::RollKind::Attack) {
+            sources.disadvantage = true;
+        } else if (et == EffectType::Blindness && kind == sw5e::RollKind::Attack) {
+            sources.disadvantage = true;
+        } else if (et == EffectType::Entangle) {
+            if (kind == sw5e::RollKind::Attack) {
+                sources.disadvantage = true;
+            } else if (kind == sw5e::RollKind::Save && savingThrow == kReflexSavingThrow) {
+                sources.disadvantage = true;
+            }
+        }
+    }
+    return sources;
+}
+
+sw5e::Edge Creature::edgeFor(
+    sw5e::RollKind kind,
+    const Object *opponent,
+    int savingThrow,
+    SavingThrowType savingThrowType,
+    bool isFearSave) const {
+    auto sources = edgeSourcesFor(kind, opponent, savingThrow, savingThrowType, isFearSave);
+    return sw5e::combineEdge(sources.advantage, sources.disadvantage);
 }
 
 void Creature::grantEdge(sw5e::RollKind kind, sw5e::Edge edge, float seconds) {
@@ -8033,7 +9627,7 @@ bool Creature::reactionReady() const {
     return _reactionCooldown <= 0.0f && !isDead() && !isDebilitated() && !isShocked();
 }
 
-bool Creature::tryConsumeReaction(const Object *trigger, bool triggerFromReaction) {
+bool Creature::tryConsumeReaction(const Object *trigger, bool triggerFromReaction) const {
     if (triggerFromReaction || !reactionReady()) {
         return false;
     }
@@ -8052,10 +9646,21 @@ bool Creature::tryConsumeReaction(const Object *trigger, bool triggerFromReactio
 void Creature::onRested(sw5e::RestKind kind) {
     if (kind == sw5e::RestKind::Long) {
         ++_longRests;
+        removeExhaustionLevels(1);
     } else {
         ++_shortRests;
     }
     _shortRestSeconds = 0.0f;
+    _commanderAttackForfeit = false;
+    _inspiringLeaderReceivedSinceRest = false;
+    _critKillBonusAttackCooldown = 0.0f;
+    clearStyleMark();
+    _duelistFeintTargetId = 0;
+    _duelistFeintSeconds = 0.0f;
+    _duelistRerollCooldown = 0.0f;
+    _gwmRepeatCooldown = 0.0f;
+    _foeSlayerCooldown = 0.0f;
+    resetCombat6State();
     sw5e::refillChargePools(_chargePools, kind);
 }
 
@@ -8090,7 +9695,7 @@ void Creature::setChargePool(const std::string &id, int max, sw5e::RestKind refi
     _chargePools.push_back(sw5e::ChargePool {id, max, max, refill, refillAmount});
 }
 
-bool Creature::spendCharge(const std::string &id, int count) {
+bool Creature::spendCharge(const std::string &id, int count) const {
     for (auto &pool : _chargePools) {
         if (pool.id == id) {
             return sw5e::spendCharges(pool, count);
@@ -8106,6 +9711,1113 @@ bool Creature::removeChargePool(const std::string &id) {
     }
     _chargePools.erase(it);
     return true;
+}
+
+void Creature::syncSuperiorityPool() {
+    syncCombat5Pools();
+    syncProg1Pools();
+    syncCombat6Pools();
+    if (tactical_abilities::ownedManeuverCount(_attributes) <= 0) {
+        const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
+        if (existing && existing->refill == sw5e::RestKind::Short &&
+            existing->refillAmount > 0 && existing->refillAmount == existing->max) {
+            removeChargePool(sw5e::kSuperiorityPoolId);
+        }
+        return;
+    }
+    int martial = superiorityMartialLevel();
+    int dice = sw5e::superiorityDieCount(martial);
+    if (dice <= 0) {
+        removeChargePool(sw5e::kSuperiorityPoolId);
+        return;
+    }
+    const auto *existing = chargePool(sw5e::kSuperiorityPoolId);
+    bool hadPool = existing != nullptr;
+    int oldMax = existing ? existing->max : 0;
+    int oldCurrent = existing ? existing->current : dice;
+    setChargePool(sw5e::kSuperiorityPoolId, dice, sw5e::RestKind::Short, dice);
+    if (hadPool && dice > oldMax) {
+        for (auto &pool : _chargePools) {
+            if (pool.id == sw5e::kSuperiorityPoolId) {
+                pool.current = std::min(dice, oldCurrent + (dice - oldMax));
+                break;
+            }
+        }
+    }
+}
+
+void Creature::syncCombat5Pools() {
+    auto syncPool = [&](FeatType feat, const char *id, int maxVal, sw5e::RestKind refill) {
+        if (hasEffectiveFeat(feat)) {
+            setChargePool(id, maxVal, refill, maxVal);
+        } else {
+            const auto *existing = chargePool(id);
+            if (existing && existing->refill == refill && existing->refillAmount == maxVal) {
+                removeChargePool(id);
+            }
+        }
+    };
+    syncPool(static_cast<FeatType>(tactical_abilities::kFeatLucky), sw5e::kLuckPoolId, sw5e::kLuckyMaxPoints, sw5e::RestKind::Long);
+    syncPool(static_cast<FeatType>(tactical_abilities::kFeatGalvanizingPresence), sw5e::kGalvanizingPoolId, 1, sw5e::RestKind::Short);
+    syncPool(static_cast<FeatType>(tactical_abilities::kFeatSnappyInterjection), sw5e::kSnappyInterjectionPoolId, 1, sw5e::RestKind::Short);
+}
+
+void Creature::syncProg1Pools() {
+    auto syncPool = [&](int featId, const char *id) {
+        auto feat = static_cast<FeatType>(featId);
+        if (hasEffectiveFeat(feat)) {
+            setChargePool(id, 1, sw5e::RestKind::Short, 1);
+        } else {
+            const auto *existing = chargePool(id);
+            if (existing && existing->refill == sw5e::RestKind::Short && existing->refillAmount == 1) {
+                removeChargePool(id);
+            }
+        }
+    };
+    syncPool(tactical_abilities::kFeatCapstoneStrokeOfLuck, sw5e::kStrokeOfLuckPoolId);
+    syncPool(tactical_abilities::kFeatCapstoneOverwhelmingPresence, sw5e::kOverwhelmingPresencePoolId);
+}
+
+void Creature::resetProg1State() {
+    _foeSlayerCooldown = 0.0f;
+}
+
+void Creature::syncCombat6Pools() {
+    if (tactical_abilities::guardianLineLevel(_attributes) >= sw5e::kCombat6ChannelForceMinLevel) {
+        const int uses = sw5e::proficiencyBonus(_attributes.getAggregateLevel());
+        const auto *existing = chargePool(sw5e::kChannelForcePoolId);
+        const bool hadPool = existing != nullptr;
+        const int oldMax = existing ? existing->max : 0;
+        const int oldCurrent = existing ? existing->current : uses;
+        setChargePool(sw5e::kChannelForcePoolId, uses, sw5e::RestKind::Long, uses);
+        if (hadPool && uses > oldMax) {
+            for (auto &pool : _chargePools) {
+                if (pool.id == sw5e::kChannelForcePoolId) {
+                    pool.current = std::min(uses, oldCurrent + (uses - oldMax));
+                    break;
+                }
+            }
+        }
+    } else {
+        const auto *existing = chargePool(sw5e::kChannelForcePoolId);
+        if (existing && existing->refill == sw5e::RestKind::Long) {
+            removeChargePool(sw5e::kChannelForcePoolId);
+        }
+    }
+    if (_attributes.getClassLevel(ClassType::Scout) >= sw5e::kCombat6SecondWindMinLevel) {
+        setChargePool(sw5e::kSecondWindPoolId, 1, sw5e::RestKind::Short, 1);
+    } else {
+        const auto *existing = chargePool(sw5e::kSecondWindPoolId);
+        if (existing && existing->refill == sw5e::RestKind::Short && existing->refillAmount == 1) {
+            removeChargePool(sw5e::kSecondWindPoolId);
+        }
+    }
+}
+
+void Creature::resetCombat6State() {
+    _nextIncomingAttackAdvantageSeconds = 0.0f;
+    _nextAttackDisadvantageSeconds = 0.0f;
+    _steadyAimAdvSeconds = 0.0f;
+    _steadyAimRootSeconds = 0.0f;
+    _recentMoveBlockSeconds = 0.0f;
+}
+
+void Creature::setNextIncomingAttackAdvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _nextIncomingAttackAdvantageSeconds = 0.0f;
+        return;
+    }
+    _nextIncomingAttackAdvantageSeconds = std::max(_nextIncomingAttackAdvantageSeconds, seconds);
+}
+
+bool Creature::consumeNextIncomingAttackAdvantage() const {
+    if (!hasNextIncomingAttackAdvantage()) {
+        return false;
+    }
+    _nextIncomingAttackAdvantageSeconds = 0.0f;
+    return true;
+}
+
+void Creature::setNextAttackDisadvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _nextAttackDisadvantageSeconds = 0.0f;
+        return;
+    }
+    _nextAttackDisadvantageSeconds = std::max(_nextAttackDisadvantageSeconds, seconds);
+}
+
+bool Creature::consumeNextAttackDisadvantage() const {
+    if (!hasNextAttackDisadvantage()) {
+        return false;
+    }
+    _nextAttackDisadvantageSeconds = 0.0f;
+    return true;
+}
+
+void Creature::recordVoluntaryMovement() {
+    if (!isDead()) {
+        _recentMoveBlockSeconds = sw5e::kSteadyAimMoveWindowSeconds;
+    }
+}
+
+void Creature::activateSteadyAim(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _steadyAimAdvSeconds = 0.0f;
+        _steadyAimRootSeconds = 0.0f;
+        return;
+    }
+    _steadyAimAdvSeconds = seconds;
+    _steadyAimRootSeconds = seconds;
+    clearPath();
+    setMovementType(MovementType::None);
+}
+
+bool Creature::consumeSteadyAimAdvantage() const {
+    if (!hasSteadyAimAdvantage()) {
+        return false;
+    }
+    _steadyAimAdvSeconds = 0.0f;
+    return true;
+}
+
+void Creature::setDestinyState(bool configured, bool point, bool enemyPoint, bool finalActive) {
+    _destinyConfigured = configured;
+    if (!configured) {
+        clearDestinyState();
+        return;
+    }
+    _destinyPoint = point;
+    _destinyEnemyPoint = enemyPoint;
+    _destinyFinal = finalActive;
+}
+
+void Creature::restoreDestinyTransientState(
+    float windowSec,
+    float finalCooldownSec,
+    float selfAdvSec,
+    uint32_t guardTargetId,
+    float guardSec) {
+    _destinyWindowSeconds = std::max(0.0f, windowSec);
+    _destinyFinalCooldownSeconds = std::max(0.0f, finalCooldownSec);
+    _destinySelfAdvantageSeconds = (!isDead() && selfAdvSec > 0.0f) ? selfAdvSec : 0.0f;
+    if (!isDead() && guardTargetId != 0 && guardSec > 0.0f) {
+        _destinyGuardTargetId = guardTargetId;
+        _destinyGuardSeconds = guardSec;
+    } else {
+        _destinyGuardTargetId = 0;
+        _destinyGuardSeconds = 0.0f;
+    }
+}
+
+void Creature::clearDestinyState() {
+    _destinyConfigured = false;
+    _destinyPoint = false;
+    _destinyEnemyPoint = false;
+    _destinyFinal = false;
+    _destinyWindowSeconds = 0.0f;
+    _destinyFinalCooldownSeconds = 0.0f;
+    _destinySelfAdvantageSeconds = 0.0f;
+    _destinyDisadvantageSeconds = 0.0f;
+    _destinyGuardTargetId = 0;
+    _destinyGuardSeconds = 0.0f;
+    _destinySkillMask = 0;
+    _destinyAllSavesBonus = 0;
+}
+
+void Creature::commitDestinySpend(float windowSec, float finalCooldownSec) {
+    _destinyWindowSeconds = std::max(_destinyWindowSeconds, std::max(0.0f, windowSec));
+    if (_destinyFinal) {
+        _destinyFinalCooldownSeconds = std::max(_destinyFinalCooldownSeconds, std::max(0.0f, finalCooldownSec));
+    } else {
+        _destinyPoint = false;
+    }
+}
+
+void Creature::activateDestinySelfAdvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _destinySelfAdvantageSeconds = 0.0f;
+        return;
+    }
+    _destinySelfAdvantageSeconds = std::max(_destinySelfAdvantageSeconds, seconds);
+}
+
+bool Creature::consumeDestinySelfAdvantage() const {
+    if (!hasDestinySelfAdvantage()) {
+        return false;
+    }
+    _destinySelfAdvantageSeconds = 0.0f;
+    return true;
+}
+
+void Creature::activateDestinyDisadvantage(float seconds) {
+    if (seconds <= 0.0f || isDead()) {
+        _destinyDisadvantageSeconds = 0.0f;
+        return;
+    }
+    _destinyDisadvantageSeconds = std::max(_destinyDisadvantageSeconds, seconds);
+}
+
+bool Creature::consumeDestinyDisadvantage() const {
+    if (!hasDestinyDisadvantage()) {
+        return false;
+    }
+    _destinyDisadvantageSeconds = 0.0f;
+    return true;
+}
+
+bool Creature::consumeDestinyEnemyPoint() const {
+    if (!hasDestinyEnemyPoint()) {
+        return false;
+    }
+    _destinyEnemyPoint = false;
+    return true;
+}
+
+void Creature::activateDestinyGuard(uint32_t targetId, float seconds) {
+    if (targetId == 0 || seconds <= 0.0f || isDead()) {
+        _destinyGuardTargetId = 0;
+        _destinyGuardSeconds = 0.0f;
+        return;
+    }
+    _destinyGuardTargetId = targetId;
+    _destinyGuardSeconds = std::max(_destinyGuardSeconds, seconds);
+}
+
+void Creature::consumeDestinyGuard() {
+    _destinyGuardTargetId = 0;
+    _destinyGuardSeconds = 0.0f;
+}
+
+void Creature::addDestinySkillProficiency(uint8_t skillMask) {
+    _destinySkillMask = static_cast<uint8_t>(_destinySkillMask | skillMask);
+}
+
+void Creature::setDestinyAllSavesBonus(int bonus) {
+    _destinyAllSavesBonus = std::clamp(bonus, 0, 5);
+}
+
+bool Creature::canUseFoeSlayer() const {
+    return !isDead() &&
+           !isDebilitated() &&
+           _foeSlayerCooldown <= 0.0f &&
+           hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneFoeSlayer)) &&
+           getEffectiveAbilityModifier(Ability::Intelligence) > 0;
+}
+
+int Creature::tryConsumeFoeSlayerBonus() const {
+    if (!canUseFoeSlayer()) {
+        return 0;
+    }
+    int bonus = getEffectiveAbilityModifier(Ability::Intelligence);
+    _foeSlayerCooldown = sw5e::kRoundSeconds;
+    return bonus;
+}
+
+void Creature::resetCombat5State() {
+    _luckLockoutSeconds = 0.0f;
+    _inspiringLeaderReceivedSinceRest = false;
+    _critKillBonusAttackCooldown = 0.0f;
+    _forcedNextD20 = 0;
+}
+
+bool Creature::tryConsumeCritKillBonusAttack() {
+    if (isDead() || isDebilitated() || _critKillBonusAttackCooldown > 0.0f) {
+        return false;
+    }
+    _critKillBonusAttackCooldown = sw5e::kRoundSeconds;
+    return true;
+}
+
+bool Creature::isSingleWeaponWield() const {
+    auto mainHand = getEquippedItem(InventorySlots::rightWeapon);
+    if (!mainHand || getEquippedItem(InventorySlots::leftWeapon)) {
+        return false;
+    }
+    return mainHand->weaponWield() == WeaponWield::SingleSword ||
+           mainHand->weaponWield() == WeaponWield::BlasterPistol;
+}
+
+bool Creature::isTwoHandedMeleeWeapon(const Item *weapon) const {
+    if (!weapon || weapon->isRanged() || weapon->weaponType() == WeaponType::None) {
+        return false;
+    }
+    if (weapon->weaponWield() == WeaponWield::DoubleBladedSword) {
+        return true;
+    }
+    if (_size == CreatureSize::Invalid || weapon->weaponSize() == CreatureSize::Invalid) {
+        return false;
+    }
+    return !getEquippedItem(InventorySlots::leftWeapon) &&
+           static_cast<int>(weapon->weaponSize()) == static_cast<int>(_size) + 1;
+}
+
+sw5e::ArmorWeight Creature::equippedArmorWeight() const {
+    auto body = getEquippedItem(InventorySlots::body);
+    if (!body) {
+        return sw5e::ArmorWeight::None;
+    }
+    const auto &req = body->requiredFeats();
+    auto hasReq = [&req](FeatType feat) {
+        return std::find(req.begin(), req.end(), feat) != req.end();
+    };
+    if (hasReq(FeatType::ArmourProfHeavy)) {
+        return sw5e::ArmorWeight::Heavy;
+    }
+    if (hasReq(FeatType::ArmourProfMedium)) {
+        return sw5e::ArmorWeight::Medium;
+    }
+    if (hasReq(FeatType::ArmourProfLight)) {
+        return sw5e::ArmorWeight::Light;
+    }
+    return sw5e::ArmorWeight::None;
+}
+
+bool Creature::isWearingMediumOrHeavyArmor() const {
+    auto weight = equippedArmorWeight();
+    return weight == sw5e::ArmorWeight::Medium || weight == sw5e::ArmorWeight::Heavy;
+}
+
+bool Creature::isWearingLightOrNoArmor() const {
+    auto weight = equippedArmorWeight();
+    return weight == sw5e::ArmorWeight::None || weight == sw5e::ArmorWeight::Light;
+}
+
+void Creature::setStyleMark(sw5e::StyleMarkKind kind, uint32_t targetId, float seconds) {
+    if (kind == sw5e::StyleMarkKind::None || targetId == 0 || seconds <= 0.0f) {
+        clearStyleMark();
+        return;
+    }
+    if (kind == sw5e::StyleMarkKind::Defense && !isWearingMediumOrHeavyArmor()) {
+        clearStyleMark();
+        return;
+    }
+    if (kind == sw5e::StyleMarkKind::Equilibrium && !isWearingLightOrNoArmor()) {
+        clearStyleMark();
+        return;
+    }
+    _styleMarkKind = kind;
+    _styleMarkTargetId = targetId;
+    _styleMarkSeconds = seconds;
+}
+
+void Creature::clearStyleMark() {
+    _styleMarkKind = sw5e::StyleMarkKind::None;
+    _styleMarkTargetId = 0;
+    _styleMarkSeconds = 0.0f;
+}
+
+bool Creature::isStyleMarkActive(sw5e::StyleMarkKind kind, const Object *opponent) const {
+    if (kind == sw5e::StyleMarkKind::None ||
+        _styleMarkKind != kind ||
+        _styleMarkTargetId == 0 ||
+        _styleMarkSeconds <= 0.0f ||
+        isDead()) {
+        return false;
+    }
+    if (kind == sw5e::StyleMarkKind::Defense) {
+        if (!hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense)) ||
+            !isWearingMediumOrHeavyArmor()) {
+            return false;
+        }
+    } else if (kind == sw5e::StyleMarkKind::Equilibrium) {
+        if (!hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium)) ||
+            !isWearingLightOrNoArmor()) {
+            return false;
+        }
+    }
+    if (opponent && opponent->id() != _styleMarkTargetId) {
+        return false;
+    }
+    return true;
+}
+
+int Creature::defenseStyleMarkReduction(const Object *attacker) const {
+    if (!attacker || !isStyleMarkActive(sw5e::StyleMarkKind::Defense, attacker)) {
+        return 0;
+    }
+    int bestMod = std::max(getEffectiveAbilityModifier(Ability::Strength),
+                           getEffectiveAbilityModifier(Ability::Constitution));
+    return std::max(1, bestMod / 2);
+}
+
+int Creature::equilibriumMarkBonus(const Object *opponent) const {
+    if (!opponent || !isStyleMarkActive(sw5e::StyleMarkKind::Equilibrium, opponent)) {
+        return 0;
+    }
+    int dexMod = getEffectiveAbilityModifier(Ability::Dexterity);
+    return std::max(1, dexMod / 2);
+}
+
+bool Creature::hasForcedMovementSaveAdvantage() const {
+    if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDefense)) &&
+        isWearingMediumOrHeavyArmor()) {
+        return true;
+    }
+    if (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleEquilibrium)) &&
+        isWearingLightOrNoArmor()) {
+        return true;
+    }
+    return false;
+}
+
+void Creature::setDuelistFeint(uint32_t targetId, float seconds) {
+    if (!isSingleWeaponWield() || targetId == 0 || seconds <= 0.0f) {
+        _duelistFeintTargetId = 0;
+        _duelistFeintSeconds = 0.0f;
+        return;
+    }
+    _duelistFeintTargetId = targetId;
+    _duelistFeintSeconds = seconds;
+}
+
+bool Creature::duelistFeintActiveFor(const Object *opponent) const {
+    return opponent &&
+           !isDead() &&
+           _duelistFeintTargetId == opponent->id() &&
+           _duelistFeintSeconds > 0.0f &&
+           isSingleWeaponWield() &&
+           hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatStyleDuelist));
+}
+
+bool Creature::consumeDuelistFeintFor(const Object *opponent) const {
+    if (!duelistFeintActiveFor(opponent)) {
+        return false;
+    }
+    _duelistFeintTargetId = 0;
+    _duelistFeintSeconds = 0.0f;
+    return true;
+}
+
+bool Creature::tryConsumeDuelistReroll() const {
+    if (isDead() || isDebilitated() || _duelistRerollCooldown > 0.0f) {
+        return false;
+    }
+    _duelistRerollCooldown = sw5e::kRoundSeconds;
+    return true;
+}
+
+bool Creature::tryConsumeGwmRepeat() {
+    if (isDead() || isDebilitated() || _gwmRepeatCooldown > 0.0f) {
+        return false;
+    }
+    _gwmRepeatCooldown = sw5e::kRoundSeconds;
+    return true;
+}
+
+void Creature::validateStyleStateForEquipment() {
+    if (!isSingleWeaponWield()) {
+        _duelistFeintTargetId = 0;
+        _duelistFeintSeconds = 0.0f;
+    }
+    if (_styleMarkKind == sw5e::StyleMarkKind::Defense && !isWearingMediumOrHeavyArmor()) {
+        clearStyleMark();
+    } else if (_styleMarkKind == sw5e::StyleMarkKind::Equilibrium && !isWearingLightOrNoArmor()) {
+        clearStyleMark();
+    }
+}
+
+void Creature::resetCombat4State() {
+    clearStyleMark();
+    _duelistFeintTargetId = 0;
+    _duelistFeintSeconds = 0.0f;
+    _duelistRerollCooldown = 0.0f;
+    _gwmRepeatCooldown = 0.0f;
+}
+
+void Creature::setShatterpoint(sw5e::ShatterpointKind kind, uint32_t targetId, int remainingAttacks, float seconds) {
+    if (kind == sw5e::ShatterpointKind::None || targetId == 0 || seconds <= 0.0f) {
+        clearShatterpoint();
+        return;
+    }
+    _shatterpoint.kind = kind;
+    _shatterpoint.targetId = targetId;
+    _shatterpoint.targets = {ShatterpointTarget {targetId, kind, remainingAttacks}};
+    _shatterpoint.remainingAttacks = remainingAttacks;
+    _shatterpoint.seconds = seconds;
+    _shatterpoint.lingering = false;
+}
+
+void Creature::addShatterpointTarget(uint32_t targetId, sw5e::ShatterpointKind kind, int remainingAttacks) {
+    if (_shatterpoint.kind == sw5e::ShatterpointKind::None || targetId == 0 || kind == sw5e::ShatterpointKind::None) {
+        return;
+    }
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [targetId](const ShatterpointTarget &t) {
+        return t.id == targetId;
+    });
+    if (it != _shatterpoint.targets.end()) {
+        it->kind = kind;
+        it->remainingAttacks = remainingAttacks;
+    } else {
+        _shatterpoint.targets.push_back(ShatterpointTarget {targetId, kind, remainingAttacks});
+    }
+    if (_shatterpoint.targetId == 0 || _shatterpoint.targetId == targetId) {
+        _shatterpoint.targetId = targetId;
+        _shatterpoint.kind = kind;
+        _shatterpoint.remainingAttacks = remainingAttacks;
+    }
+}
+
+void Creature::clearShatterpoint() {
+    _shatterpoint = {};
+}
+
+bool Creature::hasShatterpointAdvantageOn(const Object *opponent) const {
+    if (!opponent || isDead() || _shatterpoint.kind == sw5e::ShatterpointKind::None ||
+        _shatterpoint.seconds <= 0.0f) {
+        return false;
+    }
+    const uint32_t oid = opponent->id();
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [oid](const ShatterpointTarget &t) {
+        return t.id == oid;
+    });
+    if (it == _shatterpoint.targets.end()) {
+        return false;
+    }
+    if (it->kind == sw5e::ShatterpointKind::Sense) {
+        const bool active = _shatterpoint.lingering ||
+                            (isConcentrating() && _concentration.spellId == tactical_abilities::kSenseShatterpoint);
+        return active && it->remainingAttacks > 0;
+    }
+    if (it->kind == sw5e::ShatterpointKind::RevealFull) {
+        return _shatterpoint.lingering ||
+               (isConcentrating() && _concentration.spellId == tactical_abilities::kRevealShatterpoint);
+    }
+    if (it->kind == sw5e::ShatterpointKind::RevealSaved) {
+        const bool active = _shatterpoint.lingering ||
+                            (isConcentrating() && _concentration.spellId == tactical_abilities::kRevealShatterpoint);
+        return active && it->remainingAttacks > 0;
+    }
+    return false;
+}
+
+bool Creature::hasRevealShatterpointDebuffOn(const Creature &attacker) const {
+    if (isDead() || _shatterpoint.kind == sw5e::ShatterpointKind::None ||
+        _shatterpoint.seconds <= 0.0f) {
+        return false;
+    }
+    const uint32_t aid = attacker.id();
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [aid](const ShatterpointTarget &t) {
+        return t.id == aid;
+    });
+    if (it == _shatterpoint.targets.end() || it->kind != sw5e::ShatterpointKind::RevealFull) {
+        return false;
+    }
+    return _shatterpoint.lingering ||
+           (isConcentrating() && _concentration.spellId == tactical_abilities::kRevealShatterpoint);
+}
+
+bool Creature::consumeShatterpointAttackOn(const Object *opponent) const {
+    if (!hasShatterpointAdvantageOn(opponent)) {
+        return false;
+    }
+    const uint32_t oid = opponent->id();
+    auto it = std::find_if(_shatterpoint.targets.begin(), _shatterpoint.targets.end(), [oid](const ShatterpointTarget &t) {
+        return t.id == oid;
+    });
+    if (it == _shatterpoint.targets.end()) {
+        return false;
+    }
+    if (it->kind == sw5e::ShatterpointKind::Sense ||
+        it->kind == sw5e::ShatterpointKind::RevealSaved) {
+        --it->remainingAttacks;
+        const bool erased = (it->remainingAttacks <= 0);
+        if (_shatterpoint.targetId == oid) {
+            _shatterpoint.remainingAttacks = it->remainingAttacks;
+        }
+        if (erased) {
+            _shatterpoint.targets.erase(it);
+        }
+        const bool anyRemaining = !_shatterpoint.targets.empty();
+        if (!anyRemaining) {
+            const bool wasLingering = _shatterpoint.lingering;
+            _shatterpoint = {};
+            if (!wasLingering) {
+                const_cast<Creature *>(this)->endConcentration(nullptr);
+            }
+        } else if (_shatterpoint.targetId == oid && erased) {
+            const auto &front = _shatterpoint.targets.front();
+            _shatterpoint.targetId = front.id;
+            _shatterpoint.kind = front.kind;
+            _shatterpoint.remainingAttacks = front.remainingAttacks;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool Creature::hasBeaconOfHope() const {
+    return !isDead() && hasActiveSpellEffect(*this, tactical_abilities::kBeaconOfHope);
+}
+
+void Creature::resetForce2State() {
+    clearShatterpoint();
+    if (_concentration.spellId == tactical_abilities::kSenseShatterpoint ||
+        _concentration.spellId == tactical_abilities::kRevealShatterpoint ||
+        _concentration.spellId == tactical_abilities::kBeaconOfHope) {
+        endConcentration(nullptr);
+    }
+    tactical_abilities::removeEffectsBySpellId(*this, tactical_abilities::kBeaconOfHope);
+}
+
+void Creature::setArmedEmpowerMask(uint8_t mask, bool broadcast) {
+    if (mask == _armedEmpowerMask) {
+        return;
+    }
+    _armedEmpowerMask = mask;
+    if (broadcast) {
+        if (auto *coop = _game.coop(); coop && coop->isHost()) {
+            coop->hostBroadcastEmpowerMask(*this);
+        }
+    }
+}
+
+bool Creature::toggleEmpowerOption(empower::Option opt, bool bypassOwnership) {
+    if (_dead || isDebilitated()) {
+        return false;
+    }
+    if (!bypassOwnership && !_attributes.hasFeat(empower::featForOption(opt))) {
+        return false;
+    }
+    const uint8_t next = empower::toggleMask(_armedEmpowerMask, opt);
+    const bool armedNow = (next & empower::bit(opt)) != 0;
+    setArmedEmpowerMask(next, true);
+    _game.floatingText().addMessage(
+        *this,
+        std::string(empower::optionName(opt)) + (armedNow ? " ARMED" : " OFF"));
+    return true;
+}
+
+void Creature::disarmEmpowerMask(uint8_t mask) {
+    if (mask == 0) {
+        return;
+    }
+    setArmedEmpowerMask(static_cast<uint8_t>(_armedEmpowerMask & ~mask), true);
+}
+
+uint32_t Creature::beginEmpowerCast(int32_t spellId, uint8_t appliedMask, uint32_t primaryTargetId) {
+    if (_nextEmpowerCastSerial == 0 || _nextEmpowerCastSerial > 1000000000u) {
+        _nextEmpowerCastSerial = 1;
+    }
+    const uint32_t serial = _nextEmpowerCastSerial++;
+    if (_nextEmpowerCastSerial > 1000000000u) {
+        _nextEmpowerCastSerial = 1;
+    }
+    ActiveEmpowerCast rec;
+    rec.serial = serial;
+    rec.spellId = spellId;
+    rec.appliedMask = appliedMask;
+    rec.primaryTargetId = primaryTargetId;
+    if (_activeEmpowerCasts.size() >= 16) {
+        _activeEmpowerCasts.erase(_activeEmpowerCasts.begin());
+    }
+    _activeEmpowerCasts.push_back(rec);
+    return serial;
+}
+
+bool Creature::isEmpowerExtendedCast(uint32_t castSerial, int32_t spellId) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial && (spellId < 0 || it->spellId == spellId)) {
+            return (it->appliedMask & empower::bit(empower::Option::Extended)) != 0;
+        }
+    }
+    return false;
+}
+
+void Creature::markEmpowerExtendedApplied(uint32_t castSerial) {
+    if (castSerial == 0) {
+        return;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial) {
+            it->extendedApplied = true;
+            return;
+        }
+    }
+}
+
+bool Creature::wasEmpowerExtendedApplied(uint32_t castSerial) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial) {
+            return it->extendedApplied;
+        }
+    }
+    return false;
+}
+
+bool Creature::tryConsumeHeightenedDisadvantage(uint32_t castSerial, int32_t spellId, uint32_t) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial && (spellId < 0 || it->spellId == spellId)) {
+            if ((it->appliedMask & empower::bit(empower::Option::Heightened)) != 0 &&
+                !it->heightenedConsumed) {
+                it->heightenedConsumed = true;
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool Creature::tryConsumeSeekingReroll(uint32_t castSerial, int32_t spellId) const {
+    if (castSerial == 0) {
+        return false;
+    }
+    for (auto it = _activeEmpowerCasts.rbegin(); it != _activeEmpowerCasts.rend(); ++it) {
+        if (it->serial == castSerial && (spellId < 0 || it->spellId == spellId)) {
+            if ((it->appliedMask & empower::bit(empower::Option::Seeking)) != 0 &&
+                !it->seekingConsumed) {
+                it->seekingConsumed = true;
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool Creature::resolveSpellAttackRoll(
+    const Creature &target,
+    int attackBonus,
+    uint32_t castSerial,
+    int32_t spellId) const {
+    const int defense = target.getDefense(this, 0);
+    const sw5e::Edge edge = edgeFor(sw5e::RollKind::Attack, &target);
+    const auto d20 = rollD20ForCombat(edge);
+    const bool initialHit = (d20.kept == 20) || (d20.kept != 1 && (d20.kept + attackBonus) >= defense);
+    const bool hostileAttack = !plotFlag() && !target.plotFlag();
+    auto hooked = applyRollHooks(
+        sw5e::RollKind::Attack,
+        d20,
+        &target,
+        0,
+        attackBonus,
+        defense,
+        initialHit,
+        false,
+        hostileAttack,
+        true);
+    int effectiveBonus = attackBonus + hooked.bonus;
+    bool hits = (hooked.roll.kept == 20) || (hooked.roll.kept != 1 && (hooked.roll.kept + effectiveBonus) >= defense);
+    if (hooked.turnedOutcome) {
+        hits = !hits;
+    }
+    if (!hits &&
+        (!hooked.hookApplied || hooked.action == sw5e::RollHookAction::AddBonus) &&
+        castSerial != 0 &&
+        tryConsumeSeekingReroll(castSerial, spellId)) {
+        sw5e::RollHookContext ctx;
+        ctx.kind = sw5e::RollKind::Attack;
+        ctx.roller = this;
+        ctx.opponent = &target;
+        ctx.d20 = hooked.roll.kept;
+        ctx.modifier = effectiveBonus;
+        ctx.targetNumber = defense;
+        ctx.currentlyPassing = false;
+        ctx.hostileRoll = hostileAttack;
+        std::vector<sw5e::RegisteredRollHook> seekingHook {
+            sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Seeking"};
+            }}};
+        auto seekingRes = sw5e::applyRollHooks(seekingHook, hooked.roll, ctx);
+        seekingRes.bonus += hooked.bonus;
+        hits = (seekingRes.roll.kept == 20) ||
+               (seekingRes.roll.kept != 1 && (seekingRes.roll.kept + effectiveBonus) >= defense);
+        _game.floatingText().addMessage(*this, "SEEKING!");
+        if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                this,
+                &target,
+                name() + " re-rolls missed Force attack via Seeking (" +
+                    sw5e::describeD20WithHook(seekingRes) + (hits ? " -> HIT)" : " -> MISS)"));
+        }
+    }
+    return hits;
+}
+
+void Creature::resetForce4State() {
+    setArmedEmpowerMask(0, true);
+    _activeEmpowerCasts.clear();
+}
+
+bool Creature::hasAuraOfConviction() const {
+    return !isDead() && hasActiveSpellEffect(*this, tactical_abilities::kAuraConvictionTag);
+}
+
+int Creature::auraHatredBonus() const {
+    if (isDead()) {
+        return 0;
+    }
+    int best = 0;
+    for (const auto &applied : _effects) {
+        if (applied.spellId == static_cast<uint32_t>(tactical_abilities::kAuraHatredTag) &&
+            applied.id != kUnassignedEffectId &&
+            applied.hasLiveRuntimeSource()) {
+            best = std::max(best, applied.integerParameter(1));
+        }
+    }
+    return best;
+}
+
+int Creature::auraPresenceBonus() const {
+    if (isDead()) {
+        return 0;
+    }
+    int best = 0;
+    for (const auto &applied : _effects) {
+        if (applied.spellId == static_cast<uint32_t>(tactical_abilities::kAuraPresenceTag) &&
+            applied.id != kUnassignedEffectId &&
+            applied.hasLiveRuntimeSource()) {
+            best = std::max(best, applied.integerParameter(1));
+        }
+    }
+    return best;
+}
+
+bool Creature::hasAuraOfWarding() const {
+    return !isDead() && hasActiveSpellEffect(*this, tactical_abilities::kAuraWardingTag);
+}
+
+bool Creature::hasActiveGuardianAura() const {
+    if (isDead() || _replicaDowned) {
+        return false;
+    }
+    if (auto *coop = _game.coop(); coop && coop->isDedicatedHostDummy(*this)) {
+        return false;
+    }
+    return tactical_abilities::guardianLineLevel(_attributes) >= 3 &&
+           tactical_abilities::hasAnyGuardianAura(_attributes);
+}
+
+int Creature::tryConsumeAuraHatredBonus() const {
+    if (_hatredAuraCooldown > 0.0f) {
+        return 0;
+    }
+    int bonus = auraHatredBonus();
+    if (bonus <= 0) {
+        return 0;
+    }
+    _hatredAuraCooldown = sw5e::kRoundSeconds;
+    return bonus;
+}
+
+int Creature::consumeConquestAuraDelta(int rawDamage) const {
+    if (rawDamage <= 0) {
+        return 0;
+    }
+    if (_conquestAuraCooldown <= 0.0f) {
+        _conquestAuraCooldown = sw5e::kRoundSeconds;
+        _conquestAuraMaxDmgThisRound = rawDamage;
+        return rawDamage;
+    }
+    if (rawDamage <= _conquestAuraMaxDmgThisRound) {
+        return 0;
+    }
+    int delta = rawDamage - _conquestAuraMaxDmgThisRound;
+    _conquestAuraMaxDmgThisRound = rawDamage;
+    return delta;
+}
+
+void Creature::recordSpellSaveHalved(uint32_t spellId) const {
+    if (spellId == std::numeric_limits<uint32_t>::max()) {
+        return;
+    }
+    _lastSpellSaveHalvedId = spellId;
+    _lastSpellSaveHalvedTick = _game.tickCount();
+}
+
+bool Creature::consumeSpellSaveHalved(uint32_t spellId) const {
+    if (spellId == std::numeric_limits<uint32_t>::max() || _lastSpellSaveHalvedId != spellId) {
+        return false;
+    }
+    const uint64_t nowTick = _game.tickCount();
+    const uint64_t maxAgeTicks = static_cast<uint64_t>(std::max(1, _game.tickRate()));
+    if (nowTick < _lastSpellSaveHalvedTick || (nowTick - _lastSpellSaveHalvedTick) > maxAgeTicks) {
+        return false;
+    }
+    return true;
+}
+
+void Creature::clearSpellSaveHalved(uint32_t spellId) const {
+    if (_lastSpellSaveHalvedId == spellId) {
+        _lastSpellSaveHalvedId = std::numeric_limits<uint32_t>::max();
+        _lastSpellSaveHalvedTick = 0;
+    }
+}
+
+void Creature::forceGuardianAuraPulse() {
+    _guardianAuraTimer = sw5e::kRoundSeconds;
+    tactical_abilities::updateGuardianAurasForCreature(_game, *this);
+}
+
+void Creature::resetForce3State() {
+    _guardianGuardTargetId = 0;
+    _guardianAuraTimer = 0.0f;
+    _hatredAuraCooldown = 0.0f;
+    _protectionRedirectCooldown = 0.0f;
+    _conquestAuraCooldown = 0.0f;
+    _conquestAuraMaxDmgThisRound = 0;
+    _lastSpellSaveHalvedId = std::numeric_limits<uint32_t>::max();
+    _lastSpellSaveHalvedTick = 0;
+    tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+    for (int32_t tag : {tactical_abilities::kAuraConvictionTag,
+                        tactical_abilities::kAuraHatredTag,
+                        tactical_abilities::kAuraPresenceTag,
+                        tactical_abilities::kAuraVigorTag,
+                        tactical_abilities::kAuraWardingTag}) {
+        tactical_abilities::removeEffectsBySpellId(*this, tag);
+    }
+}
+
+int Creature::superiorityMartialLevel() const {
+    return tactical_abilities::martialClassLevel(_attributes);
+}
+
+int Creature::maneuverAbilityModifier(bool physical) const {
+    if (physical) {
+        return std::max({getEffectiveAbilityModifier(Ability::Strength),
+                         getEffectiveAbilityModifier(Ability::Dexterity),
+                         getEffectiveAbilityModifier(Ability::Constitution)});
+    }
+    return std::max({getEffectiveAbilityModifier(Ability::Intelligence),
+                     getEffectiveAbilityModifier(Ability::Wisdom),
+                     getEffectiveAbilityModifier(Ability::Charisma)});
+}
+
+int Creature::maneuverSaveDC(bool physical) const {
+    return 10 + _attributes.getAggregateLevel() / 2 + maneuverAbilityModifier(physical);
+}
+
+void Creature::armManeuver(int spellId, float seconds) {
+    if (spellId <= 0 || seconds <= 0.0f) {
+        _armedManeuverSpellId = 0;
+        _armedManeuverSeconds = 0.0f;
+        return;
+    }
+    _armedManeuverSpellId = spellId;
+    _armedManeuverSeconds = seconds;
+}
+
+int Creature::consumeArmedManeuver() {
+    if (_armedManeuverSeconds <= 0.0f || _armedManeuverSpellId <= 0) {
+        _armedManeuverSpellId = 0;
+        _armedManeuverSeconds = 0.0f;
+        return 0;
+    }
+    int id = _armedManeuverSpellId;
+    _armedManeuverSpellId = 0;
+    _armedManeuverSeconds = 0.0f;
+    return id;
+}
+
+void Creature::setReactionManeuverReady(int spellId) {
+    if (spellId <= 0) {
+        clearReactionManeuver();
+        return;
+    }
+    _reactionManeuverSpellId = spellId;
+}
+
+void Creature::clearReactionManeuver() {
+    _reactionManeuverSpellId = 0;
+}
+
+void Creature::markDistracted(uint32_t byCreatureId, float seconds) {
+    if (byCreatureId == 0 || seconds <= 0.0f) {
+        return;
+    }
+    _distractedById = byCreatureId;
+    _distractedSeconds = std::max(_distractedSeconds, seconds);
+}
+
+bool Creature::isDistractedFor(const Creature &attacker) const {
+    if (_distractedSeconds <= 0.0f || _distractedById == 0) {
+        return false;
+    }
+    if (attacker.id() == _id || attacker.id() == _distractedById) {
+        return false;
+    }
+    if (auto distractor = _game.getObjectById<Creature>(_distractedById)) {
+        if (_services.game.reputes.getIsEnemy(attacker, *distractor)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Creature::consumeDistractedFor(const Creature &attacker) const {
+    if (!isDistractedFor(attacker)) {
+        return false;
+    }
+    _distractedById = 0;
+    _distractedSeconds = 0.0f;
+    return true;
+}
+
+void Creature::recordLandedManeuver(int spellId, uint32_t targetId) {
+    if (spellId <= 0 || targetId == 0) {
+        _lastLandedManeuverSpellId = 0;
+        _lastLandedManeuverTargetId = 0;
+        _lastLandedManeuverTtl = 0.0f;
+        return;
+    }
+    _lastLandedManeuverSpellId = spellId;
+    _lastLandedManeuverTargetId = targetId;
+    _lastLandedManeuverTtl = 2.0f;
+}
+
+int Creature::tryApplyParryReaction(int incomingDamage, const Object *attacker) {
+    if (incomingDamage <= 0 || !isReactionManeuverReady(tactical_abilities::kParryManeuver)) {
+        return incomingDamage;
+    }
+    if (attacker && (attacker->id() == _id || attacker->plotFlag())) {
+        return incomingDamage;
+    }
+    if (!reactionReady()) {
+        return incomingDamage;
+    }
+    const auto *pool = chargePool(sw5e::kSuperiorityPoolId);
+    if (!pool || pool->current < 1) {
+        return incomingDamage;
+    }
+    int martial = superiorityMartialLevel();
+    if (sw5e::superiorityDieCount(martial) <= 0) {
+        return incomingDamage;
+    }
+    if (!tryConsumeReaction(attacker, false)) {
+        return incomingDamage;
+    }
+    spendCharge(sw5e::kSuperiorityPoolId, 1);
+    clearReactionManeuver();
+
+    int dieRoll = sw5e::rollSuperiorityDie(martial);
+    int abilityMod = maneuverAbilityModifier(true);
+    int rawReduction = std::max(0, dieRoll + abilityMod);
+    int reduced = std::min(incomingDamage, rawReduction);
+    int remaining = std::max(0, incomingDamage - reduced);
+
+    _game.floatingText().addMessage(*this, "PARRY -" + std::to_string(reduced));
+    if (auto *coop = _game.coop(); coop && coop->isHost()) {
+        const auto *updated = chargePool(sw5e::kSuperiorityPoolId);
+        int left = updated ? updated->current : 0;
+        int cap = updated ? updated->max : 0;
+        coop->hostSendCombatLog(
+            this,
+            attacker,
+            name() + " Parries (-" + std::to_string(reduced) + " dmg, roll " +
+                std::to_string(dieRoll) + "/d" + std::to_string(sw5e::superiorityDieSides(martial)) +
+                (abilityMod >= 0 ? "+" : "") + std::to_string(abilityMod) +
+                " [" + std::to_string(left) + "/" + std::to_string(cap) + " dice])");
+    }
+    return remaining;
 }
 
 std::vector<sw5e::ChargePool> Creature::chargePoolsFromSave(const resource::Gff &gff) {
@@ -8148,6 +10860,7 @@ const sw5e::ChargePool *Creature::chargePool(const std::string &id) const {
 }
 
 void Creature::updateTacticalAbilityTimers(float dt) {
+    updateConcentrationState();
     float step = std::max(0.0f, dt);
     if (step <= 0.0f) {
         return;
@@ -8158,15 +10871,169 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     if (_reactionCooldown > 0.0f) {
         _reactionCooldown = std::max(0.0f, _reactionCooldown - step);
     }
+    if (_luckLockoutSeconds > 0.0f) {
+        _luckLockoutSeconds = std::max(0.0f, _luckLockoutSeconds - step);
+    }
+    if (_critKillBonusAttackCooldown > 0.0f) {
+        _critKillBonusAttackCooldown = std::max(0.0f, _critKillBonusAttackCooldown - step);
+    }
+    if (_hatredAuraCooldown > 0.0f) {
+        _hatredAuraCooldown = std::max(0.0f, _hatredAuraCooldown - step);
+    }
+    if (_protectionRedirectCooldown > 0.0f) {
+        _protectionRedirectCooldown = std::max(0.0f, _protectionRedirectCooldown - step);
+    }
+    if (_conquestAuraCooldown > 0.0f) {
+        _conquestAuraCooldown = std::max(0.0f, _conquestAuraCooldown - step);
+        if (_conquestAuraCooldown <= 0.0f) {
+            _conquestAuraMaxDmgThisRound = 0;
+        }
+    }
+    if (_duelistRerollCooldown > 0.0f) {
+        _duelistRerollCooldown = std::max(0.0f, _duelistRerollCooldown - step);
+    }
+    if (_gwmRepeatCooldown > 0.0f) {
+        _gwmRepeatCooldown = std::max(0.0f, _gwmRepeatCooldown - step);
+    }
+    if (_foeSlayerCooldown > 0.0f) {
+        _foeSlayerCooldown = std::max(0.0f, _foeSlayerCooldown - step);
+    }
     if (_shockedSeconds > 0.0f) {
         _shockedSeconds = std::max(0.0f, _shockedSeconds - step);
         if (_shockedSeconds <= 0.0f) {
             _attackRoundForfeit = false; // a debt does not outlive the condition
         }
     }
-    // COMBAT-2 short rest: only creatures with a pool keep the count, and the
-    // hostile scan runs once a second.
-    if (!_chargePools.empty() && !isDead()) {
+    if (_recentMoveBlockSeconds > 0.0f) {
+        _recentMoveBlockSeconds = std::max(0.0f, _recentMoveBlockSeconds - step);
+    }
+    if (_healBlockSeconds > 0.0f) {
+        _healBlockSeconds = std::max(0.0f, _healBlockSeconds - step);
+    }
+    if (_destinyWindowSeconds > 0.0f) {
+        _destinyWindowSeconds = std::max(0.0f, _destinyWindowSeconds - step);
+    }
+    if (_destinyFinalCooldownSeconds > 0.0f) {
+        _destinyFinalCooldownSeconds = std::max(0.0f, _destinyFinalCooldownSeconds - step);
+    }
+    if (isDead()) {
+        _commanderAttackForfeit = false;
+        clearStyleMark();
+        clearShatterpoint();
+        resetCombat6State();
+        _destinySelfAdvantageSeconds = 0.0f;
+        _destinyDisadvantageSeconds = 0.0f;
+        _destinyGuardTargetId = 0;
+        _destinyGuardSeconds = 0.0f;
+        _duelistFeintTargetId = 0;
+        _duelistFeintSeconds = 0.0f;
+        _armedManeuverSpellId = 0;
+        _armedManeuverSeconds = 0.0f;
+        _reactionManeuverSpellId = 0;
+        _distractedById = 0;
+        _distractedSeconds = 0.0f;
+        _lastLandedManeuverSpellId = 0;
+        _lastLandedManeuverTargetId = 0;
+        _lastLandedManeuverTtl = 0.0f;
+        if (_guardianAuraProjected) {
+            tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+        }
+    } else {
+        if (_guardianAuraProjected && !hasActiveGuardianAura()) {
+            tactical_abilities::clearProjectedGuardianAuras(_game, *this);
+            _guardianAuraTimer = 0.0f;
+        } else {
+            _guardianAuraTimer -= step;
+            if (_guardianAuraTimer <= 0.0f) {
+                _guardianAuraTimer = sw5e::kRoundSeconds;
+                if (hasActiveGuardianAura()) {
+                    tactical_abilities::updateGuardianAurasForCreature(_game, *this);
+                }
+            }
+        }
+        if (_armedManeuverSeconds > 0.0f) {
+            _armedManeuverSeconds = std::max(0.0f, _armedManeuverSeconds - step);
+            if (_armedManeuverSeconds <= 0.0f) {
+                _armedManeuverSpellId = 0;
+            }
+        }
+        if (_distractedSeconds > 0.0f) {
+            _distractedSeconds = std::max(0.0f, _distractedSeconds - step);
+            if (_distractedSeconds <= 0.0f) {
+                _distractedById = 0;
+            }
+        }
+        if (_lastLandedManeuverTtl > 0.0f) {
+            _lastLandedManeuverTtl = std::max(0.0f, _lastLandedManeuverTtl - step);
+            if (_lastLandedManeuverTtl <= 0.0f) {
+                _lastLandedManeuverSpellId = 0;
+                _lastLandedManeuverTargetId = 0;
+            }
+        }
+        if (_styleMarkSeconds > 0.0f) {
+            _styleMarkSeconds = std::max(0.0f, _styleMarkSeconds - step);
+            if (_styleMarkSeconds <= 0.0f) {
+                clearStyleMark();
+            }
+        }
+        if (_duelistFeintSeconds > 0.0f) {
+            _duelistFeintSeconds = std::max(0.0f, _duelistFeintSeconds - step);
+            if (_duelistFeintSeconds <= 0.0f) {
+                _duelistFeintTargetId = 0;
+            }
+        }
+        if (_shatterpoint.kind != sw5e::ShatterpointKind::None) {
+            _shatterpoint.seconds = std::max(0.0f, _shatterpoint.seconds - step);
+            if (_shatterpoint.seconds <= 0.0f || (!isConcentrating() && !_shatterpoint.lingering)) {
+                clearShatterpoint();
+            }
+        }
+        if (_nextIncomingAttackAdvantageSeconds > 0.0f) {
+            _nextIncomingAttackAdvantageSeconds = std::max(0.0f, _nextIncomingAttackAdvantageSeconds - step);
+        }
+        if (_nextAttackDisadvantageSeconds > 0.0f) {
+            _nextAttackDisadvantageSeconds = std::max(0.0f, _nextAttackDisadvantageSeconds - step);
+        }
+        if (_steadyAimAdvSeconds > 0.0f) {
+            _steadyAimAdvSeconds = std::max(0.0f, _steadyAimAdvSeconds - step);
+        }
+        if (_steadyAimRootSeconds > 0.0f) {
+            _steadyAimRootSeconds = std::max(0.0f, _steadyAimRootSeconds - step);
+        }
+        if (_destinySelfAdvantageSeconds > 0.0f) {
+            _destinySelfAdvantageSeconds = std::max(0.0f, _destinySelfAdvantageSeconds - step);
+        }
+        if (_destinyDisadvantageSeconds > 0.0f) {
+            _destinyDisadvantageSeconds = std::max(0.0f, _destinyDisadvantageSeconds - step);
+        }
+        if (_destinyGuardSeconds > 0.0f) {
+            _destinyGuardSeconds = std::max(0.0f, _destinyGuardSeconds - step);
+            if (_destinyGuardSeconds <= 0.0f) {
+                _destinyGuardTargetId = 0;
+            }
+        }
+    }
+    // COMBAT-2 / GEAR-3 short rest: track creatures with a charge pool or any
+    // unattuned crafted item; the hostile scan runs once a second.
+    bool trackShortRest = !_chargePools.empty();
+    if (!trackShortRest) {
+        for (const auto &[slot, eq] : _equipment) {
+            (void)slot;
+            if (eq && eq->isUnattuned()) {
+                trackShortRest = true;
+                break;
+            }
+        }
+        if (!trackShortRest) {
+            for (const auto &it : _items) {
+                if (it && it->isUnattuned()) {
+                    trackShortRest = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (trackShortRest && !isDead()) {
         _shortRestScan -= step;
         if (_shortRestScan <= 0.0f) {
             _shortRestScan = 1.0f;
@@ -8175,6 +11042,8 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         if (sw5e::advanceShortRest(_shortRestSeconds, step, _shortRestQuiet && !isInCombat())) {
             onRested(sw5e::RestKind::Short);
         }
+    } else if (!trackShortRest && _shortRestSeconds > 0.0f) {
+        _shortRestSeconds = 0.0f;
     }
     for (auto it = _abilityCooldowns.begin(); it != _abilityCooldowns.end();) {
         it->second -= step;
@@ -8203,6 +11072,15 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         if (_bossTauntWindowTimer <= 0.0f) {
             _bossTauntWindowTimer = 0.0f;
             _bossTauntCount = 0;
+        }
+    }
+    for (size_t i = 0; i < _ccWindowTimer.size(); ++i) {
+        if (_ccWindowTimer[i] > 0.0f) {
+            _ccWindowTimer[i] -= step;
+            if (_ccWindowTimer[i] <= 0.0f) {
+                _ccWindowTimer[i] = 0.0f;
+                _ccRecentCount[i] = 0;
+            }
         }
     }
     if (_tutaminisTimer > 0.0f) {
@@ -8290,6 +11168,7 @@ void Creature::updateForceBlades(float dt) {
         }
         auto dmg = std::make_shared<DamageEffect>(bladeDmg, DamageType::Blaster, DamagePower::Normal);
         dmg->setSaveFacingCreator(casterPtr);
+        dmg->setSaveFacingSpellId(tactical_abilities::kForceLightsabers);
         foe->applyEffect(dmg, DurationType::Instant);
         hitvisuals::presentOn(_game, _services, hitvisuals::kSparksMelee, *foe);
         if (++struck >= _forceBladesCount) {

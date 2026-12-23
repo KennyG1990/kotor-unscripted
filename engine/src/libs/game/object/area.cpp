@@ -19,6 +19,8 @@
 #include "reone/game/object/area.h"
 
 #include "reone/game/coopsession.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 #include <algorithm>
 #include <array>
@@ -1312,6 +1314,11 @@ void Area::doDestroyObject(uint32_t objectId, bool destroyRuntimeObject) {
             creature->notifyEncounterGone(false);
         }
     }
+    if (auto creature = dyn_cast<Creature>(object)) {
+        if (creature->guardianAuraProjected() || creature->guardianGuardTargetId() != 0) {
+            tactical_abilities::clearProjectedGuardianAuras(_game, *creature);
+        }
+    }
     detachObjectRuntime(object);
     if (destroyRuntimeObject) {
         _game.destroyRuntimeObjectGraph(object);
@@ -2171,6 +2178,9 @@ bool Area::moveCreature(const std::shared_ptr<Creature> &creature, const glm::ve
     creature->setRoom(userRoom);
     creature->setPosition(glm::vec3(dest.x, dest.y, collision.intersection.z));
     creature->setWalkmeshMaterial(collision.material);
+    if (glm::distance2(glm::vec2(origin), glm::vec2(dest)) > 1e-6f) {
+        creature->recordVoluntaryMovement();
+    }
 
     if (creature == _game.party().getLeader()) {
         onPartyLeaderMoved(userRoom != prevRoom);
@@ -3156,7 +3166,8 @@ bool Area::runStealthCheck(const Creature &observer, const Creature &target, Ste
     // observer rolls its own Awareness (gameplay stream, deterministic).
     auto &roll = _stealthRolls[target.id()];
     if (roll.roll == 0 || _stealthClock >= roll.expires) {
-        roll.roll = randomInt(1, 20);
+        roll.roll = target.rollD20ForCombat(sw5e::Edge::None).kept;
+        roll.secondRoll = 0;
         roll.expires = _stealthClock + stealth::kStealthRollLifetime;
     }
     stealth::AwarenessInputs inputs;
@@ -3166,8 +3177,25 @@ bool Area::runStealthCheck(const Creature &observer, const Creature &target, Ste
     glm::vec3 toTarget = target.position() - observer.position();
     inputs.targetBehind = stealth::isBehind(observer.getFacing(), toTarget.x, toTarget.y);
     inputs.observerInCombat = observer.isInCombat();
-    int awarenessRoll = randomInt(1, 20);
-    auto result = stealth::check(awarenessRoll, stealth::awarenessModifier(inputs), roll.roll,
+    int awarenessRoll = observer.rollD20ForCombat(observer.edgeFor(sw5e::RollKind::Skill)).kept;
+    auto stealthSources = target.edgeSourcesFor(sw5e::RollKind::Skill);
+    if (!observer.isDead() &&
+        observer.hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneExaltedAwareness)) &&
+        inputs.distance <= sw5e::kExaltedAwarenessRangeMeters &&
+        _game.services().game.reputes.getIsEnemy(observer, target)) {
+        stealthSources.disadvantage = true;
+    }
+    const sw5e::Edge stealthEdge = sw5e::combineEdge(stealthSources.advantage, stealthSources.disadvantage);
+    int stealthDie = roll.roll;
+    if (stealthEdge != sw5e::Edge::None) {
+        if (roll.secondRoll == 0) {
+            roll.secondRoll = target.rollD20ForCombat(sw5e::Edge::None).kept;
+        }
+        stealthDie = stealthEdge == sw5e::Edge::Advantage
+                         ? std::max(roll.roll, roll.secondRoll)
+                         : std::min(roll.roll, roll.secondRoll);
+    }
+    auto result = stealth::check(awarenessRoll, stealth::awarenessModifier(inputs), stealthDie,
                                  target.getSkillValue(SkillType::Stealth));
     debug(str(boost::format("Stealth check: %s vs %s: awareness %d vs stealth %d -> %s") % observer.tag() %
               target.tag() % result.awarenessTotal % result.stealthTotal %

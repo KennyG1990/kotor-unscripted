@@ -84,10 +84,22 @@ class FakeDedicatedHost:
 
     def cmd(self, command):
         self.commands.append(command)
+        if command == 'dedicated shutdown':
+            return dict(ok=True, output=['{"ok":true,"shuttingDown":true}'])
+        if command == 'dedicated save':
+            self.request_id = getattr(self, 'request_id', 0) + 1
+            return dict(ok=True, output=[json.dumps(dict(ok=True, saving=True, slot=getattr(self, 'save_slot', 1000), requestId=self.request_id))])
         parts = command.split()
         verb = parts[0] if parts else ''
         if verb == 'coopsandbox' and len(parts) >= 2:
             op = parts[1].lower()
+            if op in ('stage_restart', 'cancel_restart'):
+                pending = op == 'stage_restart'
+                if (pending and getattr(self, 'prepared', None)) or (
+                        not pending and getattr(self, 'prepared', None) not in (None, parts[2])):
+                    return dict(ok=False)
+                self.prepared = parts[2] if pending else None
+                return dict(ok=True, output=[json.dumps(dict(ok=True, attempt=parts[2], restartPending=pending))])
             if op == 'init_host':
                 return dict(ok=True, output=[json.dumps(dict(ok=True, module=self.module, leader=1, neutralized=0))])
             if op == 'spawn':
@@ -110,8 +122,10 @@ class FakeDedicatedHost:
                 c = self._find_client(who)
                 if c:
                     c['guest']['xp'] = int(c['guest'].get('xp') or 0) + max(0, xp_d)
-                    c['guest']['credits'] = int(c['guest'].get('credits') or 0) + cr_d
-                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=who, xp=xp_d, credits=(c['guest']['credits'] if c else cr_d), items=added))])
+                    c['guest']['credits'] = min(10000000, max(0, int(c['guest'].get('credits') or 0) + cr_d))
+                recipient = (c.get('name') or (c.get('guest') or {}).get('name')) if c else who
+                return dict(ok=True, output=[json.dumps(dict(ok=True, guest=recipient, xp=(c['guest']['xp'] if c else xp_d),
+                            credits=(c['guest']['credits'] if c else cr_d), items=added, skipped=[]))])
             if op == 'move':
                 who = parts[2]
                 pos = [float(parts[3]), float(parts[4]), float(parts[5])]
@@ -128,7 +142,32 @@ class FakeDedicatedHost:
                         except ValueError:
                             pass
                 return dict(ok=True, output=[json.dumps(dict(ok=True, id=(c['guest']['id'] if c else 0)))])
-            if op in ('set_alignment', 'party', 'pvp', 'npc_order'):
+            if op == 'rest':
+                who = parts[2]
+                c = self._find_client(who)
+                if c:
+                    mhp = int(c['guest'].get('maxHp') or c['guest'].get('maxhp') or 100)
+                    c['guest']['hp'] = mhp
+                    mfp = int(c['guest'].get('maxFp') or c['guest'].get('maxfp') or 40)
+                    c['guest']['fp'] = mfp
+                return dict(ok=True, output=[json.dumps(dict(ok=True, rested=True, long_rests=1, short_rests=0))])
+            if op == 'party' and parts[2] in ('set', 'clear') or op == 'pvp' and parts[2] == 'peace':
+                target = self._find_client(parts[-1])
+                if not target:
+                    payload = dict(ok=False)
+                elif op == 'pvp':
+                    payload = dict(ok=True, cleared=target['name'])
+                elif parts[2] == 'set':
+                    payload = dict(ok=True, party_id=int(parts[3]), members=[target['name']])
+                else:
+                    payload = dict(ok=True, party_id=0, player=target['name'])
+                return dict(ok=True, output=[json.dumps(payload)])
+            if op == 'set_alignment':
+                target = self._find_client(parts[2])
+                payload = (dict(ok=True, player=target['name'], good_evil=int(parts[3]))
+                           if target else dict(ok=False))
+                return dict(ok=True, output=[json.dumps(payload)])
+            if op in ('party', 'pvp', 'npc_order'):
                 return dict(ok=True, output=[json.dumps(dict(ok=True, op=op, args=parts[2:]))])
             if op == 'phase':
                 sub = parts[2].lower() if len(parts) >= 3 else 'status'
@@ -139,8 +178,11 @@ class FakeDedicatedHost:
                     self.expected_phases[parts[3]] = int(parts[4])
                     return dict(ok=True, output=[json.dumps(dict(ok=True, player=parts[3], phase_id=int(parts[4])))])
                 if sub == 'set' and len(parts) >= 5:
+                    target = self._find_client(parts[3])
+                    if not target:
+                        raise RuntimeError('no such player')
                     self.phases[parts[3]] = int(parts[4])
-                    return dict(ok=True, output=[json.dumps(dict(ok=True, player=parts[3], phase_id=int(parts[4])))])
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, player=target['name'], phase_id=int(parts[4])))])
                 if sub == 'clear_all':
                     self.phase_isolate = False
                     self.expected_phases.clear()
@@ -394,6 +436,8 @@ class FakeDedicatedHost:
         return dict(ok=True, output=[])
 
     def state(self, command='netstatus'):
+        if command == 'dedicated status':
+            return dict(state='running', saveSlot=getattr(self, 'save_slot', 1000), manualSave=dict(id=self.request_id, result='durable'))
         if command == 'netstatus':
             return dict(clients=list(self.clients), legends=list(self.legends))
         if command.startswith('dumpstate'):
@@ -911,6 +955,11 @@ class MultiShardClusterAndMedbayTests(unittest.TestCase):
             self.assertEqual(ebo_port, cluster.shards['ebo_m12aa']['port'])
             self.assertIn(('8', f':{ebo_port}'), hosts['danm13'].redirects)
 
+            # Both clients have to arrive before this is an idle shard.
+            hosts['ebo_m12aa'].clients[0]['welcomed'] = True
+            hosts['ebo_m12aa'].clients.append(dict(id=2, welcomed=True, name='Vex', guest=dict(id=211, name='Vex')))
+            cluster.step_all(now=t0 + 4.0)
+            self.assertFalse(cluster._expected_shard_for_player)
             # Empty non-gateway shard hibernates cleanly once grace + idle_shard_ttl_sec elapse
             hosts['ebo_m12aa'].clients.clear()
             t_ebo = cluster.shards['ebo_m12aa']['booted_at']
@@ -1014,67 +1063,80 @@ class MultiShardClusterAndMedbayTests(unittest.TestCase):
             host = FakeDedicatedHost(module='danm14aa')
             router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='')
             daemon = sbx_srv.SandboxServerDaemon(root, host, root / 'srv', cfg, ai_router=router, seed=5)
-            daemon.initialize_world()
+            try:
+                daemon.initialize_world()
 
-            # 1. Partial camp kill (1 of 2 mobs slain): second mob stays alive, slain slot waits on camp_respawn_sec
-            camp0 = daemon.camps[0]
-            self.assertEqual(len(camp0['slots']), 2)
-            slain_slot = camp0['slots'][0]
-            victim_id = slain_slot['mob_id']
-            survivor_id = camp0['slots'][1]['mob_id']
-            for s in host.spawned:
-                if s['id'] == victim_id:
-                    s['dead'] = True
-            net = host.state('netstatus')
-            dump = host.state('dumpstate 1000')
-            daemon._update_combat_and_spawns(net, dump, 100.0)
-            self.assertIsNone(slain_slot['mob_id'])
-            self.assertIn(survivor_id, camp0['mobs'])
+                # 1. Partial camp kill (1 of 2 mobs slain): second mob stays alive, slain slot waits on camp_respawn_sec
+                camp0 = daemon.camps[0]
+                self.assertEqual(len(camp0['slots']), 2)
+                slain_slot = camp0['slots'][0]
+                victim_id = slain_slot['mob_id']
+                survivor_id = camp0['slots'][1]['mob_id']
+                for s in host.spawned:
+                    if s['id'] == victim_id:
+                        s['dead'] = True
+                net = host.state('netstatus')
+                dump = host.state('dumpstate 1000')
+                daemon._update_combat_and_spawns(net, dump, 100.0)
+                self.assertIsNone(slain_slot['mob_id'])
+                self.assertIn(survivor_id, camp0['mobs'])
 
-            # Negative check: before cooldown expires, slot stays empty
-            daemon._update_combat_and_spawns(net, dump, 110.0)
-            self.assertIsNone(slain_slot['mob_id'])
+                # Negative check: before cooldown expires, slot stays empty
+                daemon._update_combat_and_spawns(net, dump, 110.0)
+                self.assertIsNone(slain_slot['mob_id'])
 
-            # Anti-spawn-camp deferral: living player within 8m delays respawn by +10s
-            host.clients[0]['guest']['position'] = list(slain_slot['pos'])
-            daemon._update_combat_and_spawns(net, dump, 131.0)
-            self.assertIsNone(slain_slot['mob_id'])
-            self.assertEqual(slain_slot['defer_count'], 1)
+                # Anti-spawn-camp deferral: living player within 8m delays respawn by +10s
+                host.clients[0]['guest']['position'] = list(slain_slot['pos'])
+                daemon._update_combat_and_spawns(net, dump, 131.0)
+                self.assertIsNone(slain_slot['mob_id'])
+                self.assertEqual(slain_slot['defer_count'], 1)
 
-            # Once player steps well clear (> 8m) and deferred window arrives, slain slot respawns cleanly
-            host.clients[0]['guest']['position'] = [100.0, 100.0, 0.0]
-            daemon._update_combat_and_spawns(net, dump, 145.0)
-            self.assertIsNotNone(slain_slot['mob_id'])
-            self.assertNotEqual(slain_slot['mob_id'], victim_id)
+                # Once player steps well clear (> 8m) and deferred window arrives, slain slot respawns cleanly
+                host.clients[0]['guest']['position'] = [100.0, 100.0, 0.0]
+                daemon._update_combat_and_spawns(net, dump, 145.0)
+                self.assertIsNotNone(slain_slot['mob_id'])
+                self.assertNotEqual(slain_slot['mob_id'], victim_id)
 
-            # 2. Wandering patrol kill -> cooldown -> periodic respawn
-            self.assertGreaterEqual(len(daemon.patrols), 1)
-            pat0 = daemon.patrols[0]
-            old_pid = pat0['mob_id']
-            for s in host.spawned:
-                if s['id'] == old_pid:
-                    s['dead'] = True
-            dump2 = host.state('dumpstate 1000')
-            daemon._update_combat_and_spawns(net, dump2, 200.0)
-            self.assertIsNone(pat0['mob_id'])
-            daemon._update_combat_and_spawns(net, dump2, 220.0)
-            self.assertIsNone(pat0['mob_id'])
-            daemon._update_combat_and_spawns(net, dump2, 245.0)
-            self.assertIsNotNone(pat0['mob_id'])
-            self.assertNotEqual(pat0['mob_id'], old_pid)
+                # 2. Wandering patrol kill -> cooldown -> periodic respawn
+                self.assertGreaterEqual(len(daemon.patrols), 1)
+                pat0 = daemon.patrols[0]
+                old_pid = pat0['mob_id']
+                for s in host.spawned:
+                    if s['id'] == old_pid:
+                        s['dead'] = True
+                dump2 = host.state('dumpstate 1000')
+                daemon._update_combat_and_spawns(net, dump2, 200.0)
+                self.assertIsNone(pat0['mob_id'])
+                daemon._update_combat_and_spawns(net, dump2, 220.0)
+                self.assertIsNone(pat0['mob_id'])
+                daemon._update_combat_and_spawns(net, dump2, 245.0)
+                self.assertIsNotNone(pat0['mob_id'])
+                self.assertNotEqual(pat0['mob_id'], old_pid)
+            finally:
+                daemon.shutdown()
 
-            # 3. Missing/dead HQ legend & ambient NPC recovery after npc_respawn_sec
-            leg_tag = next(iter(daemon.hub_legends))
-            old_lid = daemon.hub_legends[leg_tag]['id']
-            host.legends = [x for x in host.legends if x['id'] != old_lid]
-            daemon.last_npc_check = 0.0
-            dump3 = host.state('dumpstate 1000')
-            daemon._maintain_ambient_and_hq_npcs(300.0, {x['id']: x for x in dump3['nearby']})
-            self.assertGreater(daemon.hub_legends[leg_tag].get('down_until', 0.0), 300.0)
-            daemon.last_npc_check = 0.0
-            daemon._maintain_ambient_and_hq_npcs(325.0, {x['id']: x for x in dump3['nearby']})
-            self.assertNotEqual(daemon.hub_legends[leg_tag]['id'], old_lid)
-            self.assertNotIn('down_until', daemon.hub_legends[leg_tag])
+            # 3. Missing/dead HQ legend & ambient NPC recovery after npc_respawn_sec (safe HQ danm13)
+            hq_cfg = sbx_srv.SandboxServerConfig(
+                zone_id='danm13', bot_count=0, npc_respawn_sec=20,
+            ).clean()
+            hq_host = FakeDedicatedHost(module='danm13')
+            hq_router = sbx_srv.SandboxAiRouter(root, hq_cfg, explicit_key='')
+            hq_daemon = sbx_srv.SandboxServerDaemon(root, hq_host, root / 'srv_hq', hq_cfg, ai_router=hq_router, seed=6)
+            try:
+                hq_daemon.initialize_world()
+                leg_tag = next(iter(hq_daemon.hub_legends))
+                old_lid = hq_daemon.hub_legends[leg_tag]['id']
+                hq_host.legends = [x for x in hq_host.legends if x['id'] != old_lid]
+                hq_daemon.last_npc_check = 0.0
+                dump3 = hq_host.state('dumpstate 1000')
+                hq_daemon._maintain_ambient_and_hq_npcs(300.0, {x['id']: x for x in dump3['nearby']})
+                self.assertGreater(hq_daemon.hub_legends[leg_tag].get('down_until', 0.0), 300.0)
+                hq_daemon.last_npc_check = 0.0
+                hq_daemon._maintain_ambient_and_hq_npcs(325.0, {x['id']: x for x in dump3['nearby']})
+                self.assertNotEqual(hq_daemon.hub_legends[leg_tag]['id'], old_lid)
+                self.assertNotIn('down_until', hq_daemon.hub_legends[leg_tag])
+            finally:
+                hq_daemon.shutdown()
 
 
 class RingBufferHost(FakeDedicatedHost):
@@ -1243,7 +1305,9 @@ class SandboxAdversarialQoLTests(unittest.TestCase):
             hub_daemon.boss = None
             hub_daemon._rest_in_safe_zone('Aria', _entry(hub_host, 'Aria'))
             hub_daemon.step()
-            self.assertTrue(any(c.startswith('coopsandbox move ') and '9999' in c for c in hub_host.commands))
+            self.assertTrue(any(c.startswith('coopsandbox rest ') for c in hub_host.commands))
+            self.assertEqual(hub_host.clients[0]['guest']['hp'], 90)
+            self.assertEqual(hub_host.clients[0]['guest']['fp'], 40)
             self.assertTrue(any('[REST]' in line for line in hub_daemon.events), f'events={hub_daemon.events[-5:]}')
 
             # A direct trial champion spawns; abandoning the quest cleans it up
@@ -1293,13 +1357,16 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
     def test_custom_party_sanctuary_alignment_rally_and_bounties(self):
         import time as _time
-        with tempfile.TemporaryDirectory() as tmp:
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as workers:
             root = Path(tmp)
             cfg = sbx_srv.SandboxServerConfig(
                 zone_id='danm14aa', bot_count=0, xp_multiplier=1.0,
             ).clean()
             host = self._make_multi_host()
             router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='')
+            # All three daemons share this router and its temporary usage file.
+            workers.callback(router.shutdown, wait=True)
             daemon = sbx_srv.SandboxServerDaemon(root, host, root / 'srv', cfg, ai_router=router, seed=21)
             daemon.initialize_world()
             daemon.step()
@@ -1696,6 +1763,36 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertFalse(cls_blk['promoted'])
             self.assertEqual(cls_blk['reason'], 'nonforce_locked')
 
+            # 5. COMBAT-3 Distracting Blow (313) & Trip Attack (314) prime Tech combos
+            # with an 8s window, ignore self-target casts during polling, and enforce
+            # no self-detonation & same-alignment rules.
+            daemon.boss['hp'] = 2000
+            daemon.boss['maxhp'] = 2000
+            daemon.boss['ward_active'] = False
+            daemon.events.clear()
+            t1 = _time.monotonic() + 50.0
+            # Self-targeted personal cast must not prime the player themselves
+            host.object_actions[200] = [dict(type='cast_spell_at_object', spell=313, target=200)]
+            daemon._poll_force_combos(host.clients, {}, t1, guest_actions={200: host.object_actions[200]})
+            self.assertNotIn(200, daemon._force_primers)
+
+            # Enemy-targeted Distracting Blow (313) primes Tech combo; partner Rapid Shot detonates
+            self.assertFalse(daemon.record_force_cast('Aria', 313, boss_id, now=t1, clients=host.clients))
+            self.assertIn(boss_id, daemon._force_primers)
+            self.assertEqual(daemon._force_primers[boss_id]['kind'], 'tech')
+            # Self-detonation blocked
+            self.assertFalse(daemon.record_combat_feat('Aria', 30, boss_id, now=t1 + 0.5, clients=host.clients))
+            # Cross-alignment Light/Dark blocked
+            daemon.players['Aria']['alignment'] = 85  # Light
+            daemon.players['Vex']['alignment'] = 15   # Dark
+            self.assertFalse(daemon.record_combat_feat('Vex', 30, boss_id, now=t1 + 0.6, clients=host.clients))
+            # Aligned partner Vex detonates Trip Attack (314) within 8s
+            daemon.players['Vex']['alignment'] = 80
+            daemon._force_primers.pop(boss_id, None)
+            self.assertFalse(daemon.record_force_cast('Aria', 314, boss_id, now=t1 + 1.0, clients=host.clients))
+            self.assertTrue(daemon.record_combat_feat('Vex', 30, boss_id, now=t1 + 2.0, clients=host.clients))
+            self.assertTrue(any('CONCUSSIVE BREACH!' in e for e in daemon.events))
+
             # 5. Lv-20 Star Forge Raid gate blocks Lv 8 from Ebon Hawk, allows Lv 20
             daemon.zone = sbx_srv.sandbox_mod.ZONE_BY_ID['ebo_m12aa']
             self.assertFalse(daemon._travel_to_zone('Aria', 'raid_star_forge', guest_entry=aria))
@@ -1819,7 +1916,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(applied['updated'])
             self.assertEqual((server_repo / 'version.txt').read_text(encoding='utf-8').strip(), 'v2')
 
-            # Rolling restart emits prepare_restart notice + reboots gateway on same port
+            # Rolling restart stages a cancellable notice + reboots gateway on same port
             mod_root = _make_fake_mod_root(Path(tmp) / 'mod')
             (mod_root / 'test-install' / 'modules').mkdir(parents=True, exist_ok=True)
             (mod_root / 'test-install' / 'modules' / 'danm14aa.rim').write_bytes(b'RIM ')
@@ -1840,7 +1937,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(res['ok'])
             self.assertEqual(res['update_restarts'], 1)
             self.assertEqual(len(hosts_seen), 2)
-            self.assertTrue(any(c.startswith('coopsandbox prepare_restart 180 ') for c in hosts_seen[0].commands))
+            self.assertTrue(any(c.startswith('coopsandbox stage_restart ') for c in hosts_seen[0].commands))
             self.assertIn('dedicated shutdown', hosts_seen[0].commands)
             self.assertEqual(cluster.shards['danm14aa']['port'], 27044)
 
@@ -1864,6 +1961,8 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
             def spawner(shard_cfg, shard_dir):
                 h = FakeDedicatedHost(module=sbx_clu._module_for_zone(shard_cfg.zone_id))
+                if shard_cfg.zone_id != 'manm26aa':
+                    h.clients = []  # The prewarmed destination has no guest before travel.
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 
@@ -1899,6 +1998,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(hud_json['sn'])
 
             # Pick row 0 (Board the Ebon Hawk) via !_menu 0 -> vault exported & imported BEFORE redirect
+            traveller = _entry(hub_host, 'Kael')
             hub_host.chat_lines.append('Kael: !_menu 0')
             cluster.step_all()
             self.assertIn('ebo_m12aa', cluster.shards)
@@ -1908,6 +2008,9 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(len(hub_host.redirects) == 1)
             self.assertIn(f':{ebo["port"]}', hub_host.redirects[0][1])
 
+            self.assertNotIn(traveller, hub_host.clients)
+            self.assertFalse(ebo_host.clients)
+            ebo_host.clients.append(traveller)
             # Inside Ebon Hawk: Galaxy Map + Boarding Ramp + Kolto Locker spawned; chart Flashpoint & disembark!
             self.assertEqual({p['role'] for p in ebo_host.placeables}, {'galaxy_map', 'ebon_ramp', 'kolto_tank', 'holodeck_term', 'ship_vault', 'craft_bench'})
             gmap = next(p for p in ebo_host.placeables if p['role'] == 'galaxy_map')
@@ -1945,10 +2048,10 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertTrue(len(ebo_host.redirects) == 1)
             self.assertIn(f':{fp["port"]}', ebo_host.redirects[0][1])
 
-            # Open-world danm14aa shard spawns ONLY Local Surface Transit (no kolto/ops, no cross-planet warp), HUD sn=False
+            # Open-world danm14aa shard spawns Local Surface Transit + veins + conquest (no hub/broker/safe terminals), HUD sn=False
             dan = cluster.ensure_shard('danm14aa')
             dan_host = hosts['danm14aa']
-            self.assertEqual({p['role'] for p in dan_host.placeables}, {'local_transit', 'job_board', 'craft_node_0', 'craft_node_1', 'craft_node_2', 'conquest_beacon'})
+            self.assertEqual({p['role'] for p in dan_host.placeables}, {'local_transit', 'craft_node_0', 'craft_node_1', 'craft_node_2', 'conquest_beacon'})
             self.assertFalse(dan['daemon']._is_in_sanctuary('Kael', [10.0, 10.0, 0.0], 100.0))
             self.assertFalse(fp['daemon']._is_in_sanctuary('Kael', [10.0, 10.0, 0.0], 100.0))
 
@@ -2244,6 +2347,8 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                         dict(id=8803, tag='droid2', type='creature', hostile=True, faction=1, dead=False, pos=[88.2, 125.7, 0.0]),
                         dict(id=8804, tag='Ithorian', type='creature', hostile=False, faction=5, dead=False, pos=[102.8, 88.1, 0.0]),
                     ])
+                if shard_cfg.zone_id != 'tar_m02aa':
+                    h.clients = []
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 
@@ -2270,8 +2375,8 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 for zname, expected_roles in (
                     ('tar_m02aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 39, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
                     ('manm26aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 39, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
-                    ('ebo_m12aa', {'galaxy_map': 23, 'ebon_ramp': 53, 'kolto_tank': 39, 'holodeck_term': 53, 'ship_vault': 39, 'craft_bench': 23}),
-                    ('danm14aa', {'local_transit': 53, 'job_board': 53, 'craft_node_0': 72, 'craft_node_1': 133, 'craft_node_2': 77, 'conquest_beacon': 53}),
+                    ('ebo_m12aa', {'galaxy_map': 23, 'ebon_ramp': 53, 'kolto_tank': 67, 'holodeck_term': 53, 'ship_vault': 67, 'craft_bench': 23}),
+                    ('danm14aa', {'local_transit': 53, 'craft_node_0': 72, 'craft_node_1': 133, 'craft_node_2': 77, 'conquest_beacon': 53}),
                 ):
                     by_role = {p['role']: p['appearance'] for p in hosts[zname].placeables}
                     self.assertEqual(by_role, expected_roles, zname)
@@ -2444,6 +2549,72 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             daemon._update_combat_and_spawns(net, dump, 219.2)
             self.assertEqual(len(host.revived), 1)
             self.assertEqual(host.revived[0][0], '8')
+
+    def test_combat2_safe_zone_rest_and_kolto_tank_use_rest_op_and_respect_refusal(self):
+        import base64
+        from kotor_player2 import settings_page
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_mod_root(Path(tmp) / 'mod')
+            cfg = sbx_srv.SandboxServerConfig(zone_id='manm26aa', bot_count=0).clean()
+            host = FakeDedicatedHost(module='manm26aa')
+            host.clients = [dict(
+                id=7,
+                name='Aria',
+                guest=dict(id=200, name='Aria', level=8, xp=30000, credits=100, hp=35, maxHp=90, fp=5, maxFp=40, position=[10.0, 10.0, 0.0]),
+            )]
+            router = sbx_srv.SandboxAiRouter(root, cfg, explicit_key='')
+            daemon = sbx_srv.SandboxServerDaemon(root, host, root / 'srv', cfg, ai_router=router, seed=9)
+            daemon.initialize_world()
+
+            # 1. kolto_tank calls coopsandbox rest (not move 9999) and renders restored menu text.
+            host.interactions.append(dict(
+                clientId=7,
+                player='Aria',
+                actorId=200,
+                targetId=501,
+                tag='mmo_kolto_tank',
+                role='kolto_tank',
+            ))
+            daemon.step()
+            rest_cmds = [c for c in host.commands if c.startswith('coopsandbox rest ')]
+            self.assertEqual(rest_cmds, ['coopsandbox rest 7'])
+            self.assertFalse(any(c.startswith('coopsandbox move ') and '9999' in c for c in host.commands))
+            self.assertEqual(host.clients[0]['guest']['hp'], 90)
+            self.assertEqual(host.clients[0]['guest']['fp'], 40)
+            self.assertTrue(len(host.menus_sent) >= 1)
+            kolto_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+            settings_page._validate_spec(kolto_spec)
+            self.assertIn('rested abilities restored', ' '.join(kolto_spec['text'].split()))
+
+            # 2. If engine coopsandbox rest returns rested=False (hostile nearby / combat),
+            #    _rest_in_safe_zone does NOT pack a medpac or start cooldown, and kolto shows combat message.
+            orig_cmd = host.cmd
+            def _combat_refused_rest(command):
+                if str(command).startswith('coopsandbox rest '):
+                    host.commands.append(command)
+                    return dict(ok=True, output=[json.dumps(dict(ok=True, rested=False))])
+                return orig_cmd(command)
+            host.cmd = _combat_refused_rest
+            host.menus_sent.clear()
+            daemon.events.clear()
+            daemon._rest_cd.clear()
+            daemon._rest_in_safe_zone('Aria', dict(id=7, guest=host.clients[0]['guest']))
+            self.assertNotIn('Aria', daemon._rest_cd)
+            self.assertTrue(any("can't rest while in combat" in line for line in daemon.events))
+
+            host.interactions.append(dict(
+                clientId=7,
+                player='Aria',
+                actorId=200,
+                targetId=501,
+                tag='mmo_kolto_tank',
+                role='kolto_tank',
+            ))
+            daemon.step()
+            self.assertTrue(len(host.menus_sent) >= 1)
+            refused_spec = json.loads(base64.b64decode(host.menus_sent[-1][1]).decode('utf-8'))
+            settings_page._validate_spec(refused_spec)
+            self.assertIn('active combat - full rest unavailable', ' '.join(refused_spec['text'].split()))
 
 
 if __name__ == '__main__':

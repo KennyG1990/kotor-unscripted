@@ -1081,6 +1081,129 @@ class SandboxLauncherConfigTests(unittest.TestCase):
             finally:
                 state.stop_sandbox_server()
 
+    def test_society_sim_opt_in_launcher_cli_and_availability(self):
+        import os
+        from unittest import mock
+        from kotor_player2 import sandbox_server as sbx_srv
+        from tools import sandbox_server as sbx_cli
+
+        class _FakeProc:
+            pid = 42511
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        # 1. Defaults stay False and presets keep society_sim_enabled=False.
+        default_cfg = sbx_srv.SandboxServerConfig().clean()
+        self.assertFalse(default_cfg.society_sim_enabled)
+        for pname in ('standard', 'hardcore', 'fast-progression', 'raid-night'):
+            p_cfg = sbx_srv.apply_server_preset(sbx_srv.SandboxServerConfig(), pname)
+            self.assertFalse(p_cfg.society_sim_enabled, msg=pname)
+
+        # 2. Launcher UI exposes Society Sim opt-in checkbox and status pill.
+        html = (ROOT / 'kotor_player2' / 'launcher_ui.html').read_text(encoding='utf-8')
+        for elem_id in ('sbxSocietySimBox', 'sbxSrvSocietySim', 'sbxSrvSocietySimStatus'):
+            self.assertIn(f'id="{elem_id}"', html)
+
+        # 3. tools/sandbox_server.py CLI exposes & applies --society-sim and --society-sim-binary.
+        help_res = subprocess.run(
+            [sys.executable, str(ROOT / 'tools' / 'sandbox_server.py'), '--help'],
+            capture_output=True, text=True, check=True,
+        )
+        for flag in ('--society-sim', '--society-sim-binary'):
+            self.assertIn(flag, help_res.stdout)
+
+        captured = []
+        with mock.patch.object(
+            sbx_cli, 'ping_ai_backend',
+            side_effect=lambda _r, d: (captured.append(dict(d)), {'ok': True})[1],
+        ):
+            rc = sbx_cli.main(['--society-sim', '--ping-ai'])
+        self.assertEqual(rc, 0)
+        self.assertTrue(captured[0]['society_sim_enabled'])
+
+        # 4. LauncherState availability exposes boolean-only status (no paths) + persists toggle.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_fake_mod_root(Path(tmp) / 'mod')
+            retail = _make_fake_kotor(Path(tmp) / 'retail-kotor')
+            shutil.copytree(retail, root / 'test-install', dirs_exist_ok=True)
+            state = launcher_app.LauncherState(
+                root,
+                server_spawner=lambda cmd, cfg_path: _FakeProc(),
+                sandbox_server_dir=root / 'sbx',
+            )
+            try:
+                clean_env = {k: v for k, v in os.environ.items() if k != 'KOTOR_SOCIETY_SIM_DLL'}
+                with mock.patch.dict(os.environ, clean_env, clear=True):
+                    snap_missing = state.sandbox_server_snapshot()
+                    avail_missing = snap_missing['society_sim']
+                    self.assertEqual(set(avail_missing.keys()), {'ready', 'has_binary', 'has_dotnet'})
+                    for k, v in avail_missing.items():
+                        self.assertIsInstance(v, bool, msg=k)
+                    self.assertFalse(avail_missing['has_binary'])
+                    self.assertFalse(avail_missing['ready'])
+
+                    dll_dir = root / 'local' / 'society_sim'
+                    dll_dir.mkdir(parents=True, exist_ok=True)
+                    (dll_dir / 'SocietySim.Cli.dll').write_bytes(b'stub-dll')
+                    snap_staged = state.sandbox_server_snapshot()
+                    avail_staged = snap_staged['society_sim']
+                    self.assertEqual(set(avail_staged.keys()), {'ready', 'has_binary', 'has_dotnet'})
+                    self.assertTrue(avail_staged['has_binary'])
+                    self.assertEqual(avail_staged['ready'], avail_staged['has_dotnet'])
+
+                out_on = state.start_sandbox_server(dict(
+                    galaxy_mode='k1',
+                    preset='standard',
+                    society_sim_enabled=True,
+                ))
+                self.assertTrue(out_on['ok'])
+                self.assertTrue(out_on['server']['config']['society_sim_enabled'])
+                self.assertIn('--society-sim', out_on['server']['cli_preview'])
+                state.stop_sandbox_server()
+
+                out_off = state.start_sandbox_server(dict(
+                    galaxy_mode='k1',
+                    society_sim_enabled=False,
+                ))
+                self.assertTrue(out_off['ok'])
+                self.assertFalse(out_off['server']['config']['society_sim_enabled'])
+                self.assertNotIn('--society-sim', out_off['server']['cli_preview'])
+            finally:
+                state.stop_sandbox_server()
+
+class TestRestartCheckpoint(unittest.TestCase):
+    def test_no_control_keeps_running_server_and_update_untouched(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            state = Mock(_lock=threading.RLock(), sandbox_server_dir=Path(folder), _local_rcon_fn=None)
+            state.sandbox_server_proc.poll.return_value = None
+            state.start_sandbox_server.return_value = dict(ok=True)
+            state.updater.apply_update.return_value = dict(ok=True)
+            state.updater.is_git_checkout.return_value = True
+            for method in (launcher_app.LauncherState.restart_sandbox_server,
+                           launcher_app.LauncherState.apply_github_update):
+                with self.assertRaisesRegex(ValueError, 'checkpoint'):
+                    method(state)
+                state.stop_sandbox_server.assert_not_called()
+                state.updater.apply_update.assert_not_called()
+                state.start_sandbox_server.assert_not_called()
+
+    def test_no_control_allows_starting_a_stopped_server(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            state = Mock(_lock=threading.RLock(), sandbox_server_dir=Path(folder),
+                         _local_rcon_fn=None, sandbox_server_proc=None)
+            state.start_sandbox_server.return_value = dict(ok=True)
+            self.assertTrue(launcher_app.LauncherState.restart_sandbox_server(state)['ok'])
+            state.start_sandbox_server.assert_called_once_with({})
+
 
 if __name__ == '__main__':
     unittest.main()

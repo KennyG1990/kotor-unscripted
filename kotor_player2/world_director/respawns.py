@@ -70,9 +70,12 @@ class RespawnsMixin:
                 pat['next_move_at'] = now + 4.0
 
     def _tick_patrols(self, now, by_id):
+        sim = getattr(self, 'society_sim', None)
         for pat in self.patrols:
             mid = pat.get('mob_id')
             if mid is None or now < pat.get('next_move_at', 0.0):
+                continue
+            if sim is not None and sim.owns_mob(mid):
                 continue
             obj = by_id.get(mid)
             if obj is not None and (obj.get('dead') or obj.get('inCombat') or obj.get('target')):

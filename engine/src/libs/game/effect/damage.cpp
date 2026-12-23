@@ -18,6 +18,7 @@
 #include "reone/game/effect/damage.h"
 
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/tacticalabilities.h"
 
 #include "reone/system/logutil.h"
 
@@ -191,7 +192,9 @@ static int applyDamageImmunity(
 static int applyDamageResistance(
     Object &object,
     DamageType damageType,
-    int damage) {
+    int damage,
+    bool weaponAttack = false,
+    const Object *attacker = nullptr) {
 
     if (damage <= 0) {
         return 0;
@@ -207,32 +210,51 @@ static int applyDamageResistance(
         if (damage <= 0) {
             return 0;
         }
+        // COMBAT-4 Defense Mastery: weapon damage taken drops by PB (never below 1) in medium/heavy armor.
+        if (weaponAttack &&
+            creature->hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatMasteryDefense)) &&
+            creature->isWearingMediumOrHeavyArmor()) {
+            const int pb = sw5e::proficiencyBonus(creature->attributes().getAggregateLevel());
+            damage = std::max(1, damage - pb);
+        }
+        // COMBAT-4 Defense Style Mark: damage from marked enemy drops by half Str/Con mod (min 1, floor 1).
+        if (int markReduction = creature->defenseStyleMarkReduction(attacker); markReduction > 0) {
+            damage = std::max(1, damage - markReduction);
+        }
     }
 
-    const EffectInstance *selected = nullptr;
-    for (const EffectInstance *appliedPtr : object.flatEffects()) {
-        const EffectInstance &applied = *appliedPtr;
-        if (!applied.hasLiveRuntimeSource()) {
-            continue;
-        }
-        if (applied.type() != EffectType::DamageResistance) {
-            continue;
-        }
-        int amount = applied.integerParameter(1);
-        if (!damageTypeMatches(
-                applied.integerParameter(0),
-                static_cast<int>(damageType)) ||
-            amount <= resistance) {
-            continue;
+    const bool ignoreResistanceEffects = [&]() {
+        const auto *atk = attacker ? dyn_cast<Creature>(attacker) : nullptr;
+        return atk && atk->hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::IrresistibleOffense);
+    }();
+
+    int prevented = 0;
+    if (!ignoreResistanceEffects) {
+        const EffectInstance *selected = nullptr;
+        for (const EffectInstance *appliedPtr : object.flatEffects()) {
+            const EffectInstance &applied = *appliedPtr;
+            if (!applied.hasLiveRuntimeSource()) {
+                continue;
+            }
+            if (applied.type() != EffectType::DamageResistance) {
+                continue;
+            }
+            int amount = applied.integerParameter(1);
+            if (!damageTypeMatches(
+                    applied.integerParameter(0),
+                    static_cast<int>(damageType)) ||
+                amount <= resistance) {
+                continue;
+            }
+
+            resistance = amount;
+            selected = &applied;
         }
 
-        resistance = amount;
-        selected = &applied;
-    }
-
-    int prevented = std::min(damage, resistance);
-    if (selected) {
-        prevented = absorbSelected(object, *selected, damage, 1, 2, prevented);
+        prevented = std::min(damage, resistance);
+        if (selected) {
+            prevented = absorbSelected(object, *selected, damage, 1, 2, prevented);
+        }
     }
 
     return std::max(0, damage - prevented - featBonus);
@@ -384,14 +406,126 @@ void DamagePacket::resolve(Object &object) {
         return;
     }
 
+    auto attackerObj = _attacker.lock();
+    if (_meleeAttack && _weaponAttack && !_fromReaction && !_offHand && amount > 0) {
+        if (auto *attackerCreature = attackerObj ? dyn_cast<Creature>(attackerObj.get()) : nullptr) {
+            if (int hatredBonus = attackerCreature->tryConsumeAuraHatredBonus(); hatredBonus > 0) {
+                amount += hatredBonus;
+            }
+        }
+    }
+
+    auto *defenderCreature = dyn_cast<Creature>(&object);
+    if (amount > 0 && !_fromReaction && !_fromProtectionRedirect && defenderCreature &&
+        !defenderCreature->isReviveGraceActive()) {
+        std::shared_ptr<Creature> guardGuardian;
+        if (tactical_abilities::tryRedirectDestinyDamage(
+                object.game(), *defenderCreature, attackerObj.get(), amount, guardGuardian) &&
+            guardGuardian) {
+            _redirectTarget = guardGuardian;
+            _redirectTargetId = guardGuardian->id();
+            _redirectDamage = amount;
+            _redirectIsDestiny = true;
+            _resolvedDamage = 0;
+            return;
+        }
+        if (tactical_abilities::tryRedirectProtectionDamage(
+                object.game(), *defenderCreature, attackerObj.get(), amount, guardGuardian) &&
+            guardGuardian) {
+            _redirectTarget = guardGuardian;
+            _redirectTargetId = guardGuardian->id();
+            _redirectDamage = amount;
+            _redirectIsDestiny = false;
+            _resolvedDamage = 0;
+            return;
+        }
+    }
+
+    if (!_weaponAttack && amount > 0 && defenderCreature &&
+        (_forcePower || tactical_abilities::isForcePowerSpell(object.game(), _spellId)) &&
+        defenderCreature->hasAuraOfWarding()) {
+        const bool already = _alreadyHalved || defenderCreature->consumeSpellSaveHalved(_spellId);
+        if (!already) {
+            amount /= 2;
+            _alreadyHalved = true;
+        }
+    }
+
     auto damageType = static_cast<DamageType>(_damageFlags);
-    if (auto *creature = dyn_cast<Creature>(&object)) {
-        amount = std::max(0, amount - creature->absorbTutaminisDamage(_damageFlags, amount));
+    if (defenderCreature) {
+        amount = std::max(0, amount - defenderCreature->absorbTutaminisDamage(_damageFlags, amount));
     }
     amount = applyForceShields(object, _damageFlags, amount);
     amount = applyDamageImmunity(object, damageType, amount);
-    amount = applyDamageResistance(object, damageType, amount);
+    amount = applyDamageResistance(object, damageType, amount, _weaponAttack, attackerObj.get());
     amount = applyDamageReduction(object, damageType, _power, amount);
+    if (_meleeAttack && !_fromReaction && amount > 0 && !object.plotFlag() && defenderCreature) {
+        amount = defenderCreature->tryApplyParryReaction(amount, attackerObj.get());
+    }
+    if (amount > 0 && !object.plotFlag() && defenderCreature && !defenderCreature->isDead() &&
+        defenderCreature->maxHitPoints() > 0 && object.game().alignmentBoonsEnabled() &&
+        static_cast<int64_t>(amount) * sw5e::kAlignBigHitDenominator >=
+            static_cast<int64_t>(defenderCreature->maxHitPoints()) * sw5e::kAlignBigHitNumerator) {
+        if (defenderCreature->hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Invincibility) &&
+            defenderCreature->spendCharge(sw5e::kAlignInvincibilityPoolId, 1)) {
+            const int negated = amount;
+            amount = 0;
+            object.game().floatingText().addMessage(*defenderCreature, "INVINCIBILITY!");
+            if (auto *coop = object.game().coop()) {
+                coop->hostBroadcastAuraFloatingText(*defenderCreature, "INVINCIBILITY!");
+                if (coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        defenderCreature,
+                        attackerObj.get(),
+                        defenderCreature->name() + " negates " + std::to_string(negated) +
+                            " damage (Invincibility)");
+                }
+            }
+        } else if (auto module = object.game().module(); module && module->area()) {
+            std::shared_ptr<Creature> protector;
+            uint32_t bestId = std::numeric_limits<uint32_t>::max();
+            const float maxDist2 = sw5e::kAlignBoonRangeMeters * sw5e::kAlignBoonRangeMeters;
+            for (const auto &obj : module->area()->getObjectsByType(ObjectType::Creature)) {
+                auto ally = std::static_pointer_cast<Creature>(obj);
+                if (!ally || ally.get() == defenderCreature || ally->isDead() ||
+                    ally->isReplicaDowned() || ally->isDebilitated() || !ally->isRuntimeLive()) {
+                    continue;
+                }
+                if (!tactical_abilities::isCoopAllyOf(object.game(), *ally, *defenderCreature)) {
+                    continue;
+                }
+                if (defenderCreature->getSquareDistanceTo(*ally) > maxDist2) {
+                    continue;
+                }
+                if (!ally->hasActiveLightTier5Boon(sw5e::LightTier5Boon::Protection)) {
+                    continue;
+                }
+                const auto *pool = ally->chargePool(sw5e::kAlignProtectionPoolId);
+                if (!pool || pool->current < 1) {
+                    continue;
+                }
+                if (ally->id() < bestId) {
+                    bestId = ally->id();
+                    protector = std::move(ally);
+                }
+            }
+            if (protector && protector->spendCharge(sw5e::kAlignProtectionPoolId, 1)) {
+                const int negated = amount;
+                amount = 0;
+                object.game().floatingText().addMessage(*defenderCreature, "PROTECTION!");
+                if (auto *coop = object.game().coop()) {
+                    coop->hostBroadcastAuraFloatingText(*defenderCreature, "PROTECTION!");
+                    if (coop->isHost() && coop->freeMode()) {
+                        coop->hostSendCombatLog(
+                            protector.get(),
+                            defenderCreature,
+                            protector->name() + " shields " + defenderCreature->name() +
+                                " from " + std::to_string(negated) + " damage (Protection)");
+                    }
+                }
+            }
+        }
+    }
     _resolvedDamage = amount;
 }
 
@@ -414,7 +548,59 @@ bool DamageEffect::onApply(
     Object &object,
     const EffectInstance &instance) {
     if (!_damage.isResolved()) {
+        _damage.setSourceAttacker(instance.boundCreator());
+        _damage.setSpellId(instance.spellId);
+        if (_fromReaction) {
+            _damage.setFromReaction(true);
+        }
         _damage.resolve(object);
+    }
+
+    if (_damage.redirectDamage() > 0) {
+        auto guardian = std::dynamic_pointer_cast<Creature>(_damage.redirectTarget());
+        if (guardian && !guardian->isDead() && !guardian->isReplicaDowned() &&
+            guardian->currentHitPoints() > 0 && guardian->isRuntimeLive()) {
+            int redirectAmt = object.game().scaleDamageForDifficulty(
+                _damage.redirectDamage(), *guardian);
+            if (auto *coop = object.game().coop()) {
+                auto creator = instance.boundCreator();
+                redirectAmt = coop->scaleEnemyDamage(creator.get(), *guardian, redirectAmt);
+            }
+            debug(str(boost::format("Damage redirected: %s -> %s (%d)") % object.tag() % guardian->tag() % redirectAmt));
+            guardian->recordTypedDamage(
+                redirectAmt,
+                static_cast<int>(getPrimaryDamageType(_damage.damageFlags())),
+                instance.boundCreator());
+            const bool byDestiny = _damage.redirectIsDestiny();
+            const char *floatMsg = byDestiny ? "DESTINY INTERCEPT!" : "GUARDED!";
+            object.game().floatingText().addMessage(object, floatMsg);
+            if (auto *coop = object.game().coop()) {
+                if (auto *targetCreature = dyn_cast<Creature>(&object)) {
+                    coop->hostBroadcastAuraFloatingText(*targetCreature, floatMsg);
+                }
+                if (coop->isHost() && coop->freeMode()) {
+                    coop->hostSendCombatLog(
+                        guardian.get(),
+                        &object,
+                        byDestiny
+                            ? (guardian->name() + " intercepts " + std::to_string(redirectAmt) +
+                               " damage for " + object.name() + " (Call on Destiny)")
+                            : (guardian->name() + " absorbs " + std::to_string(redirectAmt) +
+                               " damage for " + object.name() + " (Aura of Protection)"));
+                }
+            }
+            guardian->damage(redirectAmt, instance.boundCreator());
+            return true;
+        }
+        // Guardian fell before onApply; apply scaled damage to original target.
+        int fallbackAmt = object.game().scaleDamageForDifficulty(
+            _damage.redirectDamage(), object);
+        if (auto *coop = object.game().coop()) {
+            auto creator = instance.boundCreator();
+            fallbackAmt = coop->scaleEnemyDamage(creator.get(), object, fallbackAmt);
+        }
+        object.damage(fallbackAmt, instance.boundCreator());
+        return true;
     }
 
     int amount = object.game().scaleDamageForDifficulty(

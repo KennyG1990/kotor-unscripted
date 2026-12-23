@@ -24,6 +24,7 @@
 #include "reone/game/coopprogress.h"
 #include "reone/game/coopreplication.h"
 #include "reone/game/coopstandin.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/lightsaberthrow.h"
@@ -257,6 +258,11 @@ CoopSession::CoopSession(Game &game, CoopConfig config, std::unique_ptr<ITranspo
                            ? _config.rejoinTokenOverride
                            : loadRejoinToken(_config.rejoinStore, _config.sessionKey, _config.playerName, unixNow());
     } else if (isHost()) {
+        if (_config.dedicated) {
+            std::random_device random;
+            const uint64_t high = random();
+            _dedicatedBoot = std::to_string((high << 32) | random());
+        }
         // Party wipe (co-op design notes): the host chooses; clients are told and
         // follow whatever the host loads.
         _game.setPartyDefeatHandler([this]() { hostPartyDefeated(); });
@@ -301,6 +307,7 @@ CoopSession::~CoopSession() {
         _clientForceBlades.clear();
     }
     _flyingSabers.clear();
+    _clientGuardianAuras.clear();
     _reviveManager.clear();
     _clientRevives.clear();
     if (isClient()) {
@@ -312,6 +319,7 @@ CoopSession::~CoopSession() {
     if (_game.hasScriptRunner()) {
         _game.scriptRunner().setNoStoryMode(false);
     }
+    _game.setAlignmentBoonsEnabled(false);
     if (_joinQueue.prompted() && _game._confirmPopup && _game._confirmPopup->isVisible() &&
         _game._confirmPopup->serial() == _joinQueue.promptSerial()) {
         _game._confirmPopup->hide();
@@ -332,8 +340,21 @@ void CoopSession::pollNetwork() {
         if (!picks.empty()) {
             chatSay("!_menu " + std::to_string(picks.back()), ChatChannel::All);
             _remoteModMenuActive = false;
+            _game.modMenu().clear();
+            if (_game._inGame && _game._inGame->optionsMenu()) {
+                _game._inGame->optionsMenu()->closeModMenu(true);
+            }
             if (_game.currentScreen() == Game::Screen::InGameMenu) {
-                _game.changeScreen(Game::Screen::InGame);
+                _game.openInGame();
+            }
+        } else if (!_game._inGame || !_game._inGame->optionsMenu() ||
+                   !_game._inGame->optionsMenu()->modMenuOpen() ||
+                   _game.currentScreen() != Game::Screen::InGameMenu) {
+            chatSay("!_menu close", ChatChannel::All);
+            _remoteModMenuActive = false;
+            _game.modMenu().clear();
+            if (_game._inGame && _game._inGame->optionsMenu()) {
+                _game._inGame->optionsMenu()->closeModMenu(false);
             }
         }
     }
@@ -810,10 +831,29 @@ void CoopSession::hostHandleAck(HostClient &client, const SnapshotAck &ack) {
         return; // already dropped from the history: a newer ack has superseded it
     }
     client.ackedTick = ack.tick;
+    const bool justLoaded = (client.loadedGeneration != ack.generation);
     client.loadedGeneration = ack.generation; // it holds a state of this module visit: loaded
     ++client.acks;
     // Everything older than the new base is no use as a base any more.
     client.history.erase(client.history.begin(), it);
+    if (justLoaded && ack.generation == _generation) {
+        if (auto module = _game.module(); module && module->area()) {
+            const uint32_t bodyId = client.guestId != 0 ? client.guestId : hostControlledId(client);
+            for (const auto &obj : module->area()->getObjectsByType(ObjectType::Creature)) {
+                auto c = std::dynamic_pointer_cast<Creature>(obj);
+                if (!c || c->armedEmpowerMask() == 0) {
+                    continue;
+                }
+                if (bodyId != 0 && _game.services().game.reputes.phasesConflict(c->id(), bodyId)) {
+                    continue;
+                }
+                std::string payload = "force4_empower|" + std::to_string(_generation) + "|" +
+                                      std::to_string(c->id()) + "|" +
+                                      std::to_string(static_cast<unsigned>(c->armedEmpowerMask()));
+                send(client.connection, net::encode(net::Notice {net::NoticeKind::CreatureBark, std::move(payload)}));
+            }
+        }
+    }
 }
 
 namespace {
@@ -990,7 +1030,13 @@ void CoopSession::hostHandleHello(HostClient &client, const Hello &hello) {
     welcome.rejoinToken = client.rejoinToken;
     send(client.connection, encode(welcome));
     if (pauseDisabled() || sandboxNoStory() || _config.dedicated) {
-        hostNotice(client, NoticeKind::SessionFlags, hostSessionFlagsPayload());
+        // Reliable ordering puts these flags between Welcome and the first
+        // module. Existing peers ignore the extra field.
+        auto flags = hostSessionFlagsPayload();
+        if (_config.dedicated) {
+            flags += "|boot=" + _dedicatedBoot;
+        }
+        hostNotice(client, NoticeKind::SessionFlags, flags);
     }
     info("Co-op: welcomed client " + std::to_string(client.clientId) + " (" + client.name + ")");
     if (_ready.active()) {
@@ -1022,6 +1068,7 @@ void CoopSession::hostSendModuleInfo(HostClient &client) {
     }
     send(client.connection, encode(message));
     client.moduleGeneration = _generation;
+    client.lastBusyMove.reset();
     // A new module visit starts from nothing: the first snapshot is full.
     client.history.clear();
     client.ackedTick = 0;
@@ -1210,6 +1257,7 @@ void CoopSession::hostRetireGuest(const std::string &name, bool loot) {
     _guests.erase(name);
     _unloadedGuestItems.erase(name);
     _guestOwners.erase(name);
+    _destinyState.erase(boost::to_lower_copy(name));
     if (loot) {
         _lootLedger.forgetGuest(name);
     }
@@ -1815,7 +1863,10 @@ void CoopSession::beforeTick() {
                         session = true;
                     } else if (reason == CommandReject::None && !session && targets.actor &&
                                (command.type == CommandType::MoveTo || command.type == CommandType::Attack ||
-                                command.type == CommandType::UsePower || command.type == CommandType::UseItem ||
+                                (command.type == CommandType::UsePower &&
+                                 !empower::isEmpowerSpell(command.param) &&
+                                 !tactical_abilities::isDestinyAbility(command.param)) ||
+                                command.type == CommandType::UseItem ||
                                 command.type == CommandType::UseFeat || command.type == CommandType::Stealth)) {
                         hostCancelReviveByRescuer(targets.actor->id());
                     }
@@ -1839,6 +1890,9 @@ void CoopSession::beforeTick() {
                  (reason == CommandReject::None ? "accepted" : commandRejectName(reason)) + " before tick " +
                  std::to_string(tick + 1));
             CommandResult result {command.seq, reason == CommandReject::None, reason, static_cast<uint32_t>(tick + 1)};
+            if (command.type == CommandType::MoveTo && reason == CommandReject::Busy && targets.busySource) {
+                client.lastBusyMove = HostClient::BusyMove{command.seq, command.actor, result.hostTick, targets.busySource};
+            }
             send(client.connection, encode(result));
         }
     }
@@ -2236,6 +2290,9 @@ void CoopSession::hostPushReviveEvents(const std::vector<ReviveEventOut> &events
 }
 
 bool CoopSession::isRevivableCoopAlly(const Creature &creature) const {
+    if (isDedicatedHostDummy(creature)) {
+        return false;
+    }
     if (_game.party().isMember(creature)) {
         return true;
     }
@@ -2343,6 +2400,7 @@ void CoopSession::afterTick() {
     if (!isHost()) {
         return;
     }
+    _destinyClockSec += std::max(0.0, static_cast<double>(_game.tickSeconds()));
     hostDetectModuleChange();
     hostUpdateSlots();
     if (freeMode()) {
@@ -2754,13 +2812,19 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
             _reconnecting = false;
             _everJoined = true;
             uint64_t prevToken = _rejoinToken;
-            bool wasRestarting = _serverRestarting;
-            bool hostRestarted = back && (wasRestarting ||
-                                          (prevToken != 0 && _welcome.rejoinToken != prevToken) ||
-                                          (_applied && _welcome.hostTick < _appliedTick));
+            // A dropped connection may miss cancellation. A staged warning
+            // extends the retry window but does not establish a new host.
+            bool wasRestarting = _serverRestarting && _pendingRestartId.empty();
+            _pendingRestartId.clear();
+            // A just-restored client can still have a snapshot from the prior
+            // host. Do not let that tick (or token rotation) override boot identity.
+            _compareBootOnRejoin = back && !_dedicatedBoot.empty();
+            bool hostRestarted = back && !_compareBootOnRejoin &&
+                                 (wasRestarting || (prevToken != 0 && _welcome.rejoinToken != prevToken) ||
+                                  (_applied && _welcome.hostTick < _appliedTick));
             _serverRestarting = false;
             _serverRestartMessage.clear();
-            if (hostRestarted) {
+            if (hostRestarted && !_hostRestartedPendingModule) {
                 _hostRestartedPendingModule = true;
                 ++_hostRestartRejoins;
             }
@@ -2783,7 +2847,7 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
             if (freeMode()) {
                 clientAfterWelcomeFree();
             }
-            if (back) {
+            if (back && !_compareBootOnRejoin) {
                 showNotice(NoticeKind::Info, hostRestarted ? "Server updated — back in the galaxy" : "Reconnected to the host");
             }
         }
@@ -2901,6 +2965,7 @@ void CoopSession::clientHandleMessage(const std::vector<uint8_t> &data) {
                     }
                     msg = rest.substr(sep + 1);
                 }
+                _pendingRestartId.clear();
                 _serverRestarting = true;
                 _serverRestartMessage = msg.empty() ? std::string("Server updating — holding your connection...") : msg;
                 _reconnectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(eta);
@@ -3124,6 +3189,7 @@ void CoopSession::clientEnterModule() {
         _clientForceBlades.clear();
     }
     _flyingSabers.clear();
+    _clientGuardianAuras.clear();
     _clientRevives.clear();
     _moduleLoaded = false;
     _idsEqual = 0;
@@ -3422,6 +3488,27 @@ void CoopSession::clientTick(float dt) {
                 } else {
                     auraSceneGraph->removeGroundTelegraph(auraId);
                 }
+                const std::string guardianAuraId = "guardian_aura_" + std::to_string(id);
+                if (_clientGuardianAuras.count(id) > 0) {
+                    if (!creature->isDead() && creature->visible() && creature->sceneNode() != nullptr) {
+                        constexpr float kTwoPi = 6.28318530718f;
+                        const float gPhase = std::fmod(static_cast<float>(_clientTicks) * -0.04f, kTwoPi);
+                        scene::GroundTelegraph gAura;
+                        gAura.id = guardianAuraId;
+                        gAura.shape = 4;
+                        gAura.center = creature->position();
+                        gAura.radius = 1.18f;
+                        gAura.innerRadius = 0.88f;
+                        gAura.facingRad = gPhase;
+                        gAura.arcRad = 1.25f;
+                        gAura.elapsed = 0.0f;
+                        gAura.duration = 0.35f;
+                        gAura.color = glm::vec3(0.95f, 0.84f, 0.34f);
+                        auraSceneGraph->upsertGroundTelegraph(std::move(gAura));
+                    } else {
+                        auraSceneGraph->removeGroundTelegraph(guardianAuraId);
+                    }
+                }
             }
         }
     }
@@ -3627,6 +3714,9 @@ void CoopSession::clientApplyEntity(const EntityRecord &record) {
         }
         _ids.unbindHost(id);
         _replicas.erase(it);
+        if (_clientGuardianAuras.erase(id) > 0 && _moduleLoaded && !graphics::isNoGpuMode()) {
+            _game._services.scene.graphs.get(kSceneMain).removeGroundTelegraph("guardian_aura_" + std::to_string(id));
+        }
         return;
     }
     auto &replica = _replicas[id];
@@ -3696,7 +3786,23 @@ void CoopSession::clientApplyEntity(const EntityRecord &record) {
     }
     auto *ownCreature = id == controlledHostId() ? dynamic_cast<Creature *>(object.get()) : nullptr;
     bool wasStealthed = ownCreature && ownCreature->isStealthed();
-    CoopReplication::apply(_game, *object, replica.state, record.fields, animRestarted);
+    if (!(record.fields & kFieldAnim) && (record.fields & (kFieldWeapons | kFieldLook)) &&
+        object->type() == ObjectType::Creature && !replica.state.anim.empty()) {
+        EntityState applyState = replica.state;
+        if (_applyingTick > replica.animTick) {
+            applyState.animTime += static_cast<float>(_applyingTick - replica.animTick) *
+                                   _game.tickSeconds() * applyState.animSpeed;
+        }
+        CoopReplication::apply(_game, *object, applyState, record.fields, animRestarted);
+        std::string playing;
+        float playingTime = 0.0f;
+        if (!CoopReplication::playingAnimation(*object, playing, playingTime)) {
+            replica.animShown = false;
+            replica.animTried = 0;
+        }
+    } else {
+        CoopReplication::apply(_game, *object, replica.state, record.fields, animRestarted);
+    }
     if (ownCreature && ownCreature->isStealthed() != wasStealthed) {
         // The host turned this player's Stealth Mode on or off: its feedback line.
         _game.stealthFeedback(*ownCreature, ownCreature->isStealthed());
@@ -4384,6 +4490,22 @@ void CoopSession::present(float alpha) {
                 aura.color = vis.color;
                 _game._services.scene.graphs.get(kSceneMain).upsertGroundTelegraph(std::move(aura));
             }
+            if (_clientGuardianAuras.count(id) > 0 && !creature.isDead() && creature.visible() && creature.sceneNode() != nullptr) {
+                constexpr float kTwoPi = 6.28318530718f;
+                const float gPhase = std::fmod((static_cast<float>(_clientTicks) + alpha) * -0.04f, kTwoPi);
+                scene::GroundTelegraph gAura;
+                gAura.id = "guardian_aura_" + std::to_string(id);
+                gAura.shape = 4;
+                gAura.center = glm::vec3(position.x, position.y, position.z);
+                gAura.radius = 1.18f;
+                gAura.innerRadius = 0.88f;
+                gAura.facingRad = gPhase;
+                gAura.arcRad = 1.25f;
+                gAura.elapsed = 0.0f;
+                gAura.duration = 0.35f;
+                gAura.color = glm::vec3(0.95f, 0.84f, 0.34f);
+                _game._services.scene.graphs.get(kSceneMain).upsertGroundTelegraph(std::move(gAura));
+            }
             if (auto bfIt = _clientForceBlades.find(id); bfIt != _clientForceBlades.end() && bfIt->second.remaining > 0.0f) {
                 constexpr float kTwoPi = 6.28318530718f;
                 const int n = static_cast<int>(bfIt->second.nodes.size());
@@ -4558,6 +4680,12 @@ json::object CoopSession::statusJson() const {
                 rejects[commandRejectName(static_cast<CommandReject>(reason))] = count;
             }
             entry["rejects"] = std::move(rejects);
+            if (client.lastBusyMove && client.moduleGeneration == _generation) {
+                const auto &busy = *client.lastBusyMove;
+                entry["lastBusyMove"] = json::object{
+                    {"seq", busy.seq}, {"actor", busy.actor}, {"generation", client.moduleGeneration},
+                    {"hostTick", busy.hostTick}, {"source", busy.source}};
+            }
             entry["violations"] = client.violations;
             entry["snapshots"] = client.snapshotsSent;
             entry["snapshotBytes"] = client.snapshotBytes;
@@ -4622,16 +4750,29 @@ json::object CoopSession::statusJson() const {
                     guest["xp"] = record->second.xp;
                     guest["credits"] = record->second.credits;
                     guest["items"] = record->second.items.size();
+                    if (!record->second.originId.empty()) {
+                        guest["origin"] = record->second.originId;
+                        guest["originSkillMask"] = static_cast<int>(record->second.originSkillMask);
+                    }
                 }
                 if (auto creature = client.guestId ? _game.getObjectById<Creature>(client.guestId) : nullptr) {
                     guest["position"] = json::array {creature->position().x, creature->position().y, creature->position().z};
                     guest["hp"] = creature->currentHitPoints();
                     guest["level"] = creature->attributes().getAggregateLevel();
+                    guest["maxFp"] = creature->maxForcePoints();
+                    guest["forceUser"] = tactical_abilities::isForceCapable(creature->attributes()) || creature->maxForcePoints() > 0;
                     guest["alignment"] = creature->goodEvil(); // 0 dark to 100 light, as the host's game holds it
+                    guest["darkStage"] = creature->darkSideStage();
+                    guest["lightStage"] = creature->lightSideStage();
+                    guest["lightBoon"] = static_cast<int>(creature->lightTier5Boon());
+                    guest["darkBoon"] = static_cast<int>(creature->darkTier5Boon());
+                    guest["masterySpell"] = static_cast<int>(creature->alignMasterySpell());
                     guest["inParty"] = _game.party().isMember(*creature);
                     guest["puppet"] = creature->isPuppet();
                     guest["downed"] = creature->isDead();
                     guest["beingRevived"] = _reviveManager.isTargetBeingRevived(creature->id());
+                    guest["shortRests"] = creature->restCount(sw5e::RestKind::Short);
+                    guest["longRests"] = creature->restCount(sw5e::RestKind::Long);
                     // Items carrying upgrades (template@bits), from the bag and the equipment.
                     json::array upgraded;
                     auto addUpgraded = [&upgraded](const std::shared_ptr<Item> &item) {

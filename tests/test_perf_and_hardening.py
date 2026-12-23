@@ -46,6 +46,44 @@ class _CountingFakeHost:
         self.hud_batches = []
         self.step_delay_sec = 0.0
 
+    def _client(self, target):
+        # Legacy coopfree.cpp resolves connection names before numeric IDs.
+        for row in self.clients:
+            if row['name'].lower() == target.lower():
+                return row
+        return next((row for row in self.clients if str(row['id']) == target), None)
+
+    def _receipt(self, op, args):
+        if len(args) < 2:
+            return None
+        if op == 'party' and args[0].lower() == 'clear':
+            client = self._client(args[1])
+            if client and (client.get('guest') or {}).get('id'):
+                return dict(ok=True, player=client['name'], party_id=0)
+            return None
+        raw = args[1]
+        digits = raw[1:] if raw[:1] in ('+', '-') else raw
+        if not digits.isascii() or not digits.isdecimal():
+            return None
+        digits = digits.lstrip('0') or '0'
+        if len(digits) > 10:
+            return None
+        number = int(digits) * (-1 if raw.startswith('-') else 1)
+        if not -(2**31) <= number < 2**31:
+            return None
+        if op == 'set_alignment':
+            client = self._client(args[0])
+            if client:
+                return dict(ok=True, player=client['name'], good_evil=max(0, min(100, number)))
+        if op == 'party' and args[0].lower() == 'set' and len(args) >= 3 and number >= 0:
+            members = []
+            for target in args[2:]:
+                client = self._client(target)
+                if client and (client.get('guest') or {}).get('id'):
+                    members.append(client['name'])
+            return dict(ok=True, party_id=number, members=members)
+        return None
+
     def cmd(self, raw: str):
         self.all_cmds.append(raw)
         if raw.startswith('coopsandbox '):
@@ -53,6 +91,9 @@ class _CountingFakeHost:
             op = parts[1].lower() if len(parts) > 1 else ''
             args = parts[2:]
             self.ops.append((op, args))
+            if op in ('set_alignment', 'party'):
+                receipt = self._receipt(op, args)
+                return dict(ok=True, output=[json.dumps(receipt)] if receipt is not None else [])
             if op == 'step_bundle':
                 if self.step_delay_sec > 0.0:
                     time.sleep(self.step_delay_sec)
@@ -98,6 +139,12 @@ class _CountingFakeHost:
                 return {'ok': True, 'output': [f'{{"ok":true,"id":{self.next_id},"maxhp":120}}']}
             if op in ('safe_point',):
                 return {'ok': True, 'output': [f'{{"ok":true,"x":{args[0]},"y":{args[1]},"z":{args[2]}}}']}
+            if op == 'vault_export':
+                rows = [dict(name=c['name'], token=str(c['id']), b64='AAAA') for c in self.clients
+                        if not args or c['name'] == args[0]]
+                return dict(ok=True, output=[json.dumps(dict(ok=True, players=rows))])
+            if op == 'vault_import':
+                return dict(ok=True, output=[json.dumps(dict(ok=True, name=args[0], token=args[1]))])
             if op == 'redirect':
                 return {'ok': True, 'output': ['{"ok":true}']}
             if op == 'chat_poll':
@@ -239,7 +286,8 @@ class PerfAndHardeningTests(unittest.TestCase):
             def _make_spawner(store_dict, support_poll):
                 def _spawner(shard_cfg, shard_dir):
                     h = _CountingFakeHost(shard_cfg.zone_id, support_poll_events=support_poll)
-                    h.clients = [{'id': 1, 'name': 'Hero', 'guest': {'id': 201, 'name': 'Hero', 'level': 5}}]
+                    cid, name = (1, 'Hero') if shard_cfg.zone_id == 'tar_m02aa' else (2, 'Rin')
+                    h.clients = [dict(id=cid, name=name, guest=dict(id=201, name=name, level=5))]
                     store_dict[shard_cfg.zone_id] = h
                     return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
                 return _spawner
@@ -323,6 +371,11 @@ class PerfAndHardeningTests(unittest.TestCase):
                     {'id': 1, 'name': 'Hero', 'guest': {'id': 201, 'name': 'Hero', 'level': 5, 'hp': 80}},
                     {'id': 2, 'name': 'Lyra', 'guest': {'id': 202, 'name': 'Lyra', 'level': 5, 'hp': 85}},
                 ]
+                if shard_cfg.zone_id == 'tar_m02aa':
+                    # Distinct profiles and mock owners. Actor IDs are local to a zone.
+                    for client, name in zip(h.clients, ('Rin', 'Sol')):
+                        client['id'] += 2
+                        client['name'] = client['guest']['name'] = name
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 

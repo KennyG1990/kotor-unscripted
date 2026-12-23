@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-19",
+  "spec": "GEAR-3 (#199)",
+  "phase": "Phase 2 (C++ kCraftFlagRequiresAttunement/kCraftFlagAttuned, isAttenuated(), item_attune, rest short tracking, ownership transfer clearing, Keyed tooltip, Python ledger/market/bank/cold-boot/plain-lock hardening)",
+  "status": "VERIFIED",
+  "checks": {
+    "native_gtest_focused": {
+      "passed": true,
+      "filter": "*gear3*:*Gear3*:*CraftForge*",
+      "tests_passed": 12,
+      "tests_failed": 0,
+      "suites": 2
+    },
+    "native_gtest_session_store_vault": {
+      "passed": true,
+      "filter": "*CoopDedicatedSessionTest.*gear*:*CoopDedicatedSessionTest.*store*:*CoopDedicatedSessionTest.*vault*:*CraftForgeTest.*",
+      "tests_passed": 16,
+      "tests_failed": 0
+    },
+    "native_gtest_full": {
+      "passed": true,
+      "total": 4406,
+      "suites": 640,
+      "passed_count": 4393,
+      "skipped_count": 13,
+      "failed_count": 0
+    },
+    "python_pytest_regression": {
+      "passed": true,
+      "suites_count": 31,
+      "suites": [
+        "tests/test_gear_attunement.py",
+        "tests/test_gear1_tech_gadgets.py",
+        "tests/test_gear2_cybernetic_implants.py",
+        "tests/test_boss_checks.py",
+        "tests/test_mmo_vendors.py",
+        "tests/test_vendor_claims.py",
+        "tests/test_vendor_expiry.py",
+        "tests/test_vendor_purchase.py",
+        "tests/test_vendor_recovery.py",
+        "tests/test_vendor_storage.py",
+        "tests/test_bank_credits.py",
+        "tests/test_bank_items.py",
+        "tests/test_bank_locker.py",
+        "tests/test_bank_reservation.py",
+        "tests/test_bank_state.py",
+        "tests/test_mmo_economy_and_comlink.py",
+        "tests/test_mmo_crafting.py",
+        "tests/test_crafting_storage.py",
+        "tests/test_craft6_cosmetics_reforge_sets.py",
+        "tests/test_craft8_crystal_grades.py",
+        "tests/test_config_economy_crafting_hardening.py",
+        "tests/test_item_receipt.py",
+        "tests/test_trade.py",
+        "tests/test_server_rcon_and_security.py",
+        "tests/test_launcher_server.py",
+        "tests/test_launcher_join_code.py",
+        "tests/test_launcher_preflight.py",
+        "tests/test_launcher_prompt_consent.py",
+        "tests/test_qa_launcher_and_udp_mux.py",
+        "tests/test_spec_sheets.py",
+        "tests/test_sync_github_projects.py"
+      ],
+      "total_passed": 549,
+      "total_failed": 0,
+      "duration_seconds": 136.41
+    },
+    "live_hidden_game_k1": {
+      "passed": true,
+      "zone": "manm26aa",
+      "clients": 2,
+      "checks_passed": 5,
+      "checks_failed": 0,
+      "screenshots_inspected": [
+        "01_gear3_unkeyed_tooltip.png (1280x720, non-black, To Hit +9, Defense 16, Keyed Gear: Unkeyed)",
+        "02_gear3_keyed_modmenu.png (1280x720, non-black, Keyed Gear (2/3 Keyed) workbench menu)",
+        "03_gear3_keyed_active.png (1280x720, non-black, To Hit +13 post short rest, Keyed Gear: Keyed (Full Power))",
+        "04_gear3_lyra_post_trade_bank.png (1280x720, non-black, post-trade/bank unkeyed item in Lyra inventory)"
+      ],
+      "cleanup_junc_exists": false,
+      "stray_engine": 0
+    },
+    "friend_checks": {
+      "passed": true,
+      "smoke_free": "32/32",
+      "smoke_story": "24/24",
+      "friend_seat": "9/9"
+    },
+    "independent_challenger": {
+      "rounds": 6,
+      "final_verdict": "PASS",
+      "blocking_findings": 0,
+      "non_blocking_notes": [
+        "vendor_purchase.settle_deliveries assumes caller holds manager.lock when manager.lock is cmgr.lock",
+        "Aborted consign_item/stock_vendor_item save_listing clears attunement consistently across item and ledger",
+        "tick_npc_buyers forged ledger owner clear executes post-commit and logs on crafting conflict",
+        "Pre-existing out-of-scope DecreasedAc sign formatting quirk in itemdescription.cpp:964 noted for AAR"
+      ]
+    }
+  }
+}

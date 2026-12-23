@@ -262,23 +262,28 @@ std::optional<Decision> chooseHeal(const CompanionView &view, bool badly) {
         return std::nullopt;
     }
     auto heals = talentsOf(view, TalentRole::Heal);
-    // Force heals first, for the most hurt party member.
-    const Actor *patient = hurt.front();
-    bool isSelf = patient->id == view.self.id;
-    for (const Talent *heal : heals) {
-        if (heal->item != 0 || !affordable(view, *heal, 0) || !usableOn(*heal, *patient)) {
-            continue;
-        }
-        if (heal->onCaster) {
-            if (isSelf || planarDistance(view.self.position, patient->position) <= heal->radius) {
-                return useOn(*heal, view.self.id, "heal-party");
+    // Force heals first, for the most hurt eligible party member.
+    for (const Actor *patient : hurt) {
+        bool isSelf = patient->id == view.self.id;
+        float distance = planarDistance(view.self.position, patient->position);
+        for (const Talent *heal : heals) {
+            if (heal->item != 0 || !affordable(view, *heal, 0) || !usableOn(*heal, *patient)) {
+                continue;
             }
-        } else if (heal->selfOnly) {
-            if (isSelf) {
-                return useOn(*heal, view.self.id, "heal-self");
+            if (heal->allyOnly && (isSelf || (heal->radius > 0.0f && distance > heal->radius))) {
+                continue;
             }
-        } else {
-            return useOn(*heal, patient->id, "heal-ally");
+            if (heal->onCaster) {
+                if (isSelf || distance <= heal->radius) {
+                    return useOn(*heal, view.self.id, "heal-party");
+                }
+            } else if (heal->selfOnly) {
+                if (isSelf) {
+                    return useOn(*heal, view.self.id, "heal-self");
+                }
+            } else {
+                return useOn(*heal, patient->id, "heal-ally");
+            }
         }
     }
     return chooseItemHeal(view, heals, badly);
@@ -302,6 +307,9 @@ std::optional<Decision> chooseCure(const CompanionView &view) {
             }
             if (heal->onCaster && (isSelf || distance <= heal->radius)) {
                 return useOn(*heal, view.self.id, "cure-party");
+            }
+            if (heal->allyOnly && (isSelf || (heal->radius > 0.0f && distance > heal->radius))) {
+                continue;
             }
             if (!heal->onCaster && !heal->selfOnly) {
                 return useOn(*heal, patient->id, "cure-ally");

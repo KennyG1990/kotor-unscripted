@@ -5,9 +5,12 @@ from pathlib import Path
 import re
 import threading
 import time
+import urllib.request
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler
 from uuid import UUID
+
+from .registration import SHIPPED_GAME_FILE, shipped_game_id, valid_game_id
 
 from . import backend as backends
 from . import banter
@@ -495,18 +498,6 @@ MEANINGS = dict(
 )
 
 
-SHIPPED_GAME_FILE = 'player2-game.json'
-
-
-def shipped_game_id(root):
-    """The game's Player2 Game Client ID as the player package ships it (tools/package.py writes player2-game.json
-    beside the launcher), or '' when there is none or it is not one."""
-    try:
-        return str(UUID(str(json.loads((Path(root) / SHIPPED_GAME_FILE).read_text(encoding='utf-8'))['game_client_id'])))
-    except (OSError, ValueError, KeyError, TypeError):
-        return ''
-
-
 def api_base(ai_profile=None):
     """The Player2 app's local API. ai_profile: the name of an "AI config profile" the player made in the
     app; calls through it use the models that profile names (used by the test tools to compare models)."""
@@ -603,24 +594,162 @@ def json_in(text):
     raise ValueError('the answer holds no JSON object')
 
 
+def _range_note(low, high, unit=''):
+    if low is not None and high is not None:
+        return f'{low}..{high}{unit}'
+    if low is not None:
+        return f'>={low}{unit}'
+    if high is not None:
+        return f'<={high}{unit}'
+    return ''
+
+
 def shape_note(schema):
-    """The answer's shape in a few plain lines, for models whose provider does not enforce a schema."""
+    """The answer's shape in plain words (types, enums, length/size bounds, required vs optional)."""
     def kind(spec):
         if 'enum' in spec:
             return 'one of ' + ', '.join(json.dumps(v) for v in spec['enum'])
         t = spec.get('type')
         if isinstance(t, list):
-            return ' or '.join(t)
+            base = ' or '.join(t)
+            bounds = ''
+            if 'string' in t:
+                bounds = _range_note(spec.get('minLength'), spec.get('maxLength'), ' chars')
+            elif 'integer' in t or 'number' in t:
+                bounds = _range_note(spec.get('minimum'), spec.get('maximum'))
+            return f'{base} ({bounds})' if bounds else base
         if t == 'array':
-            return 'list of ' + kind(spec.get('items', {}))
+            elem = kind(spec.get('items', {}))
+            bounds = _range_note(spec.get('minItems'), spec.get('maxItems'), ' items')
+            return f'list of {elem}' + (f' ({bounds})' if bounds else '')
         if t == 'object':
-            return '{' + ', '.join(f'"{k}": {kind(v)}' for k, v in spec.get('properties', {}).items()) + '}'
+            props = spec.get('properties', {})
+            has_req = isinstance(spec.get('required'), (list, tuple, set))
+            req_set = set(spec.get('required') or ())
+            return '{' + ', '.join(
+                f'"{k}": {kind(v)}' + (' (optional)' if (has_req and k not in req_set) else '')
+                for k, v in props.items()
+            ) + '}'
         if 'anyOf' in spec:
             return ' or '.join(kind(option) for option in spec['anyOf'])
-        return t or 'value'
-    fields = '; '.join(f'"{name}": {kind(spec)}' for name, spec in schema.get('properties', {}).items())
+        base = t or 'value'
+        if base == 'string':
+            bounds = _range_note(spec.get('minLength'), spec.get('maxLength'), ' chars')
+            return f'{base} ({bounds})' if bounds else base
+        if base in ('integer', 'number'):
+            bounds = _range_note(spec.get('minimum'), spec.get('maximum'))
+            return f'{base} ({bounds})' if bounds else base
+        return base
+
+    props = schema.get('properties') or {}
+    if not props:
+        return 'Answer with one JSON object and nothing else: no words before or after it and no code fence.'
+    has_req = isinstance(schema.get('required'), (list, tuple, set))
+    req_set = set(schema.get('required') or ())
+    fields = '; '.join(
+        f'"{name}": {kind(spec)}' + (' (optional)' if (has_req and name not in req_set) else '')
+        for name, spec in props.items()
+    )
+    suffix = ''
+    if has_req:
+        opt_names = [k for k in props if k not in req_set]
+        if not opt_names and len(req_set) == len(props):
+            suffix = ' All fields are required.'
+        else:
+            req_names = [k for k in props if k in req_set]
+            req_txt = ', '.join(f'"{k}"' for k in req_names) or 'none'
+            opt_txt = ', '.join(f'"{k}"' for k in opt_names) or 'none'
+            suffix = f' Required: {req_txt}; optional: {opt_txt}.'
     return ('Answer with one JSON object and nothing else: no words before or after it and no code fence. '
-            'It has exactly these fields: ' + fields + '.')
+            'It has exactly these fields: ' + fields + '.' + suffix)
+
+
+_STRICT_UNSUPPORTED_KEYS = frozenset(('minLength', 'maxLength', 'minItems', 'maxItems', 'minimum', 'maximum'))
+_SINGLE_TRY_CALLS = frozenset(('sandbox_bot_reply', 'launcher_preflight_smoke'))
+_JSON_SCHEMA_REFUSED = set()
+_JSON_SCHEMA_REFUSED_LOCK = threading.Lock()
+
+
+def _strict_wire_schema(node):
+    """Return a strict `json_schema` copy stripping constraint keys rejected by OpenRouter/OpenAI validators."""
+    if isinstance(node, list):
+        return [_strict_wire_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if k in _STRICT_UNSUPPORTED_KEYS:
+            continue
+        out[k] = _strict_wire_schema(v)
+    return out
+
+
+def _is_strict_json_schema(node):
+    """True when `node` meets OpenAI/OpenRouter strict `json_schema` rules on every object node."""
+    if not isinstance(node, dict):
+        return False
+    t = node.get('type')
+    if t == 'object' or 'properties' in node:
+        props = node.get('properties')
+        if not isinstance(props, dict) or not props:
+            return False
+        if node.get('additionalProperties') is not False:
+            return False
+        req = node.get('required')
+        if not isinstance(req, (list, tuple, set)) or set(req) != set(props.keys()):
+            return False
+        for child in props.values():
+            if not _is_strict_json_schema(child):
+                return False
+    if 'items' in node and not _is_strict_json_schema(node['items']):
+        return False
+    for branch in node.get('anyOf', ()):
+        if not _is_strict_json_schema(branch):
+            return False
+    return True
+
+
+def _response_format_for(route, name, schema, info=None, active_model=''):
+    """Use strict `json_schema` on OpenRouter models advertising `structured_outputs`; keep `json_object` otherwise.
+
+    Live Player2 v0.10.97 probe (2026-12-15): Player2 accepts `json_schema` HTTP 200, but adds +63..+200
+    prompt tokens and +0.08..+0.68s latency over `json_object`, so Player2 stays on `json_object`.
+    Single-try UI calls (`launcher_preflight_smoke`, `sandbox_bot_reply`) and models that refused
+    `json_schema` stay on `json_object`.
+    """
+    if name in _SINGLE_TRY_CALLS:
+        return dict(type='json_object')
+    if active_model:
+        with _JSON_SCHEMA_REFUSED_LOCK:
+            if active_model in _JSON_SCHEMA_REFUSED:
+                return dict(type='json_object')
+    if (
+        getattr(route, 'provider', '') == 'openrouter'
+        and isinstance(info, dict)
+        and info.get('strict') is True
+        and _is_strict_json_schema(schema)
+    ):
+        safe_name = re.sub(r'[^A-Za-z0-9_-]', '_', str(name or 'structured_output')).strip('_')[:64] or 'structured_output'
+        return dict(type='json_schema', json_schema=dict(name=safe_name, strict=True, schema=_strict_wire_schema(schema)))
+    return dict(type='json_object')
+
+
+_ORIG_BUILD_OPENER = build_opener
+_ORIG_URLLIB_BUILD_OPENER = urllib.request.build_opener
+_DEFAULT_OPENER = None
+_DEFAULT_OPENER_LOCK = threading.Lock()
+
+
+def _default_opener():
+    global _DEFAULT_OPENER
+    if build_opener is not _ORIG_BUILD_OPENER:
+        return build_opener(ProxyHandler({}))
+    if urllib.request.build_opener is not _ORIG_URLLIB_BUILD_OPENER:
+        return urllib.request.build_opener(ProxyHandler({}))
+    with _DEFAULT_OPENER_LOCK:
+        if _DEFAULT_OPENER is None:
+            _DEFAULT_OPENER = _ORIG_BUILD_OPENER(ProxyHandler({}))
+        return _DEFAULT_OPENER
 
 
 class Player2Client:
@@ -628,16 +757,18 @@ class Player2Client:
         """route: where the calls go (backend.py); by default the model service the player chose (Player2, or
         OpenRouter in local/player2/openrouter.json under root, the project folder). A test's opener without a
         route talks to Player2."""
+        if route is None:
+            route = backends.active(root) if opener is None else backends.player2_route()
+        if route.provider == 'player2':
+            game_client_id = shipped_game_id(root) or valid_game_id(game_client_id)
         try:
             self.game_client_id = str(UUID(game_client_id))
         except (ValueError,TypeError,AttributeError) as error:
-            raise Player2Error('Enter this KotOR project\'s Player2 Game Client ID first.') from error
-        self.opener = opener or build_opener(ProxyHandler({}))
+            raise Player2Error("Enter this KotOR project's Player2 Game Client ID first.") from error
+        self.opener = opener or _default_opener()
         # A Player2 "AI config profile" to call through, for comparing models in the test tools. Play uses none:
         # the player chooses the model for each of the mod's features in the Player2 app.
         self.ai_profile = ai_profile or os.environ.get('KOTOR_PLAYER2_AI_PROFILE') or None
-        if route is None:
-            route = backends.active(root) if opener is None else backends.player2_route()
         self.route = route
         self.last_usage = self.last_model = None
         # Waiting between tries; a real opener waits, a test's does not. Only a real one counts against the day's
@@ -670,7 +801,7 @@ class Player2Client:
         """
         if self.route.provider == 'openrouter':
             return self._openrouter_health()
-        request = Request(api_base()+'/health', headers={'player2-game-key':self.game_client_id}, method='GET')
+        request = Request(api_base()+'/health', headers=self.route.headers(self.game_client_id), method='GET')
         try:
             with self.opener.open(request,timeout=8) as response:
                 return str(json.loads(response.read(64*1024))['client_version'])
@@ -750,6 +881,7 @@ class Player2Client:
             fallback = call_route.get('fallback_model') or ''
             if (
                 self.route.provider == 'openrouter'
+                and name != 'launcher_preflight_smoke'
                 and fallback
                 and fallback != call_route['model']
                 and err.status not in (401, 402, 'no_key')
@@ -772,20 +904,25 @@ class Player2Client:
             messages[0]['content'] = messages[0]['content'] + '\n\n' + note
         else:
             messages.insert(0, dict(role='system', content=note))
-        room = max(int(max_tokens), 1500)
+        # One bounded request per explicit click, including malformed answers.
+        cap = {'sandbox_bot_reply': 100, 'launcher_preflight_smoke': 200}.get(name)
+        single = cap is not None
+        room = min(int(max_tokens), cap) if single else max(int(max_tokens), 1500)
+        retry_limit = 0 if single else UPSTREAM_TRIES
         extras = dict(temperature=temperature, response_format=dict(type='json_object'))
         active_model = self.route.model if model_override is None else model_override
         if self.route.provider == 'openrouter':
             from .openrouter_catalog import THINK_ROOM, model_info, model_thinks
             extras['usage'] = dict(include=True)
             info = model_info(active_model)
+            extras['response_format'] = _response_format_for(self.route, name, schema, info=info, active_model=active_model)
             thinks = model_thinks(active_model, info)
             eff = effort if effort in ('low', 'medium', 'high') else None
             if eff is None and thinks and int(max_tokens) <= 1000:
                 eff = 'low'
             if eff is not None:
                 extras['reasoning'] = dict(effort=eff, exclude=True)
-            if thinks:
+            if thinks and name != 'launcher_preflight_smoke':
                 room += THINK_ROOM.get(eff or 'medium', THINK_ROOM['medium'])
             max_out = (info or {}).get('max_out') if isinstance(info, dict) else None
             if isinstance(max_out, int) and max_out > 0 and room > max_out:
@@ -794,7 +931,7 @@ class Player2Client:
         retry_hint = None
         refusals = 0
         got = False                                   # whether any try reached a model that answered
-        for attempt in range(1, 3 + UPSTREAM_TRIES):
+        for attempt in range(1, 2 if single else 3 + UPSTREAM_TRIES):
             if attempt - refusals > 3:
                 break  # three answers that could not be used; faults on the provider's side are counted apart
             sent_messages = [dict(m) for m in messages]
@@ -817,7 +954,7 @@ class Player2Client:
                     # OpenRouter's answer when the model's own provider failed: no model answered; the same
                     # request goes through on another try as a provider fault does.
                     problem = 'provider error: ' + ' '.join(self.route.scrub(str(data['error'].get('message', '')))[:160].split())
-                    if refusals < UPSTREAM_TRIES:
+                    if refusals < retry_limit:
                         refusals += 1
                         self.sleep(_upstream_backoff(refusals))
                         continue
@@ -844,14 +981,22 @@ class Player2Client:
                 except Exception:
                     reason=''
                 upstream=error.code>=500 or any(mark in reason for mark in UPSTREAM_MARKS)
-                if (upstream or error.code in (400,422)) and refusals<UPSTREAM_TRIES:
+                schema_downgrade = (not upstream and error.code in (400, 422)
+                                    and (extras.get('response_format') or {}).get('type') == 'json_schema')
+                if ((upstream or error.code in (400,422)) and refusals < retry_limit) or (schema_downgrade and refusals == 0):
                     # Two different things answer 400. A model that refuses a schema or a temperature: asked again
                     # without them (the plain-words note still says what is wanted). And a fault on the provider's
                     # side that comes and goes at random, which the owner's AiLive mod measured on a third to two
                     # thirds of calls on a bad day: the same request simply goes through on another try.
                     refusals+=1
                     if error.code in (400,422) and extras and not upstream:
-                        extras = {}
+                        if (extras.get('response_format') or {}).get('type') == 'json_schema':
+                            if active_model:
+                                with _JSON_SCHEMA_REFUSED_LOCK:
+                                    _JSON_SCHEMA_REFUSED.add(active_model)
+                            extras = dict(extras, response_format=dict(type='json_object'))
+                        else:
+                            extras = {}
                     problem = f'HTTP {error.code}'+(': '+reason if reason else '')
                     if upstream:
                         self.sleep(_upstream_backoff(refusals))

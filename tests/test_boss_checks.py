@@ -128,8 +128,9 @@ class _Daemon:
         self._dirty_players = set()
         self.given = []
 
-    def _give_item_to_guest(self, tref, tpl):
+    def _give_item_to_guest(self, tref, tpl, *, expected_name=None):
         self.given.append((tref, tpl))
+        return True
 
     def _ensure_player(self, name, mark_dirty=False):
         return self.players.setdefault(name, {'reputation': {}})

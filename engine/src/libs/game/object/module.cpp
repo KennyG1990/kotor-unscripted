@@ -1134,10 +1134,56 @@ std::vector<ContextAction> Module::getContextActions(const std::shared_ptr<Objec
             for (auto &power : hudForcePowers(leader->attributes().spells(), _services.game.spells, true)) {
                 actions.push_back(ContextAction(nullptr, std::move(power)));
             }
+            const SpellType destinyId = static_cast<SpellType>(tactical_abilities::kCallOnDestiny);
+            if (leader->attributes().hasSpell(destinyId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(destinyId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
 
             // The leader's own items and, for a companion, the party's.
             for (const auto &[item, spell] : _game.party().usableItemSpells(*leader, ItemAttributes::Kind::Attacking)) {
                 actions.push_back(ContextAction(item, spell));
+            }
+        } else if (leader && creature.get() != leader.get() && !creature->plotFlag() &&
+                   !(_game.coop() && _game.coop()->isDedicatedHostDummy(*creature)) &&
+                   !_services.game.reputes.phasesConflict(leader->id(), creature->id()) &&
+                   !_services.game.reputes.getIsEnemy(*leader, *creature) &&
+                   (!(_services.game.reputes.isPvpGuest(leader->id()) &&
+                      _services.game.reputes.isPvpGuest(creature->id())) ||
+                    _services.game.reputes.sameCustomParty(leader->id(), creature->id())) &&
+                   (creature->faction() == leader->faction() || _game.isRevivableAlly(*creature))) {
+            const SpellType rescueId = static_cast<SpellType>(tactical_abilities::kRescue);
+            if (leader->attributes().hasSpell(rescueId) &&
+                (!creature->isDead() || _game.isRevivableAlly(*creature))) {
+                if (auto spell = _services.game.spells.get(rescueId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
+            const SpellType shareLifeId = static_cast<SpellType>(tactical_abilities::kShareLife);
+            if (leader->attributes().hasSpell(shareLifeId) &&
+                !creature->isDead() && creature->racialType() != RacialType::Droid) {
+                if (auto spell = _services.game.spells.get(shareLifeId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
+            const SpellType layOnHandsId = static_cast<SpellType>(tactical_abilities::kAlignLayOnHands);
+            if (leader->attributes().hasSpell(layOnHandsId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(layOnHandsId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
+            const SpellType guardId = static_cast<SpellType>(tactical_abilities::kGuardianGuard);
+            if (leader->attributes().hasSpell(guardId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(guardId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
+            }
+            const SpellType destinyId = static_cast<SpellType>(tactical_abilities::kCallOnDestiny);
+            if (leader->attributes().hasSpell(destinyId) && !creature->isDead()) {
+                if (auto spell = _services.game.spells.get(destinyId)) {
+                    actions.push_back(ContextAction(nullptr, std::move(spell)));
+                }
             }
         }
         break;

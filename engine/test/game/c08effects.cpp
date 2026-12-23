@@ -25,15 +25,20 @@
 #include "../fixtures/game.h"
 #include "../fixtures/scene.h"
 
+#include "../../src/libs/game/action/commonactions.h"
 #include "reone/game/action/lockobject.h"
 #include "reone/game/action/wait.h"
 #include "reone/game/effect/abilitydecrease.h"
 #include "reone/game/effect/abilityincrease.h"
 #include "reone/game/attack.h"
 #include "reone/game/effect/attackincrease.h"
+#include "reone/game/effect/blind.h"
 #include "reone/game/effect/cutsceneparalyze.h"
 #include "reone/game/effect/cutscenestunned.h"
 #include "reone/game/effect/damage.h"
+#include "reone/game/effect/confused.h"
+#include "reone/game/effect/frightened.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damageforcepoints.h"
 #include "reone/game/effect/damageincrease.h"
 #include "reone/game/effect/damageresistance.h"
@@ -65,6 +70,7 @@
 #include "reone/game/object/module.h"
 #include "reone/game/object/placeable.h"
 #include "reone/game/script/routines.h"
+#include "reone/game/traps.h"
 #include "reone/resource/2da.h"
 #include "reone/scene/collision.h"
 #include "reone/script/executioncontext.h"
@@ -1028,4 +1034,470 @@ TEST_F(C08Test, link_not_immune_without_a_matching_immunity) {
     EXPECT_EQ(0, call("GetIsLinkImmune", {Variable::ofObject(target->id()), Variable::ofEffect(link)}).intValue);
     target->applyEffect(std::make_shared<ImmunityEffect>(ImmunityType::Sleep), DurationType::Permanent);
     EXPECT_EQ(1, call("GetIsLinkImmune", {Variable::ofObject(target->id()), Variable::ofEffect(link)}).intValue);
+}
+
+// COND-1 slice 2: crowd-control diminishing returns.
+
+TEST_F(C08Test, crowd_control_lasts_full_then_half_then_not_at_all_per_category_until_the_window_ends) {
+    using tactical_abilities::CcCategory;
+    const int stun = static_cast<int>(CcCategory::Stun);
+    const int knock = static_cast<int>(CcCategory::Knockdown);
+    auto target = creature();
+    EXPECT_FLOAT_EQ(6.0f, target->diminishCrowdControl(stun, 6.0f));
+    EXPECT_FLOAT_EQ(3.0f, target->diminishCrowdControl(stun, 6.0f));
+    EXPECT_FLOAT_EQ(0.0f, target->diminishCrowdControl(stun, 6.0f)); // immune
+    EXPECT_EQ(2, target->ccRecentCount(stun));                        // an immune attempt does not count
+    EXPECT_FLOAT_EQ(4.0f, target->diminishCrowdControl(knock, 4.0f)); // categories count apart
+
+    // The window is 18 s from the last effect that landed; immune attempts do not extend it.
+    run(*target, 10.0f);
+    EXPECT_FLOAT_EQ(0.0f, target->diminishCrowdControl(stun, 6.0f));
+    run(*target, 8.5f);
+    EXPECT_EQ(0, target->ccRecentCount(stun));
+    EXPECT_FLOAT_EQ(6.0f, target->diminishCrowdControl(stun, 6.0f));
+    EXPECT_NEAR(tactical_abilities::kCcWindowSec, target->ccWindowLeft(stun), 1e-4f);
+}
+
+TEST_F(C08Test, crowd_control_categories_cover_vanilla_effects_and_links_but_not_cutscene_holds) {
+    using tactical_abilities::CcCategory;
+    using tactical_abilities::ccCategoryOf;
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(StunnedEffect()));
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(ParalyzeEffect()));
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(SleepEffect()));
+    EXPECT_EQ(CcCategory::Stun, ccCategoryOf(DroidStunEffect()));
+    EXPECT_EQ(CcCategory::Knockdown, ccCategoryOf(KnockdownEffect()));
+    EXPECT_EQ(CcCategory::Fear, ccCategoryOf(FrightenedEffect()));
+    EXPECT_EQ(CcCategory::Fear, ccCategoryOf(HorrifiedEffect()));
+    EXPECT_EQ(CcCategory::Fear, ccCategoryOf(ConfusedEffect()));
+    EXPECT_EQ(CcCategory::Root, ccCategoryOf(EntangleEffect()));
+    EXPECT_EQ(CcCategory::None, ccCategoryOf(CutsceneStunnedEffect()));
+    EXPECT_EQ(CcCategory::None, ccCategoryOf(MovementSpeedDecreaseEffect(50)));
+    LinkEffectsEffect link(std::make_shared<MovementSpeedDecreaseEffect>(50), std::make_shared<StunnedEffect>());
+    EXPECT_EQ(CcCategory::None, ccCategoryOf(link)); // classify the children independently
+    EXPECT_FLOAT_EQ(0.0f, tactical_abilities::ccDuration(0.0f, 0));
+}
+
+TEST_F(C08Test, outside_the_persistent_galaxy_host_crowd_control_keeps_its_full_duration) {
+    // No sandbox host here (story mode and friend co-op): a boss-like creature takes every stun in full.
+    auto boss = creature();
+    boss->setMaxHitPoints(5000);
+    boss->setCurrentHitPoints(5000);
+    ASSERT_TRUE(tactical_abilities::isBossLike(*boss));
+    EXPECT_FALSE(boss->crowdControlDiminishes(0));
+    for (int i = 0; i < 3; ++i) {
+        auto stun = std::make_shared<StunnedEffect>();
+        boss->applyEffect(stun, DurationType::Temporary, 6.0f);
+        auto it = std::find_if(boss->effects().begin(), boss->effects().end(),
+                               [&](const EffectInstance &e) { return e.effect == stun; });
+        ASSERT_NE(boss->effects().end(), it);
+        EXPECT_FLOAT_EQ(6.0f, it->remainingDuration.value_or(0.0f));
+    }
+    EXPECT_EQ(0, boss->ccRecentCount(static_cast<int>(tactical_abilities::CcCategory::Stun)));
+}
+
+namespace {
+bool applyControl(Creature &target, const std::shared_ptr<Effect> &effect, float duration) {
+    auto incoming = effect->saveFacingInstance();
+    incoming.effect = effect;
+    incoming.id = target.game().allocateEffectId();
+    incoming.subType = static_cast<uint16_t>(DurationType::Temporary);
+    incoming.duration = duration;
+    incoming.remainingDuration = duration;
+    incoming.expiryOrigin = EffectExpiryOrigin::RuntimeCountdown;
+    return tactical_abilities::applyDiminishingEffect(target, std::move(incoming));
+}
+} // namespace
+
+TEST_F(C08Test, a_native_immunity_spends_no_control_tier) {
+    auto target = creature();
+    auto immunity = std::make_shared<ImmunityEffect>(ImmunityType::Knockdown);
+    target->applyEffect(immunity, DurationType::Permanent);
+    EXPECT_FALSE(applyControl(*target, std::make_shared<KnockdownEffect>(), 6.0f));
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Knockdown);
+    EXPECT_EQ(0, target->ccRecentCount(category));
+    EXPECT_FLOAT_EQ(0.0f, target->ccWindowLeft(category));
+    target->removeEffect(immunity);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<KnockdownEffect>(), 6.0f));
+    EXPECT_FLOAT_EQ(6.0f, target->effects().back().remainingDuration.value_or(0.0f));
+}
+
+TEST_F(C08Test, linked_control_ends_early_without_erasing_siblings_or_other_targets) {
+    auto target = creature();
+    auto other = creature();
+    const int stun = static_cast<int>(tactical_abilities::CcCategory::Stun);
+    const int root = static_cast<int>(tactical_abilities::CcCategory::Root);
+    target->diminishCrowdControl(stun, 6.0f);
+    auto speed = std::make_shared<MovementSpeedIncreaseEffect>(50);
+    auto nested = std::make_shared<LinkEffectsEffect>(std::make_shared<StunnedEffect>(), speed);
+    auto link = std::make_shared<LinkEffectsEffect>(std::make_shared<EntangleEffect>(), nested);
+    ASSERT_TRUE(applyControl(*target, link, 6.0f));
+    ASSERT_TRUE(applyControl(*other, link, 6.0f));
+    EXPECT_EQ(2, target->ccRecentCount(stun));
+    EXPECT_EQ(1, target->ccRecentCount(root));
+    ASSERT_EQ(3u, target->flatEffects().size());
+    run(*target, 3.2f);
+    run(*other, 3.2f);
+    EXPECT_FALSE(target->hasEffect(EffectType::Stunned));
+    EXPECT_TRUE(other->hasEffect(EffectType::Stunned));
+    EXPECT_TRUE(target->hasEffect(EffectType::Entangle));
+    EXPECT_TRUE(target->hasEffect(EffectType::MovementSpeedIncrease));
+    EXPECT_EQ(2u, target->flatEffects().size());
+    run(*target, 3.0f);
+    EXPECT_TRUE(target->flatEffects().empty());
+    ASSERT_TRUE(applyControl(*target, nested, 6.0f));
+    EXPECT_FALSE(target->hasEffect(EffectType::Stunned));
+    EXPECT_TRUE(target->hasEffect(EffectType::MovementSpeedIncrease));
+    target->removeEffect(nested);
+    EXPECT_TRUE(target->flatEffects().empty());
+}
+
+TEST_F(C08Test, immune_roots_preserve_movement_and_the_existing_sources) {
+    for (bool boosted : {false, true}) {
+        auto target = creature();
+        if (boosted) {
+            target->applyEffect(std::make_shared<MovementSpeedIncreaseEffect>(50), DurationType::Permanent);
+        }
+        auto root = std::make_shared<MovementSpeedDecreaseEffect>(0, 4);
+        const float normal = target->getMovementSpeedFactor();
+        ASSERT_TRUE(applyControl(*target, root, 1.0f));
+        ASSERT_TRUE(applyControl(*target, root, 6.0f));
+        EXPECT_FLOAT_EQ(3.0f, target->effects().back().remainingDuration.value_or(0.0f));
+        EXPECT_FALSE(applyControl(*target, root, 12.0f));
+        run(*target, 2.0f);
+        EXPECT_FLOAT_EQ(0.0f, target->getMovementSpeedFactor());
+        run(*target, 1.3f);
+        EXPECT_FLOAT_EQ(normal, target->getMovementSpeedFactor());
+        ASSERT_TRUE(applyControl(*target, std::make_shared<MovementSpeedDecreaseEffect>(0, 1), 3.0f));
+        EXPECT_FALSE(applyControl(*target, std::make_shared<MovementSpeedDecreaseEffect>(0, 3), 5.0f));
+        EXPECT_EQ(1, target->slowedLevel());
+        EXPECT_FLOAT_EQ(normal - 0.5f, target->getMovementSpeedFactor());
+    }
+}
+
+TEST_F(C08Test, two_stun_children_share_one_tier_and_native_refusals_do_not_count) {
+    auto target = creature();
+    auto stun = std::make_shared<StunnedEffect>();
+    auto sleep = std::make_shared<SleepEffect>();
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Stun);
+    auto pair = std::make_shared<LinkEffectsEffect>(stun, sleep);
+    ASSERT_TRUE(applyControl(*target, pair, 2.0f));
+    EXPECT_EQ(1, target->ccRecentCount(category));
+    run(*target, 2.2f);
+    target->applyEffect(std::make_shared<ImmunityEffect>(ImmunityType::Sleep), DurationType::Permanent);
+    auto speed = std::make_shared<MovementSpeedIncreaseEffect>(50);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<LinkEffectsEffect>(sleep, speed), 4.0f));
+    EXPECT_FALSE(target->hasEffect(EffectType::Sleep));
+    EXPECT_EQ(1, target->ccRecentCount(category));
+    EXPECT_FLOAT_EQ(1.5f, target->getMovementSpeedFactor());
+}
+
+TEST_F(C08Test, linked_slows_reach_root_as_one_application) {
+    auto target = creature();
+    auto slow = [] { return std::make_shared<MovementSpeedDecreaseEffect>(0, 2); };
+    auto pair = std::make_shared<LinkEffectsEffect>(slow(), slow());
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Root);
+    ASSERT_TRUE(applyControl(*target, pair, 1.0f));
+    EXPECT_EQ(4, target->slowedLevel());
+    EXPECT_EQ(1, target->ccRecentCount(category));
+    run(*target, 1.2f);
+    ASSERT_TRUE(applyControl(*target, pair, 4.0f));
+    EXPECT_EQ(4, target->slowedLevel());
+    run(*target, 2.2f);
+    EXPECT_EQ(0, target->slowedLevel());
+    auto boost = std::make_shared<MovementSpeedIncreaseEffect>(50);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<LinkEffectsEffect>(pair, boost), 6.0f));
+    EXPECT_EQ(0, target->slowedLevel());
+    EXPECT_FLOAT_EQ(1.5f, target->getMovementSpeedFactor());
+    EXPECT_EQ(2, target->ccRecentCount(category));
+}
+
+TEST_F(C08Test, repeated_child_in_a_link_uses_one_clock) {
+    auto target = creature();
+    auto stun = std::make_shared<StunnedEffect>();
+    const int category = static_cast<int>(tactical_abilities::CcCategory::Stun);
+    target->diminishCrowdControl(category, 6.0f);
+    ASSERT_TRUE(applyControl(*target, std::make_shared<LinkEffectsEffect>(stun, stun), 6.0f));
+    run(*target, 2.2f);
+    EXPECT_TRUE(target->hasEffect(EffectType::Stunned));
+    run(*target, 1.0f);
+    EXPECT_FALSE(target->hasEffect(EffectType::Stunned));
+}
+
+// COND-1 slice 3: Exhaustion L1-L6 cumulative effects & Long Rest recovery.
+
+TEST_F(C08Test, exhaustion_levels_stack_cumulatively_halve_max_hp_root_at_five_and_kill_at_six) {
+    auto target = creature();
+    target->applyEffect(std::make_shared<MovementSpeedIncreaseEffect>(50), DurationType::Permanent);
+    target->setCurrentHitPoints(40); // injured (40 / 100) before L4 half
+    target->activateCombat();
+
+    // L1: Skill check disadvantage (securityRoll & demolitionsRoll), cap edgeFor(Skill).
+    EXPECT_TRUE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(1, target->exhaustionLevel());
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Skill));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Save));
+    EXPECT_EQ(0, target->slowedLevel());
+    EXPECT_FLOAT_EQ(1.5f, target->getMovementSpeedFactor());
+
+    target->setForcedNextD20(18);
+    bool tookTwenty = true;
+    int secRoll = securityRoll(*target, tookTwenty);
+    EXPECT_FALSE(tookTwenty);
+    EXPECT_EQ(0, target->forcedNextD20());
+    EXPECT_LE(secRoll, 18); // rollD20ForCombat draws second die under Disadvantage; keeps min(18, d20)
+
+    target->setForcedNextD20(19);
+    int demRoll = demolitionsRoll(*target, tookTwenty);
+    EXPECT_FALSE(tookTwenty);
+    EXPECT_EQ(0, target->forcedNextD20());
+    EXPECT_LE(demRoll, 19);
+
+    // L2: +1 slowed level (Haste +50% -> 1.5 - 0.5 = 1.0).
+    EXPECT_TRUE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(2, target->exhaustionLevel());
+    EXPECT_EQ(1, target->slowedLevel());
+    EXPECT_FLOAT_EQ(1.0f, target->getMovementSpeedFactor());
+
+    // L3: Disadvantage on attacks and saves (cancels with Advantage).
+    EXPECT_TRUE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(3, target->exhaustionLevel());
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Save, nullptr, 1, SavingThrowType::None));
+    target->grantEdge(sw5e::RollKind::Attack, sw5e::Edge::Advantage, 5.0f);
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack));
+    target->clearEdgeGrants();
+
+    // L4: Max HP halved without subtracting delta from injured current HP; setMaxHitPoints stays halved.
+    EXPECT_TRUE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(4, target->exhaustionLevel());
+    EXPECT_EQ(50, target->maxHitPoints());
+    EXPECT_EQ(40, target->currentHitPoints());
+    EXPECT_FALSE(target->isDead());
+
+    // L5: 4 slowed levels -> rooted (speed factor 0.0 ignoring Haste).
+    EXPECT_TRUE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(5, target->exhaustionLevel());
+    EXPECT_EQ(4, target->slowedLevel());
+    EXPECT_FLOAT_EQ(0.0f, target->getMovementSpeedFactor());
+
+    // Plot-flagged creature rejects exhaustion.
+    auto plotNpc = creature();
+    plotNpc->setPlotFlag(true);
+    EXPECT_FALSE(plotNpc->applyExhaustionLevels(1));
+    EXPECT_EQ(0, plotNpc->exhaustionLevel());
+
+    // L6 kills a non-revivable creature; 7th level does nothing extra.
+    EXPECT_TRUE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(6, target->exhaustionLevel());
+    EXPECT_TRUE(target->isDead());
+    EXPECT_FALSE(target->applyExhaustionLevels(1));
+    EXPECT_EQ(6, target->exhaustionLevel());
+}
+
+TEST_F(C08Test, exhaustion_recovery_requires_long_rest_and_restores_halved_max_hp_before_healing) {
+    auto target = creature();
+    ASSERT_TRUE(target->applyExhaustionLevels(4));
+    EXPECT_EQ(50, target->maxHitPoints());
+    target->setCurrentHitPoints(25);
+
+    // Short rest does NOT remove exhaustion.
+    target->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(4, target->exhaustionLevel());
+    EXPECT_EQ(50, target->maxHitPoints());
+
+    // Long rest via finishRest drops 4 -> 3, un-halves max HP to 100 BEFORE healing to full 100.
+    target->finishRest();
+    EXPECT_EQ(3, target->exhaustionLevel());
+    EXPECT_EQ(100, target->maxHitPoints());
+    EXPECT_EQ(100, target->currentHitPoints());
+
+    // Step down the remaining 3 levels via removeExhaustionLevels.
+    EXPECT_TRUE(target->removeExhaustionLevels(2));
+    EXPECT_EQ(1, target->exhaustionLevel());
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Skill));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack));
+    EXPECT_TRUE(target->removeExhaustionLevels(1));
+    EXPECT_EQ(0, target->exhaustionLevel());
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Skill));
+    EXPECT_FALSE(target->removeExhaustionLevels(1));
+}
+
+// COND-1 slice 4: SW5e-derived condition edge riders (vs vanilla keeping vanilla) & repeat saves.
+
+TEST_F(C08AreaTest, sw5e_condition_edge_riders_vs_vanilla_and_sight_rule_for_frightened) {
+    auto attacker = placed(glm::vec3(0.0f, 0.0f, 0.0f));
+    auto meleeClose = placed(glm::vec3(1.0f, 0.0f, 0.0f)); // 1.0 m <= 1.5 m (5 ft) from target
+    auto meleeReach = placed(glm::vec3(0.2f, 0.0f, 0.0f)); // 1.8 m <= 2.0 m melee reach from target
+    auto target = placed(glm::vec3(2.0f, 0.0f, 0.0f));
+    auto blocker = placed(glm::vec3(5.0f, 0.0f, 0.0f));    // 3.0 m > 2.0 m from target
+
+    // Vanilla Frightened, Knockdown, Blindness, Entangle grant NO SW5e edge riders.
+    auto vanFear = std::make_shared<FrightenedEffect>();
+    vanFear->setSaveFacingCreator(attacker);
+    target->applyEffect(vanFear, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Skill));
+    target->clearAllEffects();
+
+    auto vanProne = std::make_shared<KnockdownEffect>();
+    target->applyEffect(vanProne, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::None, meleeClose->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::None, blocker->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, meleeClose.get()));
+    target->clearAllEffects();
+
+    auto vanBlind = std::make_shared<BlindEffect>();
+    target->applyEffect(vanBlind, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    EXPECT_EQ(sw5e::Edge::None, blocker->edgeFor(sw5e::RollKind::Attack, target.get()));
+    target->clearAllEffects();
+
+    // SW5e Frightened (#8): Disadvantage while visible; undetected stealth, retired creator, blocked LOS, or dead source clears it.
+    auto swFear = std::make_shared<FrightenedEffect>();
+    swFear->setSw5eDerived(true);
+    swFear->setSaveFacingCreator(attacker);
+    target->applyEffect(swFear, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Skill));
+
+    ON_CALL(_engine.gameModule().reputes(), getIsEnemy(An<const Creature &>(), An<const Creature &>()))
+        .WillByDefault(Invoke([](const Creature &a, const Creature &b) {
+            return a.faction() != b.faction();
+        }));
+    attacker->setFaction(Faction::Hostile1);
+    target->setFaction(Faction::Player);
+    attacker->setReplicaStealthMode(true);
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Skill));
+    attacker->setReplicaStealthMode(false);
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+
+    bool losBlocked = true;
+    ON_CALL(_sceneGraph, testLineOfSight(_, _, _))
+        .WillByDefault(Invoke([&losBlocked](const glm::vec3 &, const glm::vec3 &, Collision &col) {
+            if (!losBlocked) {
+                return false;
+            }
+            col.user = nullptr;
+            col.intersection = glm::vec3(1.0f, 0.0f, 0.5f);
+            return true;
+        }));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Skill));
+    losBlocked = false;
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+
+    target->retireAreaRuntime(_area->pathfinder(), {target.get()});
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Skill));
+    target->clearAllEffects();
+
+    auto swFearLive = std::make_shared<FrightenedEffect>();
+    swFearLive->setSw5eDerived(true);
+    swFearLive->setSaveFacingCreator(attacker);
+    target->applyEffect(swFearLive, DurationType::Temporary, 10.0f);
+    attacker->damage(std::numeric_limits<int>::max(), nullptr);
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+    target->clearAllEffects();
+
+    // SW5e Prone (#2): close/melee <= 2 m gets Advantage, distant > 2 m gets Disadvantage, self attacks get Disadvantage.
+    auto swProne = std::make_shared<KnockdownEffect>();
+    swProne->setSw5eDerived(true);
+    target->applyEffect(swProne, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::Advantage, meleeClose->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::Advantage, meleeReach->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, blocker->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, meleeClose.get()));
+
+    // SW5e Blinded (#1): blinded creature suffers Attack Disadvantage and attackers gain Advantage; cancels Prone (>2 m) Disadvantage.
+    auto swBlind = std::make_shared<BlindEffect>();
+    swBlind->setSw5eDerived(true);
+    target->applyEffect(swBlind, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::None, blocker->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::Advantage, meleeClose->edgeFor(sw5e::RollKind::Attack, target.get()));
+    target->clearAllEffects();
+
+    target->applyEffect(swBlind, DurationType::Temporary, 10.0f);
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, blocker.get()));
+    EXPECT_EQ(sw5e::Edge::Advantage, blocker->edgeFor(sw5e::RollKind::Attack, target.get()));
+    target->clearAllEffects();
+
+    // SW5e Restrained (Entangle + 4 slowed levels): attackers Advantage, restrained Attack Disadvantage, Reflex Save Disadvantage (not Fort/Will), speedFactor 0.
+    ASSERT_TRUE(target->applyRestrained(10.0f, blocker));
+    EXPECT_EQ(4, target->slowedLevel());
+    EXPECT_FLOAT_EQ(0.0f, target->getMovementSpeedFactor());
+    EXPECT_EQ(sw5e::Edge::Advantage, blocker->edgeFor(sw5e::RollKind::Attack, target.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, blocker.get()));
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Save, blocker.get(), static_cast<int>(sw5e::SaveKind::Reflex), SavingThrowType::None));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Save, blocker.get(), static_cast<int>(sw5e::SaveKind::Fortitude), SavingThrowType::None));
+    EXPECT_EQ(sw5e::Edge::None, target->edgeFor(sw5e::RollKind::Save, blocker.get(), static_cast<int>(sw5e::SaveKind::Will), SavingThrowType::None));
+}
+
+TEST_F(C08Test, restrained_refuses_entangle_immune_targets_without_slowing) {
+    auto immuneTarget = creature();
+    immuneTarget->applyEffect(std::make_shared<ImmunityEffect>(ImmunityType::Entangle), DurationType::Permanent);
+    EXPECT_FALSE(immuneTarget->applyRestrained(10.0f));
+    EXPECT_EQ(0, immuneTarget->slowedLevel());
+    EXPECT_FLOAT_EQ(1.0f, immuneTarget->getMovementSpeedFactor());
+    EXPECT_FALSE(immuneTarget->hasEffect(EffectType::Entangle));
+    EXPECT_FALSE(immuneTarget->hasEffect(EffectType::MovementSpeedDecrease));
+}
+
+TEST_F(C08Test, immortal_and_min_one_hp_creatures_stop_at_exhaustion_five_without_dying) {
+    auto immortal = creature();
+    immortal->setImmortal(true);
+    EXPECT_TRUE(immortal->applyExhaustionLevels(6));
+    EXPECT_EQ(5, immortal->exhaustionLevel());
+    EXPECT_FALSE(immortal->isDead());
+    EXPECT_FALSE(immortal->applyExhaustionLevels(1));
+    EXPECT_EQ(5, immortal->exhaustionLevel());
+
+    auto minOne = creature();
+    minOne->setMinOneHP(true);
+    EXPECT_TRUE(minOne->applyExhaustionLevels(6));
+    EXPECT_EQ(5, minOne->exhaustionLevel());
+    EXPECT_FALSE(minOne->isDead());
+    EXPECT_GT(minOne->currentHitPoints(), 0);
+    EXPECT_FALSE(minOne->applyExhaustionLevels(1));
+    EXPECT_EQ(5, minOne->exhaustionLevel());
+}
+
+TEST_F(C08Test, repeat_saves_run_every_round_and_remove_restrained_or_frightened_on_success) {
+    auto source = creature(glm::vec3(0.0f));
+    auto target = creature(glm::vec3(2.0f, 0.0f, 0.0f));
+
+    // SW5e Frightened with Will DC 12 repeat save every 3 s for 9 s.
+    auto fear = std::make_shared<FrightenedEffect>();
+    fear->setSw5eDerived(true);
+    fear->setSaveFacingCreator(source);
+    fear->setRepeatSave(static_cast<int>(sw5e::SaveKind::Will), 12, SavingThrowType::Fear, 3.0f);
+    target->applyEffect(fear, DurationType::Temporary, 9.0f);
+    ASSERT_TRUE(target->hasEffect(EffectType::Frightened));
+
+    // Before 3.0 s: still active.
+    run(*target, 2.7f);
+    EXPECT_TRUE(target->hasEffect(EffectType::Frightened));
+
+    // First round (3.0 s) rolls low -> remains frightened.
+    target->setForcedNextD20(5);
+    run(*target, 0.4f);
+    EXPECT_TRUE(target->hasEffect(EffectType::Frightened));
+
+    // Second round (6.0 s) rolls >= 12 -> shakes off Frightened cleanly.
+    target->setForcedNextD20(18);
+    run(*target, 3.0f);
+    EXPECT_FALSE(target->hasEffect(EffectType::Frightened));
+
+    // Linked Restrained with repeat Reflex DC 10: passing save removes BOTH Entangle and Slowed 4!
+    RepeatSaveSpec rep {static_cast<int>(sw5e::SaveKind::Reflex), 10, SavingThrowType::None, 3.0f, 0.0f};
+    ASSERT_TRUE(target->applyRestrained(9.0f, source, -1, &rep));
+    EXPECT_TRUE(target->hasEffect(EffectType::Entangle));
+    EXPECT_EQ(4, target->slowedLevel());
+
+    target->setForcedNextD20(15);
+    run(*target, 3.1f);
+    EXPECT_FALSE(target->hasEffect(EffectType::Entangle));
+    EXPECT_EQ(0, target->slowedLevel());
+    EXPECT_FLOAT_EQ(1.0f, target->getMovementSpeedFactor());
 }

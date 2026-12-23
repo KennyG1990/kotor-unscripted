@@ -20,8 +20,11 @@
 #include "reone/game/traps.h"
 #include "reone/game/action/usefeat.h"
 #include "reone/game/action/useskill.h"
+#include "reone/game/d20/empower.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/floatingtext.h"
 #include "reone/game/game.h"
 #include "reone/game/script/runner.h"
 #include "reone/game/location.h"
@@ -167,7 +170,16 @@ net::CommandReject validateCoopCommand(
     }
     auto module = game.module();
     // A workbench's own talk on the host is one player's screen, not a scene: the others play on.
-    if (!module || !module->area() || game.movie() || (!acceptsInput(game.currentScreen()) && !coopPersonalConversation(game))) {
+    if (!module || !module->area()) {
+        targets.busySource = "world";
+        return CommandReject::Busy;
+    }
+    if (game.movie()) {
+        targets.busySource = "movie";
+        return CommandReject::Busy;
+    }
+    if (!acceptsInput(game.currentScreen()) && !coopPersonalConversation(game)) {
+        targets.busySource = game.currentScreen() == Game::Screen::Conversation ? "conversation" : "screen";
         return CommandReject::Busy;
     }
     auto &area = *module->area();
@@ -177,10 +189,11 @@ net::CommandReject validateCoopCommand(
         return CommandReject::ActorUnavailable;
     }
     if (!actor->isCommandable()) {
-        // A script took the creature for a scene (SetCommandable FALSE).
+        targets.busySource = "commandable"; // SetCommandable FALSE
         return CommandReject::Busy;
     }
     if (coopScriptHoldsCreature(game, *actor)) {
+        targets.busySource = game.areClicksBlocked() ? "clicks" : "script";
         // A script is moving the creature (a door's jump, a conversation it
         // must start, an animation): as in single player, nothing the player
         // does cuts it short. Input is taken again once the sequence is done.
@@ -452,8 +465,118 @@ net::CommandReject validateCoopCommand(
 
     case CommandType::UsePower: {
         auto spell = game.services().game.spells.get(static_cast<SpellType>(command.param));
-        if (command.param < 0 || !actor->attributes().hasSpell(static_cast<SpellType>(command.param)) || !spell) {
+        if (command.param < 0 || !spell) {
             return CommandReject::PowerUnavailable;
+        }
+        if (spell->userType == empower::kEmpowerUserType) {
+            auto opt = empower::optionForSpell(command.param);
+            if (!opt || actor->isDead() || actor->isDebilitated() ||
+                !actor->attributes().hasFeat(empower::featForOption(*opt))) {
+                return CommandReject::PowerUnavailable;
+            }
+            return CommandReject::None;
+        }
+        if (!actor->attributes().hasSpell(static_cast<SpellType>(command.param))) {
+            return CommandReject::PowerUnavailable;
+        }
+        if (tactical_abilities::isAlignmentBoonAbility(command.param)) {
+            if (actor->isDead() || actor->isDebilitated()) {
+                return CommandReject::PowerUnavailable;
+            }
+            if (command.param == tactical_abilities::kAlignRecovery) {
+                const auto *pool = actor->chargePool(sw5e::kAlignRecoveryPoolId);
+                if (!actor->hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery) ||
+                    !pool || pool->current < 1) {
+                    return CommandReject::PowerUnavailable;
+                }
+                targets.target = actor;
+                return CommandReject::None;
+            }
+            const auto *pool = actor->chargePool(sw5e::kAlignLayOnHandsPoolId);
+            if (!actor->hasActiveLightTier5Boon(sw5e::LightTier5Boon::LayOnHands) ||
+                !pool || pool->current < 1) {
+                return CommandReject::PowerUnavailable;
+            }
+            auto reason = resolveTarget(false);
+            if (reason != CommandReject::None) {
+                return reason;
+            }
+            if (targets.target == actor) {
+                auto best = tactical_abilities::selectAutoLayOnHandsTarget(game, *actor);
+                if (!best) {
+                    game.floatingText().addMessage(*actor, "No Ally in Range");
+                    return CommandReject::TargetInvalid;
+                }
+                targets.target = std::move(best);
+                return CommandReject::None;
+            }
+            auto creature = std::dynamic_pointer_cast<Creature>(targets.target);
+            if (!creature || creature == actor || !creature->isRuntimeLive() ||
+                creature->plotFlag() || creature->isDead() || creature->isReplicaDowned() ||
+                !tactical_abilities::isCoopAllyOf(game, *actor, *creature)) {
+                return CommandReject::TargetInvalid;
+            }
+            if (glm::distance(actor->position(), creature->position()) > sw5e::kAlignBoonRangeMeters) {
+                return CommandReject::TargetInvalid;
+            }
+            return CommandReject::None;
+        }
+        if (tactical_abilities::isDestinyAbility(command.param)) {
+            if (actor->isDead() || actor->isDebilitated() || !actor->destinyConfigured() ||
+                actor->destinyWindowRemaining() > 0.0f) {
+                return CommandReject::PowerUnavailable;
+            }
+            if (actor->destinyFinal()) {
+                if (actor->destinyFinalCooldownRemaining() > 0.0f) {
+                    return CommandReject::PowerUnavailable;
+                }
+            } else if (!actor->hasDestinyPoint()) {
+                return CommandReject::PowerUnavailable;
+            }
+            if (command.param == tactical_abilities::kDestinyChannelForce) {
+                if (!tactical_abilities::isForceCapable(actor->attributes()) && actor->maxForcePoints() <= 0) {
+                    return CommandReject::PowerUnavailable;
+                }
+                targets.target = actor;
+                return CommandReject::None;
+            }
+            auto reason = resolveTarget(false);
+            if (reason != CommandReject::None) {
+                return reason;
+            }
+            if (targets.target && targets.target != actor) {
+                auto creature = std::dynamic_pointer_cast<Creature>(targets.target);
+                if (!creature || creature->plotFlag()) {
+                    return CommandReject::TargetInvalid;
+                }
+                const auto &reputes = game.services().game.reputes;
+                bool hostile = reputes.getIsEnemy(*actor, *creature);
+                if (!hostile && reputes.isPvpGuest(actor->id()) && reputes.isPvpGuest(creature->id()) &&
+                    !reputes.sameCustomParty(actor->id(), creature->id())) {
+                    if (!reputes.canPvpEngage(*actor, *creature, /*allowBreakSourceGrace=*/true)) {
+                        return CommandReject::TargetInvalid;
+                    }
+                    hostile = true;
+                }
+                if (hostile) {
+                    if (reputes.isGarrisonFriendly(*actor, *creature) || creature->isDead()) {
+                        return CommandReject::TargetInvalid;
+                    }
+                } else {
+                    if (!tactical_abilities::isCoopAllyOf(game, *actor, *creature)) {
+                        return CommandReject::TargetInvalid;
+                    }
+                    if (creature->isDead() || creature->isReplicaDowned()) {
+                        game.floatingText().addMessage(*actor, "Ally is down (point kept)");
+                        return CommandReject::TargetInvalid;
+                    }
+                    if (glm::distance(actor->position(), creature->position()) > sw5e::kDestinyAllyReachMeters) {
+                        game.floatingText().addMessage(*actor, "Ally out of reach (1.5 m)");
+                        return CommandReject::TargetInvalid;
+                    }
+                }
+            }
+            return CommandReject::None;
         }
         auto reason = resolveTarget(false);
         if (reason != CommandReject::None) {
@@ -682,6 +805,28 @@ void executeCoopCommand(Game &game, const net::Command &command, const CoopComma
     case CommandType::UsePower: {
         auto spell = game.services().game.spells.get(static_cast<SpellType>(command.param));
         if (!spell) {
+            break;
+        }
+        if (spell->userType == empower::kEmpowerUserType) {
+            if (auto opt = empower::optionForSpell(command.param)) {
+                actor->toggleEmpowerOption(*opt);
+            }
+            break;
+        }
+        if (tactical_abilities::isAlignmentBoonAbility(command.param)) {
+            std::shared_ptr<Object> target =
+                (command.param == tactical_abilities::kAlignRecovery || !targets.target)
+                    ? std::static_pointer_cast<Object>(actor)
+                    : targets.target;
+            tactical_abilities::executeCustomAbility(game, *actor, target, *spell, false);
+            break;
+        }
+        if (tactical_abilities::isDestinyAbility(command.param)) {
+            std::shared_ptr<Object> target =
+                (command.param == tactical_abilities::kDestinyChannelForce || !targets.target)
+                    ? std::static_pointer_cast<Object>(actor)
+                    : targets.target;
+            tactical_abilities::executeCustomAbility(game, *actor, target, *spell, false);
             break;
         }
         if (spell->hostile) {

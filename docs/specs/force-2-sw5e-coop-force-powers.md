@@ -3,11 +3,11 @@ id: FORCE-2
 title: SW5e Co-op Force Powers on the FORCE-1 Framework (Rescue, Share Life, Sense and Reveal Shatterpoint, Beacon of Hope)
 repo: kotor-unscripted
 milestone: v0.9.0-coop-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, force-powers, co-op, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{d20/tacticalabilities.h,d20/forcepoints.h,d20/spell.h,object/creature.h},src/libs/{game/{d20/tacticalabilities.cpp,action/castspellatobject.cpp,effect/heal.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/{mmo_director.py,build.py}; SW5e (sw5e.com), Force Powers (Rescue, Give Life, Share Life, Sense Shatterpoint, Reveal Shatterpoint, Beacon of Hope, Force Meld), as inspiration
 commits: -
-validation: Pending
+validation: "PASS - GTest focused 99/99, 10x FORCE-2 repeat 50/50, full tests.exe 4325 passed / 13 skipped / 0 failed; pytest 63 passed / 1 skipped; live 2-client 4/4 (3 PNG frames inspected); friend checks smoke_reone free 32/32, story 24/24, friend_seat 9/9; Challenger R2 VERDICT CLEAN"
 ---
 
 # [FORCE-2] SW5e Co-op Force Powers on the FORCE-1 Framework

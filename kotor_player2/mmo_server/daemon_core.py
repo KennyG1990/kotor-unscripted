@@ -1,10 +1,12 @@
 """Daemon start-up, engine ops, the per-tick step, shutdown and the status file."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import random
 import time
+import weakref
 from .. import ailive_cards as ailive_cards_mod
 from .. import cluster_store as store_mod
 from .. import conquest as conquest_mod
@@ -25,9 +27,18 @@ from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
 from ..mmo_director import strip_and_seed_containers
 
+from . import admission, alignment, group_chat, held_recovery, party_delivery, party_identity, party_restore, ship_delivery
 from .ai_router import SandboxAiRouter
+from .status_file import PUBLICATION_ERRORS, write_snapshot
+from .roster import standalone_row
 from .config import SandboxServerConfig
 from .constants import _SANDBOX_OP_NAME_RE
+
+_MUTATING_GUEST_SANDBOX_OPS = frozenset({
+    'grant', 'take_item', 'forge_item', 'promote_class', 'respec',
+    'perk', 'set_level', 'set_alignment', 'revive', 'move', 'send_menu', 'title',
+    'item_attune',
+})
 
 
 class DaemonCoreMixin:
@@ -35,10 +46,13 @@ class DaemonCoreMixin:
 
     def __init__(self, root, host, server_dir, config: SandboxServerConfig, *,
                  ai_router=None, seed=None, transfer_callback=None, broadcast_callback=None,
-                 shared_players_lock=None, game_dir=None, conquest_mgr=None, cluster_store=None,
-                 npc_cards=None, council_mgr=None):
+                 shared_players_lock=None, game_dir=None, k1_game_dir=None, k2_game_dir=None,
+                 conquest_mgr=None, cluster_store=None, npc_cards=None, council_mgr=None,
+                 keep_store_open: bool | None = None, caravan_sim=None):
         self.root = Path(root)
         self.game_dir = Path(game_dir) if game_dir is not None else (self.root / 'test-install')
+        self.k1_game_dir = Path(k1_game_dir) if k1_game_dir is not None else None
+        self.k2_game_dir = Path(k2_game_dir) if k2_game_dir is not None else None
         self.host = host
         self.server_dir = Path(server_dir)
         self.server_dir.mkdir(parents=True, exist_ok=True)
@@ -53,8 +67,16 @@ class DaemonCoreMixin:
         self.cluster_store = (
             cluster_store
             if cluster_store is not None
-            else store_mod.ClusterStore(self.server_dir, lock=self.shared_players_lock, keep_open=False)
+            else store_mod.ClusterStore(
+                self.server_dir,
+                lock=self.shared_players_lock,
+                keep_open=bool(keep_store_open) if keep_store_open is not None else False,
+            )
         )
+        self._in_tick = False
+        self._tick_save_pending = False
+        self._hud_client_ids = False
+        self._party_chat_ids = None
         self._supports_poll_events = None
         self._last_relay_messages = []
         self._last_step_snapshot = None
@@ -92,25 +114,44 @@ class DaemonCoreMixin:
         self.seen_chat_window = []
         self.seen_chat_events_window = []
         self.players = self._load_players()
+        party_identity.remember_existing(self.cluster_store, self.players)
+        self._guest_sessions = {}
+        self._guest_short_rests = {}
+        self._level_retry = {}
+        self._held_profiles = set()
+        self._shutdown = held_recovery.Shutdown()
+        self._held_senders = set()
         self._active_guest_names = set()
         self._active_client_cids = {}
         self._latest_clients_cache = []
         self._dirty_players = set()
         self._recently_evicted = {}
+        self._evicted_sessions = {}
         self._unstuck_cd = {}
         self._rest_cd = {}
         self._rally_cd = {}
         self.parties = {}          # party_id -> dict(id=int, leader=str, members=[str, ...])
         self.party_invites = {}    # invitee_name -> party_id
-        self._next_party_id = 1
         self._medbay_grace_until = {}
         self._synced_party = {}
+        self._party_bindings = {}
+        self._party_pending = {}
+        self._party_member_ids = False
         self._synced_align = {}
+        self._alignment_bindings = {}
+        self._alignment_unsaved = {}
+        self._alignment_unconfirmed = set()
+        self._alignment_poll = False
+        self._synced_align_boons = {}
+        self._synced_alignment_boons = None
         self._synced_sanctuary = {}
         self._synced_ffa = {}
         self._synced_order = {}
         self._synced_align_pvp = {}
         self._synced_phase = {}
+        self._phase_bindings = {}
+        self._phase_client_ids = False
+        self._alignment_client_ids = False
         self._synced_contestant = {}
         self._beacon_contestant_until = {}
         self._zone_entry_grace_sent = set()
@@ -140,25 +181,48 @@ class DaemonCoreMixin:
         self.zone_consignment_vendor = None
         self.zone_player_vendors = {}
         self.trade_mgr = econ_mod.TradeManager()
+        self.trade_mgr._daemon = weakref.ref(self)
         self.guild_mgr = social_mod.GuildManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
         )
+        self.guild_mgr._daemon = weakref.ref(self)
         self.ops_mgr = raids_mod.OpsGroupManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
         )
         self.shard_key = self.config.zone_id
+        self.is_gateway = False
+        self._is_inbound_transit = None
+        self._has_outbound_transit = None
+        self._has_overlapping_transit = None
+        self._resume_attempted = {}
+        self._pending_resume_onboarding = {}
+        self._deferred_resume_players = set()
+        self._paused_resume_players = set()
+        self._on_vault_persisted = None
+        self._pending_arrival_onboarding = set()
+        self._active_client_sessions = {}
+        self._reconnect_resume_transfers = set()
+        self._request_gateway_vault_sync = None
+        self._stale_gateway_vault_sessions = {}
+        self._stale_gateway_vault_blocked = {}
+        self.events = []
         self.whisper_mgr = social_mod.WhisperManager()
-        self.vendor_mgr = vendors_mod.VendorManager(
-            self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
-        )
         self.craft_mgr = craft_mod.CraftingManager(
             self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store
+        )
+        self.craft_mgr._daemon = weakref.ref(self)
+        self.vendor_mgr = vendors_mod.VendorManager(
+            self.server_dir, lock=self.shared_players_lock, cluster_store=self.cluster_store, daemon=self
         )
         self.merc_mgr = merc_mod.MercenaryManager()
         self.event_mgr = events_mod.GalaxyEventManager()
         self.krayt_mgr = krayt_mod.KraytHuntManager()
         self.holodeck_mgr = raids_mod.HolodeckPracticeManager()
         self.bounty_mgr = bounties_mod.WeeklyBountyManager()
+        self.society_sim = None
+        self.hub_memory_sim = None
+        self.caravan_sim = caravan_sim
+        self._owns_caravan_sim = False
         self.conquest_mgr = (
             conquest_mgr
             if conquest_mgr is not None
@@ -194,9 +258,9 @@ class DaemonCoreMixin:
         self._last_combat_hit = {}
         self.menus_opened = 0
         self.interactions_handled = 0
-        self.events = []
+        party_restore.initialize(self)
 
-    def _sandbox_op(self, op, *args):
+    def _sandbox_op(self, op, *args, require_receipt=False):
         op_s = str(op or '')
         if not _SANDBOX_OP_NAME_RE.fullmatch(op_s):
             raise RuntimeError(f'sandbox_op: invalid op {op!r}')
@@ -207,8 +271,18 @@ class DaemonCoreMixin:
                 raise RuntimeError(f'sandbox_op {op_s}: control characters rejected')
             clean_args.append(s)
         cmd_str = 'coopsandbox ' + ' '.join((op_s, *clean_args))
+        blocked_target = None
+        if op_s in _MUTATING_GUEST_SANDBOX_OPS and clean_args:
+            blocked_target = clean_args[0]
+        elif op_s == 'align_boons' and len(clean_args) >= 2 and clean_args[0] == 'set_boon':
+            blocked_target = clean_args[1]
+        if blocked_target is not None and admission.service_blocked_target(self, blocked_target):
+            raise RuntimeError('Character in gateway transit')
         res = self.host.cmd(cmd_str)
         out_lines = (res or {}).get('output') or []
+        if require_receipt and (not isinstance(res, dict) or res.get('ok') is not True
+                                or not isinstance(out_lines, list) or len(out_lines) != 1):
+            raise RuntimeError('Missing command acknowledgement')
         if out_lines:
             try:
                 parsed = json.loads(out_lines[-1])
@@ -216,6 +290,8 @@ class DaemonCoreMixin:
                     return parsed
             except (ValueError, TypeError):
                 pass
+        if require_receipt:
+            raise RuntimeError('Invalid command receipt')
         return {'ok': bool((res or {}).get('ok', True))}
 
     def _safe_point(self, pos, clearance=0.85):
@@ -329,9 +405,19 @@ class DaemonCoreMixin:
 
     def step(self):
         """Advance server tick: real-time zero-pause enforcement, chests, spawns, boss, chat, GTA bots."""
-        now = time.monotonic()
-        if hasattr(self.ai_router, 'drain_completed'):
-            self.ai_router.drain_completed(now=now)
+        with self._shutdown.tick():
+            return self._step()
+
+    def _step(self):
+        try:
+            poll = self._poll_tick()
+        except Exception:
+            admission.select(self, [], incomplete=True)
+            raise
+        return self._advance_tick(poll)
+
+    def _poll_tick(self):
+        """Read one host sample before any area starts provisioning."""
         dump = None
         net = None
         polled_chat = None
@@ -339,6 +425,7 @@ class DaemonCoreMixin:
         polled_events = None
         bundled_guest_actions = None
         self._last_relay_messages = []
+        self._party_chat_ids = None
 
         if getattr(self, '_supports_step_bundle', None) is not False:
             want_actions = 1 if (hasattr(self, '_has_combat_entities') and self._has_combat_entities()) else 0
@@ -361,6 +448,8 @@ class DaemonCoreMixin:
                     and 'events' in sb
                 ):
                     self._supports_step_bundle = True
+                    if sb.get("hudClientIds") is True:
+                        self._hud_client_ids = True
                     self._supports_poll_events = True
                     dump = sb.get('dump') or {}
                     net = sb.get('net') or {}
@@ -368,6 +457,10 @@ class DaemonCoreMixin:
                     if 'chat_events' in sb:
                         polled_chat_events = sb.get('chat_events') or ()
                     polled_events = sb.get('events') or ()
+                    self._party_chat_ids = group_chat.capability(sb)
+                    party_delivery.discover(self, sb)
+                    ship_delivery.discover(self, sb)
+                    alignment.discover(self, sb)
                     self._last_relay_messages = list(sb.get('messages') or ())
                     raw_ga = sb.get('guest_actions')
                     bundled_guest_actions = raw_ga if isinstance(raw_ga, dict) else {}
@@ -393,9 +486,94 @@ class DaemonCoreMixin:
                         if 'chat_events' in pe:
                             polled_chat_events = pe.get('chat_events') or ()
                         polled_events = pe.get('events') or ()
+                        self._party_chat_ids = group_chat.capability(pe)
+                        party_delivery.discover(self, pe)
+                        ship_delivery.discover(self, pe)
+                        alignment.discover(self, pe)
                         self._last_relay_messages = list(pe.get('messages') or ())
                     elif getattr(self, '_supports_poll_events', None) is None:
                         self._supports_poll_events = False
+        admission.checked_roster(net)
+        return admission.Poll(net, dump, polled_chat, polled_chat_events, polled_events, bundled_guest_actions)
+
+    def _schedule_tick_player_save(self, pname: str | None = None) -> None:
+        if pname:
+            self._dirty_players.add(pname)
+        if getattr(self, '_in_tick', False):
+            self._tick_save_pending = True
+            return
+        self._save_players()
+
+    def _flush_tick_player_saves(self) -> None:
+        pending = bool(getattr(self, '_tick_save_pending', False))
+        self._tick_save_pending = False
+        if pending and self._dirty_players:
+            self._save_players()
+
+    def _advance_tick(self, poll, collisions=None, *, incomplete=False):
+        # Provisioning and combat consume the same detached host snapshot.
+        # An alignment we just sent must not be undone by the older sample.
+        self._alignment_poll = True
+        store = getattr(self, 'cluster_store', None)
+        pool_ctx = (
+            store.pooled_connection()
+            if (store is not None and hasattr(store, 'pooled_connection'))
+            else nullcontext()
+        )
+        self._in_tick = True
+        self._tick_save_pending = False
+        try:
+            with pool_ctx:
+                return self._process_tick(poll, collisions, incomplete=incomplete)
+        finally:
+            self._in_tick = False
+            self._tick_save_pending = False
+            self._alignment_poll = False
+
+    def _presync_tier5_boons_before_enable(self):
+        if not hasattr(self.host, 'state'):
+            return
+        try:
+            net = self.host.state('netstatus')
+        except Exception:
+            return
+        if not isinstance(net, dict):
+            return
+        for row in net.get('clients') or ():
+            name = admission.character(row)
+            if name in self._active_guest_names and not admission.paused(self, name) and name in self.players:
+                alignment.sync_tier5_boons(self, name, row, self.players[name], force=True, pre_enable=True)
+
+    def _sync_alignment_boons_config(self):
+        want = bool(getattr(self.config, 'alignment_boons', False))
+        prev = getattr(self, '_synced_alignment_boons', None)
+        if prev is None and not want:
+            self._synced_alignment_boons = False
+            return False
+        if prev is want:
+            return want
+        if want:
+            self._presync_tier5_boons_before_enable()
+        try:
+            res = self._sandbox_op('align_boons', 1 if want else 0)
+        except RuntimeError as err:
+            msg = str(err).lower()
+            if 'unknown' in msg or 'usage:' in msg or 'unsupported' in msg:
+                self._synced_alignment_boons = want
+            return getattr(self, '_synced_alignment_boons', None)
+        if not isinstance(res, dict) or res.get('ok', True):
+            self._synced_alignment_boons = want
+        return self._synced_alignment_boons
+
+    def _process_tick(self, poll, collisions, *, incomplete):
+        now = time.monotonic()
+        raw = poll.net
+        clients = admission.select(self, raw.get('clients') or [], collisions, incomplete=incomplete)
+        net = dict(raw, clients=alignment.observe_poll(self, clients))
+        dump, bundled_guest_actions = poll.dump, poll.actions
+        polled_chat, polled_chat_events, polled_events = poll.chat, poll.chat_events, poll.events
+        if hasattr(self.ai_router, 'drain_completed'):
+            self.ai_router.drain_completed(now=now)
         self._clear_story_blockers(dump)
         if self.zone.zone_id == 'liv_m99aa':
             self._cleanup_liv_m99aa_npcs(dump.get('nearby'))
@@ -405,6 +583,8 @@ class DaemonCoreMixin:
             self.player_id = int(dump.get('player') or self.leader_id)
 
         clients_pre = net.get('clients') or []
+        if hasattr(self.ai_router, 'heartbeat'):
+            self.ai_router.heartbeat(clients_pre, now=now)
         last_container_scan = float(getattr(self, '_last_container_scan_at', 0.0) or 0.0)
         if clients_pre or last_container_scan <= 0.0 or ((now - last_container_scan) >= 2.0):
             stripped, seeded = strip_and_seed_containers(
@@ -417,13 +597,38 @@ class DaemonCoreMixin:
             self.containers_seeded += seeded
             self._last_container_scan_at = now
 
+        self._sync_alignment_boons_config()
         self._provision_new_guests(clients_pre)
+        has_blocked_gw = bool(
+            getattr(self, '_stale_gateway_vault_sessions', None)
+            or getattr(self, '_stale_gateway_vault_blocked', None)
+        )
+        if self._held_profiles or has_blocked_gw:
+            net['clients'] = [
+                c for c in clients_pre
+                if not admission.held(self, admission.character(c))
+                and not admission.service_blocked(self, admission.character(c))
+            ]
+            # Consume even rejected clicks so they cannot execute on release.
+            # Keep rolling chat history intact. Dispatch matches only admitted rows.
+            if polled_events is None:
+                try:
+                    polled_events = (self._sandbox_op('interact_poll') or {}).get('events')
+                except RuntimeError:
+                    polled_events = ()
+            polled_events = list(admission.gameplay_events(polled_events, net['clients']))
         self._prune_expired_menus(now)
         by_id = {x.get('id'): x for x in (dump.get('nearby') or []) if isinstance(x, dict) and x.get('id')}
         self._update_combat_and_spawns(net, dump, now, guest_actions=bundled_guest_actions)
         self._process_chat_and_clicks(net, by_id=by_id, chat_lines=polled_chat, chat_events=polled_chat_events)
         clients = net.get('clients') or []
         self._poll_interactions(clients, by_id, now, polled_events=polled_events)
+        if self._held_profiles or has_blocked_gw:
+            clients = [
+                c for c in clients
+                if not admission.held(self, admission.character(c))
+                and not admission.service_blocked(self, admission.character(c))
+            ]
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
             self.merc_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'event_mgr') and self.event_mgr is not None:
@@ -432,7 +637,44 @@ class DaemonCoreMixin:
             self.krayt_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.step(self, clients, by_id, now, polled_events=polled_events)
-        self._publish_mmo_hud(clients, by_id, now)
+        if getattr(self, 'society_sim', None) is not None:
+            try:
+                self.society_sim.step(self, by_id, clients, now)
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Step error ignored: {err}')
+        if getattr(self, 'hub_memory_sim', None) is not None:
+            try:
+                self.hub_memory_sim.maybe_save(now, daemon=self)
+            except Exception as err:
+                if hasattr(self, '_log_admin'):
+                    self._log_admin(f'[SOCIETY-SIM] Hub save error ignored: {err}')
+        if getattr(self, 'caravan_sim', None) is not None:
+            if getattr(self, '_owns_caravan_sim', False):
+                try:
+                    self.caravan_sim.step(
+                        now,
+                        conquest_mgr=getattr(self, 'conquest_mgr', None),
+                        active_players=len(clients),
+                    )
+                except Exception as err:
+                    if hasattr(self, '_log_admin'):
+                        self._log_admin(f'[SOCIETY-SIM] Caravans step error ignored: {err}')
+            if hasattr(self, '_tick_caravan_shortage_news'):
+                try:
+                    self._tick_caravan_shortage_news(now)
+                except Exception as err:
+                    if hasattr(self, '_log_admin'):
+                        self._log_admin(f'[SOCIETY-SIM] Caravans news error ignored: {err}')
+            if getattr(self, '_owns_caravan_sim', False):
+                try:
+                    self.caravan_sim.maybe_save(now)
+                except Exception as err:
+                    if hasattr(self, '_log_admin'):
+                        self._log_admin(f'[SOCIETY-SIM] Caravans save error ignored: {err}')
+        active_guests = self._active_guest_rows(clients)
+        self._step_short_rest_attunement(active_guests)
+        self._publish_mmo_hud(active_guests, by_id, now, roster=raw.get("clients") or [])
         if (now - self._last_vendor_tick) >= 15.0:
             self._last_vendor_tick = now
             vendors_mod.step_vendors(self, now)
@@ -443,10 +685,10 @@ class DaemonCoreMixin:
                     self._say(h_msg)
         if (now - getattr(self, '_last_fleet_payroll_tick', 0.0)) >= 30.0:
             self._last_fleet_payroll_tick = now
-            for c_ent in clients or ():
+            for c_ent in active_guests:
                 pn_c = ((c_ent.get('guest') or {}).get('name') or c_ent.get('name') or '').strip()
-                if pn_c:
-                    for p_msg in fleet_mod.process_crew_payroll(self, pn_c):
+                if pn_c and not admission.service_blocked(self, pn_c):
+                    for p_msg in fleet_mod.process_crew_payroll(self, pn_c, guest=c_ent['guest']):
                         self._say_to_player(pn_c, c_ent, p_msg)
         if (now - self._last_conquest_upkeep_at) >= 15.0:
             self._last_conquest_upkeep_at = now
@@ -459,8 +701,24 @@ class DaemonCoreMixin:
                 t_now = self.conquest_mgr.get_territory(self.zone.zone_id) or {}
                 if str(t_now.get('owner') or '') != str((getattr(self, 'zone_garrison', None) or {}).get('owner') or ''):
                     conquest_mod.sync_zone_conquest_garrison(self)
-        if clients and (now - self._last_vault_sync) >= 5.0:
-            self.sync_vault_snapshots(clients=clients)
+        self._flush_tick_player_saves()
+        if clients_pre and (now - self._last_vault_sync) >= 5.0:
+            skip_vault = (
+                self._skip_vault_sync_names()
+                if hasattr(self, '_skip_vault_sync_names')
+                else set()
+            )
+            has_outbound = getattr(self, '_has_outbound_transit', None)
+            if callable(has_outbound):
+                for c in clients_pre:
+                    if has_outbound(c):
+                        cname = (c.get('guest') or {}).get('name') or c.get('name')
+                        if cname:
+                            skip_vault.add(cname)
+            if skip_vault:
+                self.sync_vault_snapshots(clients=clients_pre, skip_names=skip_vault)
+            else:
+                self.sync_vault_snapshots(clients=clients_pre)
 
         if self.anchors and now - self.last_bot_move >= 4.0:
             self.last_bot_move = now
@@ -475,16 +733,31 @@ class DaemonCoreMixin:
 
         if (now - self._last_runtime_prune_at) >= 30.0:
             self._last_runtime_prune_at = now
-            self._prune_runtime_state(now, clients=clients)
+            self._prune_runtime_state(now, clients=clients_pre)
 
         if now - self.last_status_write >= 2.0:
             self.last_status_write = now
             if self.transfer_callback is None:
-                self.write_status(net=net)
-        self._last_step_snapshot = (net, dump)
-        return (net, dump)
+                try:
+                    self.write_status(net=raw)
+                except PUBLICATION_ERRORS:
+                    warning = '[SERVER] Status refresh delayed. Retrying on the next interval.'
+                    if not self.events or self.events[-1] != warning:
+                        self.events.append(warning)
+        self._last_step_snapshot = (raw, dump)
+        return (raw, dump)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.shutdown()
+        return False
 
     def shutdown(self):
+        return self._shutdown.finish(lambda: [(self.zone.zone_id, self)], self._shutdown_managers)
+
+    def _shutdown_managers(self):
         if hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
             try:
                 self.merc_mgr.despawn_all(self)
@@ -505,6 +778,23 @@ class DaemonCoreMixin:
                 self.holodeck_mgr.cleanup(self)
             except Exception:
                 pass
+        for _sim_attr in ('society_sim', 'hub_memory_sim'):
+            _sim = getattr(self, _sim_attr, None)
+            if _sim is not None:
+                try:
+                    _sim.close()
+                except Exception:
+                    pass
+                setattr(self, _sim_attr, None)
+        if getattr(self, '_owns_caravan_sim', False):
+            _csim = getattr(self, 'caravan_sim', None)
+            if _csim is not None:
+                try:
+                    _csim.close()
+                except Exception:
+                    pass
+                self.caravan_sim = None
+            self._owns_caravan_sim = False
         if hasattr(self.ai_router, 'shutdown'):
             self.ai_router.shutdown(wait=False)
         if getattr(self, '_owns_cluster_store', False) and getattr(self, 'cluster_store', None) is not None:
@@ -520,6 +810,8 @@ class DaemonCoreMixin:
         ally_distance_m: float = 0.0,
         now: float | None = None,
     ) -> dict:
+        if admission.service_blocked(self, pname):
+            return {'ok': False, 'reason': 'transit_blocked', 'message': 'Hyperspace transit in progress.'}
         prec = self._ensure_player(pname, mark_dirty=True)
         force_class_ids = {
             int(s['class_id'])
@@ -534,6 +826,8 @@ class DaemonCoreMixin:
             prec.get('awakened')
             or story_mod.class_group_of(prec) == 'force'
             or bool(g_cids & force_class_ids)
+            or bool(g_info.get('forceUser'))
+            or int(g_info.get('maxFp') or 0) > 0
         )
         res = destiny_mod.spend(
             prec,
@@ -553,6 +847,70 @@ class DaemonCoreMixin:
                 self._say(f"[DESTINY] {pname}: {res['message']}")
         return res
 
+    def _step_short_rest_attunement(self, active_guests):
+        """Complete queued GEAR-3 short-rest keying when a guest finishes a short rest."""
+        tracker = getattr(self, '_guest_short_rests', None)
+        if tracker is None:
+            tracker = {}
+            self._guest_short_rests = tracker
+        active_pkeys: set[str] = set()
+        cmgr = getattr(self, 'craft_mgr', None)
+        attune_on = bool(cmgr is not None and craft_mod.gear_attune_enabled(self))
+        for c_ent in active_guests:
+            g = c_ent.get('guest') or {}
+            pn_c = (g.get('name') or c_ent.get('name') or '').strip()
+            if not pn_c:
+                continue
+            pkey = pn_c.lower()
+            active_pkeys.add(pkey)
+            raw_sr = g.get('shortRests')
+            if raw_sr is None:
+                continue
+            try:
+                gid = int(g.get('id') or 0)
+                cur_sr = int(raw_sr)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            prev = tracker.get(pkey)
+            tracker[pkey] = (gid, cur_sr)
+            if (
+                prev is not None
+                and prev[0] == gid
+                and cur_sr > prev[1]
+                and attune_on
+                and not admission.service_blocked(self, pn_c)
+            ):
+                _, kmsg = cmgr.complete_short_rest_attunement(self, c_ent, pn_c)
+                if kmsg:
+                    self._say_to_player(pn_c, c_ent, kmsg)
+        for stale_key in [k for k in tracker if k not in active_pkeys]:
+            del tracker[stale_key]
+
+    def _active_guest_rows(self, clients):
+        """Keep connection-only and departing rows out of character services."""
+        active = {}
+        now = time.monotonic()
+        for client in clients:
+            guest = client.get('guest') or {}
+            name = guest.get('name') or client.get('name')
+            if name not in self._active_guest_names or admission.recently_evicted(self, name, now=now):
+                continue
+            try:
+                cid = int(client.get('id'))
+                gid = int(guest.get('id') or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if gid <= 0:
+                continue
+            # Payroll uses a stripped name. Do not let roster order select the
+            # owner of a shared name, even if the last row won the CID cache.
+            key = name.strip()
+            if key in active or self._active_client_cids.get(name) != cid:
+                active[key] = None
+            else:
+                active[key] = client
+        return [client for client in active.values() if client is not None]
+
     def write_status(self, *, net=None):
         clients = (net or {}).get('clients') or []
         summary = dict(
@@ -561,20 +919,7 @@ class DaemonCoreMixin:
             zone=self.zone.zone_id,
             zone_label=self.zone.label,
             players=[
-                dict(
-                    id=c.get('id'),
-                    name=(c.get('guest') or {}).get('name') or c.get('name'),
-                    level=self._effective_level(c),
-                    xp=(c.get('guest') or {}).get('xp', 0),
-                    credits=(c.get('guest') or {}).get('credits', 0),
-                    party_id=(self._party_of((c.get('guest') or {}).get('name') or c.get('name')) or {}).get('id', 0),
-                    alignment=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('alignment', 50)),
-                    pvp_kills=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('pvp_kills', 0)),
-                    pvp_deaths=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('pvp_deaths', 0)),
-                    bounty_credits=int(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('bounty_credits', 0)),
-                    affiliations=list(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('affiliations') or ()),
-                    reputation=dict(self._ensure_player((c.get('guest') or {}).get('name') or c.get('name')).get('reputation') or {}),
-                )
+                standalone_row(c, self.players, self.cluster_store, self.config.galaxy_mode, self._party_of)
                 for c in clients
             ],
             parties=[dict(id=p['id'], leader=p['leader'], members=list(p['members'])) for p in self.parties.values()],
@@ -617,5 +962,8 @@ class DaemonCoreMixin:
             events=self.events[-8:],
             updated_at=time.time(),
         )
-        (self.server_dir / 'server-status.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        recovery_warning = held_recovery.warning(self.cluster_store.state_dir)
+        if recovery_warning:
+            summary['storage_warning'] = recovery_warning
+        write_snapshot(self.server_dir, summary)
         return summary

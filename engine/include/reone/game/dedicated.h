@@ -174,6 +174,7 @@ public:
     virtual bool saveBusy() = 0;
     /** Whether the most recent save request succeeded. Read after saveBusy() turns false. */
     virtual bool lastSaveSucceeded() = 0;
+    virtual uint64_t saveRequestId() const = 0;
 
     virtual std::vector<DedicatedPlayer> players() = 0;
     virtual bool kick(uint32_t id) = 0;
@@ -227,6 +228,7 @@ public:
     bool kickByName(const std::string &name, std::string &error);
     /** Save now. False with error when it cannot be taken. */
     bool saveNow(std::string &error);
+    uint64_t manualSaveId() const { return _manualSaveId; }
     /** Save, say goodbye and exit. */
     void shutdown();
     bool shuttingDown() const { return _state == DedicatedState::ShuttingDown || _state == DedicatedState::Done; }
@@ -253,7 +255,8 @@ private:
     bool _shutdownSaveRequested {false};
     bool _shutdownSaveRunning {false};
     bool _resumed {false};
-    std::string _lastSaveMessage;
+    uint64_t _manualSaveId {0};
+    bool _manualSaveDurable {false};
 };
 
 // Admin commands

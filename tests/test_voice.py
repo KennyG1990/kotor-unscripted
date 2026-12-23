@@ -144,6 +144,16 @@ class VoiceCastingAndSchemaTests(unittest.TestCase):
         fallback = voice.compose_instructions(prof, delivery='', inner=dict(landed='stung'))
         self.assertIn('clipped, stung', fallback)
 
+    def test_unregistered_voice_calls_stop_before_transport(self):
+        opener = FakeVoiceOpener()
+        client = voice.VoiceClient(opener=opener)
+        for gid in (None, '', 'bad', '0' * 32, '00000000-0000-4000-8000-000000000001'):
+            for method, args in ((client.list_voices, ()), (client.speak, ('Hello',)),
+                                 (client.stop_speaking, ()), (client.start_stt, ()), (client.stop_stt, ())):
+                with self.subTest(method=method.__name__, gid=gid), self.assertRaises(voice.VoiceError):
+                    method(gid, *args)
+        self.assertEqual(opener.calls, [])
+
     def test_voice_client_matches_player2_openapi_contracts(self):
         opener = FakeVoiceOpener(transcript='Head for the Ebon Hawk.')
         client = voice.VoiceClient(opener=opener, base_url='http://127.0.0.1:4315/v1')

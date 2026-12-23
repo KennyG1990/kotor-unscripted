@@ -302,7 +302,9 @@ class TheController(unittest.TestCase):
         """Seen 2026-11-18 on gpt-oss-120b: the quest decided on was said aloud, then KeyError('quest')."""
         import re
         from kotor_player2.controller import OPENED_ABOUT
-        source = (Path(__file__).resolve().parents[1] / 'kotor_player2' / 'controller.py').read_text(encoding='utf-8')
+        package = Path(__file__).resolve().parents[1] / 'kotor_player2'
+        sources = [package / 'controller.py', *package.glob('companion_*.py')]
+        source = '\n'.join(path.read_text(encoding='utf-8') for path in sources)
         given = set(re.findall(r"goal_to_say\.append\(dict\(.*?kind='([a-z_]+)'", source))
         self.assertIn('quest', given)
         self.assertEqual(given - set(OPENED_ABOUT), set())

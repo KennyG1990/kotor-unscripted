@@ -343,6 +343,10 @@ void Item::clone(const Item &from) {
     _craftFlags = from._craftFlags;
     _durability = from._durability;
     _customProperties = from._customProperties;
+    _unarmouredSuppressed = false;
+    if (!_customProperties.empty()) {
+        rebuildActiveProperties();
+    }
 
     _audioSource = from._audioSource;
 }
@@ -518,6 +522,8 @@ static bool isNegativeCraftProperty(const Item::PropertyEntry &entry) {
     case ItemProperty::DecreasedDamage:
     case ItemProperty::BlasterBoltDeflectDecrease:
         return true;
+    case ItemProperty::SaveEdge:
+        return entry.costValue == Item::kSaveEdgeDisadvantage;
     default:
         return false;
     }
@@ -529,11 +535,23 @@ void Item::rebuildActiveProperties() {
     }
     _properties.resize(_basePropertyCount);
     const bool attenuated = isAttenuated();
+    const bool suppressUnarmoured = isUnarmouredOnly() && _unarmouredSuppressed;
     for (const auto &entry : _customProperties) {
+        if (suppressUnarmoured && static_cast<ItemProperty>(entry.propertyName) == ItemProperty::AcBonus) {
+            continue;
+        }
         if (!attenuated || isNegativeCraftProperty(entry)) {
             _properties.push_back(entry);
         }
     }
+}
+
+void Item::setUnarmouredSuppressed(bool suppressed) {
+    if (_unarmouredSuppressed == suppressed) {
+        return;
+    }
+    _unarmouredSuppressed = suppressed;
+    rebuildActiveProperties();
 }
 
 void Item::setCraftMetadata(
@@ -555,7 +573,13 @@ void Item::setCraftMetadata(
         durability = 100;
     }
     _durability = durability;
-    _craftFlags = craftFlags & (kCraftFlagCorrupted | kCraftFlagMasterwork | kCraftFlagAttenuated);
+    _craftFlags = craftFlags & kCraftFlagKnownMask;
+    if ((_craftFlags & kCraftFlagRequiresAttunement) == 0) {
+        _craftFlags &= static_cast<uint8_t>(~kCraftFlagAttuned);
+    }
+    if (!isUnarmouredOnly()) {
+        _unarmouredSuppressed = false;
+    }
     if (_durability != kNoDurability) {
         if (_durability < 20) {
             _craftFlags |= kCraftFlagAttenuated;
@@ -576,6 +600,20 @@ void Item::setCraftDurability(uint8_t durability) {
     } else {
         _craftFlags &= static_cast<uint8_t>(~kCraftFlagAttenuated);
     }
+    rebuildActiveProperties();
+}
+
+void Item::setCraftAttuned(bool attuned) {
+    if (attuned && !requiresAttunement()) {
+        return;
+    }
+    const uint8_t nextFlags = attuned
+        ? static_cast<uint8_t>(_craftFlags | kCraftFlagAttuned)
+        : static_cast<uint8_t>(_craftFlags & ~kCraftFlagAttuned);
+    if (nextFlags == _craftFlags) {
+        return;
+    }
+    _craftFlags = nextFlags;
     rebuildActiveProperties();
 }
 

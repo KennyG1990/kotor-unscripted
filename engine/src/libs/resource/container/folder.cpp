@@ -30,7 +30,11 @@ void FolderResourceContainer::init() {
 
 void FolderResourceContainer::loadDirectory(const std::filesystem::path &path) {
     for (auto &entry : std::filesystem::directory_iterator(path)) {
-        if (std::filesystem::is_directory(entry.path())) {
+        // Ordinary entries already carry their type on Windows. Resolve
+        // links and other special entries by path as before.
+        const auto type = entry.symlink_status().type();
+        if (type == std::filesystem::file_type::directory ||
+            (type != std::filesystem::file_type::regular && std::filesystem::is_directory(entry.path()))) {
             loadDirectory(entry.path());
             continue;
         }

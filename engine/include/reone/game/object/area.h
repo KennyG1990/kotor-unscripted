@@ -486,6 +486,7 @@ private:
     };
     struct StealthRoll {
         int roll {0};
+        int secondRoll {0};
         float expires {0.0f};
     };
     std::map<std::pair<uint32_t, uint32_t>, StealthWatch> _stealthWatches; // (observer, target)

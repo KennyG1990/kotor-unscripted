@@ -81,6 +81,14 @@ private:
     std::set<EffectId> _ids;
 };
 
+struct RepeatSaveSpec {
+    int savingThrow {0}; // 1 Fortitude, 2 Reflex, 3 Will; 0 = disabled
+    int dc {0};
+    SavingThrowType saveType {SavingThrowType::None};
+    float intervalSeconds {3.0f};
+    float elapsedSeconds {0.0f};
+};
+
 struct EffectInstance;
 
 class Effect : public script::EngineType {
@@ -112,6 +120,9 @@ public:
     virtual EffectInstance saveFacingInstance() const;
     void setSaveFacingCreator(const std::shared_ptr<Object> &creator);
     void setSaveFacingSpellId(int32_t spellId);
+    uint32_t saveFacingSpellId() const { return _saveFacingSpellId; }
+    void setSaveFacingCastSerial(uint32_t castSerial) { _saveFacingCastSerial = castSerial; }
+    uint32_t saveFacingCastSerial() const { return _saveFacingCastSerial; }
     bool setVersusAlignment(int lawChaos, int goodEvil);
     bool setVersusRacialType(int racialType);
     void captureSaveFacingScriptArguments(
@@ -135,6 +146,12 @@ public:
     int effectIcon() const { return _effectIcon; }
     void setEffectIcon(int icon) { _effectIcon = icon; }
 
+    /** COND-1: SW5e-derived conditions (edge riders) and per-round repeat saves. */
+    void setSw5eDerived(bool sw5eDerived = true) { _sw5eDerived = sw5eDerived; }
+    bool isSw5eDerived() const { return _sw5eDerived; }
+    void setRepeatSave(int savingThrow, int dc, SavingThrowType saveType = SavingThrowType::None, float intervalSeconds = 3.0f, float elapsedSeconds = 0.0f);
+    const RepeatSaveSpec &repeatSave() const { return _repeatSave; }
+
 protected:
     void setSaveFacingInteger(size_t index, int32_t value);
     void setSaveFacingFloat(size_t index, float value);
@@ -154,7 +171,10 @@ private:
     RuntimeObjectRef<Object> _saveFacingCreator;
     std::array<RuntimeObjectRef<Object>, 4> _saveFacingObjects;
     uint32_t _saveFacingSpellId {std::numeric_limits<uint32_t>::max()};
+    uint32_t _saveFacingCastSerial {0};
     bool _saveFacingRepresentable {true};
+    bool _sw5eDerived {false};
+    RepeatSaveSpec _repeatSave;
 };
 
 /**
@@ -180,8 +200,11 @@ struct EffectInstance {
     EffectExpiryOrigin expiryOrigin {EffectExpiryOrigin::None};
     uint32_t creatorId {0};
     uint32_t spellId {std::numeric_limits<uint32_t>::max()};
+    uint32_t castSerial {0};
     int32_t exposed {0};
     bool skipOnLoad {false};
+    bool sw5eDerived {false};
+    RepeatSaveSpec repeatSave;
     std::vector<int32_t> integerParameters;
     std::array<float, 4> floatParameters {};
     std::array<std::string, 6> stringParameters {};

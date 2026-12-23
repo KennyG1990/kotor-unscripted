@@ -38,7 +38,8 @@ void transformSpeciesAndDarkSideRgba(
     uint8_t accentVariant,
     int darkSideStage,
     CorruptionRegion region,
-    bool baseAlreadyDarkAuthored);
+    bool baseAlreadyDarkAuthored,
+    int lightSideStage = 0);
 
 /**
  * Decodes `source` (DXT1/DXT5/RGB8/RGBA8/BGR8/BGRA8) to RGBA8, runs
@@ -53,7 +54,8 @@ std::shared_ptr<graphics::Texture> synthesizeSpeciesTexture(
     uint8_t accentVariant,
     int darkSideStage,
     CorruptionRegion region,
-    bool baseAlreadyDarkAuthored);
+    bool baseAlreadyDarkAuthored,
+    int lightSideStage = 0);
 
 enum class SpeciesPortraitMode : uint8_t {
     NativePcHuman = 0,

@@ -22,6 +22,8 @@ class RepairMixin:
     """Repair kits, repairing crafted items and reverse engineering."""
 
     def buy_repair_kit(self, daemon, guest_entry: dict | None, pname: str, qty: int = 1) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'repair')) is not None:
+            return blk
         amount = max(1, min(10, int(qty)))
         unit = repair_cost_for(econ._daemon_price_multiplier(daemon), use_materials=False)
         cost = unit * amount
@@ -55,6 +57,8 @@ class RepairMixin:
         return True, f'[REPAIR KIT] {pname} bought Master Repair Kit x{amount} (-{cost} cr).'
 
     def repair_crafted_item(self, daemon, guest_entry: dict, pname: str, craft_id: str | None = None) -> tuple[bool, str]:
+        if (blk := self._transit_blocked(daemon, pname, 'repair')) is not None:
+            return blk
         tref = econ._target_ref(guest_entry, pname)
         cid_want = str(craft_id or '').strip()
 
@@ -139,6 +143,8 @@ class RepairMixin:
         skill_bonus: int = 4,
     ) -> tuple[bool, str]:
         """Dismantle an unequipped item cleanly for bounded scrap, Augment Essence chance, and schematic pity."""
+        if (blk := self._transit_blocked(daemon, pname, 'reverse engineering')) is not None:
+            return blk
         tref = econ._target_ref(guest_entry, pname)
         q = str(query or '').strip()
         if not q:

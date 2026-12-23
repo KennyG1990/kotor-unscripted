@@ -3,11 +3,11 @@ id: FORCE-3
 title: SW5e Guardian Auras for the Jedi Guardian Line (Conquest, Conviction, Hatred, Presence, Protection, Vigor, Warding)
 repo: kotor-unscripted
 milestone: v0.9.0-coop-combat
-status: Todo
+status: In Progress
 labels: enhancement, combat, force-powers, co-op, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{d20/tacticalabilities.h,d20/forms.h,object/creature.h},src/libs/{game/{d20/tacticalabilities.cpp,d20/forms.cpp,effect/damage.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/build.py; SW5e (sw5e.com), Guardian class (Guardian Aura, Guardian Auras), as inspiration
 commits: -
-validation: Pending
+validation: Passed (4331/4331 non-skipped full GTest, 13 skipped; 98/98 focused GTests; 10/10x6 Force3 repeats; 65/65 non-skipped pytest, 1 skipped; live 2-client 6/6 + 3 inspected PNGs; SMOKE_FREE 32/32, SMOKE_STORY 24/24, FRIEND_SEAT 9/9; Challenger R4 VERDICT CLEAN)
 ---
 
 # [FORCE-3] SW5e Guardian Auras for the Jedi Guardian Line

@@ -26,6 +26,7 @@ namespace game {
 void StunnedEffect::applyTo(Object &object) {
     if (auto *creature = dyn_cast<Creature>(&object)) {
         creature->setMovementType(Creature::MovementType::None);
+        creature->endConcentration("incapacitated");
     }
 }
 

@@ -315,12 +315,12 @@ class HubSetupMixin:
             if rec:
                 occupied_terms.append(rec['pos'])
             kolto_pos = (
-                (49.8, 57.5, 1.8)
+                (46.8, 53.5, 1.8)
                 if (not non_ebon_ship and math.hypot(bx - 52.8, by - 75.7) < 25.0)
                 else _ship_seed((bx - 2.5, by - 2.5, bz))
             )
             rec = self._spawn_placeable_terminal(
-                self.PLC_FOOTLOCKER, 'mmo_kolto_tank', 'kolto_tank',
+                self.PLC_LARGE_LOCKER, 'mmo_kolto_tank', 'kolto_tank',
                 kolto_pos,
                 'Ship Kolto Locker',
                 avoid_pts=avoid + occupied_terms,
@@ -328,7 +328,7 @@ class HubSetupMixin:
             if rec:
                 occupied_terms.append(rec['pos'])
             holo_pos = (
-                (49.8, 61.2, 1.8)
+                (47.2, 48.2, 1.8)
                 if (not non_ebon_ship and math.hypot(bx - 52.8, by - 75.7) < 25.0)
                 else _ship_seed((bx + 2.0, by + 2.6, bz))
             )
@@ -341,12 +341,12 @@ class HubSetupMixin:
             if rec_holo:
                 occupied_terms.append(rec_holo['pos'])
             vault_pos = (
-                (55.4, 59.5, 1.8)
+                (57.2, 53.5, 1.8)
                 if (not non_ebon_ship and math.hypot(bx - 52.8, by - 75.7) < 25.0)
                 else _ship_seed((bx - 3.6, by + 1.8, bz))
             )
             rec_vault = self._spawn_placeable_terminal(
-                self.PLC_FOOTLOCKER, 'mmo_ship_vault', 'ship_vault',
+                self.PLC_LARGE_LOCKER, 'mmo_ship_vault', 'ship_vault',
                 vault_pos,
                 'Ship Galactic Vault',
                 avoid_pts=avoid + occupied_terms,
@@ -354,7 +354,7 @@ class HubSetupMixin:
             if rec_vault:
                 occupied_terms.append(rec_vault['pos'])
             bench_pos = (
-                (57.8, 56.2, 1.8)
+                (57.8, 49.0, 1.8)
                 if (not non_ebon_ship and math.hypot(bx - 52.8, by - 75.7) < 25.0)
                 else _ship_seed((bx + 3.8, by + 1.2, bz))
             )

@@ -17,6 +17,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -49,11 +52,34 @@ public:
     void add(int amount, DamageType type);
     void setDamageFlags(int damageFlags);
     void setPower(DamagePower power);
+    void setAttackContext(bool melee, bool fromReaction, std::weak_ptr<Object> attacker = {}, bool weaponAttack = true, bool offHand = false) {
+        _meleeAttack = melee;
+        _fromReaction = fromReaction;
+        _weaponAttack = weaponAttack;
+        _offHand = offHand;
+        _attacker = std::move(attacker);
+    }
+    void setSourceAttacker(std::weak_ptr<Object> attacker) {
+        if (_attacker.expired()) {
+            _attacker = std::move(attacker);
+        }
+    }
+    void setSpellId(uint32_t spellId) { _spellId = spellId; }
+    void setForcePower(bool forcePower) { _forcePower = forcePower; }
+    void setAlreadyHalved(bool halved) { _alreadyHalved = halved; }
+    void setFromProtectionRedirect(bool redirect) { _fromProtectionRedirect = redirect; }
+    void setFromReaction(bool fromReaction) { _fromReaction = fromReaction; }
+    bool fromReaction() const { return _fromReaction; }
     void resolve(Object &object);
 
     int total() const;
     int resolvedDamage() const;
     int damageFlags() const { return _damageFlags; }
+    bool alreadyHalved() const { return _alreadyHalved; }
+    std::shared_ptr<Object> redirectTarget() const { return _redirectTarget.lock(); }
+    uint32_t redirectTargetId() const { return _redirectTargetId; }
+    int redirectDamage() const { return _redirectDamage; }
+    bool redirectIsDestiny() const { return _redirectIsDestiny; }
     bool empty() const { return _components.empty(); }
     bool isResolved() const { return _resolvedDamage.has_value(); }
 
@@ -70,6 +96,19 @@ private:
     int _damageFlags {0};
     SmallVector<Component, 4> _components;
     std::optional<int> _resolvedDamage;
+    bool _meleeAttack {false};
+    bool _fromReaction {false};
+    bool _weaponAttack {false};
+    bool _offHand {false};
+    bool _forcePower {false};
+    bool _alreadyHalved {false};
+    bool _fromProtectionRedirect {false};
+    uint32_t _spellId {std::numeric_limits<uint32_t>::max()};
+    std::weak_ptr<Object> _attacker;
+    std::weak_ptr<Object> _redirectTarget;
+    uint32_t _redirectTargetId {0};
+    int _redirectDamage {0};
+    bool _redirectIsDestiny {false};
 };
 
 class DamageEffect : public Effect {
@@ -85,7 +124,8 @@ public:
 
     explicit DamageEffect(DamagePacket damage) :
         Effect(EffectType::Damage),
-        _damage(std::move(damage)) {
+        _damage(std::move(damage)),
+        _fromReaction(_damage.fromReaction()) {
         if (!_damage.isResolved()) {
             throw std::invalid_argument("Damage packet has not been resolved");
         }
@@ -94,7 +134,12 @@ public:
     bool onApply(Object &object, const EffectInstance &instance) override;
 
     // COMBAT-2: damage made as a reaction. No reaction or proc fires on it.
-    void setFromReaction(bool fromReaction) { _fromReaction = fromReaction; }
+    void setFromReaction(bool fromReaction) {
+        _fromReaction = fromReaction;
+        if (!_damage.isResolved()) {
+            _damage.setFromReaction(fromReaction);
+        }
+    }
     bool fromReaction() const { return _fromReaction; }
 
 private:

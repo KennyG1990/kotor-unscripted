@@ -19,6 +19,8 @@ import re
 import threading
 import time
 
+from .companion_health import HealthClock
+
 PEER_GAP = 15
 PEER_STREAK = 2
 RELAY_SECONDS = 90   # how long what the one asked says still counts as said to the other
@@ -44,6 +46,7 @@ class Company:
     def __init__(self, budget=None, clock=time.monotonic):
         self.budget, self.clock = budget, clock
         self.lock = threading.Lock()
+        self.health_clock = HealthClock()
         self.members = []          # their names, in the order they joined
         self.by_name = {}          # name: their controller, once they have joined with one
         self.last_addressed = None

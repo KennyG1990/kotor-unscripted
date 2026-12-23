@@ -319,10 +319,19 @@ CommandReject validateCoopLevelUp(Game &game, const Creature &companion, int hos
     if (static_cast<int>(picks.size()) > featChoices) {
         return CommandReject::LevelUpInvalid;
     }
+    const int baseFeatChoices = std::max(0, clazz->getFeatGain(result.getClassLevel(classType) + 1));
+    const bool hasCapstoneBonus = newLevel >= sw5e::kFirstAbilityCapstoneLevel && featChoices > baseFeatChoices;
+    int nonCapstonePicked = 0;
     for (int feat : picks) {
         auto type = static_cast<FeatType>(feat);
         if (result.hasFeat(type) || !services.feats.isLevelUpCandidate(type, result, *clazz)) {
             return CommandReject::LevelUpInvalid;
+        }
+        if (hasCapstoneBonus && !tactical_abilities::isAbilityCapstoneFeat(type)) {
+            ++nonCapstonePicked;
+            if (nonCapstonePicked > baseFeatChoices) {
+                return CommandReject::LevelUpInvalid;
+            }
         }
         result.addFeat(type);
     }
@@ -355,10 +364,14 @@ void applyCoopLevelUp(Game &game, Creature &companion, const CreatureAttributes 
     }
     attributes.addClassLevels(clazz.get(), 1);
     clazz->grantFeatsUpToLevel(attributes, attributes.getClassLevel(classType));
+    tactical_abilities::grantNonForceClassCapstoneIfDue(attributes);
     grantDueForms(game, attributes, companion.goodEvil());
     companion.attributes() = attributes;
     companion.setMaxHitPoints(companion.hitPoints() + clazz->hitdie());
     companion.addBaseForcePoints(clazz->forcePointsPerLevel());
+    companion.syncSuperiorityPool();
+    companion.syncAlignmentBoonAbilities();
+    companion.recalculateForcePoints();
 }
 
 CoopLevelUpOptions coopLevelUpOptions(const IFeats &feats, const ISpells &spells, const CreatureClass &clazz,
@@ -384,15 +397,52 @@ CoopLevelUpOptions coopLevelUpOptions(const IFeats &feats, const ISpells &spells
         skill.cap = skill.classSkill ? newLevel + 3 : (newLevel + 3) / 2;
         options.skills.push_back(skill);
     }
+    options.baseFeatChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type()) + 1));
     options.featChoices = std::max(0, feats.getLevelUpChoiceCount(attributes, clazz));
-    for (auto type : feats.getLevelUpCandidates(attributes, clazz)) {
-        CoopLevelUpOptions::Pick pick;
-        pick.id = static_cast<int>(type);
-        if (auto feat = feats.get(type)) {
-            pick.name = feat->name;
-            pick.description = feat->description;
+    options.abilityCapstoneLimit = std::max(
+        0, sw5e::abilityCapstoneFeatsLimit(newLevel) - tactical_abilities::ownedAbilityCapstoneCount(attributes));
+    std::set<int> preFeatIds;
+    if (options.featChoices > 0) {
+        for (auto type : feats.getLevelUpCandidates(attributes, clazz)) {
+            CoopLevelUpOptions::Pick pick;
+            pick.id = static_cast<int>(type);
+            preFeatIds.insert(pick.id);
+            if (auto feat = feats.get(type)) {
+                pick.name = feat->name;
+                pick.description = feat->description;
+            }
+            options.feats.push_back(std::move(pick));
         }
-        options.feats.push_back(std::move(pick));
+    }
+    if (options.abilityDue) {
+        for (int a = 0; a < 6; ++a) {
+            CreatureAttributes withAb(attributes);
+            Ability ab = static_cast<Ability>(a);
+            withAb.setAbilityScore(ab, withAb.getAbilityScore(ab) + 1);
+            int postChoices = std::max(0, feats.getLevelUpChoiceCount(withAb, clazz));
+            if (postChoices != options.featChoices) {
+                options.abilityFeatChoices[a] = postChoices;
+            }
+            std::vector<CoopLevelUpOptions::Pick> unlocked;
+            if (postChoices > 0) {
+                for (auto type : feats.getLevelUpCandidates(withAb, clazz)) {
+                    int id = static_cast<int>(type);
+                    if (preFeatIds.count(id)) {
+                        continue;
+                    }
+                    CoopLevelUpOptions::Pick pick;
+                    pick.id = id;
+                    if (auto feat = feats.get(type)) {
+                        pick.name = feat->name;
+                        pick.description = feat->description;
+                    }
+                    unlocked.push_back(std::move(pick));
+                }
+            }
+            if (!unlocked.empty()) {
+                options.abilityUnlocksFeats[a] = std::move(unlocked);
+            }
+        }
     }
     options.powerChoices = std::max(0, clazz.getPowerGain(attributes.getClassLevel(clazz.type()) + 1));
     if (options.powerChoices > 0) {
@@ -464,6 +514,20 @@ std::string coopLevelUpOptionsJson(const CoopLevelUpOptions &options) {
         scores.push_back(std::move(entry));
     }
     ability["scores"] = std::move(scores);
+    if (!options.abilityFeatChoices.empty()) {
+        json::object fc;
+        for (const auto &[abId, count] : options.abilityFeatChoices) {
+            fc[std::to_string(abId)] = count;
+        }
+        ability["featChoices"] = std::move(fc);
+    }
+    if (!options.abilityUnlocksFeats.empty()) {
+        json::object uf;
+        for (const auto &[abId, list] : options.abilityUnlocksFeats) {
+            uf[std::to_string(abId)] = picks(list);
+        }
+        ability["unlocksFeats"] = std::move(uf);
+    }
     root["ability"] = std::move(ability);
     json::object skills;
     skills["points"] = options.skillPoints;
@@ -481,7 +545,9 @@ std::string coopLevelUpOptionsJson(const CoopLevelUpOptions &options) {
     skills["list"] = std::move(skillList);
     root["skills"] = std::move(skills);
     json::object feats;
+    feats["baseChoices"] = options.baseFeatChoices;
     feats["choices"] = options.featChoices;
+    feats["abilityCapstoneLimit"] = options.abilityCapstoneLimit;
     feats["candidates"] = picks(options.feats);
     root["feats"] = std::move(feats);
     json::object powers;
@@ -490,6 +556,31 @@ std::string coopLevelUpOptionsJson(const CoopLevelUpOptions &options) {
     root["powers"] = std::move(powers);
     root["recommended"] = encodeCoopLevelUp(options.recommended);
     return json::serialize(root);
+}
+
+static CreatureAttributes attributesForFirstLevelCreation(
+    const CreatureAttributes &attributes,
+    const CreatureClass &clazz) {
+    CreatureAttributes preLevel;
+    for (const auto &[cls, lvl] : attributes.classLevels()) {
+        int adjusted = (cls && cls->type() == clazz.type()) ? std::max(0, lvl - 1) : lvl;
+        if (adjusted > 0) {
+            preLevel.addClassLevels(cls, adjusted);
+        }
+    }
+    for (const auto &[ability, score] : attributes.abilityScores()) {
+        preLevel.setAbilityScore(ability, score);
+    }
+    for (const auto &[skill, rank] : attributes.skillRanks()) {
+        preLevel.setSkillRank(skill, rank);
+    }
+    for (FeatType feat : attributes.feats()) {
+        preLevel.addFeat(feat);
+    }
+    for (SpellType spell : attributes.spells()) {
+        preLevel.addSpell(spell);
+    }
+    return preLevel;
 }
 
 CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass &clazz, const CreatureAttributes &attributes) {
@@ -514,15 +605,20 @@ CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass 
         options.skills.push_back(skill);
     }
     // The creation feats screen: the class's first-level gain.
-    options.featChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type())));
-    for (auto type : feats.getLevelUpCandidates(attributes, clazz)) {
-        CoopLevelUpOptions::Pick pick;
-        pick.id = static_cast<int>(type);
-        if (auto feat = feats.get(type)) {
-            pick.name = feat->name;
-            pick.description = feat->description;
+    options.baseFeatChoices = std::max(0, clazz.getFeatGain(attributes.getClassLevel(clazz.type())));
+    options.featChoices = options.baseFeatChoices;
+    options.abilityCapstoneLimit = 0;
+    CreatureAttributes eligibilityAttrs = attributesForFirstLevelCreation(attributes, clazz);
+    if (options.featChoices > 0) {
+        for (auto type : feats.getLevelUpCandidates(eligibilityAttrs, clazz)) {
+            CoopLevelUpOptions::Pick pick;
+            pick.id = static_cast<int>(type);
+            if (auto feat = feats.get(type)) {
+                pick.name = feat->name;
+                pick.description = feat->description;
+            }
+            options.feats.push_back(std::move(pick));
         }
-        options.feats.push_back(std::move(pick));
     }
     options.powerChoices = 0;
     // What the screens' Recommended buttons would choose.
@@ -538,7 +634,7 @@ CoopLevelUpOptions coopCreationOptions(const IFeats &feats, const CreatureClass 
         }
     }
     if (options.featChoices > 0) {
-        for (auto feat : pickRecommendedFeats(feats, attributes, clazz, options.featChoices)) {
+        for (auto feat : pickRecommendedFeats(feats, eligibilityAttrs, clazz, options.featChoices)) {
             options.recommended.feats.push_back(static_cast<int>(feat));
         }
     }
@@ -575,12 +671,14 @@ std::string applyCoopCreationChoice(const IFeats &feats, const CreatureClass &cl
     if (static_cast<int>(choice.feats.size()) > featChoices) {
         return "more feats than a new character chooses";
     }
+    CreatureAttributes eligibilityAttrs = attributesForFirstLevelCreation(result, clazz);
     for (int feat : choice.feats) {
         auto type = static_cast<FeatType>(feat);
-        if (result.hasFeat(type) || !feats.isLevelUpCandidate(type, result, clazz)) {
+        if (result.hasFeat(type) || !feats.isLevelUpCandidate(type, eligibilityAttrs, clazz)) {
             return "a feat a new character of this class cannot take";
         }
         result.addFeat(type);
+        eligibilityAttrs.addFeat(type);
     }
     attributes = result;
     return std::string();
@@ -659,6 +757,10 @@ std::string coopOwnSheetJson(const IFeats &feats, const ISpells &spells, const C
     root["maxForce"] = state.maxForce;
     root["xp"] = state.xp;
     root["stealthed"] = state.stealthed;
+    if (!state.origin.empty()) {
+        root["origin"] = state.origin;
+        root["originSkillMask"] = static_cast<int>(state.originSkillMask);
+    }
     return json::serialize(root);
 }
 
@@ -746,6 +848,28 @@ CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed)
     sheet.baseHp = static_cast<int16_t>(std::clamp(creature.hitPoints(), 0, 32767));
     sheet.baseFp = static_cast<int16_t>(std::clamp(creature.forcePoints(), 0, 32767));
     sheet.activeForm = static_cast<uint16_t>(forms::isForm(creature.activeForm()) ? creature.activeForm() : forms::kNoForm);
+    sheet.originId = creature.originId();
+    sheet.originSkillMask = creature.originSkillMask();
+    uint8_t dFlags = 0;
+    if (creature.destinyConfigured()) {
+        dFlags |= 0x01u;
+    }
+    if (creature.hasDestinyPoint()) {
+        dFlags |= 0x02u;
+    }
+    if (creature.hasDestinyEnemyPoint()) {
+        dFlags |= 0x04u;
+    }
+    if (creature.destinyFinal()) {
+        dFlags |= 0x08u;
+    }
+    sheet.destinyFlags = dFlags;
+    sheet.destinySkillMask = creature.destinySkillMask();
+    sheet.destinyAllSavesBonus = static_cast<uint8_t>(std::clamp(creature.destinyAllSavesBonus(), 0, 5));
+    const uint8_t lightBoon = std::min<uint8_t>(static_cast<uint8_t>(creature.lightTier5Boon()), 3u);
+    const uint8_t darkBoon = std::min<uint8_t>(static_cast<uint8_t>(creature.darkTier5Boon()), 5u);
+    sheet.alignBoonFlags = static_cast<uint8_t>(lightBoon | (darkBoon << 3));
+    sheet.alignMasterySpell = (darkBoon == 5u) ? creature.alignMasterySpell() : 0;
     for (const auto &[slot, item] : creature.equipment()) {
         if (!item || slot < 0 || slot > 255 || sheet.equipment.size() >= kMaxSheetEquipment) {
             continue;
@@ -780,6 +904,12 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
         attributes.addSpell(static_cast<SpellType>(spell));
     }
     creature.attributes() = attributes;
+    creature.syncSuperiorityPool();
+    {
+        const auto lightBoon = static_cast<sw5e::LightTier5Boon>(sheet.alignBoonFlags & 0x07u);
+        const auto darkBoon = static_cast<sw5e::DarkTier5Boon>((sheet.alignBoonFlags >> 3) & 0x07u);
+        creature.setAlignmentTier5Boons(lightBoon, darkBoon, sheet.alignMasterySpell);
+    }
     int wantFp = std::max<int>(sheet.baseFp, attributes.hasFeat(FeatType::ForceSensitive) ? 40 : 0);
     if (wantFp > creature.forcePoints()) {
         creature.addBaseForcePoints(wantFp - creature.forcePoints());
@@ -790,6 +920,22 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
     creature.setXP(sheet.xp);
     int syncedForm = static_cast<int>(sheet.activeForm);
     creature.setActiveForm(forms::isForm(syncedForm) ? syncedForm : forms::kNoForm);
+    if (!sheet.originId.empty() && sheet.originSkillMask != 0) {
+        creature.setOrigin(sheet.originId, sheet.originSkillMask);
+    } else {
+        creature.clearOrigin();
+    }
+    if (sheet.destinyFlags & 0x01u) {
+        creature.setDestinyState(
+            true,
+            (sheet.destinyFlags & 0x02u) != 0,
+            (sheet.destinyFlags & 0x04u) != 0,
+            (sheet.destinyFlags & 0x08u) != 0);
+        creature.setDestinySkillMask(sheet.destinySkillMask);
+        creature.setDestinyAllSavesBonus(sheet.destinyAllSavesBonus);
+    } else {
+        creature.clearDestinyState();
+    }
     // Every equipment slot, by the client's own copy of the host's item.
     std::set<int> slots;
     bool refreshed = false;
