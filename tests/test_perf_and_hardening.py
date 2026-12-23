@@ -645,10 +645,6 @@ class PerfAndHardeningTests(unittest.TestCase):
                 {'id': 1, 'name': 'Hero', 'guest': {'id': 201, 'name': 'Hero', 'level': 5, 'hp': 80}},
                 {'id': 2, 'name': 'Lyra', 'guest': {'id': 202, 'name': 'Lyra', 'level': 5, 'hp': 85}},
             ]
-            # Spell 23 = Stasis (Force Primer), target 9001 = mob id
-            host.guest_actions = {
-                '201': [{'type': 'cast_spell_at_object', 'spell': 23, 'target': 9001}],
-            }
             cfg = sbx_srv.SandboxServerConfig(zone_id='danm14aa', port=27360, bot_count=0).clean()
             d = sbx_srv.SandboxServerDaemon(root, host, Path(tmp) / 'state', cfg)
             try:
@@ -662,6 +658,10 @@ class PerfAndHardeningTests(unittest.TestCase):
                 d._world_clock_synced_at = now_m
                 d._last_hud_sent = {k: (v[0], now_m) for k, v in d._last_hud_sent.items()}
                 host.all_cmds.clear()
+                # Spell 23 = Stasis (Force Primer), target 9001 = mob id
+                host.guest_actions = {
+                    '201': [{'type': 'cast_spell_at_object', 'spell': 23, 'target': 9001}],
+                }
 
                 d.step()
                 # Primer detection updates objective/primers -> batched in 1 mmo_hud_batch; zero dumpstate/netstatus/poll_events/dumpobject/mmo_hud_to
