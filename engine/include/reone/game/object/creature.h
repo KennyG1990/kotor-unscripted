@@ -1068,6 +1068,18 @@ public:
     void setHalfDamageWhenBloodied(bool value) { _halfDamageWhenBloodied = value; }
     bool halfDamageWhenBloodied() const { return _halfDamageWhenBloodied; }
 
+    /** CRAFT-8: Finesse resolution, Bright Burn delayed fire damage, and Reactive Armour. */
+    bool usesFinesseForWeapon(const Item *weapon) const;
+    void applyBrightBurn(int fireDamage, float delaySeconds = 3.0f, std::shared_ptr<Object> source = nullptr);
+    bool hasBrightBurn() const { return !isDead() && _brightBurnSeconds > 0.0f && _brightBurnDamage > 0; }
+    float brightBurnSecondsLeft() const { return _brightBurnSeconds; }
+    int brightBurnDamage() const { return _brightBurnDamage; }
+    int equippedReactiveArmorBonus() const;
+    bool tryTriggerReactiveArmor(const Object &attacker);
+    int reactiveArmorBonus(const Object *attacker) const;
+    float reactiveArmorSecondsLeft() const { return _reactiveArmorSeconds; }
+    uint32_t reactiveArmorAttackerId() const { return _reactiveArmorAttackerId; }
+
     /** FORCE-2: Shatterpoint concentration state & Beacon of Hope helpers. */
     struct ShatterpointTarget {
         uint32_t id {0};
@@ -1869,6 +1881,12 @@ private:
     bool _packTactics {false};
     bool _permanentHealBlock {false};
     float _healBlockSeconds {0.0f};
+    float _brightBurnSeconds {0.0f};
+    int _brightBurnDamage {0};
+    RuntimeObjectRef<Object> _brightBurnSource;
+    uint32_t _reactiveArmorAttackerId {0};
+    int _reactiveArmorBonus {0};
+    float _reactiveArmorSeconds {0.0f};
     bool _halfDamageWhenBloodied {false};
     mutable ShatterpointState _shatterpoint;
     uint32_t _guardianGuardTargetId {0};

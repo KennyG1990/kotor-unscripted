@@ -27,6 +27,7 @@
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/object/item.h"
+#include "reone/game/onhit.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/provider/2das.h"
 #include "reone/resource/strings.h"
@@ -402,6 +403,8 @@ static std::string itemPropertyName(ItemProperty property) {
         return "Blaster Bolt Deflection Penalty";
     case ItemProperty::UseLimitationFeat:
         return "Use Limitation Feat";
+    case ItemProperty::ReactiveArmor:
+        return "Reactive Armor";
     default:
         return "";
     }
@@ -1131,9 +1134,35 @@ static void addProperties(ServicesView &services, const Item &item, DerivedPrope
             break;
         }
         case ItemProperty::OnHitProperties:
-        case ItemProperty::OnMonsterHit:
-            addPropertyLine(onHit, "On Hit: " + propertyDetailLine(services, property));
+        case ItemProperty::OnMonsterHit: {
+            if (type == ItemProperty::OnHitProperties &&
+                property.subtype >= static_cast<uint16_t>(OnHitKind::AttackDisadvantage) &&
+                property.subtype <= static_cast<uint16_t>(OnHitKind::Shocked)) {
+                std::string label;
+                switch (static_cast<OnHitKind>(property.subtype)) {
+                case OnHitKind::AttackDisadvantage: label = "Attack Disadvantage"; break;
+                case OnHitKind::Burn: label = "Burn"; break;
+                case OnHitKind::HealBlock: label = "Heal Block"; break;
+                case OnHitKind::Shocked: label = "Shocked"; break;
+                default: break;
+                }
+                std::string line = "On Hit: " + label + " (DC " + std::to_string(property.costValue);
+                if (property.paramTable == Item::kDirectOnHitChanceParamTable || property.paramValue > 0) {
+                    line += ", " + std::to_string(property.paramValue) + "%";
+                }
+                line += ")";
+                addPropertyLine(onHit, std::move(line));
+            } else {
+                addPropertyLine(onHit, "On Hit: " + propertyDetailLine(services, property));
+            }
             break;
+        }
+        case ItemProperty::ReactiveArmor: {
+            if (property.costValue >= 1 && property.costValue <= 3) {
+                addPropertyLine(special, "Reactive Armor: +" + std::to_string(property.costValue) + " Defense vs. attacker (reaction)");
+            }
+            break;
+        }
         case ItemProperty::BlasterBoltDeflectIncrease:
         case ItemProperty::BlasterBoltDeflectDecrease:
             if (!addSignedCost(services, property, derived.blasterBoltDeflection, type == ItemProperty::BlasterBoltDeflectIncrease)) {

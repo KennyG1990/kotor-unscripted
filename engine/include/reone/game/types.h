@@ -1173,7 +1173,9 @@ enum class ItemProperty {
     // END TSL
 
     // Mod-owned GEAR-2 / FOE-1: paramTable 0 = specific save (0..3), 1 = SavingThrowType; costValue 1 = adv, 2 = dis
-    SaveEdge = 200
+    SaveEdge = 200,
+    // Mod-owned CRAFT-8: costValue 1..3 = Defense bonus vs. attacker until next turn on reaction
+    ReactiveArmor = 201
 };
 
 enum class PersistentZone {

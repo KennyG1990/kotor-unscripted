@@ -79,6 +79,14 @@ std::optional<OnHitRule> onHitRule(int subtype) {
         return OnHitRule {kFortitude, SavingThrowType::Death, false, 0};
     case OnHitKind::InstantDeath:
         return OnHitRule {0, SavingThrowType::None, false, 100};
+    case OnHitKind::AttackDisadvantage:
+        return OnHitRule {kFortitude, SavingThrowType::Acid, false, 50};
+    case OnHitKind::Burn:
+        return OnHitRule {kReflex, SavingThrowType::Fire, false, 50};
+    case OnHitKind::HealBlock:
+        return OnHitRule {kWill, SavingThrowType::DarkSide, false, 50};
+    case OnHitKind::Shocked:
+        return OnHitRule {kFortitude, SavingThrowType::Electrical, false, 50};
     default:
         return std::nullopt;
     }
@@ -90,7 +98,8 @@ OnHitRoll resolveOnHitRoll(
     int param1Value,
     int costValue,
     const OnHitRule &rule,
-    uint8_t costTable) {
+    uint8_t costTable,
+    uint8_t paramTable) {
     OnHitRoll roll;
     roll.chance = rule.chance;
     if (rule.timed) {
@@ -102,6 +111,9 @@ OnHitRoll resolveOnHitRoll(
             roll.chance = durations->getInt(param1Value, "effectchance", 0);
             roll.durationRounds = durations->getInt(param1Value, "durationrounds", 0);
         }
+    }
+    if (paramTable == Item::kDirectOnHitChanceParamTable) {
+        roll.chance = std::clamp(param1Value, 0, 100);
     }
     if (costTable == Item::kDirectOnHitDCCostTable) {
         roll.saveDC = std::clamp(costValue, 10, 40);
@@ -129,9 +141,11 @@ void applyOnHitProperties(
     bool customOnly) {
     auto &twoDas = services.resource.twoDas;
     const auto &propList = customOnly ? weapon.customProperties() : weapon.properties();
+    const bool skipCustomPositive = customOnly && weapon.isAttenuated();
     for (const auto &property : propList) {
         if (property.propertyName != static_cast<uint16_t>(ItemProperty::OnHitProperties) ||
-            !weapon.isPropertyActive(property)) {
+            !weapon.isPropertyActive(property) ||
+            skipCustomPositive) {
             continue;
         }
         auto rule = onHitRule(property.subtype);
@@ -149,8 +163,9 @@ void applyOnHitProperties(
             property.paramValue,
             property.costValue,
             effRule,
-            property.costTable);
-        if (effRule.timed && (roll.chance <= 0 || roll.durationRounds <= 0)) {
+            property.costTable,
+            property.paramTable);
+        if (roll.chance <= 0 || (effRule.timed && roll.durationRounds <= 0)) {
             continue;
         }
         if (roll.chance < 100 && randomInt(0, 99) >= roll.chance) {
@@ -230,6 +245,27 @@ void applyOnHitProperties(
         }
         case OnHitKind::InstantDeath:
             target.applyEffect(game.newEffect<DeathEffect>(false, true, false), DurationType::Instant);
+            break;
+        case OnHitKind::AttackDisadvantage:
+            // CRAFT-8 Biting: next attack within 6 s has disadvantage (refresh only).
+            target.setNextAttackDisadvantage(2.0f * kRoundSeconds);
+            break;
+        case OnHitKind::Burn: {
+            // CRAFT-8 Bright: delayed fire damage = Str mod (or Dex mod if finesse), min 1, 3 s timer.
+            int mod = attacker.getEffectiveAbilityModifier(Ability::Strength);
+            if (attacker.usesFinesseForWeapon(&weapon)) {
+                mod = std::max(mod, attacker.getEffectiveAbilityModifier(Ability::Dexterity));
+            }
+            target.applyBrightBurn(std::max(1, mod), kRoundSeconds, game.getObjectById(attacker.id()));
+            break;
+        }
+        case OnHitKind::HealBlock:
+            // CRAFT-8 Corruption: block HP regeneration/healing for 3 s (non-stacking).
+            target.applyHealBlock(kRoundSeconds);
+            break;
+        case OnHitKind::Shocked:
+            // CRAFT-8 Shocking: COND-1 Shocked for 6 s (blocks reactions, forfeits instant attack).
+            target.applyShocked(2.0f * kRoundSeconds);
             break;
         default:
             break;

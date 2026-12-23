@@ -7,22 +7,39 @@
  * (at your option) any later version.
  */
 
+#include <algorithm>
+#include <array>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <boost/json.hpp>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "../fixtures/engine.h"
+#include "../fixtures/game.h"
+#include "../fixtures/resource.h"
+#include "../fixtures/scene.h"
 
 #include "reone/game/action/castspellatobject.h"
 #include "reone/game/action/equipitem.h"
 #include "reone/game/attack.h"
 #include "reone/game/companionbrain.h"
 #include "reone/game/coopprogress.h"
+#include "reone/game/coopsession.h"
+#include "reone/game/d20/class.h"
+#include "reone/game/d20/classes.h"
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/skill.h"
+#include "reone/game/d20/spell.h"
 #include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
+#include "reone/game/effect/damage.h"
 #include "reone/game/effect/damageresistance.h"
 #include "reone/game/effect/forceresistanceincrease.h"
+#include "reone/game/effect/heal.h"
 #include "reone/game/effect/immunity.h"
 #include "reone/game/equipmentoperation.h"
 #include "reone/game/equipmentrules.h"
@@ -33,12 +50,18 @@
 #include "reone/game/object/item.h"
 #include "reone/game/object/placeable.h"
 #include "reone/game/object/store.h"
+#include "reone/game/onhit.h"
+#include "reone/game/outsidedialog.h"
 #include "reone/game/party.h"
 #include "reone/game/reputes.h"
 #include "reone/game/storesession.h"
+#include "reone/net/protocol.h"
+#include "reone/net/transport.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/gff.h"
 #include "reone/resource/k2merge.h"
+#include "reone/scene/collision.h"
+#include "reone/script/program.h"
 
 using namespace reone;
 using namespace reone::game;
@@ -1107,4 +1130,793 @@ TEST_F(CraftForgeTest, gear1_item_properties_attenuation_clone_description_attri
     EXPECT_TRUE(wearer->itemAttributes().defensiveSpells().empty());
     wearer->refreshEquippedItems();
     EXPECT_EQ(1u, wearer->itemAttributes().attackingSpells().size());
+}
+
+namespace {
+
+constexpr int kC8Blaster = 5;
+constexpr int kC8Claw = 6;
+constexpr int kC8Saber = 8;
+
+struct Craft8LoopbackClient {
+    std::unique_ptr<net::ITransport> transport;
+    net::ConnectionId connection {0};
+    std::vector<std::vector<uint8_t>> inbox;
+
+    void poll() {
+        std::vector<net::TransportEvent> events;
+        transport->poll(events);
+        for (auto &event : events) {
+            if (event.type == net::TransportEventType::Connected) {
+                connection = event.connection;
+            } else if (event.type == net::TransportEventType::Message) {
+                if (!event.data.empty() && event.data[0] == static_cast<uint8_t>(net::MessageType::Snapshot)) {
+                    net::Snapshot snapshot;
+                    if (net::decode(event.data, snapshot)) {
+                        net::SnapshotAck ack {snapshot.generation, snapshot.tick};
+                        transport->send(connection, net::encode(ack), net::SendMode::Unreliable);
+                    }
+                }
+                inbox.push_back(std::move(event.data));
+            }
+        }
+    }
+
+    template <class T>
+    void send(const T &msg) {
+        transport->send(connection, net::encode(msg), net::SendMode::Reliable);
+    }
+};
+
+class Craft8Phase2Test : public Test {
+protected:
+    void SetUp() override {
+        _engine.init();
+        installTables();
+        _game = std::make_unique<Game>(
+            GameID::KotOR, std::filesystem::path {}, _engine.options(), _engine.services(), _console);
+        _game->initLocalServices();
+        ON_CALL(_engine.sceneModule().graphs(), get(_)).WillByDefault(ReturnRef(_sceneGraph));
+        ON_CALL(_sceneGraph, testElevation(_, _))
+            .WillByDefault(Invoke([](const glm::vec3 &pos, scene::Collision &col) {
+                col.intersection = glm::vec3(pos.x, pos.y, 0.0f);
+                col.user = nullptr;
+                return true;
+            }));
+        EXPECT_CALL(_engine.resourceModule().scripts(), get(_))
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(std::shared_ptr<script::ScriptProgram>()));
+
+        _classes = std::make_unique<Classes>(_strings, _engine.resourceModule().twoDas());
+        ON_CALL(_engine.gameModule().classes(), get(_)).WillByDefault(Invoke([this](ClassType t) {
+            return _classes->get(t);
+        }));
+        ON_CALL(_engine.gameModule().reputes(), getIsEnemy(An<const Creature &>(), An<const Creature &>()))
+            .WillByDefault(Invoke([](const Creature &a, const Creature &b) {
+                auto isHostile = [](Faction f) {
+                    return f == Faction::Hostile1 || f == Faction::Hostile2;
+                };
+                return isHostile(a.faction()) != isHostile(b.faction());
+            }));
+
+        _area = _game->newArea();
+        TestGameModule::setActiveModuleArea(*_game, _area);
+        TestGameModule::setCurrentScreen(*_game, static_cast<int>(Game::Screen::InGame));
+
+        _player = makeCreature("c8_player", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+        _game->party().addMember(-1, _player);
+        _game->party().setPlayer(_player);
+
+        auto [host, client] = net::createLoopbackPair();
+        _client.transport = std::move(client);
+        CoopConfig config;
+        config.role = CoopRole::Host;
+        config.mode = "free";
+        config.maxClients = 3;
+        config.build = "build-c8";
+        config.k1 = {true, 1, 2, 3};
+        _session = std::make_shared<CoopSession>(*_game, config, std::move(host));
+        _game->setCoopSession(_session);
+        exchange();
+
+        joinAlice();
+        tick();
+    }
+
+    void TearDown() override {
+        _engine.gameModule().reputes().pvpDelegate = nullptr;
+        _game->setCoopSession(nullptr);
+        _session.reset();
+        Mock::VerifyAndClearExpectations(&_engine.resourceModule().twoDas());
+        _engine.resourceModule().twoDas().allowAnyLookup();
+    }
+
+    void installTables() {
+        auto add2da = [this](const std::string &name,
+                             const std::vector<std::string> &cols,
+                             const std::vector<std::vector<std::string>> &rows) {
+            _tables[name] = makeCraftTable(cols, rows);
+        };
+        add2da(
+            "baseitems",
+            {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
+             "baseac", "dexbonus", "ac_enchant", "numdice", "dietoroll", "damageflags", "critthreat",
+             "crithitmult", "reqfeat0", "maxattackrange", "prefattackdist", "weaponwield", "weaponsize"},
+            {{"0x00010", "w_vbro", "1", "1", "0", "0", "", "", "-1", "1", "10", "8", "2", "2", "", "1.5", "1.5", "1", "1"},
+             {"0x00002", "a_class6", "1", "", "", "1", "6", "2", "2", "", "", "", "", "", "", "", "", "", ""},
+             {"0x00002", "a_robes", "1", "", "", "0", "1", "8", "2", "", "", "", "", "", "", "", "", "", ""},
+             {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", "", "", "", "", ""},
+             {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", "", "", "", "", ""},
+             {"0x00010", "w_blstrpstl", "1", "4", "1", "0", "", "", "-1", "1", "6", "128", "1", "2", "", "15.0", "10.0", "5", "1"},
+             {"0x1C000", "w_claw", "1", "1", "0", "0", "", "", "-1", "1", "6", "4", "2", "2", "", "1.5", "1.5", "1", "1"},
+             {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", "", "", "", "", ""},
+             {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "-1", "2", "8", "128", "2", "2", "", "1.5", "1.5", "2", "2"}});
+
+        std::vector<std::vector<std::string>> clsRows;
+        for (int i = 0; i <= static_cast<int>(ClassType::Commando); ++i) {
+            clsRows.push_back({"1", "2", "10", "2", "14", "12", "12", "10", "10", "10",
+                               "sol", "cls_st_soldier", "cls_atk_1", "sol", "sol", "", "0", "0", "SOL"});
+        }
+        add2da(
+            "classes",
+            {"name", "description", "hitdie", "skillpointbase", "str", "dex", "con", "int", "wis", "cha",
+             "skillstable", "savingthrowtable", "attackbonustable", "featstable", "featgain", "spellgaintable",
+             "forcedie", "spellcaster", "armorclasscolumn"},
+            clsRows);
+        std::vector<std::vector<std::string>> atkRows, stRows, acRows, fgRows;
+        for (int lv = 1; lv <= 20; ++lv) {
+            atkRows.push_back({std::to_string(lv)});
+            stRows.push_back({std::to_string(lv), "2", "2", "2"});
+            acRows.push_back({std::to_string(lv <= 1 ? 0 : 2), "0", "0"});
+            fgRows.push_back({std::to_string(lv), "1", "1", "1"});
+        }
+        add2da("cls_atk_1", {"bab"}, atkRows);
+        add2da("cls_st_soldier", {"level", "fortsave", "refsave", "willsave"}, stRows);
+        add2da("acbonus", {"sol", "scd", "sct"}, acRows);
+        add2da("featgain", {"level", "sol_reg", "sct_reg", "scd_reg"}, fgRows);
+        add2da("skills", {"sol_class", "sct_class", "scd_class", "sol_reco", "sct_reco", "scd_reco"},
+               std::vector<std::vector<std::string>>(8, {"1", "1", "1", "1", "-1", "-1"}));
+        {
+            std::vector<std::string> featCols {
+                "label", "name", "description", "icon", "constant", "allclassescanuse",
+                "sol_list", "scd_list", "sct_list", "sol_granted", "scd_granted", "sct_granted",
+                "prereqfeat1", "prereqfeat2", "mincharlevel", "toolscategories", "pips", "usetype", "spellid"};
+            std::vector<TwoDA::Row> featRows;
+            for (int i = 0; i < 130; ++i) {
+                featRows.push_back(TwoDA::newRow(
+                    std::to_string(i),
+                    {"FEAT_" + std::to_string(i), "0", "0", "", "", "1", "1", "1", "-1", "-1", "-1", "-1", "****", "****", "1", "1", "1", "-1", "****"}));
+            }
+            resource::appendOwnFeatRows(featCols, featRows);
+            _tables["feat"] = std::make_shared<TwoDA>(featCols, std::move(featRows));
+        }
+        {
+            std::vector<std::string> spellCols {
+                "label", "name", "spelldesc", "iconresref", "usertype", "category",
+                "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
+                "goodevil"};
+            std::vector<TwoDA::Row> spellRows;
+            for (int i = 0; i < 60; ++i) {
+                spellRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
+            }
+            resource::appendOwnSpellRows(spellCols, spellRows);
+            _tables["spells"] = std::make_shared<TwoDA>(spellCols, std::move(spellRows));
+        }
+
+        std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
+        costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
+        costTables[4] = {"iprp_meleecost", "Melee", "0"};
+        costTables[10] = {"iprp_srcost", "SR", "0"};
+        costTables[12] = {"iprp_neg5cost", "Neg5", "0"};
+        costTables[25] = {"iprp_onhitdc", "OnHitDC", "0"};
+        add2da("iprp_costtable", {"name", "label", "clientload"}, costTables);
+
+        add2da(
+            "iprp_damagetype",
+            {"label"},
+            {{"Bludgeoning"}, {"Piercing"}, {"Slashing"}, {"Universal"},
+             {"Acid"}, {"Cold"}, {"Light Side"}, {"Electrical"},
+             {"Fire"}, {"Dark Side"}, {"Sonic"}, {"Ion"}, {"Energy"}});
+
+        add2da(
+            "iprp_onhitdc",
+            {"name", "label", "value"},
+            {{"0", "10", "10"}, {"1", "14", "14"}, {"2", "18", "18"}});
+        add2da(
+            "iprp_onhitdur",
+            {"name", "label", "effectchance", "durationrounds"},
+            {{"0", "25%", "25", "2"}, {"1", "50%", "50", "2"}});
+        add2da(
+            "iprp_onhit",
+            {"name", "label", "cost", "param1resref"},
+            {{"885", "Sleep", "2", "1"}, {"886", "Stun", "1", "1"}, {"887", "Paralyze", "2", "1"},
+             {"888", "Confusion", "1", "1"}, {"891", "Fear", "1", "1"}, {"893", "Slow", "1", "1"}});
+        add2da(
+            "iprp_bonuscost",
+            {"name", "label", "cost", "value"},
+            {{"0", "0", "0", "0"}, {"1", "+1", "1", "1"}, {"2", "+2", "2", "2"}, {"3", "+3", "3", "3"}});
+        add2da(
+            "iprp_meleecost",
+            {"name", "label", "value"},
+            {{"0", "0", "0"}, {"1", "+1", "1"}, {"2", "+2", "2"}});
+
+        ON_CALL(_engine.resourceModule().twoDas(), get(_))
+            .WillByDefault(Invoke([this](const std::string &res) -> std::shared_ptr<TwoDA> {
+                auto it = _tables.find(res);
+                return it != _tables.end() ? it->second : nullptr;
+            }));
+
+        auto saberUti = Gff::Builder()
+                            .field(Gff::Field::newCExoString("Tag", "mock_c8_saber"))
+                            .field(Gff::Field::newResRef("TemplateResRef", "mock_c8_saber"))
+                            .field(Gff::Field::newInt("BaseItem", kC8Saber))
+                            .field(Gff::Field::newWord("StackSize", 1))
+                            .build();
+        ON_CALL(_engine.resourceModule().gffs(), get("mock_c8_saber", ResType::Uti))
+            .WillByDefault(Return(saberUti));
+
+        auto armorUti = Gff::Builder()
+                            .field(Gff::Field::newCExoString("Tag", "mock_c8_armor"))
+                            .field(Gff::Field::newResRef("TemplateResRef", "mock_c8_armor"))
+                            .field(Gff::Field::newInt("BaseItem", kArmour))
+                            .field(Gff::Field::newWord("StackSize", 1))
+                            .build();
+        ON_CALL(_engine.resourceModule().gffs(), get("mock_c8_armor", ResType::Uti))
+            .WillByDefault(Return(armorUti));
+    }
+
+    void exchange() {
+        _session->pollNetwork();
+        _client.poll();
+    }
+
+    void tick() {
+        _session->pollNetwork();
+        TestGameModule::advanceTick(*_game);
+        _session->beforeTick();
+        _session->afterTick();
+        _client.poll();
+    }
+
+    void joinAlice() {
+        net::Hello hello;
+        hello.build = "build-c8";
+        hello.mode = "free";
+        hello.playerName = "Alice";
+        hello.k1 = {true, 1, 2, 3};
+        _client.send(hello);
+        exchange();
+        _client.send(net::SlotRequest {});
+        net::GuestCharacter guest;
+        guest.name = "Alice";
+        guest.appearance = 91;
+        guest.gender = 1;
+        guest.classes.push_back({0, 4});
+        for (auto &value : guest.abilities) {
+            value = 10;
+        }
+        guest.xp = 6000;
+        guest.credits = 100;
+        guest.baseHp = 40;
+        guest.baseFp = 20;
+        _client.send(guest);
+        exchange();
+    }
+
+    uint32_t aliceId() const {
+        auto status = _session->statusJson();
+        const auto &clients = status.at("clients").as_array();
+        if (clients.empty() || !clients[0].as_object().contains("guest")) {
+            return 0;
+        }
+        return static_cast<uint32_t>(
+            clients[0].as_object().at("guest").as_object().at("id").to_number<int64_t>());
+    }
+
+    std::shared_ptr<Creature> makeCreature(
+        const std::string &tag,
+        glm::vec3 pos,
+        Faction faction,
+        int hp = 120) {
+        auto c = _game->newCreature();
+        c->setTag(tag);
+        c->setName(tag);
+        c->setPosition(pos);
+        c->setFaction(faction);
+        c->attributes().addClassLevels(_classes->get(ClassType::Soldier).get(), 4);
+        c->attributes().setAbilityScore(Ability::Strength, 10);
+        c->attributes().setAbilityScore(Ability::Dexterity, 10);
+        c->attributes().setAbilityScore(Ability::Constitution, 10);
+        c->attributes().setAbilityScore(Ability::Wisdom, 10);
+        c->setMaxHitPoints(hp);
+        c->setCurrentHitPoints(hp);
+        _area->add(c);
+        return c;
+    }
+
+    std::shared_ptr<Item> makeCraftItem(
+        int baseIdx,
+        const std::string &craftId,
+        const std::string &name,
+        uint8_t flags,
+        uint8_t durability,
+        std::vector<Item::PropertyEntry> customProps) {
+        auto gff = Gff::Builder()
+                       .field(Gff::Field::newCExoString("Tag", craftId))
+                       .field(Gff::Field::newInt("BaseItem", baseIdx))
+                       .field(Gff::Field::newWord("StackSize", 1))
+                       .build();
+        auto item = _game->newItem();
+        item->deserialize(*gff, SerializedIdentityContext::templateResource());
+        item->setCraftMetadata(craftId, name, "Forged by Vex - Q880", flags, durability, std::move(customProps));
+        return item;
+    }
+
+    static Item::PropertyEntry makeDirectOnHitProp(OnHitKind kind, int dc = 16, uint8_t chance = 100) {
+        Item::PropertyEntry prop;
+        prop.chanceAppear = 100;
+        prop.propertyName = static_cast<uint16_t>(ItemProperty::OnHitProperties);
+        prop.subtype = static_cast<uint16_t>(kind);
+        prop.costTable = Item::kDirectOnHitDCCostTable;
+        prop.costValue = static_cast<uint16_t>(dc);
+        prop.paramTable = Item::kDirectOnHitChanceParamTable;
+        prop.paramValue = chance;
+        return prop;
+    }
+
+    static Item::PropertyEntry makeReactiveArmorProp(uint16_t bonus) {
+        Item::PropertyEntry prop;
+        prop.chanceAppear = 100;
+        prop.propertyName = static_cast<uint16_t>(ItemProperty::ReactiveArmor);
+        prop.subtype = 0;
+        prop.costTable = 0;
+        prop.costValue = bonus;
+        return prop;
+    }
+
+    TestEngine _engine;
+    StubConsole _console;
+    NiceMock<scene::MockSceneGraph> _sceneGraph;
+    NiceMock<MockStrings> _strings;
+    std::map<std::string, std::shared_ptr<TwoDA>> _tables;
+    std::unique_ptr<Classes> _classes;
+    std::unique_ptr<Game> _game;
+    std::shared_ptr<Area> _area;
+    std::shared_ptr<Creature> _player;
+    Craft8LoopbackClient _client;
+    std::shared_ptr<CoopSession> _session;
+};
+
+} // namespace
+
+TEST_F(Craft8Phase2Test, craft8_resolve_on_hit_roll_direct_dc_and_chance_tables) {
+    auto &twoDas = _engine.resourceModule().twoDas();
+    for (OnHitKind kind : {OnHitKind::AttackDisadvantage, OnHitKind::Burn, OnHitKind::HealBlock, OnHitKind::Shocked}) {
+        auto rule = onHitRule(static_cast<int>(kind));
+        ASSERT_TRUE(rule.has_value());
+        EXPECT_FALSE(rule->timed);
+        EXPECT_EQ(50, rule->chance);
+        auto roll = resolveOnHitRoll(
+            twoDas,
+            static_cast<int>(kind),
+            35,
+            17,
+            *rule,
+            Item::kDirectOnHitDCCostTable,
+            Item::kDirectOnHitChanceParamTable);
+        EXPECT_EQ(35, roll.chance);
+        EXPECT_EQ(17, roll.saveDC);
+
+        auto clamped = resolveOnHitRoll(
+            twoDas,
+            static_cast<int>(kind),
+            200,
+            5,
+            *rule,
+            Item::kDirectOnHitDCCostTable,
+            Item::kDirectOnHitChanceParamTable);
+        EXPECT_EQ(100, clamped.chance);
+        EXPECT_EQ(10, clamped.saveDC);
+    }
+    EXPECT_FALSE(onHitRule(199).has_value());
+}
+
+TEST_F(Craft8Phase2Test, craft8_biting_attack_disadvantage_refresh_and_save) {
+    auto attacker = makeCreature("biting_attacker", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    auto target = makeCreature("biting_target", {1.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+    auto saber = makeCraftItem(
+        kC8Saber,
+        "cr_biting_1",
+        "Adept Biting Lightsaber",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeDirectOnHitProp(OnHitKind::AttackDisadvantage, 16, 100)});
+
+    // Saved Fort roll (natural 20) resists Biting.
+    target->setForcedNextD20(20);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target);
+    EXPECT_FALSE(target->hasNextAttackDisadvantage());
+
+    // Failed Fort roll (natural 1) inflicts next-attack disadvantage for 6 s.
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target);
+    EXPECT_TRUE(target->hasNextAttackDisadvantage());
+    EXPECT_NEAR(6.0f, target->nextAttackDisadvantageSeconds(), 0.05f);
+    EXPECT_EQ(sw5e::Edge::Disadvantage, target->edgeFor(sw5e::RollKind::Attack, attacker.get()));
+
+    // Advance 2 s, re-apply: refreshes timer back up to 6 s without stacking.
+    target->update(2.0f);
+    EXPECT_NEAR(4.0f, target->nextAttackDisadvantageSeconds(), 0.05f);
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target);
+    EXPECT_NEAR(6.0f, target->nextAttackDisadvantageSeconds(), 0.05f);
+
+    EXPECT_TRUE(target->consumeNextAttackDisadvantage());
+    EXPECT_FALSE(target->hasNextAttackDisadvantage());
+}
+
+TEST_F(Craft8Phase2Test, craft8_bright_burn_str_vs_finesse_dex_delayed_fire_nonstacking_and_death_cleanup) {
+    auto strAttacker = makeCreature("bright_str", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    strAttacker->attributes().setAbilityScore(Ability::Strength, 18); // +4
+    strAttacker->attributes().setAbilityScore(Ability::Dexterity, 10);
+
+    auto target = makeCreature("bright_target", {1.0f, 0.0f, 0.0f}, Faction::Hostile1, 80);
+    auto saber = makeCraftItem(
+        kC8Saber,
+        "cr_bright_1",
+        "Adept Bright Lightsaber",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeDirectOnHitProp(OnHitKind::Burn, 16, 100)});
+
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *strAttacker, *saber, *target);
+    EXPECT_TRUE(target->hasBrightBurn());
+    EXPECT_EQ(4, target->brightBurnDamage());
+    EXPECT_NEAR(3.0f, target->brightBurnSecondsLeft(), 0.05f);
+
+    // Mid-round: no fire damage yet; second hit refreshes duration without doubling damage.
+    target->update(1.5f);
+    EXPECT_EQ(80, target->currentHitPoints());
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *strAttacker, *saber, *target);
+    EXPECT_EQ(4, target->brightBurnDamage());
+    EXPECT_NEAR(3.0f, target->brightBurnSecondsLeft(), 0.05f);
+
+    // After 3 s delay elapses, 4 Fire damage fires once and burn clears.
+    target->update(1.6f);
+    EXPECT_EQ(80, target->currentHitPoints());
+    target->update(1.6f);
+    EXPECT_FALSE(target->hasBrightBurn());
+    EXPECT_EQ(76, target->currentHitPoints());
+
+    // Finesse Dex lightsaber wielder (Str 10, Dex 18 -> +4) uses Dex; blaster does not use melee finesse.
+    auto finAttacker = makeCreature("bright_fin", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    finAttacker->attributes().setAbilityScore(Ability::Strength, 10);
+    finAttacker->attributes().setAbilityScore(Ability::Dexterity, 18); // +4
+    auto blaster = makeCraftItem(kC8Blaster, "c8_blstr", "Blaster", 0, 100, {});
+    EXPECT_TRUE(finAttacker->usesFinesseForWeapon(saber.get()));
+    EXPECT_FALSE(finAttacker->usesFinesseForWeapon(blaster.get()));
+
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *finAttacker, *saber, *target);
+    EXPECT_TRUE(target->hasBrightBurn());
+    EXPECT_EQ(4, target->brightBurnDamage());
+    target->update(3.2f);
+    EXPECT_EQ(72, target->currentHitPoints());
+
+    // Low Str & Dex (-1) clamps delayed Burn damage to minimum 1.
+    auto weakAttacker = makeCreature("bright_weak", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    weakAttacker->attributes().setAbilityScore(Ability::Strength, 8);
+    weakAttacker->attributes().setAbilityScore(Ability::Dexterity, 8);
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *weakAttacker, *saber, *target);
+    EXPECT_EQ(1, target->brightBurnDamage());
+    target->update(3.2f);
+    EXPECT_EQ(71, target->currentHitPoints());
+
+    // Target dying before expiry clears burn cleanly with no lingering damage state.
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *strAttacker, *saber, *target);
+    EXPECT_TRUE(target->hasBrightBurn());
+    target->damage(500, strAttacker);
+    target->update(3.5f);
+    EXPECT_TRUE(target->isDead());
+    EXPECT_FALSE(target->hasBrightBurn());
+    EXPECT_EQ(0, target->brightBurnDamage());
+}
+
+TEST_F(Craft8Phase2Test, craft8_corruption_heal_block_blocks_heal_effect_then_unblocks_after_3s) {
+    auto attacker = makeCreature("corr_attacker", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    auto target = makeCreature("corr_target", {1.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+    target->damage(40, attacker);
+    ASSERT_EQ(60, target->currentHitPoints());
+
+    auto saber = makeCraftItem(
+        kC8Saber,
+        "cr_corr_1",
+        "Journeyman Corruption Lightsaber",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeDirectOnHitProp(OnHitKind::HealBlock, 15, 100)});
+
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target);
+    EXPECT_TRUE(target->isHealBlocked());
+
+    // HealEffect and Creature::heal are both blocked while active.
+    target->applyEffect(_game->newEffect<HealEffect>(25), DurationType::Instant);
+    EXPECT_EQ(60, target->currentHitPoints());
+    target->heal(25);
+    EXPECT_EQ(60, target->currentHitPoints());
+
+    // Expiry restores healing cleanly.
+    target->update(3.2f);
+    EXPECT_FALSE(target->isHealBlocked());
+    target->applyEffect(_game->newEffect<HealEffect>(25), DurationType::Instant);
+    EXPECT_EQ(85, target->currentHitPoints());
+}
+
+TEST_F(Craft8Phase2Test, craft8_shocked_rider_blocks_reactions_for_6s) {
+    auto attacker = makeCreature("shock_attacker", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    auto target = makeCreature("shock_target", {1.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+    auto saber = makeCraftItem(
+        kC8Saber,
+        "cr_shock_1",
+        "Masterwork Shocking Lightsaber",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeDirectOnHitProp(OnHitKind::Shocked, 17, 100)});
+
+    ASSERT_TRUE(target->reactionReady());
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target);
+    EXPECT_TRUE(target->isShocked());
+    EXPECT_NEAR(6.0f, target->shockedSecondsLeft(), 0.05f);
+    EXPECT_FALSE(target->reactionReady());
+    EXPECT_FALSE(target->tryConsumeReaction(attacker.get(), false));
+
+    target->update(6.1f);
+    EXPECT_FALSE(target->isShocked());
+    EXPECT_TRUE(target->reactionReady());
+}
+
+TEST_F(Craft8Phase2Test, craft8_attenuation_unknown_rider_inert_vault_roundtrip_and_tooltips) {
+    auto attacker = makeCreature("att_attacker", {0.0f, 0.0f, 0.0f}, Faction::Player, 100);
+    attacker->attributes().setAbilityScore(Ability::Strength, 16);
+    auto target = makeCreature("att_target", {1.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+
+    // Durability < 20 and unkeyed GEAR-3 both attenuate riders on standard and natural items, plus ReactiveArmor.
+    auto saber = makeCraftItem(
+        kC8Saber,
+        "cr_att_saber",
+        "Master Bright Lightsaber",
+        Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement | Item::kCraftFlagAttuned,
+        100,
+        {makeDirectOnHitProp(OnHitKind::Burn, 17, 50)});
+
+    const std::string saberDesc = joinItemDescriptionLines(buildItemDescriptionLines(*saber, _engine.services()));
+    EXPECT_NE(std::string::npos, saberDesc.find("On Hit: Burn (DC 17, 50%)")) << saberDesc;
+
+    saber->setCraftDurability(15);
+    EXPECT_TRUE(saber->properties().empty());
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target, false);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target, true);
+    EXPECT_FALSE(target->hasBrightBurn());
+
+    saber->setCraftDurability(100);
+    saber->setCraftAttuned(false);
+    EXPECT_TRUE(saber->properties().empty());
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target, false);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *saber, *target, true);
+    EXPECT_FALSE(target->hasBrightBurn());
+    saber->setCraftAttuned(true);
+    EXPECT_EQ(1u, saber->properties().size());
+
+    // Armor ReactiveArmor also respects durability attenuation & GEAR-3 keying, plus tooltip text.
+    auto armor = makeCraftItem(
+        kArmour,
+        "cr_att_armor",
+        "Masterwork Reactive Armor",
+        Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement | Item::kCraftFlagAttuned,
+        100,
+        {makeReactiveArmorProp(2)});
+    ASSERT_TRUE(target->equip(InventorySlots::body, armor));
+    EXPECT_EQ(2, target->equippedReactiveArmorBonus());
+    const std::string armorDesc = joinItemDescriptionLines(buildItemDescriptionLines(*armor, _engine.services()));
+    EXPECT_NE(std::string::npos, armorDesc.find("Reactive Armor: +2 Defense vs. attacker (reaction)")) << armorDesc;
+
+    armor->setCraftDurability(15);
+    target->refreshEquippedItems();
+    EXPECT_EQ(0, target->equippedReactiveArmorBonus());
+    armor->setCraftDurability(100);
+    armor->setCraftAttuned(false);
+    target->refreshEquippedItems();
+    EXPECT_EQ(0, target->equippedReactiveArmorBonus());
+
+    // Unknown OnHitKind (199) is inert cleanly and crashes neither combat nor item descriptions.
+    auto unknownSaber = makeCraftItem(
+        kC8Saber,
+        "cr_unknown_oh",
+        "Legacy Relic",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeDirectOnHitProp(static_cast<OnHitKind>(199), 16, 100)});
+    target->setForcedNextD20(1);
+    applyOnHitProperties(*_game, _engine.services(), *attacker, *unknownSaber, *target);
+    const std::string unkDesc = joinItemDescriptionLines(buildItemDescriptionLines(*unknownSaber, _engine.services()));
+    EXPECT_FALSE(unkDesc.empty());
+
+    // Remaining tooltip lines + SharedInventory binary net round-trip preserve direct DC/chance/ReactiveArmor.
+    auto comboSaber = makeCraftItem(
+        kC8Saber,
+        "cr_combo_rt",
+        "Ancient Multi Rider",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeDirectOnHitProp(OnHitKind::AttackDisadvantage, 18, 50),
+         makeDirectOnHitProp(OnHitKind::HealBlock, 15, 50),
+         makeDirectOnHitProp(OnHitKind::Shocked, 17, 50),
+         makeReactiveArmorProp(3)});
+    const std::string comboDesc = joinItemDescriptionLines(buildItemDescriptionLines(*comboSaber, _engine.services()));
+    EXPECT_NE(std::string::npos, comboDesc.find("On Hit: Attack Disadvantage (DC 18, 50%)")) << comboDesc;
+    EXPECT_NE(std::string::npos, comboDesc.find("On Hit: Heal Block (DC 15, 50%)")) << comboDesc;
+    EXPECT_NE(std::string::npos, comboDesc.find("On Hit: Shocked (DC 17, 50%)")) << comboDesc;
+    EXPECT_NE(std::string::npos, comboDesc.find("Reactive Armor: +3 Defense vs. attacker (reaction)")) << comboDesc;
+
+    net::SharedInventory inv;
+    inv.owner = 42;
+    inv.credits = 100;
+    inv.items.push_back({101, "mock_c8_saber", 1, 0, itemCraftMetaFromItem(*comboSaber)});
+    net::SharedInventory invBack;
+    ASSERT_TRUE(net::decode(net::encode(inv), invBack));
+    ASSERT_EQ(1u, invBack.items.size());
+    auto restored = makeCraftItem(kC8Saber, "tmp", "Tmp", 0, 100, {});
+    applyItemCraftMeta(*restored, invBack.items[0].craft);
+    ASSERT_EQ(4u, restored->properties().size());
+    EXPECT_EQ(Item::kDirectOnHitDCCostTable, restored->properties()[0].costTable);
+    EXPECT_EQ(18, restored->properties()[0].costValue);
+    EXPECT_EQ(Item::kDirectOnHitChanceParamTable, restored->properties()[0].paramTable);
+    EXPECT_EQ(50, restored->properties()[0].paramValue);
+    EXPECT_EQ(static_cast<uint16_t>(ItemProperty::ReactiveArmor), restored->properties()[3].propertyName);
+    EXPECT_EQ(3, restored->properties()[3].costValue);
+}
+
+TEST_F(Craft8Phase2Test, craft8_reactive_armor_trigger_reaction_spend_attacker_only_and_expiry) {
+    auto attacker1 = makeCreature("ra_att1", {0.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+    auto attacker2 = makeCreature("ra_att2", {2.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+    auto defender = makeCreature("ra_def", {1.0f, 0.0f, 0.0f}, Faction::Player, 120);
+    defender->attributes().addFeat(FeatType::ArmourProfHeavy);
+    defender->attributes().addFeat(FeatType::ArmourProfMedium);
+    defender->attributes().addFeat(FeatType::ArmourProfLight);
+
+    auto armor = makeCraftItem(
+        kArmour,
+        "cr_ra_plate",
+        "Masterwork Reactive Plating",
+        Item::kCraftFlagMasterwork,
+        100,
+        {makeReactiveArmorProp(3)});
+    ASSERT_TRUE(defender->equip(InventorySlots::body, armor));
+    const int baseDef1 = defender->getDefense(attacker1.get(), 0);
+    const int baseDef2 = defender->getDefense(attacker2.get(), 0);
+
+    // A landed non-reaction attack triggers Reactive Armor, spends defender's reaction, and raises Defense only vs attacker1.
+    attacker1->setForcedNextD20(20);
+    AttackBuffer buf;
+    buf.addPhysicalAttacks(*attacker1, *defender);
+    buf.resolve(*attacker1, *defender);
+    buf.signal(*_game, _engine.services(), *attacker1, *defender);
+
+    EXPECT_FALSE(defender->reactionReady());
+    EXPECT_EQ(3, defender->reactiveArmorBonus(attacker1.get()));
+    EXPECT_EQ(0, defender->reactiveArmorBonus(attacker2.get()));
+    EXPECT_EQ(baseDef1 + 3, defender->getDefense(attacker1.get(), 0));
+    EXPECT_EQ(baseDef2, defender->getDefense(attacker2.get(), 0));
+
+    // Spent reaction refuses second trigger from attacker2 until cooldown resets.
+    EXPECT_FALSE(defender->tryTriggerReactiveArmor(*attacker2));
+    EXPECT_EQ(attacker1->id(), defender->reactiveArmorAttackerId());
+
+    // Timer expiry restores baseline Defense and frees reaction.
+    defender->update(3.1f);
+    EXPECT_EQ(0, defender->reactiveArmorBonus(attacker1.get()));
+    EXPECT_EQ(baseDef1, defender->getDefense(attacker1.get(), 0));
+    EXPECT_TRUE(defender->reactionReady());
+
+    // Shocked suppresses reactions so Reactive Armor cannot trigger while Shocked.
+    EXPECT_TRUE(defender->applyShocked(6.0f));
+    EXPECT_FALSE(defender->tryTriggerReactiveArmor(*attacker2));
+    defender->onRested(sw5e::RestKind::Short);
+
+    // Trigger again and confirm onRested clears active Reactive Armor.
+    defender->update(6.2f);
+    ASSERT_TRUE(defender->tryTriggerReactiveArmor(*attacker1));
+    EXPECT_EQ(3, defender->reactiveArmorBonus(attacker1.get()));
+    defender->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(0, defender->reactiveArmorBonus(attacker1.get()));
+    EXPECT_EQ(0u, defender->reactiveArmorAttackerId());
+}
+
+TEST_F(Craft8Phase2Test, craft8_sandbox_forge_item_allowlist_and_telemetry) {
+    boost::json::object out;
+    const std::string goodArmor = encodeBase64(
+        R"({"resref":"mock_c8_armor","craft_id":"c8_sbx_arm","name":"Reactive Test","equip":true,"props":[{"kind":"reactive_armor","value":2}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", goodArmor}, out));
+    EXPECT_EQ("c8_sbx_arm", out.at("craftId").as_string());
+    EXPECT_TRUE(out.at("equipped").as_bool());
+
+    const std::string goodSaber = encodeBase64(
+        R"({"resref":"mock_c8_saber","craft_id":"c8_sbx_sab","name":"Crystal Test","equip":true,"props":[)"
+        R"({"kind":"on_hit","subtype":"attack_disadvantage","value":18,"chance":50},)"
+        R"({"kind":"on_hit","subtype":"burn","value":16,"chance":50},)"
+        R"({"kind":"on_hit","subtype":"heal_block","value":15,"chance":50},)"
+        R"({"kind":"on_hit","subtype":"shocked","value":17,"chance":50}]})");
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", goodSaber}, out));
+    EXPECT_EQ("c8_sbx_sab", out.at("craftId").as_string());
+    EXPECT_TRUE(out.at("equipped").as_bool());
+
+    auto alice = _game->getObjectById<Creature>(aliceId());
+    ASSERT_TRUE(alice);
+    auto equippedSaber = alice->getEquippedItem(InventorySlots::rightWeapon);
+    ASSERT_TRUE(equippedSaber);
+    ASSERT_EQ(4u, equippedSaber->properties().size());
+    EXPECT_EQ(Item::kDirectOnHitDCCostTable, equippedSaber->properties()[1].costTable);
+    EXPECT_EQ(16, equippedSaber->properties()[1].costValue);
+    EXPECT_EQ(Item::kDirectOnHitChanceParamTable, equippedSaber->properties()[1].paramTable);
+    EXPECT_EQ(50, equippedSaber->properties()[1].paramValue);
+
+    auto equippedArmor = alice->getEquippedItem(InventorySlots::body);
+    ASSERT_TRUE(equippedArmor);
+    ASSERT_EQ(1u, equippedArmor->properties().size());
+    EXPECT_EQ(static_cast<uint16_t>(ItemProperty::ReactiveArmor), equippedArmor->properties()[0].propertyName);
+    EXPECT_EQ(2, equippedArmor->properties()[0].costValue);
+
+    // Rejections across all negative CRAFT-8 boundary inputs.
+    const char *badPayloads[] = {
+        R"({"resref":"mock_c8_saber","craft_id":"bad1","name":"Bad","props":[{"kind":"on_hit","subtype":"burn","value":9,"chance":50}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad2","name":"Bad","props":[{"kind":"on_hit","subtype":"burn","value":19,"chance":50}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad3","name":"Bad","props":[{"kind":"on_hit","subtype":"burn","value":16,"chance":0}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad4","name":"Bad","props":[{"kind":"on_hit","subtype":"burn","value":16,"chance":51}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad5","name":"Bad","props":[{"kind":"on_hit","subtype":"burn","value":16,"chance":"50"}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad6","name":"Bad","props":[{"kind":"on_hit","subtype":"disintegrate","value":14,"chance":25}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad7","name":"Bad","props":[{"kind":"on_hit","subtype":"stun","value":15,"chance":25}]})",
+        R"({"resref":"mock_c8_saber","craft_id":"bad8","name":"Bad","props":[{"kind":"on_hit","subtype":"stun","value":14,"chance":26}]})",
+        R"({"resref":"mock_c8_armor","craft_id":"bad9","name":"Bad","props":[{"kind":"reactive_armor","value":0}]})",
+        R"({"resref":"mock_c8_armor","craft_id":"bad10","name":"Bad","props":[{"kind":"reactive_armor","value":4}]})",
+    };
+    for (const char *badJson : badPayloads) {
+        out.clear();
+        EXPECT_NE("", _session->hostSandboxOp({"forge_item", "Alice", encodeBase64(badJson)}, out)) << badJson;
+    }
+
+    // Exercise live conditions & telemetry on both condition and npc_status.
+    auto foe = makeCreature("c8_foe", {3.0f, 0.0f, 0.0f}, Faction::Hostile1, 100);
+    alice->setNextAttackDisadvantage(6.0f);
+    alice->applyBrightBurn(3, 3.0f, foe);
+    alice->applyHealBlock(3.0f);
+    ASSERT_TRUE(alice->tryTriggerReactiveArmor(*foe));
+
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"condition", "Alice", "shocked", "-", "2.0", std::to_string(foe->id())}, out));
+    EXPECT_TRUE(out.at("heal_blocked").as_bool());
+    EXPECT_TRUE(out.at("next_attack_disadvantage").as_bool());
+    EXPECT_TRUE(out.at("bright_burn").as_bool());
+    EXPECT_EQ(3, out.at("bright_burn_damage").as_int64());
+    EXPECT_EQ(2, out.at("equipped_reactive_armor_bonus").as_int64());
+    EXPECT_EQ(2, out.at("reactive_armor_bonus").as_int64());
+    EXPECT_EQ(foe->id(), out.at("reactive_armor_attacker").to_number<uint32_t>());
+
+    boost::json::object npcOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"npc_status", std::to_string(alice->id()), std::to_string(foe->id())}, npcOut));
+    EXPECT_TRUE(npcOut.at("heal_blocked").as_bool());
+    EXPECT_TRUE(npcOut.at("next_attack_disadvantage").as_bool());
+    EXPECT_TRUE(npcOut.at("bright_burn").as_bool());
+    EXPECT_EQ(3, npcOut.at("bright_burn_damage").as_int64());
+    EXPECT_EQ(2, npcOut.at("equipped_reactive_armor_bonus").as_int64());
+    EXPECT_EQ(2, npcOut.at("reactive_armor_bonus").as_int64());
+    EXPECT_EQ(alice->getDefense(foe.get(), 0), npcOut.at("defense_versus").as_int64());
 }

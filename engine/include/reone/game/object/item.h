@@ -68,6 +68,7 @@ public:
     static constexpr uint16_t kSaveEdgeDisadvantage = 2;
     static constexpr uint8_t kNoDurability = 255;
     static constexpr uint8_t kDirectOnHitDCCostTable = 254;
+    static constexpr uint8_t kDirectOnHitChanceParamTable = 254;
 
     struct PropertyEntry {
         uint8_t chanceAppear {0};

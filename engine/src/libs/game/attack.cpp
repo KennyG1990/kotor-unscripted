@@ -1493,6 +1493,10 @@ void AttackBuffer::signalAttack(
         targetCreature && !targetCreature->isDead()) {
         tactical_abilities::tryTriggerDefenseMasteryShove(game, attacker, *targetCreature);
     }
+    if (!attack.fromReaction && isAttackSuccessful(attack.result) &&
+        targetCreature && !targetCreature->isDead()) {
+        targetCreature->tryTriggerReactiveArmor(attacker);
+    }
     const bool targetKilledByDirectHit =
         isAttackSuccessful(attack.result) && targetWasAlive && targetCreature->isDead();
     if (!attacker.isDead() && !attack.ranged && !attack.fromReaction && !attack.fromBonusAttack &&

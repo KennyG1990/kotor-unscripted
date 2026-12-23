@@ -2906,6 +2906,7 @@ bool buildAllowlistedCraftProperty(
         int rawDc = intVal(14);
         OnHitKind ohKind = OnHitKind::Slow;
         bool timed = true;
+        bool directSoftRider = false;
         int maxChance = 25;
         int maxRounds = 2;
         if (subtypeStr == "slow") { ohKind = OnHitKind::Slow; maxChance = 50; }
@@ -2915,9 +2916,25 @@ bool buildAllowlistedCraftProperty(
         else if (subtypeStr == "fear") { ohKind = OnHitKind::Fear; maxChance = 25; }
         else if (subtypeStr == "ability_drain") { ohKind = OnHitKind::AbilityDrain; timed = false; }
         else if (subtypeStr == "poison") { ohKind = OnHitKind::ItemPoison; timed = false; }
+        else if (subtypeStr == "attack_disadvantage") { ohKind = OnHitKind::AttackDisadvantage; timed = false; directSoftRider = true; maxChance = 50; }
+        else if (subtypeStr == "burn") { ohKind = OnHitKind::Burn; timed = false; directSoftRider = true; maxChance = 50; }
+        else if (subtypeStr == "heal_block") { ohKind = OnHitKind::HealBlock; timed = false; directSoftRider = true; maxChance = 50; }
+        else if (subtypeStr == "shocked") { ohKind = OnHitKind::Shocked; timed = false; directSoftRider = true; maxChance = 50; }
         else {
             err = "on_hit subtype '" + subtypeStr + "' rejected by security policy";
             return false;
+        }
+        int requestedChance = maxChance;
+        if (obj.contains("chance")) {
+            if (!obj.at("chance").is_int64() && !obj.at("chance").is_uint64()) {
+                err = "on_hit chance must be an integer";
+                return false;
+            }
+            requestedChance = static_cast<int>(obj.at("chance").to_number<int64_t>());
+            if (requestedChance < 1 || requestedChance > maxChance) {
+                err = "on_hit chance must be 1.." + std::to_string(maxChance);
+                return false;
+            }
         }
         bool isHardCc = (ohKind == OnHitKind::Stun || ohKind == OnHitKind::Paralyze ||
                          ohKind == OnHitKind::Confusion || ohKind == OnHitKind::Fear);
@@ -2932,6 +2949,13 @@ bool buildAllowlistedCraftProperty(
         }
         entry.propertyName = static_cast<uint16_t>(ItemProperty::OnHitProperties);
         entry.subtype = static_cast<uint16_t>(ohKind);
+        if (directSoftRider) {
+            entry.costTable = Item::kDirectOnHitDCCostTable;
+            entry.costValue = static_cast<uint16_t>(rawDc);
+            entry.paramTable = Item::kDirectOnHitChanceParamTable;
+            entry.paramValue = static_cast<uint8_t>(requestedChance);
+            return true;
+        }
         if (npc) {
             entry.costTable = Item::kDirectOnHitDCCostTable;
             entry.costValue = static_cast<uint16_t>(rawDc);
@@ -2966,6 +2990,19 @@ bool buildAllowlistedCraftProperty(
             entry.paramTable = 0;
             entry.paramValue = static_cast<uint8_t>(std::clamp(p, 0, npc ? 255 : 5));
         }
+        return true;
+    }
+
+    if (kind == "reactive_armor") {
+        int v = intVal(0);
+        if (v < 1 || v > 3) {
+            err = "reactive_armor value must be 1..3";
+            return false;
+        }
+        entry.propertyName = static_cast<uint16_t>(ItemProperty::ReactiveArmor);
+        entry.subtype = 0;
+        entry.costTable = 0;
+        entry.costValue = static_cast<uint16_t>(v);
         return true;
     }
 
@@ -5908,6 +5945,16 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["slowedLevel"] = creature->slowedLevel();
         out["shocked"] = creature->isShocked();
         out["shockedSeconds"] = creature->shockedSecondsLeft();
+        out["heal_blocked"] = creature->isHealBlocked();
+        out["next_attack_disadvantage"] = creature->hasNextAttackDisadvantage();
+        out["next_attack_disadvantage_seconds"] = creature->nextAttackDisadvantageSeconds();
+        out["bright_burn"] = creature->hasBrightBurn();
+        out["bright_burn_seconds"] = creature->brightBurnSecondsLeft();
+        out["bright_burn_damage"] = creature->brightBurnDamage();
+        out["equipped_reactive_armor_bonus"] = creature->equippedReactiveArmorBonus();
+        out["reactive_armor_bonus"] = source ? creature->reactiveArmorBonus(source.get()) : 0;
+        out["reactive_armor_seconds"] = creature->reactiveArmorSecondsLeft();
+        out["reactive_armor_attacker"] = creature->reactiveArmorAttackerId();
         out["speedFactor"] = creature->getMovementSpeedFactor();
         out["exhaustionLevel"] = creature->exhaustionLevel();
         out["maxhp"] = creature->maxHitPoints();
@@ -6006,6 +6053,21 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["revive_grace_active"] = creature->isReviveGraceActive();
         out["pack_tactics"] = creature->hasPackTactics();
         out["heal_blocked"] = creature->isHealBlocked();
+        out["next_attack_disadvantage"] = creature->hasNextAttackDisadvantage();
+        out["next_attack_disadvantage_seconds"] = creature->nextAttackDisadvantageSeconds();
+        out["bright_burn"] = creature->hasBrightBurn();
+        out["bright_burn_seconds"] = creature->brightBurnSecondsLeft();
+        out["bright_burn_damage"] = creature->brightBurnDamage();
+        out["shockedSeconds"] = creature->shockedSecondsLeft();
+        out["equipped_reactive_armor_bonus"] = creature->equippedReactiveArmorBonus();
+        out["reactive_armor_seconds"] = creature->reactiveArmorSecondsLeft();
+        out["reactive_armor_attacker"] = creature->reactiveArmorAttackerId();
+        if (int vsId = 0; args.size() >= 3 && parseInt(args[2], vsId) && vsId > 0) {
+            if (auto versus = _game.getObjectById<Creature>(static_cast<uint32_t>(vsId))) {
+                out["reactive_armor_bonus"] = creature->reactiveArmorBonus(versus.get());
+                out["defense_versus"] = creature->getDefense(versus.get(), 0);
+            }
+        }
         out["half_damage_when_bloodied"] = creature->halfDamageWhenBloodied();
         if (!creature->originId().empty()) {
             out["origin"] = creature->originId();

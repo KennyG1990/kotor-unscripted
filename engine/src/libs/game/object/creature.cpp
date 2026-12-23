@@ -5689,6 +5689,38 @@ std::deque<EffectInstance> Creature::rebuildEquippedItemEffects(
     return result;
 }
 
+bool Creature::usesFinesseForWeapon(const Item *weapon) const {
+    if (!weapon || weapon->isRanged()) {
+        return false;
+    }
+    int strengthModifier = getEffectiveAbilityModifier(Ability::Strength);
+    int dexterityModifier = getEffectiveAbilityModifier(Ability::Dexterity);
+    if (dexterityModifier <= strengthModifier) {
+        return false;
+    }
+    bool finesse = !_game.isTSL() && weapon->isLightsaber();
+    if (weapon->isLightsaber() &&
+        hasEffectiveFeat(FeatType::FinesseLightsabers)) {
+        finesse = true;
+    }
+    switch (weapon->weaponWield()) {
+    case WeaponWield::StunBaton:
+    case WeaponWield::SingleSword:
+        finesse = finesse ||
+                  hasEffectiveFeat(FeatType::FinesseMeleeWeapons) ||
+                  (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneBlindingAgility)) &&
+                   !isTwoHandedMeleeWeapon(weapon));
+        break;
+    case WeaponWield::DoubleBladedSword:
+        finesse = finesse ||
+                  hasEffectiveFeat(FeatType::FinesseMeleeWeapons);
+        break;
+    default:
+        break;
+    }
+    return finesse;
+}
+
 AttackBonusBreakdown Creature::getAttackBonusBreakdown(
     const Creature *target,
     const Item *weapon,
@@ -5699,35 +5731,8 @@ AttackBonusBreakdown Creature::getAttackBonusBreakdown(
     int strengthModifier = getEffectiveAbilityModifier(Ability::Strength);
     int dexterityModifier = getEffectiveAbilityModifier(Ability::Dexterity);
 
-    if (weapon && weapon->isRanged()) {
+    if ((weapon && weapon->isRanged()) || usesFinesseForWeapon(weapon)) {
         result.dexterityModifier = dexterityModifier;
-    } else if (weapon && dexterityModifier > strengthModifier) {
-        bool finesse = !_game.isTSL() && weapon->isLightsaber();
-        if (weapon->isLightsaber() &&
-            hasEffectiveFeat(FeatType::FinesseLightsabers)) {
-            finesse = true;
-        }
-        switch (weapon->weaponWield()) {
-        case WeaponWield::StunBaton:
-        case WeaponWield::SingleSword:
-            finesse = finesse ||
-                      hasEffectiveFeat(FeatType::FinesseMeleeWeapons) ||
-                      (hasEffectiveFeat(static_cast<FeatType>(tactical_abilities::kFeatCapstoneBlindingAgility)) &&
-                       !isTwoHandedMeleeWeapon(weapon));
-            break;
-        case WeaponWield::DoubleBladedSword:
-            finesse = finesse ||
-                      hasEffectiveFeat(FeatType::FinesseMeleeWeapons);
-            break;
-        default:
-            break;
-        }
-
-        if (finesse) {
-            result.dexterityModifier = dexterityModifier;
-        } else {
-            result.strengthModifier = strengthModifier;
-        }
     } else if (!weapon) {
         const auto *traits = activeSpeciesTraits();
         if (traits && traits->unarmedFinesse && dexterityModifier > strengthModifier) {
@@ -6129,7 +6134,8 @@ int Creature::getDefense(const Creature *attacker, int damageFlags) const {
                   defenseModifier +
                   getDuelingBonus() +
                   _mmoDefenseBonus +
-                  equilibriumMarkBonus(attacker);
+                  equilibriumMarkBonus(attacker) +
+                  reactiveArmorBonus(attacker);
 
     // K2 lightsaber forms: the "current target" is the creature this one is
     // attacking (or trying to).
@@ -10079,9 +10085,69 @@ void Creature::onRested(sw5e::RestKind kind) {
     _duelistRerollCooldown = 0.0f;
     _gwmRepeatCooldown = 0.0f;
     _foeSlayerCooldown = 0.0f;
+    _brightBurnSeconds = 0.0f;
+    _brightBurnDamage = 0;
+    _brightBurnSource.reset();
+    _reactiveArmorAttackerId = 0;
+    _reactiveArmorBonus = 0;
+    _reactiveArmorSeconds = 0.0f;
     resetCombat6State();
     syncTechPointsPool(false);
     sw5e::refillChargePools(_chargePools, kind);
+}
+
+void Creature::applyBrightBurn(int fireDamage, float delaySeconds, std::shared_ptr<Object> source) {
+    if (fireDamage <= 0 || !(delaySeconds > 0.0f) || isDead() || plotFlag()) {
+        return;
+    }
+    // Non-stacking: refresh duration and keep highest single-hit modifier.
+    _brightBurnDamage = std::max(_brightBurnDamage, fireDamage);
+    _brightBurnSeconds = std::max(_brightBurnSeconds, std::min(delaySeconds, 30.0f));
+    if (source) {
+        _brightBurnSource.bind(source);
+    }
+}
+
+int Creature::equippedReactiveArmorBonus() const {
+    int best = 0;
+    for (const auto &[slot, item] : _equipment) {
+        if (!item || !equippedItemPropertiesAreActive(slot)) {
+            continue;
+        }
+        for (const auto &property : item->properties()) {
+            if (!item->isPropertyActive(property) ||
+                static_cast<ItemProperty>(property.propertyName) != ItemProperty::ReactiveArmor) {
+                continue;
+            }
+            best = std::max(best, std::clamp(static_cast<int>(property.costValue), 0, 3));
+        }
+    }
+    return best;
+}
+
+bool Creature::tryTriggerReactiveArmor(const Object &attacker) {
+    if (isDead() || plotFlag() || attacker.id() == id()) {
+        return false;
+    }
+    const int bonus = equippedReactiveArmorBonus();
+    if (bonus <= 0 || !tryConsumeReaction(&attacker, false)) {
+        return false;
+    }
+    _reactiveArmorAttackerId = attacker.id();
+    _reactiveArmorBonus = bonus;
+    _reactiveArmorSeconds = sw5e::kRoundSeconds;
+    _game.floatingText().addMessage(*this, "Reactive +" + std::to_string(bonus) + " Def");
+    if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+        coop->hostSendCombatLog(nullptr, this, name() + " raises reactive barrier (+" + std::to_string(bonus) + " Def)");
+    }
+    return true;
+}
+
+int Creature::reactiveArmorBonus(const Object *attacker) const {
+    if (!attacker || isDead() || _reactiveArmorSeconds <= 0.0f || attacker->id() != _reactiveArmorAttackerId) {
+        return 0;
+    }
+    return _reactiveArmorBonus;
 }
 
 bool Creature::hostileWithin(float meters) const {
@@ -11483,6 +11549,31 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     if (_healBlockSeconds > 0.0f) {
         _healBlockSeconds = std::max(0.0f, _healBlockSeconds - step);
     }
+    if (_brightBurnSeconds > 0.0f) {
+        _brightBurnSeconds = std::max(0.0f, _brightBurnSeconds - step);
+        if (_brightBurnSeconds <= 0.0f && _brightBurnDamage > 0 && !isDead()) {
+            const int burnDmg = _brightBurnDamage;
+            auto burnSrc = _brightBurnSource.resolve();
+            _brightBurnDamage = 0;
+            _brightBurnSource.reset();
+            auto eff = _game.newEffect<DamageEffect>(burnDmg, DamageType::Fire, DamagePower::Normal);
+            eff->setFromReaction(false);
+            if (burnSrc) {
+                eff->setSaveFacingCreator(std::move(burnSrc));
+            }
+            applyEffect(std::move(eff), DurationType::Instant);
+            if (auto *coop = _game.coop(); coop && coop->isHost() && coop->freeMode()) {
+                coop->hostSendCombatLog(nullptr, this, name() + " takes Bright burn (" + std::to_string(burnDmg) + " fire)");
+            }
+        }
+    }
+    if (_reactiveArmorSeconds > 0.0f) {
+        _reactiveArmorSeconds = std::max(0.0f, _reactiveArmorSeconds - step);
+        if (_reactiveArmorSeconds <= 0.0f) {
+            _reactiveArmorAttackerId = 0;
+            _reactiveArmorBonus = 0;
+        }
+    }
     if (_destinyWindowSeconds > 0.0f) {
         _destinyWindowSeconds = std::max(0.0f, _destinyWindowSeconds - step);
     }
@@ -11496,6 +11587,12 @@ void Creature::updateTacticalAbilityTimers(float dt) {
         resetCombat6State();
         clearKoltoDispenserZone();
         clearTargetLock();
+        _brightBurnSeconds = 0.0f;
+        _brightBurnDamage = 0;
+        _brightBurnSource.reset();
+        _reactiveArmorAttackerId = 0;
+        _reactiveArmorBonus = 0;
+        _reactiveArmorSeconds = 0.0f;
         _destinySelfAdvantageSeconds = 0.0f;
         _destinyDisadvantageSeconds = 0.0f;
         _destinyGuardTargetId = 0;
