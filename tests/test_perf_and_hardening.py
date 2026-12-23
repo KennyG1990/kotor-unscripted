@@ -799,7 +799,7 @@ class PerfAndHardeningTests(unittest.TestCase):
             # 2. Verified nonce bypasses saturated unauth IP flood bucket; forged nonce is rejected
             shared_nonce_hex = mux.reserve_transfer(nat_ip, bport + 1)
             shared_nb = bytes.fromhex(shared_nonce_hex)
-            now = 1234.0
+            now = time.monotonic()
             for _ in range(50):
                 self.assertTrue(mux._allow_packet((nat_ip, 59999), 64, now, data=b'X' * 64))
             self.assertFalse(mux._allow_packet((nat_ip, 59999), 64, now, data=b'X' * 64))
