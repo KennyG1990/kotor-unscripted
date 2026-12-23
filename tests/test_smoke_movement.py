@@ -4,6 +4,7 @@ import json
 import pytest
 
 from tools.smoke_movement import inspect_run
+from tools.smoke_reone import _should_retry_tutorial_busy
 
 
 def probe(x, tick=100):
@@ -119,3 +120,24 @@ def test_different_busy_move_cannot_explain_the_command(tmp_path, wrong):
     result = host_evidence(tmp_path, lambda h, s: busy_details(h, **wrong))
     assert result['decision'] == 'busy' and 'busy_source' not in result
     assert 'private' not in str(result)
+
+
+@pytest.mark.parametrize('source', ['clicks', 'conversation'])
+def test_tutorial_busy_retry_allows_known_tutorial_sources_only(source):
+    assert _should_retry_tutorial_busy('free', 'end_m01aa', {'source': source}) is True
+
+
+@pytest.mark.parametrize('source', ['commandable', 'script', 'world', 'movie', 'screen', '', None])
+def test_tutorial_busy_retry_refuses_unexpected_busy_sources(source):
+    assert _should_retry_tutorial_busy('free', 'end_m01aa', {'source': source}) is False
+
+
+@pytest.mark.parametrize('mode,module,last_busy', [
+    ('story', 'end_m01aa', {'source': 'clicks'}),
+    ('story', 'end_m01aa', {'source': 'conversation'}),
+    ('free', 'tar_m02aa', {'source': 'clicks'}),
+    ('free', None, {'source': 'clicks'}),
+    ('free', 'end_m01aa', None),
+])
+def test_tutorial_busy_retry_requires_free_mode_endar_spire_with_receipt(mode, module, last_busy):
+    assert _should_retry_tutorial_busy(mode, module, last_busy) is False

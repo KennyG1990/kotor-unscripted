@@ -1,0 +1,130 @@
+{
+  "report": "STAB-7 (#459) Free Mode Intermittent Busy Movement Root Cause & STAB (#279) Verification",
+  "date": "2026-12-23",
+  "branch": "gemini/stab-7-busy-move",
+  "base_commit": "9d733ee8b31a4f0515dc625a08c1d93dd5bc84f6",
+  "engine_sha256": "368dfa1ad65d31e244d6271b536c08bd8270c576a4099f59396c8fa9afa7116c",
+  "issues": {
+    "459": {
+      "title": "[STAB-7] Identify the intermittent first movement timeout in Free Mode",
+      "root_cause": "Retail module end_m01aa script k_pend_time01.ncs schedules DelayCommand(20.0f, EventUserDefined(100)) (+600 ticks at 30 Hz after end_trask01 entry 73 ends at T_73). At T0 = T_73 + 600, k_pend_trask_d.ncs calls NoClicksFor(0.5f) (15 ticks: [T0, T0 + 15), busySource='clicks' via Game::areClicksBlocked()) and DelayCommand(0.1f, EventUserDefined(50)) (+3 ticks: opens end_trask01 entry 45, busySource='conversation', finishing in 1 tick at T0 + 4 under autoskip). This creates a 15-tick CommandReject::Busy window spanning tutorial_end_minus_receipt_ticks in [-10, +4], explaining both pre-dialog rejections (+2) and post-dialog in_game rejections with conversation=null (-10 to 0).",
+      "engine_policy": "No C++ engine modification required: blocking guest MoveTo during retail NoClicksFor script windows is intentional control policy (coopcontrol_policy.cpp:122-127, coopcommand.cpp:214-220).",
+      "harness_hardening": "Tightened tools/smoke_reone.py tutorial retry helper (_should_retry_tutorial_busy) so a single retry occurs ONLY in Free Mode on end_m01aa when host lastBusyMove.source is 'clicks' or 'conversation'; other busy sources ('commandable', 'script', 'world', 'movie', 'screen') and Story Mode never retry."
+    },
+    "279": {
+      "title": "[STAB] Protect player progress and simplify development",
+      "disposition": "All 14 child sub-issues (#280..#291, #320, #321) plus #408, #526, #481, and #459 are verified and closed on main. Separate milestones #25 [OPS-1] physical WAN/Mini PC playtest and #150 [CHAOS-1] Phase B / #151 [REL-090] release cut remain open under their own issues."
+    }
+  },
+  "historical_correlation": {
+    "codex_459_dataset": {
+      "paired_runs": 14,
+      "accepted_outside_window": 11,
+      "busy_rejections_inside_window": 2,
+      "busy_offsets_tutorial_end_minus_receipt_ticks": [-10, 2],
+      "inconclusive_missing_receipt": 1
+    },
+    "local_audited_runs": {
+      "runs_with_both_t73_and_t45": 30,
+      "exact_t73_plus_604_count": 27,
+      "legacy_pause_era_outliers_ticks": [1767, 1784, 1787]
+    }
+  },
+  "live_reproduction_probes": {
+    "probe_a_pre_dialog_noclicks": {
+      "t73": 178,
+      "t45": 782,
+      "host_at_send": {
+        "tick": 779,
+        "screen": "in_game",
+        "conversation": null,
+        "movie": false,
+        "paused": false
+      },
+      "smoke_movement": {
+        "decision": "busy",
+        "moved": false,
+        "sequence": 1,
+        "host_tick": 780,
+        "busy_source": "clicks",
+        "tutorial_end_minus_receipt_ticks": 2,
+        "engine": "368dfa1ad65d31e244d6271b536c08bd8270c576a4099f59396c8fa9afa7116c",
+        "run_failed": true
+      }
+    },
+    "probe_b_post_dialog_residual_noclicks": {
+      "t73": 145,
+      "t45": 749,
+      "host_at_send": {
+        "tick": 751,
+        "screen": "in_game",
+        "conversation": null,
+        "movie": false,
+        "paused": false
+      },
+      "smoke_movement": {
+        "decision": "busy",
+        "moved": false,
+        "sequence": 1,
+        "host_tick": 752,
+        "busy_source": "clicks",
+        "tutorial_end_minus_receipt_ticks": -3,
+        "engine": "368dfa1ad65d31e244d6271b536c08bd8270c576a4099f59396c8fa9afa7116c",
+        "run_failed": true
+      }
+    },
+    "probe_c_control_after_expiry": {
+      "t73": 148,
+      "t45": 752,
+      "moved_distance_m": 1.1725,
+      "smoke_movement": {
+        "decision": "accepted",
+        "moved": true,
+        "sequence": 1,
+        "host_tick": 783,
+        "tutorial_end_minus_receipt_ticks": -31,
+        "engine": "368dfa1ad65d31e244d6271b536c08bd8270c576a4099f59396c8fa9afa7116c",
+        "run_failed": false
+      }
+    }
+  },
+  "suites": {
+    "smoke_reone_free_consecutive": [
+      {"run": 1, "passed": 32, "failed": 0, "decision": "accepted", "moved": true, "host_tick": 411, "busy_retry": null},
+      {"run": 2, "passed": 32, "failed": 0, "decision": "accepted", "moved": true, "host_tick": 469, "busy_retry": null},
+      {"run": 3, "passed": 32, "failed": 0, "decision": "accepted", "moved": true, "host_tick": 501, "busy_retry": null},
+      {"run": 4, "passed": 32, "failed": 0, "decision": "accepted", "moved": true, "host_tick": 432, "busy_retry": null},
+      {"run": 5, "passed": 32, "failed": 0, "decision": "accepted", "moved": true, "host_tick": 426, "busy_retry": null}
+    ],
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0
+    },
+    "python_pytest": {
+      "suites": [
+        "tests/test_smoke_movement.py",
+        "tests/test_spec_sheets.py",
+        "tests/test_repo_path_hygiene.py"
+      ],
+      "passed": 70,
+      "failed": 0,
+      "duration_sec": 9.69
+    },
+    "ruff_check": {
+      "select": "F821,F823,F811,F704,F706",
+      "targets": [
+        "tools/smoke_reone.py",
+        "tools/smoke_movement.py",
+        "tests/test_smoke_movement.py",
+        "kotor_player2"
+      ],
+      "passed": true
+    },
+    "orphan_engine_count": 0,
+    "path_hygiene_hits": 0
+  }
+}

@@ -151,6 +151,17 @@ def distance(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def _should_retry_tutorial_busy(mode, module, last_busy):
+    """Retry at most once in Free Mode end_m01aa when k_pend_time01 -> k_pend_trask_d
+    blocks input via NoClicksFor(0.5s) ('clicks') or end_trask01 entry 45 ('conversation')."""
+    return (
+        mode == 'free'
+        and module == 'end_m01aa'
+        and isinstance(last_busy, dict)
+        and last_busy.get('source') in ('clicks', 'conversation')
+    )
+
+
 def stationary(peer, object_id):
     previous, stable = None, 0
     deadline = time.monotonic() + 20
@@ -242,26 +253,39 @@ def main():
                       dict(name=host_guest.get('name') if host_guest else None, controlled=controlled, party=party_ids))
             initial = before['pos']
             command = f'coopmove {initial[0] + 2:.3f} {initial[1]:.3f} 0'
-            def host_busy_rejects():
+            def host_busy_state():
                 clients = host.state('netstatus').get('clients', [])
-                return clients[0].get('rejects', {}).get('busy', 0) if clients else 0
-            pre_busy = host_busy_rejects()
+                if not clients:
+                    return 0, None
+                c = clients[0]
+                return c.get('rejects', {}).get('busy', 0), c.get('lastBusyMove')
+            pre_busy, _ = host_busy_state()
             retried_busy = False
+            busy_retry = None
             def pump_move():
-                nonlocal retried_busy
-                if not retried_busy and host_busy_rejects() > pre_busy:
-                    # KotOR's Endar Spire tutorial (end_trask01 entry 45) can fire right after
-                    # equipauto, briefly putting the host in Conversation so MoveTo is legitimately
-                    # rejected as Busy. Let the tutorial dialogue settle back to gameplay and retry once.
-                    gameplay(host)
-                    guest.cmd(command)
-                    retried_busy = True
+                nonlocal retried_busy, busy_retry
+                if not retried_busy:
+                    busy_count, last_busy = host_busy_state()
+                    if busy_count > pre_busy:
+                        retried_busy = True
+                        module = host.state('dumpstate').get('module')
+                        if _should_retry_tutorial_busy(args.mode, module, last_busy):
+                            # KotOR's Endar Spire timer script k_pend_time01 triggers k_pend_trask_d
+                            # 20.0s (600 ticks) after end_trask01 entry 73, issuing NoClicksFor(0.5f)
+                            # (15 ticks) and scheduling end_trask01 entry 45 at +3 ticks. Refuse to
+                            # mask any unexpected busy source or Story Mode busy rejection.
+                            busy_retry = last_busy
+                            gameplay(host)
+                            guest.cmd(command)
             guest.cmd(command)
             after = wait_for(lambda: object_by_id(guest, controlled),
                              lambda x: x is not None and distance(x['pos'], initial) > 0.5,
                              timeout=25, pump=pump_move)
+            move_detail = dict(before=initial, after=after['pos'])
+            if busy_retry is not None:
+                move_detail['busy_retry'] = busy_retry
             check('guest-driven companion actually moves', distance(after['pos'], initial) > 0.5,
-                  dict(before=initial, after=after['pos']))
+                  move_detail)
             # A nearby target can be beyond the walkmesh edge. Test real movement
             # and convergence at the position the engine can reach, not an assumed
             # reachable destination.
