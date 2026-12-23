@@ -5,7 +5,9 @@ import math
 import time
 from .. import factions as factions_mod
 from .. import mmo_krayt as krayt_mod
+from .. import mmo_raids as raids_mod
 from .. import world_news as news_mod
+from ..mmo_server import item_receipt
 from ..society_sim.caravans import scrub_opaque_tokens
 
 from .catalog import RELIC_CRYSTAL_LOOT
@@ -317,3 +319,78 @@ class WorldEventsMixin:
         if posted > 0:
             self._last_caravan_news_at = ts
         return posted
+
+    def _trigger_arena_challenge(self, pname: str, guest: dict, now: float) -> bool:
+        """Summon a zone's optional Arena Challenge encounter inside its non-safe battlegrounds (#273)."""
+        ac = getattr(self, 'arena_challenge', None)
+        if not isinstance(ac, dict):
+            return False
+        if ac.get('id'):
+            self._say_private(pname, guest, f"[ARENA] {ac['name']} already stands ready in the Battle Circle!")
+            return False
+        cd_until = float(ac.get('cooldown_until') or 0.0)
+        if cd_until > float(now):
+            rem = max(1, int(round(cd_until - float(now))))
+            self._say_private(pname, guest, f"[ARENA] The Battle Circle is resetting ({rem}s remaining).")
+            return False
+        clients = list(getattr(self, '_latest_clients_cache', None) or ())
+        eff_level = self._effective_zone_target_level()
+        sc_players = max(1, len(clients))
+        if eff_level is not None and eff_level >= 45:
+            sc_players = max(4, sc_players)
+        spawn_pos = self._safe_point(ac['anchor'], clearance=0.95)
+        res = self._spawn_hostile_creature(
+            ac['tpl'], spawn_pos, boss_buff=True, tier='raid_boss',
+            player_count=sc_players, target_level=eff_level,
+        )
+        if not res:
+            return False
+        cid, _tpl, _mhp = res
+        add_ids = []
+        if ac.get('add_tpl'):
+            apos = self._safe_point((spawn_pos[0] + 2.2, spawn_pos[1] - 1.8, spawn_pos[2]), clearance=0.75)
+            ares = self._spawn_hostile_creature(ac['add_tpl'], apos, tier='mob', target_level=eff_level)
+            if ares:
+                add_ids.append(int(ares[0]))
+        ac['id'] = int(cid)
+        ac['add_ids'] = add_ids
+        ac['active'] = True
+        self._say(f"[ARENA] {pname} sounded the Battle Circle — {ac['name']} steps out to fight!")
+        if hasattr(self, 'world_event'):
+            self.world_event(
+                'boss',
+                phase='awake',
+                what=f"{ac['name']} has entered the Battle Circle in {news_mod.place_of(self.zone.zone_id)}",
+                zone_id=self.zone.zone_id,
+                key=f"arena:{self.zone.zone_id}:{int(now)}",
+                name=ac['name'],
+                pos=spawn_pos,
+            )
+        return True
+
+    def _tick_arena_challenge(self, now: float, by_id: dict, clients: list, living_guests: list) -> None:
+        ac = getattr(self, 'arena_challenge', None)
+        if not isinstance(ac, dict) or not ac.get('id'):
+            return
+        cid = int(ac['id'])
+        cobj = by_id.get(cid)
+        if cobj is None or cobj.get('dead'):
+            ac['id'] = None
+            ac['add_ids'] = []
+            ac['active'] = False
+            ac['cooldown_until'] = float(now) + 300.0
+            ac['kills'] = int(ac.get('kills') or 0) + 1
+            recipients = list(living_guests or clients)
+            for c in recipients:
+                cname = (c.get('guest') or {}).get('name') or c.get('name')
+                self._grant_xp_and_credits(c, int(ac['xp']), int(ac['credits']))
+                reward = raids_mod.award_world_boss_rewards(
+                    self, c, cname, rng=self.rng, boss_name=ac['name'],
+                )
+                if reward and cname:
+                    notice = f"{ac['name']} falls in the Battle Circle. You earned {reward['trophy']}."
+                    if reward.get('item'):
+                        notice += f" You received {reward['label']}."
+                    item_receipt.notify(self, c, cname, notice)
+            self._save_players()
+            self._say(f"[ARENA VICTORY] {ac['name']} has been defeated in the Battle Circle!")

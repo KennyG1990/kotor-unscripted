@@ -720,14 +720,27 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         auto &unloaded = _unloadedGuestItems[client.name];
         unloaded.clear();
         for (const auto &entry : guest.items) {
-            if (!_game.services().resource.gffs.get(entry.resref, resource::ResType::Uti)) {
-                if (unloaded.size() < kMaxGuestItems) {
-                    unloaded.push_back(entry);
+            std::string loadResRef = entry.resref;
+            bool remappedChassis = false;
+            if (!_game.services().resource.gffs.get(loadResRef, resource::ResType::Uti)) {
+                if (!entry.craft.craftId.empty()) {
+                    const std::string alt = crossEpochCraftChassisResRef(loadResRef);
+                    if (!alt.empty() && _game.services().resource.gffs.get(alt, resource::ResType::Uti)) {
+                        loadResRef = alt;
+                        remappedChassis = true;
+                        info("Co-op: remapped cross-epoch crafted item '" + entry.resref + "' -> '" + loadResRef +
+                             "' (" + entry.craft.craftId + ") for " + client.name);
+                    }
                 }
-                info("Co-op: preserving cross-epoch item '" + entry.resref + "' for " + client.name);
-                continue;
+                if (!remappedChassis) {
+                    if (unloaded.size() < kMaxGuestItems) {
+                        unloaded.push_back(entry);
+                    }
+                    info("Co-op: preserving cross-epoch item '" + entry.resref + "' for " + client.name);
+                    continue;
+                }
             }
-            auto item = _game.newItemFromBlueprint(entry.resref);
+            auto item = _game.newItemFromBlueprint(loadResRef);
             if (!item || itemResRef(*item).empty()) {
                 if (item) {
                     _game.destroyRuntimeObjectGraph(item);
@@ -742,10 +755,15 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
             if (entry.upgrades != 0) {
                 item->setUpgrades(entry.upgrades);
             }
-            if (entry.modelVariation >= 0) {
+            if (!remappedChassis && entry.modelVariation >= 0) {
                 item->setModelVariation(entry.modelVariation);
             }
-            applyItemCraftMeta(*item, entry.craft);
+            net::ItemCraftMeta craftMeta = entry.craft;
+            if (remappedChassis) {
+                craftMeta.modelVar = -1;
+                craftMeta.textureVar = -1;
+            }
+            applyItemCraftMeta(*item, craftMeta);
             if (entry.slot != kGuestInventory) {
                 if (!creature->equip(entry.slot, item)) {
                     creature->addItem(item);

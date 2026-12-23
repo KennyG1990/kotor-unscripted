@@ -2012,9 +2012,10 @@ class ProgressionAndQuestsMixin:
             self._lead_note_for_npc(pname, self.quest_broker, guest_entry)
         prec = self._ensure_player(pname)
         lvl = self._effective_level(guest_entry)
+        gm = str(getattr(self.config, 'galaxy_mode', 'k1') or 'k1')
+        cmgr = getattr(self, 'conquest_mgr', None)
+        t_snap = cmgr.get_territory(self.zone.zone_id) if cmgr is not None else None
         if refresh or not self.board_offers:
-            cmgr = getattr(self, 'conquest_mgr', None)
-            t_snap = cmgr.get_territory(self.zone.zone_id) if cmgr is not None else None
             self.board_offers = story_mod.StoryDirector.compose_offers_for_player(
                 prec,
                 self.zone,
@@ -2023,6 +2024,7 @@ class ProgressionAndQuestsMixin:
                 planet_hunting_zone=sandbox_mod.PLANET_HUNTING_ZONE.get(self.zone.planet),
                 rng=self.rng,
                 zone_owner=str((t_snap or {}).get('owner') or ''),
+                galaxy_mode=gm,
             )
         active = [q for q in (prec.get('active_dynamic_quests') or []) if not q.get('completed')]
         ready_ti = next(
@@ -2031,8 +2033,23 @@ class ProgressionAndQuestsMixin:
         )
         rows = []
         actions = []
-        gm = str(getattr(self.config, 'galaxy_mode', 'k1') or 'k1')
-        shown = sorted(self.board_offers, key=lambda o: self._offer_is_dangerous(o, lvl, gm))[:3]
+        offers_pool = list(self.board_offers)
+        reachable = [o for o in offers_pool if not self._offer_is_dangerous(o, lvl, gm)]
+        if not reachable and not refresh:
+            player_offers = story_mod.StoryDirector.compose_offers_for_player(
+                prec,
+                self.zone,
+                player_name=pname,
+                player_level=lvl,
+                planet_hunting_zone=sandbox_mod.PLANET_HUNTING_ZONE.get(self.zone.planet),
+                rng=self.rng,
+                zone_owner=str((t_snap or {}).get('owner') or ''),
+                galaxy_mode=gm,
+            )
+            reachable = [o for o in player_offers if not self._offer_is_dangerous(o, lvl, gm)]
+            if reachable:
+                offers_pool = player_offers
+        shown = reachable[:3] if reachable else sorted(offers_pool, key=lambda o: self._offer_is_dangerous(o, lvl, gm))[:3]
         for idx, off in enumerate(shown):
             rows.append(self._offer_row(idx + 1, off, lvl, gm))
             actions.append(lambda p=pname, g=guest_entry, q=off: self._accept_dynamic_quest(p, g, q))

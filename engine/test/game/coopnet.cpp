@@ -19167,6 +19167,179 @@ TEST_F(CoopDedicatedSessionTest, race5_level_changes_rescale_species_pools) {
     EXPECT_EQ(4, alice->chargePool(sw5e::kSpeciesInkCloudPoolId)->current);
 }
 
+TEST_F(CoopDedicatedSessionTest, cross_epoch_crafted_armor_remaps_with_wards_intact_on_spawn_and_return) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+
+    auto makeArmorGff = [&](const std::string &resref) {
+        return resource::Gff::Builder()
+            .field(resource::Gff::Field::newCExoString("Tag", resref))
+            .field(resource::Gff::Field::newResRef("TemplateResRef", resref))
+            .field(resource::Gff::Field::newInt("BaseItem", kCombat4HeavyArmorBase))
+            .field(resource::Gff::Field::newWord("StackSize", 1))
+            .build();
+    };
+    auto k1Uti = makeArmorGff("g_a_class6001");
+    auto k2Uti = makeArmorGff("a_heavy_06");
+    auto mockArmorTex = std::make_shared<graphics::Texture>(
+        "pmbg03",
+        graphics::TextureType::TwoDim,
+        graphics::getTextureProperties(graphics::TextureUsage::MainTex));
+
+    // Epoch 1 (KotOR I): only g_a_class6001 exists; player wears forged Mind Ward cuirass + uncrafted retail copy.
+    ON_CALL(_engine.resourceModule().gffs(), get("g_a_class6001", ResType::Uti))
+        .WillByDefault(Return(k1Uti));
+    ON_CALL(_engine.resourceModule().gffs(), get("a_heavy_06", ResType::Uti))
+        .WillByDefault(Return(nullptr));
+    ON_CALL(_engine.resourceModule().textures(), get("pmbg03", graphics::TextureUsage::MainTex))
+        .WillByDefault(Return(mockArmorTex));
+
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+    auto heavyGuest = sampleGuest();
+    heavyGuest.feats.push_back(static_cast<uint16_t>(FeatType::ArmourProfHeavy));
+    join(heavyGuest);
+    tick();
+
+    const std::string wardSpec = encodeBase64(
+        R"({"resref":"g_a_class6001","craft_id":"cr_272_mind","name":"Ward Cuirass","flags":2,"durability":100,"texture_var":3,"set_id":1,"equip":true,"props":[{"kind":"immunity","subtype":"mind_affecting"}]})");
+    ASSERT_EQ("", _session->hostSandboxOp({"forge_item", "Alice", wardSpec}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"grant", "Alice", "0", "0", "g_a_class6001"}, out));
+
+    auto aliceK1 = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(aliceK1);
+    ASSERT_TRUE(aliceK1->getEquippedItem(InventorySlots::body)) << "Mind Ward armor must equip on Alice with ArmourProfHeavy";
+    ASSERT_TRUE(aliceK1->passesGearCheck(ImmunityType::MindSpells));
+
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const auto &plK1 = out.at("players").as_array();
+    ASSERT_EQ(1u, plK1.size());
+    std::string tokStr = std::string(plK1[0].as_object().at("token").as_string().c_str());
+    std::string b64K1 = std::string(plK1[0].as_object().at("b64").as_string().c_str());
+
+    // Epoch 2 (KotOR II 907mal): g_a_class6001 absent, only a_heavy_06 exists.
+    ON_CALL(_engine.resourceModule().gffs(), get("g_a_class6001", ResType::Uti))
+        .WillByDefault(Return(nullptr));
+    ON_CALL(_engine.resourceModule().gffs(), get("a_heavy_06", ResType::Uti))
+        .WillByDefault(Return(k2Uti));
+
+    auto tickShard = [&](CoopSession &s) {
+        s.pollNetwork();
+        TestGameModule::advanceTick(*_game);
+        s.beforeTick();
+        s.afterTick();
+    };
+    auto shardGuestId = [](CoopSession &s) -> uint32_t {
+        auto status = s.statusJson();
+        const auto &clients = status.at("clients").as_array();
+        if (clients.empty() || !clients[0].as_object().contains("guest")) {
+            return 0;
+        }
+        return static_cast<uint32_t>(clients[0].as_object().at("guest").as_object().at("id").to_number<int64_t>());
+    };
+
+    auto hubK2 = std::make_unique<MultiHubHostTransport>();
+    auto *hubK2Ptr = hubK2.get();
+    CoopConfig cfgK2;
+    cfgK2.role = CoopRole::Host;
+    cfgK2.mode = "free";
+    cfgK2.dedicated = true;
+    cfgK2.askToJoin = false;
+    cfgK2.password = "tableword";
+    cfgK2.maxClients = 3;
+    cfgK2.build = "build-A";
+    cfgK2.k1 = {true, 1, 2, 3};
+    auto shardK2 = std::make_shared<CoopSession>(*_game, cfgK2, std::move(hubK2));
+    _game->setCoopSession(shardK2);
+    ASSERT_EQ("", shardK2->hostSandboxOp({"vault_mode", "1"}, out));
+    ASSERT_EQ("", shardK2->hostSandboxOp({"vault_import", "Alice", tokStr, b64K1}, out));
+
+    std::string rawK1 = decodeBase64(b64K1);
+    net::GuestCharacter importedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawK1.begin(), rawK1.end()), importedGuest));
+    net::Hello hK2;
+    hK2.build = "build-A";
+    hK2.mode = "free";
+    hK2.playerName = "Alice";
+    hK2.password = "tableword";
+    hK2.rejoinToken = std::stoull(tokStr);
+    hK2.k1 = {true, 1, 2, 3};
+    hubK2Ptr->connect(11);
+    hubK2Ptr->push(11, net::encode(hK2));
+    shardK2->pollNetwork();
+    hubK2Ptr->push(11, net::encode(net::SlotRequest {}));
+    hubK2Ptr->push(11, net::encode(importedGuest));
+    tickShard(*shardK2);
+
+    uint32_t aliceK2Id = shardGuestId(*shardK2);
+    ASSERT_NE(0u, aliceK2Id) << boost::json::serialize(shardK2->statusJson());
+    auto aliceK2 = _game->getObjectById<Creature>(aliceK2Id);
+    ASSERT_TRUE(aliceK2);
+    auto wornK2 = aliceK2->getEquippedItem(InventorySlots::body);
+    ASSERT_TRUE(wornK2) << "crafted K1 armor must remap onto a_heavy_06 and equip in K2 body slot (#272)";
+    EXPECT_EQ("a_heavy_06", boost::to_lower_copy(wornK2->blueprintResRef()));
+    EXPECT_EQ("cr_272_mind", wornK2->craftId());
+    EXPECT_EQ(-1, wornK2->craftModelVar());
+    EXPECT_EQ(-1, wornK2->craftTextureVar());
+    EXPECT_EQ(1, wornK2->craftSetId());
+    EXPECT_TRUE(aliceK2->passesGearCheck(ImmunityType::MindSpells)) << "Mind Ward must protect on K2 arrival (#272)";
+
+    // Uncrafted g_a_class6001 must NOT be remapped; it stays preserved as unloaded cross-epoch item.
+    out.clear();
+    ASSERT_EQ("", shardK2->hostSandboxOp({"vault_export", "Alice"}, out));
+    const auto &plK2 = out.at("players").as_array();
+    ASSERT_EQ(1u, plK2.size());
+    std::string b64K2 = std::string(plK2[0].as_object().at("b64").as_string().c_str());
+    std::string rawK2 = decodeBase64(b64K2);
+    net::GuestCharacter guestFromK2;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawK2.begin(), rawK2.end()), guestFromK2));
+    bool sawRemappedCrafted = false;
+    bool sawPreservedRetail = false;
+    for (const auto &gi : guestFromK2.items) {
+        if (gi.craft.craftId == "cr_272_mind") {
+            sawRemappedCrafted = true;
+            EXPECT_EQ("a_heavy_06", boost::to_lower_copy(gi.resref));
+        } else if (boost::to_lower_copy(gi.resref) == "g_a_class6001" && gi.craft.craftId.empty()) {
+            sawPreservedRetail = true;
+        }
+    }
+    EXPECT_TRUE(sawRemappedCrafted);
+    EXPECT_TRUE(sawPreservedRetail);
+
+    // Return to Epoch 1: a_heavy_06 absent, g_a_class6001 present -> crafted cuirass remaps back to g_a_class6001 with Mind Ward intact!
+    ON_CALL(_engine.resourceModule().gffs(), get("g_a_class6001", ResType::Uti))
+        .WillByDefault(Return(k1Uti));
+    ON_CALL(_engine.resourceModule().gffs(), get("a_heavy_06", ResType::Uti))
+        .WillByDefault(Return(nullptr));
+
+    auto hubK1Return = std::make_unique<MultiHubHostTransport>();
+    auto *hubK1RetPtr = hubK1Return.get();
+    auto shardK1Ret = std::make_shared<CoopSession>(*_game, cfgK2, std::move(hubK1Return));
+    _game->setCoopSession(shardK1Ret);
+    ASSERT_EQ("", shardK1Ret->hostSandboxOp({"vault_mode", "1"}, out));
+    ASSERT_EQ("", shardK1Ret->hostSandboxOp({"vault_import", "Alice", tokStr, b64K2}, out));
+    hubK1RetPtr->connect(12);
+    hubK1RetPtr->push(12, net::encode(hK2));
+    shardK1Ret->pollNetwork();
+    hubK1RetPtr->push(12, net::encode(net::SlotRequest {}));
+    hubK1RetPtr->push(12, net::encode(guestFromK2));
+    tickShard(*shardK1Ret);
+
+    uint32_t aliceRetId = shardGuestId(*shardK1Ret);
+    ASSERT_NE(0u, aliceRetId) << boost::json::serialize(shardK1Ret->statusJson());
+    auto aliceRet = _game->getObjectById<Creature>(aliceRetId);
+    ASSERT_TRUE(aliceRet);
+    auto wornRet = aliceRet->getEquippedItem(InventorySlots::body);
+    ASSERT_TRUE(wornRet);
+    EXPECT_EQ("g_a_class6001", boost::to_lower_copy(wornRet->blueprintResRef()));
+    EXPECT_EQ("cr_272_mind", wornRet->craftId());
+    EXPECT_TRUE(aliceRet->passesGearCheck(ImmunityType::MindSpells));
+}
+
 
 
 

@@ -656,6 +656,8 @@ class InteractionsMixin:
                 comlink_mod.open_field_quartermaster_menu(self, int(cid), pname, guest)
             elif role == 'rift_holo':
                 self._handle_claim_command(pname, guest, now)
+            elif role == 'arena_challenge':
+                self._trigger_arena_challenge(pname, guest, now)
             elif role.startswith('merc_') and hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
                 with profile_refresh.action(self, pname, guest):
                     self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)

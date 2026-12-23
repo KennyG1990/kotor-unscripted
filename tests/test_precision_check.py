@@ -123,9 +123,13 @@ def test_a_new_boss_life_starts_the_timers_and_the_warning_again():
 
 
 def test_every_checked_world_boss_spawns_in_a_zone_with_wild_spawns():
-    """A world boss in a safe zone never appears (wild spawns are suppressed there), so it cannot carry a check."""
+    """Every world boss (especially gear-check bosses) must live in a zone with wild spawns (#273)."""
     from kotor_player2.sandbox import SANDBOX_ZONES as zones   # noqa: E402
+    by_zone = {z.zone_id: z for z in zones}
+    for zid in BOSS_BY_ZONE:
+        spec = by_zone[zid]
+        assert not spec.is_safe_zone and spec.kind not in ('hq', 'sanctuary', 'cantina', 'ship'), zid
     by_name = {v[0]: zid for zid, v in BOSS_BY_ZONE.items()}
     for name in wbc.WORLD_BOSS_CHECKS:
-        spec = next(z for z in zones if z.zone_id == by_name[name])
+        spec = by_zone[by_name[name]]
         assert not spec.is_safe_zone and spec.kind not in ('hq', 'sanctuary', 'cantina', 'ship'), name

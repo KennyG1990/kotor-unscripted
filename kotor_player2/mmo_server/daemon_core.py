@@ -103,6 +103,7 @@ class DaemonCoreMixin:
         self.patrols = []         # periodic wandering hostile patrol squads
         self.boss = None          # dict(name, tpl, add_tpl, xp, credits, anchor, id, phase, total_phases, maxhp, dead_until)
         self.boss_kills = 0
+        self.arena_challenge = None
         self.relic_rift = None
         self.rifts_captured = 0
         self._force_primers = {}

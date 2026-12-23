@@ -569,7 +569,7 @@ class StoryDirector:
     @staticmethod
     def compose_offers_for_player(prec: dict, zone_spec, *, player_name: str = 'Traveller',
                                   player_level: int = 1, planet_hunting_zone=None, rng=None,
-                                  zone_owner: str = '') -> list[dict]:
+                                  zone_owner: str = '', galaxy_mode: str = 'k1') -> list[dict]:
         r = rng or random.Random()
         ch = ensure_chronicle(prec)
         affs = [str(f).strip().lower() for f in (prec.get('affiliations') or ()) if str(f).strip().lower() in factions_mod.FACTION_BY_ID]
@@ -602,12 +602,21 @@ class StoryDirector:
             nemesis=(top_nem['name'] if top_nem else 'Unknown Rival'),
             grudge=(top_nem['grudge'] if top_nem else 'Unsettled score'),
         )
+        # Avoid steering low-level players into hunting zones above their reach (BUG #267).
+        eff_hunt = planet_hunting_zone
+        if isinstance(eff_hunt, str) and eff_hunt.strip():
+            hz_id = eff_hunt.strip().lower()
+            if hz_id in sandbox_mod.ZONE_BY_ID:
+                from . import leads as leads_mod
+                if not leads_mod.zone_reachable(hz_id, player_level, galaxy_mode):
+                    eff_hunt = getattr(zone_spec, 'zone_id', hz_id)
+
         lead_q = dq_mod.build_deterministic_quest(
             zone_spec,
             lead_spec.archetype,
             player_level=player_level,
             rng=r,
-            planet_hunting_zone=planet_hunting_zone,
+            planet_hunting_zone=eff_hunt,
         )
         lead_q['storylet_id'] = lead_spec.storylet_id
         lead_q['quest_tier'] = lead_spec.tier
@@ -652,7 +661,7 @@ class StoryDirector:
                 arch,
                 player_level=player_level,
                 rng=r,
-                planet_hunting_zone=planet_hunting_zone,
+                planet_hunting_zone=eff_hunt,
             ))
         for off in offers:
             dq_mod.decorate_quest_for_doctrine_and_conquest(

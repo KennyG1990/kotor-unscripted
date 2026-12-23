@@ -387,8 +387,8 @@ class ServerLeadTests(unittest.TestCase):
             daemon._poll_interactions(host.clients, {}, 0.0, polled_events=[
                 dict(clientId=7, player='Aria', role='job_board', targetId=int(board['id']))])
             rows = menus[-1][0]['rows']
-            self.assertEqual(rows[0], '1. Mediate: Water Guild vs Czerka - here')     # what they can do comes first
-            self.assertEqual(rows[1], '2. Bounty: Sand-Skiff Killer Marok - Dune Sea, dangerous')
+            self.assertEqual(rows[0], '1. Mediate: Water Guild vs Czerka - here')     # reachable contract shown
+            self.assertFalse(any('Marok' in r or 'Dune Sea' in r or 'dangerous' in r for r in rows), rows)
             self.assertFalse([r for r in rows if re.search(r'\b[a-z]{3}_m\d', r)])     # no zone ids
 
     def test_the_way_there_exists_a_spaceport_has_a_local_transit_kiosk(self):

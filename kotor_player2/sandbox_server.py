@@ -67,6 +67,7 @@ from . import (
 )
 from .mmo_chat_commands import ChatAndInteractionsMixin  # noqa: F401
 from .mmo_director import (
+    ARENA_CHALLENGER_BY_ZONE,
     BANNED_STATIC_PREFIXES,
     BOSS_BY_ZONE,
     CAMP_BLUEPRINTS_BY_ZONE,

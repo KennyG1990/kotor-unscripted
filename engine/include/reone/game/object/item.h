@@ -342,7 +342,7 @@ private:
     int _activateGadgetPowerLevel {0};
     int _disguiseAppearance {-1};
     std::vector<PropertyEntry> _properties;
-    size_t _basePropertyCount {0};
+    std::vector<PropertyEntry> _baseProperties;
     std::string _craftId;
     std::string _customName;
     std::string _makerMark;

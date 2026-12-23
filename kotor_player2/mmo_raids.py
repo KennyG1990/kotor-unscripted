@@ -532,7 +532,8 @@ def award_raid_rewards(daemon, guest_entry: dict, gname: str, encounter_key: str
     }
 
 
-def award_world_boss_rewards(daemon, guest_entry: dict, gname: str, *, rng=None, practice: bool = False) -> dict:
+def award_world_boss_rewards(daemon, guest_entry: dict, gname: str, *, rng=None, practice: bool = False,
+                             boss_name: str = '') -> dict:
     """Grant World Boss non-BiS chassis/crystal, tradeable Schematic scroll, Trophy, and materials."""
     if practice:
         return {}
@@ -566,7 +567,7 @@ def award_world_boss_rewards(daemon, guest_entry: dict, gname: str, *, rng=None,
             if not cmgr.grant_essence(gname, ward, 1)[0]:
                 ward = None
 
-    boss_name = str((getattr(daemon, 'boss', None) or {}).get('name') or f'{planet} Apex')
+    boss_name = str(boss_name or (getattr(daemon, 'boss', None) or {}).get('name') or f'{planet} Apex')
     trophy = 'Krayt Skull' if planet.lower() == 'tatooine' else f'{boss_name} Trophy'
     prec = daemon._ensure_player(gname, mark_dirty=True)
     _record_trophy_and_title(prec, trophy, '')

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "reone/net/protocol.h"
@@ -163,6 +164,9 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const net::Characte
 /** Extract and apply bounded custom craft metadata between Item and wire/vault structs. */
 net::ItemCraftMeta itemCraftMetaFromItem(const Item &item);
 void applyItemCraftMeta(Item &item, const net::ItemCraftMeta &meta);
+
+/** Bidirectional K1<->K2 chassis partner lookup for cross-epoch crafted items (#272). */
+std::string crossEpochCraftChassisResRef(std::string_view resref);
 
 } // namespace game
 

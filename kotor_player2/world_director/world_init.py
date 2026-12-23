@@ -15,6 +15,7 @@ from .. import vendor_recovery
 from ..mmo_server import vaults
 
 from .catalog import (
+    ARENA_CHALLENGER_BY_ZONE,
     BOSS_BY_ZONE,
     CAMP_BLUEPRINTS_BY_ZONE,
     CHEST_LOOT_TABLE,
@@ -527,6 +528,7 @@ class WorldInitMixin:
 
         if suppress_wild_spawns:
             self.boss = None
+            self.arena_challenge = None
         else:
             bname, btpl, badd, bxp, bcred = BOSS_BY_ZONE.get(self.zone.zone_id, DEFAULT_BOSS)
             camp0_anchor = self.camps[0]['anchor'] if self.camps else base_pt
@@ -557,6 +559,44 @@ class WorldInitMixin:
                 ward_vulnerable_until=0.0,
             )
             self._spawn_world_boss()
+            ac_spec = ARENA_CHALLENGER_BY_ZONE.get(self.zone.zone_id)
+            if ac_spec is None:
+                self.arena_challenge = None
+            else:
+                aname, atpl, aadd, axp, acred = ac_spec
+                arena_anchor = next(
+                    (
+                        pt for pt in outer_anchors
+                        if math.hypot(pt[0] - boss_anchor[0], pt[1] - boss_anchor[1]) >= 14.0
+                        and math.hypot(pt[0] - camp0_anchor[0], pt[1] - camp0_anchor[1]) >= 10.0
+                    ),
+                    outer_anchors[-1] if outer_anchors else (base_pt[0] + 24.0, base_pt[1] + 24.0, base_pt[2]),
+                )
+                arena_anchor = self._safe_point(arena_anchor, clearance=0.95)
+                circle = self._spawn_placeable_terminal(
+                    self.PLC_COMP_PANEL,
+                    'mmo_arena_challenge',
+                    'arena_challenge',
+                    arena_anchor,
+                    'Mandalorian Battle Circle',
+                    avoid_pts=[boss_anchor] + occupied_hub,
+                )
+                circle_pos = tuple(circle['pos']) if isinstance(circle, dict) and circle.get('pos') else arena_anchor
+                self.arena_challenge = dict(
+                    zone_id=self.zone.zone_id,
+                    name=aname,
+                    tpl=atpl,
+                    add_tpl=aadd,
+                    xp=axp,
+                    credits=acred,
+                    anchor=circle_pos,
+                    id=None,
+                    add_ids=[],
+                    active=False,
+                    cooldown_until=0.0,
+                    kills=0,
+                    terminal_id=(circle or {}).get('id'),
+                )
         for _sim_attr in ('society_sim', 'hub_memory_sim'):
             prev_sim = getattr(self, _sim_attr, None)
             if prev_sim is not None:

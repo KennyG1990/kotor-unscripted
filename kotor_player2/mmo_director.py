@@ -21,6 +21,7 @@ from . import (
 )
 
 from .world_director.catalog import (  # noqa: F401
+    ARENA_CHALLENGER_BY_ZONE,
     BANNED_STATIC_PREFIXES,
     _BEAST_TOKENS,
     BOSS_BY_ZONE,

@@ -2149,3 +2149,107 @@ TEST_F(CraftForgeTest, craft6_planetary_set_bonuses_save_defense_regen_caps_dedu
     EXPECT_EQ(1, wearer->craftedSetRegenBonus());
     EXPECT_EQ(baseRegenHp + 1, wearer->getItemRegeneration(false));
 }
+
+TEST_F(CraftForgeTest, forged_item_strips_base_negative_properties_and_keeps_custom_and_positive) {
+    auto wearer = addCreature();
+    const int baseWill = wearer->getSavingThrow(3);
+    const int baseFort = wearer->getSavingThrow(1);
+
+    auto makeBandGff = [&]() {
+        auto baseNegSave = Gff::Builder()
+                               .field(Gff::Field::newByte("ChanceAppear", 100))
+                               .field(Gff::Field::newByte("CostTable", 12)) // iprp_neg5cost
+                               .field(Gff::Field::newWord("CostValue", 2))   // -2
+                               .field(Gff::Field::newWord("PropertyName", static_cast<uint16_t>(ItemProperty::DecreasedSavingThrowsSpecific)))
+                               .field(Gff::Field::newWord("Subtype", 0)) // All saving throws
+                               .build();
+        auto basePosFort = Gff::Builder()
+                               .field(Gff::Field::newByte("ChanceAppear", 100))
+                               .field(Gff::Field::newByte("CostTable", 1))  // iprp_bonuscost
+                               .field(Gff::Field::newWord("CostValue", 1))   // +1
+                               .field(Gff::Field::newWord("PropertyName", static_cast<uint16_t>(ItemProperty::ImprovedSavingThrowSpecific)))
+                               .field(Gff::Field::newWord("Subtype", 1)) // Fortitude
+                               .build();
+        auto gff = Gff::Builder()
+                       .field(Gff::Field::newCExoString("Tag", "g_i_frarmbnds10"))
+                       .field(Gff::Field::newInt("BaseItem", kLeftArm))
+                       .field(Gff::Field::newWord("StackSize", 1))
+                       .field(Gff::Field::newList("PropertiesList", {std::move(baseNegSave), std::move(basePosFort)}))
+                       .build();
+        auto item = _game->newItem();
+        item->deserialize(*gff, SerializedIdentityContext::templateResource());
+        return item;
+    };
+
+    // Uncrafted item preserves both base properties: +1 Fortitude, -2 All Saves -> Fort -1, Will -2.
+    auto uncrafted = makeBandGff();
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftArm, uncrafted));
+    EXPECT_EQ(baseFort - 1, wearer->getSavingThrow(1));
+    EXPECT_EQ(baseWill - 2, wearer->getSavingThrow(3));
+    ASSERT_TRUE(wearer->takeEquippedItem(uncrafted));
+
+    // Forged item strips base negative property while keeping base +1 Fortitude and +4 custom All Saves.
+    auto forged = makeBandGff();
+    Item::PropertyEntry savePlus4;
+    savePlus4.chanceAppear = 100;
+    savePlus4.propertyName = static_cast<uint16_t>(ItemProperty::ImprovedSavingThrowSpecific);
+    savePlus4.subtype = 0; // All saving throws
+    savePlus4.costTable = 1;
+    savePlus4.costValue = 4; // +4
+    Item::PropertyEntry customNegDamage;
+    customNegDamage.chanceAppear = 100;
+    customNegDamage.propertyName = static_cast<uint16_t>(ItemProperty::DecreasedSavingThrowsSpecific);
+    customNegDamage.subtype = 2; // Reflex-only custom trade-off
+    customNegDamage.costTable = 12;
+    customNegDamage.costValue = 1; // -1
+    forged->setCraftMetadata(
+        "cr_274_band",
+        "Resolves Wrist Band",
+        "Forged by Aria - Q950",
+        Item::kCraftFlagMasterwork,
+        100,
+        {savePlus4, customNegDamage});
+
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftArm, forged));
+    EXPECT_EQ(baseFort + 4, wearer->getSavingThrow(1)) << "forged gadget must not carry -2 template penalty (#274)";
+    EXPECT_EQ(baseWill + 4, wearer->getSavingThrow(3)) << "forged gadget must grant full +4 Will (#274)";
+
+    // Cloning forged item keeps stripped base negative properties and custom trade-offs intact.
+    auto cloned = _game->newItem();
+    ASSERT_TRUE(cloned);
+    cloned->clone(*forged);
+    EXPECT_EQ(forged->properties().size(), cloned->properties().size());
+    for (const auto &prop : cloned->properties()) {
+        const bool isBaseNegAll =
+            prop.propertyName == static_cast<uint16_t>(ItemProperty::DecreasedSavingThrowsSpecific) &&
+            prop.subtype == 0;
+        EXPECT_FALSE(isBaseNegAll);
+    }
+
+    // Clearing craft metadata restores original base properties cleanly.
+    ASSERT_TRUE(wearer->takeEquippedItem(forged));
+    forged->setCraftMetadata("", "", "", 0, Item::kNoDurability, {});
+    EXPECT_FALSE(forged->hasCraftMetadata());
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftArm, forged));
+    EXPECT_EQ(baseWill - 2, wearer->getSavingThrow(3));
+}
+
+TEST_F(CraftForgeTest, cross_epoch_craft_chassis_resref_lookup_is_bidirectional_and_selective) {
+    EXPECT_EQ("w_melee_10", crossEpochCraftChassisResRef("g_w_vbroswrd01"));
+    EXPECT_EQ("g_w_vbroswrd01", crossEpochCraftChassisResRef("W_MELEE_10"));
+    EXPECT_EQ("a_heavy_06", crossEpochCraftChassisResRef("g_a_class6001"));
+    EXPECT_EQ("g_a_class6001", crossEpochCraftChassisResRef("a_heavy_06"));
+    EXPECT_EQ("a_robe_05", crossEpochCraftChassisResRef("g_a_jedirobe01"));
+    EXPECT_EQ("g_a_jedirobe01", crossEpochCraftChassisResRef("a_robe_05"));
+    EXPECT_EQ("w_blaste_10", crossEpochCraftChassisResRef("g_w_blstrrfl001"));
+    EXPECT_EQ("g_w_blstrrfl001", crossEpochCraftChassisResRef("w_blaste_10"));
+    EXPECT_EQ("w_blaste_05", crossEpochCraftChassisResRef("g_w_blstrpstl001"));
+    EXPECT_EQ("g_w_blstrpstl001", crossEpochCraftChassisResRef("w_blaste_05"));
+    EXPECT_EQ("e_imp1_01", crossEpochCraftChassisResRef("g_i_implant101"));
+    EXPECT_EQ("g_i_implant101", crossEpochCraftChassisResRef("e_imp1_01"));
+    EXPECT_EQ("a_band_c01", crossEpochCraftChassisResRef("g_i_frarmbnds10"));
+    EXPECT_EQ("g_i_frarmbnds10", crossEpochCraftChassisResRef("a_band_c01"));
+    EXPECT_EQ("", crossEpochCraftChassisResRef("g_w_lghtsbr01"));
+    EXPECT_EQ("", crossEpochCraftChassisResRef("g_w_lghtsbr04"));
+    EXPECT_EQ("", crossEpochCraftChassisResRef("n_unknown_item"));
+}

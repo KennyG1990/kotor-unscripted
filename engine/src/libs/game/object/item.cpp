@@ -112,7 +112,7 @@ void Item::deserializeAll(
     gff.readBool(_nonEquippable, "NonEquippable");
 
     deserializeProperties(gff);
-    _basePropertyCount = _properties.size();
+    _baseProperties = _properties;
     deserializeBase(gff);
 
     loadAmmunitionType();
@@ -373,7 +373,7 @@ void Item::clone(const Item &from) {
     _activateGadgetPowerLevel = from._activateGadgetPowerLevel;
     _disguiseAppearance = from._disguiseAppearance;
     _properties = from._properties;
-    _basePropertyCount = from._basePropertyCount;
+    _baseProperties = from._baseProperties;
     _craftId = from._craftId;
     _customName = from._customName;
     _makerMark = from._makerMark;
@@ -384,7 +384,7 @@ void Item::clone(const Item &from) {
     _craftTextureVar = from._craftTextureVar;
     _craftSetId = from._craftSetId;
     _unarmouredSuppressed = false;
-    if (!_customProperties.empty()) {
+    if (hasCraftMetadata()) {
         rebuildActiveProperties();
     }
 
@@ -570,10 +570,16 @@ static bool isNegativeCraftProperty(const Item::PropertyEntry &entry) {
 }
 
 void Item::rebuildActiveProperties() {
-    if (_basePropertyCount > _properties.size()) {
-        _basePropertyCount = _properties.size();
+    // Drop template negative side-effects on forged items while keeping crafted trade-offs (#274).
+    const bool crafted = hasCraftMetadata();
+    _properties.clear();
+    _properties.reserve(_baseProperties.size() + _customProperties.size());
+    for (const auto &entry : _baseProperties) {
+        if (crafted && isNegativeCraftProperty(entry)) {
+            continue;
+        }
+        _properties.push_back(entry);
     }
-    _properties.resize(_basePropertyCount);
     _activateSpell = _baseActivateSpell;
     _activateSpellCost = _baseActivateSpellCost;
     _activateGadgetPowerLevel = 0;

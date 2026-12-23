@@ -196,10 +196,14 @@ BOSS_BY_ZONE = {
     'kas_m22ab': ('Walkway Alpha Kinrath', 'g_kinrath02', 'g_mandalor01', 1750, 950),
     '303nar': ("Visquis's Exchange Enforcer", 'g_darkjedi01', 'g_assaultdroid01', 1950, 1150),
     '401dxn': ('Elder Dxun Zakkeg', 'c_boma01', 'c_cannok01', 2200, 1350),
-    '402dxn': ('Mandalorian Arena Champion', 'c_boma01', 'c_cannok01', 2400, 1450),
     '502ond': ('Iziz Royal Sith Inquisitor', 'g_darkjedi005', 'g_sithtroop01', 2350, 1400),
     '701kor': ('Tomb Lord of Ruined Dreshdae', 'g_darkjedi005', 'g_sithass01', 2350, 1400),
     '901mal': ('Shattered Storm Sovereign', 'g_darkjedi005', 'g_sithass01', 2500, 1500),
+}
+
+# Arena challenge encounters sited in active battle zones rather than safe HQs (#273).
+ARENA_CHALLENGER_BY_ZONE = {
+    '401dxn': ('Mandalorian Arena Champion', 'g_mandalor03', 'g_mandalor01', 2400, 1450),
 }
 
 DEFAULT_BOSS = ('Apex Rancor Titan', 'g_rancor01', 'g_assaultdroid01', 1600, 900)

@@ -828,6 +828,28 @@ void applyItemCraftMeta(Item &item, const net::ItemCraftMeta &meta) {
         meta.setId);
 }
 
+std::string crossEpochCraftChassisResRef(std::string_view resref) {
+    static constexpr std::pair<const char *, const char *> kPairs[] {
+        {"g_w_vbroswrd01", "w_melee_10"},
+        {"g_a_class6001", "a_heavy_06"},
+        {"g_a_jedirobe01", "a_robe_05"},
+        {"g_w_blstrrfl001", "w_blaste_10"},
+        {"g_w_blstrpstl001", "w_blaste_05"},
+        {"g_i_implant101", "e_imp1_01"},
+        {"g_i_frarmbnds10", "a_band_c01"},
+    };
+    const std::string lower = boost::to_lower_copy(boost::trim_copy(std::string(resref)));
+    for (const auto &[k1, k2] : kPairs) {
+        if (lower == k1) {
+            return k2;
+        }
+        if (lower == k2) {
+            return k1;
+        }
+    }
+    return std::string();
+}
+
 CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed) {
     CharacterSheet sheet;
     sheet.creature = creature.id();

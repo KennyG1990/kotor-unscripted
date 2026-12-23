@@ -1,0 +1,109 @@
+{
+  "report": "Bugfix Wave 1 (#267, #272, #273, #274, #275) Verification & Test Reliability",
+  "date": "2026-12-23",
+  "branch": "gemini/bugfix-wave1",
+  "base_commit": "ac13292a3fc564d78971e4502ca0b8b1687fa43d",
+  "issues": {
+    "275": {
+      "title": "KotOR 2 worlds refuse characters who know a Wave 2 power, so they arrive at level 1",
+      "status": "verified_already_merged_on_main",
+      "landed_commit": "38d2f16",
+      "verification": [
+        "C++ GTest: K2Forms.kotor2_table_gets_wave2_rows_and_keeps_its_own_forms passed (0 ms)",
+        "Python pytest: tests/test_vault_import_refusal.py passed inside full pytest suite (4595 passed, 13 skipped, 0 failed)"
+      ]
+    },
+    "274": {
+      "title": "Forged K1 gadgets carry -2 to all saves from the band template",
+      "summary": "Replaced _basePropertyCount with saved _baseProperties snapshot on Item and stripped base properties matching isNegativeCraftProperty() when rebuilding crafted item properties, while preserving positive template bonuses, all custom properties, and full base restoration if craft metadata is cleared.",
+      "verification": [
+        "C++ GTest: CraftForgeTest.forged_item_strips_base_negative_properties_and_keeps_custom_and_positive passed (1 ms)",
+        "Live K1 hidden-game verification (tar_m02aa): forged K1 gadget g_i_frarmbnds10 with +4 all saves on WardBot; observed exact +4/+4/+4 net delta on both saves ({4,2,1} -> {8,6,5}) and check_saves"
+      ]
+    },
+    "272": {
+      "title": "Crafted gear on a K1 chassis can't be worn in K2 areas, so its wards stop protecting there",
+      "summary": "Added bidirectional crossEpochCraftChassisResRef() mapping across all 7 differing K1<->K2 CHASSIS_FRAMES pairs in coopprogress.cpp and wired hostSpawnGuest() to remap missing-template crafted items onto the target epoch's equivalent chassis (preserving wards, customProps, craftId, durability, setId, flags, name, makerMark; clearing incompatible model/texture overrides) while leaving uncrafted items unloaded and intact.",
+      "verification": [
+        "C++ GTest: CraftForgeTest.cross_epoch_craft_chassis_resref_lookup_is_bidirectional_and_selective passed (0 ms)",
+        "C++ GTest: CoopDedicatedSessionTest.cross_epoch_crafted_armor_remaps_with_wards_intact_on_spawn_and_return passed (26 ms)",
+        "Python pytest: tests/test_cross_epoch_crafted_gear.py passed (1:1 parity with CHASSIS_FRAMES)",
+        "Live Combined cluster ferry: forged K1 Mind Ward armor g_a_class6001 (cr_live_272) equipped on tar_m02aa (check_passes=['mind']), transferred to K2 901mal where host remapped and equipped it as a_heavy_06 in slot 1 with check_passes=['mind'], and returned to tar_m02aa with a_heavy_06 equipped in slot 1 via k2Merge and check_passes=['mind'] preserved"
+      ]
+    },
+    "273": {
+      "title": "Mandalorian Arena Champion never spawns: 402dxn is a safe HQ",
+      "summary": "Removed unreachable 402dxn HQ from BOSS_BY_ZONE, added ARENA_CHALLENGER_BY_ZONE in non-safe 401dxn (Mandalorian Battle Circle spawning Mandalorian Arena Champion with g_mandalor03 + g_mandalor01 add, plus WorldEventsMixin/CombatLoopMixin/interactions/mmo_raids trophy hooks), and guarded _tick_arena_challenge for lightweight CombatLoopMixin test doubles.",
+      "verification": [
+        "Python pytest: tests/test_mandalorian_arena_champion.py, tests/test_precision_check.py, tests/test_all_39_zones_integrity.py, tests/test_foe1_creature_traits.py, tests/test_society_sim.py all passed inside full pytest suite",
+        "Live K2 hidden-game verification (401dxn): booted Elder Dxun Zakkeg (id 340) alongside Mandalorian Battle Circle terminal; triggering spawned live Mandalorian Arena Champion (id 351, hp 7620) with chat banner and 1920x1080 capture verified"
+      ]
+    },
+    "267": {
+      "title": "Job board offers out-of-reach contracts to new players and shows zone ids in its rows",
+      "summary": "Gated StoryDirector.compose_offers_for_player() on zone_reachable(..., galaxy_mode) passing explicit zone_id rather than falling back to unreachable global PLANET_HUNTING_ZONE, filtered out-of-reach offers in _open_job_board_menu() when reachable offers exist (regenerating player-level offers if shared pool only held high-level targets, falling back to ', dangerous' warnings only if all zone offers exceed reach, with zero raw zone IDs).",
+      "verification": [
+        "Python pytest: tests/test_job_board_reachability.py and tests/test_leads.py passed",
+        "Live K1 hidden-game verification (tat_m17aa Lv3 Tessa): Job Board ModMenuScreen rendered 5 clean rows (Trial of Iron: Apex Pack on Tatooine, Slice Tatooine Relay Nodes, Repair: GNK Moisture Relay, New Murder Investigation, Refresh) with zero Dune Sea rows and zero raw zone IDs; 1920x1080 PNG verified visually"
+      ]
+    }
+  },
+  "test_reliability_fix": {
+    "file": "tests/test_perf_and_hardening.py",
+    "summary": "Replaced hardcoded now = 1234.0 with time.monotonic() in test_net4_shared_nat_draining_transfers_batch_drain_and_forged_nonce_dos_guard so ClusterUdpMux transfer-nonce TTL checks do not falsely fail within the first 20 minutes after an OS reboot."
+  },
+  "suites": {
+    "cpp_gtest_full": {
+      "ran": 4482,
+      "passed": 4469,
+      "skipped": 13,
+      "failed": 0,
+      "note": "13 standard Windows privilege/K2-table skips"
+    },
+    "cpp_gtest_wave1_targeted": {
+      "ran": 4,
+      "passed": 4,
+      "failed": 0
+    },
+    "python_pytest_full": {
+      "passed": 4595,
+      "skipped": 13,
+      "failed": 0,
+      "duration_sec": 732.6
+    },
+    "ruff_check": {
+      "select": "F821,F823,F811,F704,F706",
+      "target": "kotor_player2",
+      "passed": true
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0
+    },
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0
+    },
+    "live_wave1_visual_1080p": {
+      "bug_267_job_board_lv3": {
+        "width": 1920,
+        "height": 1080,
+        "bytes": 610990,
+        "mean_rgb": [13.2, 18.3, 32.0],
+        "visual_audit": "Centered Tatooine Job Board UI cleanly wrapped inside right description panel with zero right-border clipping, 5 reachable rows, zero Dune Sea or raw zone IDs."
+      },
+      "bug_273_dxun_arena_live": {
+        "width": 1920,
+        "height": 1080,
+        "bytes": 3392084,
+        "mean_rgb": [19.6, 27.6, 18.9],
+        "visual_audit": "Live 401dxn jungle/outpost render beside terminal & Battle Circle showing Server chat notice '[ARENA] DxunBot sounded the Battle Circle - Mandalorian Arena Champion steps out to fight!' and hostile minimap pip."
+      }
+    }
+  },
+  "orphan_engine_processes": 0
+}

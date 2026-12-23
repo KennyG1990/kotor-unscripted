@@ -63,6 +63,13 @@ class All39ZonesIntegrityTests(unittest.TestCase):
             self.assertIn(boss[1].lower(), pool, f'{zid} boss {boss[1]}')
             self.assertIn(boss[2].lower(), pool, f'{zid} add {boss[2]}')
 
+        for zid, arena in srv_mod.ARENA_CHALLENGER_BY_ZONE.items():
+            z = sandbox_mod.ZONE_BY_ID[zid]
+            self.assertFalse(z.is_safe_zone, f'{zid} arena challenge must not be in a safe zone')
+            pool = k2_utc if z.game_id == 'k2' else k1_utc
+            self.assertIn(arena[1].lower(), pool, f'{zid} arena {arena[1]}')
+            self.assertIn(arena[2].lower(), pool, f'{zid} arena add {arena[2]}')
+
         for zid, camps in srv_mod.CAMP_BLUEPRINTS_BY_ZONE.items():
             z = sandbox_mod.ZONE_BY_ID[zid]
             pool = k2_utc if z.game_id == 'k2' else k1_utc

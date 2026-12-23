@@ -169,6 +169,11 @@ class CombatLoopMixin:
                 managed_ids.add(self.boss['id'])
             if self.boss and self.boss.get('ward_guards'):
                 managed_ids.update(self.boss['ward_guards'])
+            ac_state = getattr(self, 'arena_challenge', None)
+            if isinstance(ac_state, dict):
+                if ac_state.get('id'):
+                    managed_ids.add(int(ac_state['id']))
+                managed_ids.update(int(aid) for aid in (ac_state.get('add_ids') or ()) if aid)
             if self.relic_rift and self.relic_rift.get('guards'):
                 managed_ids.update(self.relic_rift['guards'].keys())
             for tr in self.trials.values():
@@ -488,6 +493,9 @@ class CombatLoopMixin:
         self._tick_world_cues(now, clients)
         self._poll_force_combos(living_guests, by_id, now, guest_actions=guest_actions)
         self._tick_relic_rift(now, clients, by_id)
+        tick_arena = getattr(self, '_tick_arena_challenge', None)
+        if callable(tick_arena):
+            tick_arena(now, by_id, clients, living_guests)
         if self.flashpoint is not None:
             self.flashpoint.tick(by_id, clients, now)
 
