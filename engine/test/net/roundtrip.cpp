@@ -1376,17 +1376,25 @@ TEST(NetRoundTrip, guest_charge_pools_roundtrip_and_bounds) {
     g.currentHp = 12;
     // Without pools the record is unchanged: no tag 4.
     auto plain = encode(g);
-    g.chargePools = {GuestChargePool {"superiority", 4, 1, 0, 0}, GuestChargePool {"luck", 3, 3, 1, 2}};
+    g.chargePools = {
+        GuestChargePool {"superiority", 4, 1, 0, 0},
+        GuestChargePool {"luck", 3, 3, 1, 2},
+        GuestChargePool {"tech_points", 110, 102, 0, 110},
+    };
     auto bytes = encode(g);
     EXPECT_GT(bytes.size(), plain.size());
     GuestCharacter back;
     ASSERT_TRUE(decode(bytes, back));
-    ASSERT_EQ(2u, back.chargePools.size());
+    ASSERT_EQ(3u, back.chargePools.size());
     EXPECT_EQ("superiority", back.chargePools[0].id);
     EXPECT_EQ(4, back.chargePools[0].max);
     EXPECT_EQ(1, back.chargePools[0].current);
     EXPECT_EQ(0, back.chargePools[0].refill);
     EXPECT_EQ(2, back.chargePools[1].amount);
+    EXPECT_EQ("tech_points", back.chargePools[2].id);
+    EXPECT_EQ(110, back.chargePools[2].max);
+    EXPECT_EQ(102, back.chargePools[2].current);
+    EXPECT_EQ(110, back.chargePools[2].amount);
     EXPECT_EQ(bytes, encode(back));
     GuestCharacter none;
     ASSERT_TRUE(decode(plain, none));
@@ -1401,10 +1409,10 @@ TEST(NetRoundTrip, guest_charge_pools_roundtrip_and_bounds) {
     };
     EXPECT_TRUE(refused(GuestChargePool {"", 4, 1, 0, 0}));
     EXPECT_TRUE(refused(GuestChargePool {"x", 0, 0, 0, 0}));
-    EXPECT_TRUE(refused(GuestChargePool {"x", 100, 0, 0, 0}));
+    EXPECT_TRUE(refused(GuestChargePool {"x", static_cast<uint8_t>(kMaxGuestChargePoolValue + 1), 0, 0, 0}));
     EXPECT_TRUE(refused(GuestChargePool {"x", 4, 5, 0, 0}));
     EXPECT_TRUE(refused(GuestChargePool {"x", 4, 1, 2, 0}));
-    EXPECT_TRUE(refused(GuestChargePool {"x", 4, 1, 0, 100}));
+    EXPECT_TRUE(refused(GuestChargePool {"x", 4, 1, 0, static_cast<uint8_t>(kMaxGuestChargePoolValue + 1)}));
     EXPECT_TRUE(refused(GuestChargePool {std::string(33, 'a'), 4, 1, 0, 0}));
     // At most 16 pools are written.
     GuestCharacter many = g;
@@ -1866,5 +1874,91 @@ TEST(NetRoundTrip, character_sheet_align_boon_tag4_roundtrip_and_compat) {
         zeroTag4.push_back(0);
         zeroTag4.push_back(0);
         EXPECT_FALSE(decode(zeroTag4, back));
+    }
+}
+
+TEST(NetRoundTrip, characterSheetTechPointsTag5) {
+    auto makeSheet = []() {
+        CharacterSheet s;
+        s.creature = 91;
+        s.xp = 3600;
+        s.classes.push_back({1, 6});
+        s.baseHp = 54;
+        s.baseFp = 0;
+        s.equipment.push_back({7, 22, "g_i_frarmbnds10", {}});
+        return s;
+    };
+
+    {
+        CharacterSheet plain = makeSheet();
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(plain), back));
+        EXPECT_EQ(0u, back.techPointsCurrent);
+        EXPECT_EQ(0u, back.techPointsMax);
+    }
+
+    for (auto [cur, maxTp] : std::array<std::pair<uint8_t, uint8_t>, 5> {{{10, 12}, {0, 12}, {22, 22}, {102, 102}, {110, 110}}}) {
+        CharacterSheet s = makeSheet();
+        s.techPointsCurrent = cur;
+        s.techPointsMax = maxTp;
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(s), back));
+        EXPECT_EQ(cur, back.techPointsCurrent);
+        EXPECT_EQ(maxTp, back.techPointsMax);
+    }
+
+    {
+        CharacterSheet combined = makeSheet();
+        combined.equipment[0].craft.craftId = "gear1_jj";
+        combined.equipment[0].craft.durability = 100;
+        combined.originId = "soldier";
+        combined.originSkillMask = 0x18;
+        combined.destinyFlags = 0x05;
+        combined.destinySkillMask = 0x20;
+        combined.destinyAllSavesBonus = 2;
+        combined.alignBoonFlags = static_cast<uint8_t>(1u | (2u << 3));
+        combined.techPointsCurrent = 8;
+        combined.techPointsMax = 12;
+        CharacterSheet back;
+        ASSERT_TRUE(decode(encode(combined), back));
+        EXPECT_EQ("gear1_jj", back.equipment[0].craft.craftId);
+        EXPECT_EQ("soldier", back.originId);
+        EXPECT_EQ(0x05u, back.destinyFlags);
+        EXPECT_EQ(combined.alignBoonFlags, back.alignBoonFlags);
+        EXPECT_EQ(8u, back.techPointsCurrent);
+        EXPECT_EQ(12u, back.techPointsMax);
+    }
+
+    {
+        auto plainBytes = encode(makeSheet());
+        CharacterSheet s = makeSheet();
+        s.techPointsCurrent = 9;
+        s.techPointsMax = 12;
+        auto bytes = encode(s);
+        ASSERT_GT(bytes.size(), plainBytes.size());
+        CharacterSheet back;
+
+        auto truncated = bytes;
+        truncated.pop_back();
+        EXPECT_FALSE(decode(truncated, back));
+
+        auto dup = bytes;
+        dup.insert(dup.end(), bytes.begin() + static_cast<ptrdiff_t>(plainBytes.size()), bytes.end());
+        EXPECT_FALSE(decode(dup, back));
+
+        auto zeroMax = makeSheet();
+        zeroMax.techPointsCurrent = 1;
+        zeroMax.techPointsMax = 0;
+        EXPECT_FALSE(decode(encode(zeroMax), back));
+
+        auto overMax = makeSheet();
+        overMax.techPointsCurrent = 10;
+        overMax.techPointsMax = static_cast<uint8_t>(kMaxGuestChargePoolValue + 1);
+        EXPECT_FALSE(decode(encode(overMax), back));
+
+        auto overCap = makeSheet();
+        overCap.techPointsCurrent = 13;
+        overCap.techPointsMax = 12;
+        EXPECT_FALSE(decode(encode(overCap), back));
     }
 }

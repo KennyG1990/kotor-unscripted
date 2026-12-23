@@ -23,6 +23,8 @@
 #include "reone/game/d20/skills.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/object/item.h"
 #include "reone/resource/2da.h"
@@ -1107,9 +1109,22 @@ static void addProperties(ServicesView &services, const Item &item, DerivedPrope
             break;
         }
         case ItemProperty::ActivateItem: {
+            const int spellId = static_cast<int>(property.subtype);
             auto spell = services.game.spells.get(static_cast<SpellType>(property.subtype));
             if (spell && !spell->name.empty()) {
-                addPropertyLine(activateItem, spell->name);
+                if (tactical_abilities::isGadgetSpell(spellId)) {
+                    const int powerLevel = std::clamp<int>(
+                        property.paramValue,
+                        tactical_abilities::gadgetBasePowerLevel(spellId),
+                        9);
+                    const int tpCost = sw5e::powerCostPoints(powerLevel);
+                    addPropertyLine(
+                        activateItem,
+                        spell->name + " (Lv " + std::to_string(powerLevel) + ", " +
+                            std::to_string(tpCost) + " Tech Pts)");
+                } else {
+                    addPropertyLine(activateItem, spell->name);
+                }
             } else {
                 addPropertyLine(activateItem, propertyDetailLine(services, property));
             }

@@ -661,6 +661,21 @@ bool parseOriginSkillMask(std::string_view csv, uint8_t &outMask) {
     return true;
 }
 
+int techPointPoolMax(int characterLevel, int intModifier, bool isTechSpecialist) {
+    const int lvl = std::max(1, characterLevel);
+    const int rate = isTechSpecialist ? (2 * lvl) : lvl;
+    return std::max(1, rate + intModifier);
+}
+
+int gadgetKoltoMaxHeals(int intModifier) {
+    return std::max(2, 1 + std::max(0, intModifier));
+}
+
+float gadgetJumpJetDashMeters(int intModifier, int extraPowerLevels) {
+    return kGadgetJumpJetStepMeters * static_cast<float>(std::max(1, intModifier)) +
+           kGadgetJumpJetStepMeters * static_cast<float>(std::max(0, extraPowerLevels));
+}
+
 } // namespace sw5e
 
 } // namespace game

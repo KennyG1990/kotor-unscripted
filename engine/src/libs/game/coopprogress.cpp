@@ -237,6 +237,9 @@ CommandReject validateCoopLevelUp(Game &game, const Creature &companion, int hos
                                     classType == ClassType::JediConsular ||
                                     classType == ClassType::JediSentinel ||
                                     prestige::isPrestigeClass(classType);
+        if (jediOrPrestige && companion.isForceInsensitiveSpecies()) {
+            return CommandReject::ClassLocked;
+        }
         if (restrictJediMulticlass && jediOrPrestige && !before.hasFeat(FeatType::ForceSensitive)) {
             return CommandReject::ClassLocked;
         }
@@ -371,6 +374,7 @@ void applyCoopLevelUp(Game &game, Creature &companion, const CreatureAttributes 
     companion.addBaseForcePoints(clazz->forcePointsPerLevel());
     companion.syncSuperiorityPool();
     companion.syncAlignmentBoonAbilities();
+    companion.syncSpeciesTraitsState();
     companion.recalculateForcePoints();
 }
 
@@ -870,6 +874,16 @@ CharacterSheet coopCharacterSheet(const Creature &creature, bool levelUpAllowed)
     const uint8_t darkBoon = std::min<uint8_t>(static_cast<uint8_t>(creature.darkTier5Boon()), 5u);
     sheet.alignBoonFlags = static_cast<uint8_t>(lightBoon | (darkBoon << 3));
     sheet.alignMasterySpell = (darkBoon == 5u) ? creature.alignMasterySpell() : 0;
+    constexpr int kMaxWireTp = static_cast<int>(net::kMaxGuestChargePoolValue);
+    if (const auto *tp = creature.chargePool(sw5e::kTechPointsPoolId); tp && tp->max > 0) {
+        const int clampedMax = std::clamp(tp->max, 0, kMaxWireTp);
+        sheet.techPointsMax = static_cast<uint8_t>(clampedMax);
+        sheet.techPointsCurrent = static_cast<uint8_t>(std::clamp(tp->current, 0, clampedMax));
+    } else if (int maxTp = creature.techPointsMax(); maxTp > 0) {
+        const int clampedMax = std::clamp(maxTp, 0, kMaxWireTp);
+        sheet.techPointsMax = static_cast<uint8_t>(clampedMax);
+        sheet.techPointsCurrent = static_cast<uint8_t>(std::clamp(creature.techPointsCurrent(), 0, clampedMax));
+    }
     for (const auto &[slot, item] : creature.equipment()) {
         if (!item || slot < 0 || slot > 255 || sheet.equipment.size() >= kMaxSheetEquipment) {
             continue;
@@ -978,6 +992,16 @@ void applyCoopCharacterSheet(Game &game, Creature &creature, const CharacterShee
     }
     if (refreshed) {
         creature.refreshEquippedItems();
+    }
+    if (sheet.techPointsMax > 0) {
+        creature.setChargePoolSynced(
+            sw5e::kTechPointsPoolId,
+            sheet.techPointsCurrent,
+            sheet.techPointsMax,
+            sw5e::RestKind::Short,
+            sheet.techPointsMax);
+    } else {
+        creature.removeChargePool(sw5e::kTechPointsPoolId);
     }
 }
 

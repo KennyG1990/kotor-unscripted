@@ -236,8 +236,31 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
     }
 
     const int spellId = static_cast<int>(_spell->type);
+    const bool isSpecies = tactical_abilities::isSpeciesAbility(spellId);
+    const bool isGadget = tactical_abilities::isGadgetSpell(spellId);
+    if (isSpecies && !_game.speciesTraitsEnabled()) {
+        finish(caster);
+        return;
+    }
+    if (isGadget && !_cheat && caster.isTechImpairedSpecies()) {
+        _game.floatingText().addMessage(caster, "Tech-Impaired");
+        finish(caster);
+        return;
+    }
+    if (!_cheat && caster.isForceInsensitiveSpecies() &&
+        (tactical_abilities::isForcePowerSpell(_game, static_cast<uint32_t>(spellId)) ||
+         tactical_abilities::isAlignmentBoonAbility(spellId) ||
+         spellId == tactical_abilities::kDestinyChannelForce)) {
+        _game.floatingText().addMessage(caster, "Force-Insensitive");
+        finish(caster);
+        return;
+    }
     if (tactical_abilities::isCustomAbility(spellId) &&
         (!tactical_abilities::isNormalSpeedCustomAbility(spellId) || _instant)) {
+        if ((isGadget || isSpecies) && (caster.isDead() || caster.isDebilitated())) {
+            finish(caster);
+            return;
+        }
         if (!_empowerPrepared) {
             _empowerPrepared = true;
             const float baseRange = tactical_abilities::customAbilityCastRange(spellId, _spell->range);
@@ -246,7 +269,7 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
                 spellId == tactical_abilities::kShareLife ||
                 spellId == tactical_abilities::kAlignLayOnHands;
             const bool targetingSelf = _target && _target.get() == &caster && !selfAutoSelectsAlly;
-            _candidateEmpowerMask = paysForcePoints()
+            _candidateEmpowerMask = (!isGadget && !isSpecies && paysForcePoints())
                                         ? empower::filterQualifyingMask(
                                               caster.armedEmpowerMask(),
                                               *_spell,
@@ -278,8 +301,11 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         tactical_abilities::EmpowerCastContext empowerCtx;
         empowerCtx.appliedMask = _candidateEmpowerMask;
         empowerCtx.effectiveRange = _effectiveRange;
+        empowerCtx.castItem = _item ? _item->get() : nullptr;
         if (tactical_abilities::executeCustomAbility(_game, caster, _target, *_spell, _cheat, &empowerCtx).ok) {
-            if (tactical_abilities::isForce2Spell(spellId)) {
+            if (tactical_abilities::isForce2Spell(spellId) ||
+                spellId == tactical_abilities::kGadgetWireTow ||
+                spellId == tactical_abilities::kGadgetOverload) {
                 caster.recordForcePowerUsed(_spell->type);
             }
             if (!tactical_abilities::isDestinyAbility(spellId)) {
@@ -521,7 +547,9 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         hitvisuals::endCastHand(_castHand);
         releaseCastPose(caster);
         if (tactical_abilities::isCustomAbility(spellId)) {
-            tactical_abilities::executeCustomAbility(_game, caster, _target, *_spell, _cheat, nullptr);
+            tactical_abilities::EmpowerCastContext effectCtx;
+            effectCtx.castItem = _item ? _item->get() : nullptr;
+            tactical_abilities::executeCustomAbility(_game, caster, _target, *_spell, _cheat, &effectCtx);
             releaseConsumedItem();
             break;
         }

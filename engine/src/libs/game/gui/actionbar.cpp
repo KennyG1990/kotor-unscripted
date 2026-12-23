@@ -22,6 +22,7 @@
 #include "reone/game/d20/forcepowers.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/action/castspellatobject.h"
 #include "reone/game/action/trap.h"
@@ -213,10 +214,22 @@ static std::string getDescription(const ContextAction &action, const Creature &c
     if (action.item) {
         const std::string &name = action.item->localizedName();
         int stackSize = action.item->stackSize();
-        if (stackSize == 1) {
-            return name;
+        std::string label = stackSize == 1
+                                ? name
+                                : str(boost::format("%s (%d)") % name % stackSize);
+        if (action.spell && tactical_abilities::isGadgetSpell(static_cast<int>(action.spell->type))) {
+            int tpMax = creature.techPointsMax();
+            int tpCur = creature.techPointsCurrent();
+            if (tpMax <= 0) {
+                const int level = std::max(1, creature.attributes().getAggregateLevel());
+                const int intMod = creature.getEffectiveAbilityModifier(Ability::Intelligence);
+                const bool isTechSpec = creature.attributes().getClassLevel(ClassType::TechSpecialist) > 0;
+                tpMax = sw5e::techPointPoolMax(level, intMod, isTechSpec);
+                tpCur = tpMax;
+            }
+            label += " (" + std::to_string(tpCur) + "/" + std::to_string(tpMax) + " TP)";
         }
-        return str(boost::format("%s (%d)") % name % stackSize);
+        return label;
     }
 
     // A K2 Force form: marked while it is the active form.
@@ -245,6 +258,25 @@ static std::string getDescription(const ContextAction &action, const Creature &c
             return action.spell->name + " *";
         }
     }
+    if (action.spell) {
+        const int sid = static_cast<int>(action.spell->type);
+        if (sid == tactical_abilities::kSpeciesLeonineAgility) {
+            return action.spell->name + (creature.leonineAgilityReady() ? " *" : " (Stand still 3s)");
+        }
+        if (sid == tactical_abilities::kSpeciesAggressive) {
+            return action.spell->name + (creature.abilityCooldownRemaining(sid) <= 0.0f ? " *" : "");
+        }
+        if (sid == tactical_abilities::kSpeciesInkCloud) {
+            if (const auto *pool = creature.chargePool(sw5e::kSpeciesInkCloudPoolId)) {
+                return str(boost::format("%s (%d/%d)") % action.spell->name % pool->current % pool->max);
+            }
+        }
+        if (sid == tactical_abilities::kSpeciesFearsomeRoar) {
+            if (const auto *pool = creature.chargePool(sw5e::kSpeciesFearsomeRoarPoolId)) {
+                return str(boost::format("%s (%d/%d)") % action.spell->name % pool->current % pool->max);
+            }
+        }
+    }
     return action.spell->name;
 }
 
@@ -257,14 +289,17 @@ void ActionBar::update() {
     // host's player character holds: its usable items are the ones listed.
     const ItemAttributes *sharedAttrs = nullptr;
     if (auto *coop = _game.coop(); coop && coop->isClient()) {
-        if (auto holder = std::dynamic_pointer_cast<Creature>(_game.party().sharedInventoryReceiver(leader))) {
+        if (auto holder = std::dynamic_pointer_cast<Creature>(_game.party().sharedInventoryReceiver(leader));
+            holder && holder.get() != leader.get()) {
             sharedAttrs = &holder->itemAttributes();
         }
     }
     // Otherwise a companion the player controls has its own items and the
     // party's: K1 has one party inventory, held by the player character.
     auto usable = [&](ItemAttributes::Kind kind) {
-        return sharedAttrs ? sharedAttrs->spells(kind) : _game.party().usableItemSpells(*leader, kind);
+        return sharedAttrs
+                   ? ItemAttributes::merge(leader->itemAttributes().spells(kind), &sharedAttrs->spells(kind))
+                   : _game.party().usableItemSpells(*leader, kind);
     };
 
     for (size_t i = 0; i < _slots.size(); ++i) {

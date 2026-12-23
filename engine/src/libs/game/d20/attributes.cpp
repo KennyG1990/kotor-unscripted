@@ -178,7 +178,10 @@ int CreatureAttributes::getAggregateForceDie() const {
     return result;
 }
 
-int CreatureAttributes::getPermanentMaxHitPoints(int baseHitPoints) const {
+int CreatureAttributes::getPermanentMaxHitPoints(
+    int baseHitPoints,
+    int bonusConstitutionScore,
+    int bonusHitPointsPerLevel) const {
     const int level = getAggregateLevel();
     if (level <= 0) {
         return std::max(0, baseHitPoints);
@@ -199,11 +202,12 @@ int CreatureAttributes::getPermanentMaxHitPoints(int baseHitPoints) const {
         featHitPointsPerLevel += 2;
     }
 
+    const int conScore = getAbilityScore(Ability::Constitution) + bonusConstitutionScore;
+    const int conMod = conScore >= 10 ? (conScore - 10) / 2 : (conScore - 11) / 2;
     int result = std::max(
         level,
-        baseHitPoints +
-            getAbilityModifier(Ability::Constitution) * level);
-    result += featHitPointsPerLevel * level;
+        baseHitPoints + conMod * level);
+    result += (featHitPointsPerLevel + bonusHitPointsPerLevel) * level;
     if (hasFeat(FeatType::WarVeteran)) {
         result += 25;
     }

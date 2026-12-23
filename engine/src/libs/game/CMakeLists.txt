@@ -516,6 +516,7 @@ set(GAME_SOURCES
     ${GAME_SOURCE_DIR}/d20/skills.cpp
     ${GAME_SOURCE_DIR}/d20/spells.cpp
     ${GAME_SOURCE_DIR}/d20/gearcheck.cpp
+    ${GAME_SOURCE_DIR}/d20/speciestraits.cpp
     ${GAME_SOURCE_DIR}/d20/sw5erules.cpp
     ${GAME_SOURCE_DIR}/d20/crowdcontrol.cpp
     ${GAME_SOURCE_DIR}/d20/tacticalabilities.cpp

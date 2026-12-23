@@ -826,6 +826,10 @@ public:
     /** ALIGN-1: Host-toggled SW5e Force Alignment Benevolence & Corruption boons. */
     bool alignmentBoonsEnabled() const { return _alignmentBoonsEnabled; }
     void setAlignmentBoonsEnabled(bool enabled) { _alignmentBoonsEnabled = enabled; }
+
+    /** RACE-5: Host-toggled SW5e playable species gameplay traits. */
+    bool speciesTraitsEnabled() const { return _speciesTraitsEnabled; }
+    void setSpeciesTraitsEnabled(bool enabled) { _speciesTraitsEnabled = enabled; }
     /** A text popup the player confirms (DisplayMessageBox). */
     void showMessageBox(const std::string &text);
     /** The dialog started most recently, "" before any (GetLastConversation). */
@@ -1647,6 +1651,7 @@ private:
     std::unique_ptr<ConfirmPopup> _confirmPopup;
     bool _tutorialWindowsEnabled {true};
     bool _alignmentBoonsEnabled {false};
+    bool _speciesTraitsEnabled {false};
     std::string _lastConversation;
     // Fork addition: the conversation driven from outside, the node it is on (or ended on), and how many were opened.
     OutsideDialog _outsideDialog;

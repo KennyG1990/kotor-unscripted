@@ -171,6 +171,7 @@ public:
     ACBonus acBonusType() const { return _acBonusType; }
     std::optional<SpellType> activateSpell() const { return _activateSpell; }
     int activateSpellCost() const { return _activateSpellCost; }
+    int activateGadgetPowerLevel() const { return _activateGadgetPowerLevel; }
     const std::vector<PropertyEntry> &properties() const { return _properties; }
 
     /** Whether a property applies now: a base property, or one whose upgrade is installed. */
@@ -316,7 +317,10 @@ private:
     ACBonus _acBonusType {ACBonus::Invalid};
 
     std::optional<SpellType> _activateSpell;
+    std::optional<SpellType> _baseActivateSpell;
     int _activateSpellCost {0};
+    int _baseActivateSpellCost {0};
+    int _activateGadgetPowerLevel {0};
     int _disguiseAppearance {-1};
     std::vector<PropertyEntry> _properties;
     size_t _basePropertyCount {0};

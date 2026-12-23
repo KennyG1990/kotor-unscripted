@@ -107,7 +107,19 @@ bool resolveItemById(Game &game, const Creature &actor, uint32_t itemId, bool sh
     }
     auto holds = [&item](const Object &owner) {
         const auto &items = owner.items();
-        return std::find(items.begin(), items.end(), item) != items.end();
+        if (std::find(items.begin(), items.end(), item) != items.end()) {
+            return true;
+        }
+        if (const auto *creature = dynamic_cast<const Creature *>(&owner)) {
+            for (const auto &[slot, eq] : creature->equipment()) {
+                if (eq == item &&
+                    slot != InventorySlots::rightWeapon2 &&
+                    slot != InventorySlots::leftWeapon2) {
+                    return true;
+                }
+            }
+        }
+        return false;
     };
     auto owner = game.party().actualPlayer();
     if (!holds(actor) && !(shared && owner && holds(*owner))) {
@@ -128,6 +140,13 @@ bool resolveItemSpell(const Creature &actor, const std::string &which,
     if (it != healing.end()) {
         item = it->first;
         spell = it->second;
+        return true;
+    }
+    const auto &defensive = actor.itemAttributes().defensiveSpells();
+    auto dt = findItemSpell(defensive, which);
+    if (dt != defensive.end()) {
+        item = dt->first;
+        spell = dt->second;
         return true;
     }
     const auto &attacking = actor.itemAttributes().attackingSpells();

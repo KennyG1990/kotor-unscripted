@@ -19,6 +19,7 @@
 
 #include "reone/audio/di/services.h"
 #include "reone/audio/mixer.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/game.h"
 #include "reone/game/twodautil.h"
@@ -154,6 +155,8 @@ void Item::deserializeProperties(const resource::Gff &gff) {
 
         _properties.push_back(entry);
     }
+    _baseActivateSpell = _activateSpell;
+    _baseActivateSpellCost = _activateSpellCost;
 }
 
 void Item::deserializeBase(const resource::Gff &gff) {
@@ -334,6 +337,10 @@ void Item::clone(const Item &from) {
     _acBonusType = from._acBonusType;
 
     _activateSpell = from._activateSpell;
+    _baseActivateSpell = from._baseActivateSpell;
+    _activateSpellCost = from._activateSpellCost;
+    _baseActivateSpellCost = from._baseActivateSpellCost;
+    _activateGadgetPowerLevel = from._activateGadgetPowerLevel;
     _disguiseAppearance = from._disguiseAppearance;
     _properties = from._properties;
     _basePropertyCount = from._basePropertyCount;
@@ -534,6 +541,9 @@ void Item::rebuildActiveProperties() {
         _basePropertyCount = _properties.size();
     }
     _properties.resize(_basePropertyCount);
+    _activateSpell = _baseActivateSpell;
+    _activateSpellCost = _baseActivateSpellCost;
+    _activateGadgetPowerLevel = 0;
     const bool attenuated = isAttenuated();
     const bool suppressUnarmoured = isUnarmouredOnly() && _unarmouredSuppressed;
     for (const auto &entry : _customProperties) {
@@ -541,6 +551,19 @@ void Item::rebuildActiveProperties() {
             continue;
         }
         if (!attenuated || isNegativeCraftProperty(entry)) {
+            if (static_cast<ItemProperty>(entry.propertyName) == ItemProperty::ActivateItem) {
+                const int spellId = static_cast<int>(entry.subtype);
+                _activateSpell = static_cast<SpellType>(entry.subtype);
+                _activateSpellCost = (entry.costTable == 3 && entry.costValue == 1) ? 1 : 0;
+                if (tactical_abilities::isGadgetSpell(spellId)) {
+                    _activateGadgetPowerLevel = std::clamp<int>(
+                        entry.paramValue,
+                        tactical_abilities::gadgetBasePowerLevel(spellId),
+                        9);
+                } else {
+                    _activateGadgetPowerLevel = 0;
+                }
+            }
             _properties.push_back(entry);
         }
     }

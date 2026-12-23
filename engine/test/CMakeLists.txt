@@ -88,6 +88,7 @@ set(TESTS_SOURCES
     ${TESTS_SOURCE_DIR}/game/determinism.cpp
     ${TESTS_SOURCE_DIR}/game/d20/spells.cpp
     ${TESTS_SOURCE_DIR}/game/d20/gearcheck.cpp
+    ${TESTS_SOURCE_DIR}/game/d20/speciestraits.cpp
     ${TESTS_SOURCE_DIR}/game/d20/sw5erules.cpp
     ${TESTS_SOURCE_DIR}/game/c01rules.cpp
     ${TESTS_SOURCE_DIR}/game/conversation.cpp

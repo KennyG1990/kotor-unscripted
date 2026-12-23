@@ -329,6 +329,7 @@ void CoopSession::clientHandleInventory(const SharedInventory &inventory) {
             }
             if (itemCraftMetaFromItem(*local) != entry.craft) {
                 applyItemCraftMeta(*local, entry.craft);
+                player->refreshItemAttributes();
             }
         }
     }
@@ -358,7 +359,34 @@ void CoopSession::clientHandleBark(const Bark &bark) {
 
 uint32_t CoopSession::clientHostItemId(uint32_t localItemId) const {
     auto it = _invLocal.find(localItemId);
-    return it != _invLocal.end() ? it->second : 0;
+    if (it != _invLocal.end()) {
+        return it->second;
+    }
+    auto scanEquipped = [&](const std::shared_ptr<Creature> &creature) -> uint32_t {
+        if (!creature) {
+            return 0;
+        }
+        for (const auto &[slot, eq] : creature->equipment()) {
+            if (slot == InventorySlots::rightWeapon2 || slot == InventorySlots::leftWeapon2) {
+                continue;
+            }
+            if (eq && eq->id() == localItemId) {
+                auto hostIt = _equipHostIds.find(slot);
+                if (hostIt != _equipHostIds.end()) {
+                    return hostIt->second;
+                }
+            }
+        }
+        return 0;
+    };
+    if (uint32_t controlled = controlledHostId(); controlled != 0) {
+        if (auto controlledCreature = std::dynamic_pointer_cast<Creature>(localObjectForHost(controlled))) {
+            if (uint32_t found = scanEquipped(controlledCreature)) {
+                return found;
+            }
+        }
+    }
+    return scanEquipped(_game.party().getLeader());
 }
 
 bool CoopSession::clientUseItem(const std::shared_ptr<Item> &localItem, uint32_t targetHostId) {

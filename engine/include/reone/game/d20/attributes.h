@@ -82,7 +82,10 @@ public:
     int getAggregateForceDie() const;
 
     /** Derive permanent runtime vitality from a serialized base maximum. */
-    int getPermanentMaxHitPoints(int baseHitPoints) const;
+    int getPermanentMaxHitPoints(
+        int baseHitPoints,
+        int bonusConstitutionScore = 0,
+        int bonusHitPointsPerLevel = 0) const;
 
     ClassType getEffectiveClass() const;
     int getClassLevel(ClassType clazz) const;

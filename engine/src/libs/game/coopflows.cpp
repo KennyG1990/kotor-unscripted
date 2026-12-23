@@ -1211,7 +1211,8 @@ std::string CoopSession::hostSessionFlagsPayload() const {
     return std::string("noPause=") + (pauseDisabled() ? "1" : "0") +
            "|noStory=" + (sandboxNoStory() ? "1" : "0") +
            "|dedicated=" + (_config.dedicated ? "1" : "0") +
-           "|alignBoons=" + (_game.alignmentBoonsEnabled() ? "1" : "0");
+           "|alignBoons=" + (_game.alignmentBoonsEnabled() ? "1" : "0") +
+           "|speciesTraits=" + (_game.speciesTraitsEnabled() ? "1" : "0");
 }
 
 void CoopSession::clientHandleSessionFlags(const std::string &payload) {
@@ -1231,6 +1232,20 @@ void CoopSession::clientHandleSessionFlags(const std::string &payload) {
                 controlled && controlled.get() != leader.get()) {
                 controlled->syncAlignmentBoonAbilities();
                 controlled->recalculateForcePoints();
+            }
+        }
+    }
+    const bool nextSpeciesTraits = payload.find("speciesTraits=1") != std::string::npos;
+    if (_game.speciesTraitsEnabled() != nextSpeciesTraits) {
+        _game.setSpeciesTraitsEnabled(nextSpeciesTraits);
+        auto leader = _game.party().getLeader();
+        if (leader) {
+            leader->syncSpeciesTraitsState();
+        }
+        if (uint32_t ctrlHost = controlledHostId()) {
+            if (auto controlled = std::dynamic_pointer_cast<Creature>(localObjectForHost(ctrlHost));
+                controlled && controlled.get() != leader.get()) {
+                controlled->syncSpeciesTraitsState();
             }
         }
     }

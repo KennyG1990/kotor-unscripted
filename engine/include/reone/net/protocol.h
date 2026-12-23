@@ -787,6 +787,8 @@ struct CharacterSheet {
     uint8_t destinyAllSavesBonus {0}; // tag 3 (PROG-2): all-saves permanent bonus (0..5)
     uint8_t alignBoonFlags {0};       // tag 4 (ALIGN-1): bits 0..2 LightTier5Boon (0..3), bits 3..5 DarkTier5Boon (0..5)
     uint16_t alignMasterySpell {0};   // tag 4 (ALIGN-1): PowerMastery spell id (valid when DarkTier5Boon == 5)
+    uint8_t techPointsCurrent {0};    // tag 5 (GEAR-1): current Tech Points (0..kMaxGuestChargePoolValue)
+    uint8_t techPointsMax {0};        // tag 5 (GEAR-1): max Tech Points (0..kMaxGuestChargePoolValue; 0 when no pool)
 };
 
 /** A guest's item: slot is an equipment slot, or kGuestInventory for the bag. */
@@ -816,6 +818,7 @@ struct GuestChargePool {
 };
 
 constexpr size_t kMaxGuestChargePools = 16;
+constexpr uint8_t kMaxGuestChargePoolValue = 200;
 
 struct GuestCharacter {
     std::string name;

@@ -45,6 +45,7 @@
 #include "../d20/attributes.h"
 #include "../d20/empower.h"
 #include "../d20/itemattributes.h"
+#include "../d20/speciestraits.h"
 #include "../d20/sw5erules.h"
 #include "../d20/tacticalabilities.h"
 #include "../object.h"
@@ -928,6 +929,7 @@ public:
     int restCount(sw5e::RestKind kind) const { return kind == sw5e::RestKind::Short ? _shortRests : _longRests; }
     bool hostileWithin(float meters) const;
     void setChargePool(const std::string &id, int max, sw5e::RestKind refill, int refillAmount);
+    void setChargePoolSynced(const std::string &id, int current, int max, sw5e::RestKind refill, int refillAmount);
 
     /** COMBAT-3: Superiority pool sync, save DCs, armed maneuvers, and reactions. */
     void syncSuperiorityPool();
@@ -1008,6 +1010,30 @@ public:
     bool canUseFoeSlayer() const;
     int tryConsumeFoeSlayerBonus() const;
     void syncProg1Pools();
+
+    /** GEAR-1: Tech Gadget Framework state, Tech Point pool, Kolto Dispenser zone & Target Lock. */
+    struct KoltoDispenserZone {
+        bool active {false};
+        glm::vec3 center {0.0f};
+        float remainingSeconds {0.0f};
+        float pulseTimer {0.0f};
+        int healsRemaining {0};
+        int diceCount {1};
+    };
+    void refreshItemAttributes();
+    bool hasAnyGadgetItem() const;
+    void syncTechPointsPool(bool createIfMissing = false);
+    int techPointsCurrent() const;
+    int techPointsMax() const;
+    void startKoltoDispenserZone(const glm::vec3 &center, float durationSec, int maxHeals, int diceCount);
+    void clearKoltoDispenserZone();
+    const KoltoDispenserZone &koltoDispenserZone() const { return _koltoDispenser; }
+    KoltoDispenserZone &koltoDispenserZone() { return _koltoDispenser; }
+    void setTargetLock(uint32_t targetId, float durationSec);
+    void clearTargetLock();
+    uint32_t targetLockTargetId() const { return _targetLockTargetId; }
+    float targetLockSeconds() const { return _targetLockSeconds; }
+    bool hasTargetLockOn(const Object &target) const;
     void resetProg1State();
 
     /** COMBAT-6: Weapon-Focus timed riders & Class Improvements (Steady Aim, Channel, Second Wind). */
@@ -1171,6 +1197,19 @@ public:
     void setSpeciesLook(const SpeciesLook &look);
     void clearSpeciesLook();
     void refreshSpeciesAndDarkSideVisuals();
+
+    /** RACE-5: SW5e playable species gameplay traits (active only when `Game::speciesTraitsEnabled()`). */
+    const SpeciesTraitsSpec *activeSpeciesTraits() const;
+    bool isForceInsensitiveSpecies() const;
+    bool isTechImpairedSpecies() const;
+    void syncSpeciesTraitsState();
+    void syncSpeciesPools();
+    uint8_t speciesHumanSkillMask() const { return _speciesHumanSkillMask; }
+    void setSpeciesHumanSkillMask(uint8_t skillMask);
+    bool leonineAgilityReady() const { return _leonineReady; }
+    void consumeLeonineAgility();
+    bool surpriseAttackAvailable() const;
+    bool consumeSurpriseAttack() const;
 
     /** ORIGIN-1 / RACE-5: SW5e background & species skill proficiencies (non-stacking bitmasks over SkillType 0..7). */
     const std::string &originId() const { return _originId; }
@@ -1884,6 +1923,17 @@ private:
     std::string _preDeathName;
     bool _practiceActor {false};
     CombatStats _combatStats;
+    KoltoDispenserZone _koltoDispenser;
+    uint32_t _targetLockTargetId {0};
+    float _targetLockSeconds {0.0f};
+    uint8_t _speciesHumanSkillMask {0};
+    bool _cheatDeathUsedThisLongRest {false};
+    bool _leonineGranted {false};
+    bool _leonineReady {false};
+    bool _leoninePosInit {false};
+    float _leonineStillSeconds {0.0f};
+    glm::vec3 _leonineLastPos {0.0f};
+    mutable bool _surpriseAttackUsedThisCombat {false};
 
     // END Animation
 

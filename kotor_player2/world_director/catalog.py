@@ -78,6 +78,9 @@ TECH_PRIMER_SPELLS = {
     95: ('Ion Grenade', 'shock'),
     313: ('Distracting Blow', 'stagger'),
     314: ('Trip Attack', 'stagger'),
+    349: ('Wire Tow', 'stagger'),
+    350: ('Overload', 'stagger'),
+    353: ('Carbonite Projector', 'freeze'),
 }
 
 TECH_DETONATOR_SPELLS = {

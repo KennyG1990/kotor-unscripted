@@ -12,12 +12,15 @@
 
 #include "../fixtures/engine.h"
 
+#include "reone/game/action/castspellatobject.h"
 #include "reone/game/action/equipitem.h"
 #include "reone/game/attack.h"
+#include "reone/game/companionbrain.h"
 #include "reone/game/coopprogress.h"
 #include "reone/game/d20/k2feats.h"
 #include "reone/game/d20/skill.h"
 #include "reone/game/d20/sw5erules.h"
+#include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/damageresistance.h"
 #include "reone/game/effect/forceresistanceincrease.h"
 #include "reone/game/effect/immunity.h"
@@ -30,9 +33,12 @@
 #include "reone/game/object/item.h"
 #include "reone/game/object/placeable.h"
 #include "reone/game/object/store.h"
+#include "reone/game/party.h"
+#include "reone/game/reputes.h"
 #include "reone/game/storesession.h"
 #include "reone/resource/2da.h"
 #include "reone/resource/gff.h"
+#include "reone/resource/k2merge.h"
 
 using namespace reone;
 using namespace reone::game;
@@ -958,4 +964,147 @@ TEST_F(CraftForgeTest, gear3_remaining_ownership_transfers_clear_attunement_whil
     EXPECT_TRUE(sold->requiresAttunement());
     EXPECT_FALSE(sold->isAttuned());
     EXPECT_TRUE(sold->isAttenuated());
+}
+
+TEST_F(CraftForgeTest, gear1_item_properties_attenuation_clone_description_attributes_and_companionbrain) {
+    // 1. Register standalone own spells + forearm-band baseitem (row 9 -> 0x00180 leftArm|rightArm).
+    std::vector<std::string> spellCols {
+        "label", "name", "spelldesc", "iconresref", "usertype", "category",
+        "forcepoints", "pips", "prerequisites", "hostilesetting", "range", "conjtime", "casttime",
+        "goodevil", "itemtargeting"};
+    std::vector<TwoDA::Row> spellRows;
+    for (int i = 0; i < 60; ++i) {
+        spellRows.push_back(TwoDA::newRow(std::to_string(i), std::vector<std::string>(spellCols.size(), "0")));
+    }
+    appendOwnSpellRows(spellCols, spellRows);
+    auto spells2da = std::make_shared<TwoDA>(spellCols, std::move(spellRows));
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("spells"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(spells2da));
+
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("baseitems"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(makeCraftTable(
+            {"equipableslots", "itemclass", "stacking", "weapontype", "rangedweapon", "modeltype",
+             "baseac", "dexbonus", "ac_enchant", "numdice", "dietoroll", "damageflags", "critthreat", "crithitmult", "reqfeat0"},
+            {{"0x00010", "w_vbro", "1", "1", "0", "0", "", "", "-1", "1", "10", "8", "2", "2", ""},
+             {"0x00002", "a_class6", "1", "", "", "1", "6", "2", "2", "", "", "", "", "", ""},
+             {"0x00200", "i_implant", "1", "", "", "0", "", "", "0", "", "", "", "", "", "15"},
+             {"0x00002", "a_robes", "1", "", "", "0", "1", "8", "2", "", "", "", "", "", ""},
+             {"0x00200", "i_imp_noac", "1", "", "", "0", "", "", "", "", "", "", "", "", "15"},
+             {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+             {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+             {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+             {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "-1", "2", "8", "128", "2", "2", ""},
+             {"0x00180", "a_band", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""}})));
+
+    std::map<int, std::shared_ptr<Spell>> spellObjs;
+    for (int sid = tactical_abilities::kFirstGadgetSpell; sid <= tactical_abilities::kLastPhase1GadgetSpell; ++sid) {
+        ASSERT_LT(sid, spells2da->getRowCount());
+        const uint32_t cat = static_cast<uint32_t>(std::strtoul(spells2da->getString(sid, "category").c_str(), nullptr, 0));
+        const bool hostile = spells2da->getInt(sid, "hostilesetting", 0) != 0;
+        const std::string label = spells2da->getString(sid, "label");
+        const uint32_t itemTgt = static_cast<uint32_t>(spells2da->getInt(sid, "itemtargeting", 0));
+
+        // Companion brain classifier must completely ignore every Phase 1 gadget row without touching companionbrain.cpp.
+        EXPECT_FALSE(companion::classifySpell(cat, hostile, true).has_value()) << "row=" << sid << " label=" << label;
+        EXPECT_FALSE(companion::describeSpell(cat, hostile, true, label, itemTgt, 1).role.has_value())
+            << "row=" << sid << " label=" << label;
+
+        auto sp = std::make_shared<Spell>();
+        sp->type = static_cast<SpellType>(sid);
+        sp->name = tactical_abilities::abilityName(sid);
+        sp->label = label;
+        sp->userType = spells2da->getInt(sid, "usertype", 6);
+        sp->category = cat;
+        sp->hostile = hostile;
+        sp->itemTargeting = itemTgt;
+        sp->range = 20.0f;
+        spellObjs[sid] = sp;
+        ON_CALL(_engine.gameModule().spells(), get(static_cast<SpellType>(sid))).WillByDefault(Return(sp));
+    }
+
+    auto makeGadget = [&](const std::string &cid, const std::string &name, int rowId, int powerLvl, uint8_t flags = Item::kCraftFlagMasterwork, uint8_t dur = 100) {
+        auto item = makeBaseItem(9, cid);
+        Item::PropertyEntry act;
+        act.chanceAppear = 100;
+        act.propertyName = static_cast<uint16_t>(ItemProperty::ActivateItem);
+        act.subtype = static_cast<uint16_t>(rowId);
+        act.costTable = 3;
+        act.costValue = 13; // Unlimited_Use -> _activateSpellCost == 0
+        act.paramTable = 0;
+        act.paramValue = static_cast<uint8_t>(powerLvl);
+        item->setCraftMetadata(cid, name, "Forged by Vex", flags, dur, {act});
+        return item;
+    };
+
+    // 2. RebuildActiveProperties clamping, Unlimited_Use cost=0, description text, clone(), attenuation & meta round-trip.
+    auto kolto = makeGadget("g1_kolto", "Kolto Injector", tactical_abilities::kGadgetKoltoDispenser, 5);
+    ASSERT_TRUE(kolto->activateSpell().has_value());
+    EXPECT_EQ(static_cast<SpellType>(tactical_abilities::kGadgetKoltoDispenser), *kolto->activateSpell());
+    EXPECT_EQ(0, kolto->activateSpellCost());
+    EXPECT_EQ(5, kolto->activateGadgetPowerLevel());
+
+    const std::string desc = joinItemDescriptionLines(buildItemDescriptionLines(*kolto, _engine.services()));
+    EXPECT_NE(std::string::npos, desc.find("Kolto Dispenser (Lv 5, 6 Tech Pts)")) << desc;
+
+    // Clamping lower bound (< base level 2) & upper bound (> 9).
+    auto lowWire = makeGadget("g1_wire_low", "Wire Low", tactical_abilities::kGadgetWireTow, 1);
+    EXPECT_EQ(2, lowWire->activateGadgetPowerLevel());
+    auto highOverload = makeGadget("g1_ov_high", "Overload Max", tactical_abilities::kGadgetOverload, 15);
+    EXPECT_EQ(9, highOverload->activateGadgetPowerLevel());
+
+    auto cloned = _game->newItem();
+    cloned->clone(*kolto);
+    EXPECT_EQ(kolto->activateSpell(), cloned->activateSpell());
+    EXPECT_EQ(0, cloned->activateSpellCost());
+    EXPECT_EQ(5, cloned->activateGadgetPowerLevel());
+
+    const auto meta = itemCraftMetaFromItem(*kolto);
+    auto reconstructed = makeBaseItem(9, "g1_reconstructed");
+    applyItemCraftMeta(*reconstructed, meta);
+    EXPECT_EQ(kolto->activateSpell(), reconstructed->activateSpell());
+    EXPECT_EQ(5, reconstructed->activateGadgetPowerLevel());
+
+    // Attenuation (< 20 durability OR unkeyed RequiresAttunement) disables activation, repair/attune restores it.
+    auto keyedJump = makeGadget(
+        "g1_jump_key",
+        "Keyed Jump Jet",
+        tactical_abilities::kGadgetJumpJet,
+        4,
+        Item::kCraftFlagMasterwork | Item::kCraftFlagRequiresAttunement,
+        100);
+    EXPECT_FALSE(keyedJump->activateSpell().has_value());
+    EXPECT_EQ(0, keyedJump->activateGadgetPowerLevel());
+    keyedJump->setCraftAttuned(true);
+    EXPECT_TRUE(keyedJump->activateSpell().has_value());
+    EXPECT_EQ(4, keyedJump->activateGadgetPowerLevel());
+    keyedJump->setCraftDurability(12);
+    EXPECT_FALSE(keyedJump->activateSpell().has_value());
+    keyedJump->setCraftDurability(100);
+    EXPECT_TRUE(keyedJump->activateSpell().has_value());
+    EXPECT_EQ(4, keyedJump->activateGadgetPowerLevel());
+
+    // 3. ItemAttributes classification: Kolto -> Healing (slot 1), Jump Jet -> Defensive (slot 2), Hostiles -> Attacking (target menu)
+    // across both bag items AND equipped leftArm/rightArm wrist gadgets.
+    auto wearer = addCreature();
+    auto jump = makeGadget("g1_jump", "Jump Jet Wrist", tactical_abilities::kGadgetJumpJet, 3);
+    auto overload = makeGadget("g1_ov", "Overload Wrist", tactical_abilities::kGadgetOverload, 2);
+
+    wearer->addItem(kolto);
+    EXPECT_EQ(1u, wearer->itemAttributes().healingSpells().size());
+    EXPECT_TRUE(wearer->itemAttributes().defensiveSpells().empty());
+
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftArm, jump));
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightArm, overload));
+    EXPECT_EQ(1u, wearer->itemAttributes().healingSpells().size());
+    EXPECT_EQ(1u, wearer->itemAttributes().defensiveSpells().size());
+    EXPECT_EQ(1u, wearer->itemAttributes().attackingSpells().size());
+    EXPECT_TRUE(wearer->hasAnyGadgetItem());
+
+    auto removedJump = wearer->takeEquippedItem(jump);
+    ASSERT_TRUE(removedJump);
+    EXPECT_TRUE(wearer->itemAttributes().defensiveSpells().empty());
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(1u, wearer->itemAttributes().attackingSpells().size());
 }

@@ -484,6 +484,43 @@ constexpr char kAlignInvincibilityPoolId[] = "align_invincibility";
 constexpr char kAlignLayOnHandsPoolId[] = "align_lay_on_hands";
 constexpr char kAlignRecoveryPoolId[] = "align_recovery";
 
+/**
+ * GEAR-1: Tech Gadget Framework constants and Tech Point rules.
+ */
+constexpr char kTechPointsPoolId[] = "tech_points";
+constexpr float kGadgetOverloadRadiusMeters = 4.5f;
+constexpr float kGadgetOverloadPushMeters = 3.0f;
+constexpr float kGadgetWireTowMaxRangeMeters = 18.0f;
+constexpr float kGadgetWireTowMaxPullMeters = 7.5f;
+constexpr float kGadgetKoltoRadiusMeters = 1.5f;
+constexpr float kGadgetKoltoDurationSeconds = 30.0f;
+constexpr float kGadgetKoltoPulseIntervalSeconds = kRoundSeconds;
+constexpr float kGadgetTargetLockMaxRangeMeters = 28.0f;
+constexpr float kGadgetTargetLockDurationSeconds = 1800.0f;
+constexpr float kGadgetJumpJetStepMeters = 1.5f;
+
+int techPointPoolMax(int characterLevel, int intModifier, bool isTechSpecialist);
+int gadgetKoltoMaxHeals(int intModifier);
+float gadgetJumpJetDashMeters(int intModifier, int extraPowerLevels);
+
+/**
+ * RACE-5: SW5e Species Gameplay Trait pool IDs and timing/range constants.
+ */
+constexpr char kSpeciesSecondHeartPoolId[] = "species_second_heart";
+constexpr char kSpeciesHitDicePoolId[] = "species_hit_dice";
+constexpr char kSpeciesSavingFacePoolId[] = "species_saving_face";
+constexpr char kSpeciesDefiantPoolId[] = "species_defiant";
+constexpr char kSpeciesInkCloudPoolId[] = "species_ink_cloud";
+constexpr char kSpeciesFearsomeRoarPoolId[] = "species_fearsome_roar";
+
+constexpr float kSpeciesRangeMeters = 9.0f;
+constexpr float kSpeciesInkCloudRangeMeters = 3.0f;
+constexpr float kSpeciesInkCloudDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kSpeciesFearsomeRoarDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kSpeciesBoostSpeedDurationSeconds = kRoundSeconds;              // 3.0f
+constexpr int kSpeciesMaxHitDice = 20;
+constexpr int kSpeciesSavingFaceCap = 5;
+
 } // namespace sw5e
 
 } // namespace game

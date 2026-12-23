@@ -21,6 +21,7 @@
 
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 
@@ -661,8 +662,36 @@ static void computeWeaponDamage(
         }
     }
 
+    if (result == AttackResultType::CriticalHit &&
+        !weapon.isRanged() &&
+        !hasActiveItemProperty(weapon, ItemProperty::NoDamage) &&
+        weapon.dieToRoll() > 0) {
+        if (const auto *traits = attacker.activeSpeciesTraits(); traits && traits->hasSavageAttacks) {
+            const int savageExtra = rollDamageDiceForDifficulty(
+                attacker, target, 1, weapon.dieToRoll(), minPerDie, nullptr);
+            amount += savageExtra;
+            if (diceLogOut) {
+                if (!diceLogOut->empty()) {
+                    *diceLogOut += "; ";
+                }
+                *diceLogOut += "Savage Attacks: +1d" + std::to_string(weapon.dieToRoll()) +
+                               " (+" + std::to_string(savageExtra) + ")";
+            }
+        }
+    }
+
     DamageType type = getPrimaryDamageType(weapon.damageFlags());
     damage.add(weaponBaseDamage(amount, hasActiveItemProperty(weapon, ItemProperty::NoDamage)), type);
+    if (attacker.hasTargetLockOn(target)) {
+        const int tlExtra = randomInt(1, 6);
+        damage.add(tlExtra, type);
+        if (diceLogOut) {
+            if (!diceLogOut->empty()) {
+                *diceLogOut += "; ";
+            }
+            *diceLogOut += "+1d6 Target Lock (" + std::to_string(tlExtra) + ")";
+        }
+    }
     damage.setDamageFlags(weapon.damageFlags());
     attacker.addPhysicalDamageModifiers(
         damage,
@@ -676,6 +705,9 @@ static void computeWeaponDamage(
 }
 
 static int getUnarmedDamageDie(const Creature &attacker) {
+    if (const auto *traits = attacker.activeSpeciesTraits(); traits && traits->unarmedDieSides > 0) {
+        return traits->unarmedDieSides;
+    }
     return attacker.size() <= CreatureSize::Small ? 2 : 1;
 }
 
@@ -1066,6 +1098,21 @@ void AttackBuffer::addPhysicalAttack(
             attacker.game().floatingText().addMessage(
                 attacker,
                 "FOE SLAYER (+" + std::to_string(foeSlayerDmg) + " DMG)!");
+        }
+    }
+    if (targetCreature && !targetCreature->isDead() && !targetCreature->isInCombat() &&
+        attacker.consumeSurpriseAttack()) {
+        const int surpriseDmg = rollDamageDiceForDifficulty(attacker, target, 2, 6, 0, nullptr);
+        DamageType type = weapon ? getPrimaryDamageType(weapon->damageFlags()) : DamageType::Bludgeoning;
+        _attacks.back().damage.add(surpriseDmg, type);
+        attacker.game().floatingText().addMessage(
+            attacker,
+            "SURPRISE ATTACK (+" + std::to_string(surpriseDmg) + " DMG)!");
+        if (auto *coop = attacker.game().coop(); coop && coop->isHost() && coop->freeMode()) {
+            coop->hostSendCombatLog(
+                &attacker,
+                targetCreature,
+                attacker.name() + " deals Surprise Attack (+2d6 = +" + std::to_string(surpriseDmg) + ") to " + targetCreature->name());
         }
     }
 }
