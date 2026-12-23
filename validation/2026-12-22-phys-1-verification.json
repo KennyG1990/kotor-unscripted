@@ -1,0 +1,81 @@
+{
+  "spec": "PHYS-1 (#82)",
+  "title": "Continuous Procedural Head/Torso Gaze Tracking, Turn Banking & Stance Sway",
+  "date": "2026-12-22",
+  "branch": "gemini/phys-1",
+  "base_commit": "1cb13931eecda04794615f009244ac90699dc7f6",
+  "checks": {
+    "cpp_tests_targeted_shuffle_x3": {
+      "filter": "*ProceduralBody*:*ModelSceneNode*:*RenderInterp*",
+      "repeat": 3,
+      "per_run_passed": 56,
+      "total_passed": 168,
+      "failed": 0
+    },
+    "cpp_tests_full": {
+      "passed": 4270,
+      "skipped_preexisting": 13,
+      "failed": 0
+    },
+    "live_opengl_visual_probe": {
+      "passed": 7,
+      "failed": 0,
+      "orphans": 0,
+      "observations": {
+        "astromech_skip": {
+          "hasTorso": false,
+          "hasHead": false,
+          "weight": 0.0
+        },
+        "gaze_after": {
+          "gazeSource": "nearby",
+          "torsoYawDeg": 13.91,
+          "headYawDeg": 32.39,
+          "totalYawDeg": 46.3,
+          "totalPitchDeg": -0.36,
+          "weight": 1.0
+        },
+        "gaze_before": {
+          "enabled": false,
+          "weight": 0.0,
+          "roi_changed_px": 21533,
+          "roi_thresh": 15
+        },
+        "turn_bank_after": {
+          "bankRollDeg": -3.15,
+          "torsoRollDeg": -3.15,
+          "headRollDeg": 1.1,
+          "torsoPitchDeg": -2.31,
+          "impulsePitchDeg": -2.3,
+          "weight": 1.0
+        },
+        "turn_bank_before": {
+          "enabled": false,
+          "weight": 0.0,
+          "roi_changed_px": 4998,
+          "roi_thresh": 15
+        },
+        "kneel_suppression": {
+          "suppressed": true,
+          "weight": 0.0
+        }
+      },
+      "visual_audit": "All 5 freshly captured PNGs inspected visually: verified 30/70 gaze rotation toward nearby mover with intact neck seam, inward CCW sprint bank with zero lower-body drift, and clean kneel pose suppression."
+    },
+    "coop_regressions": {
+      "smoke_free": {
+        "passed": 32,
+        "failed": 0
+      },
+      "smoke_story": {
+        "passed": 24,
+        "failed": 0
+      },
+      "friend_seat_bot_check": {
+        "passed": 9,
+        "failed": 0
+      },
+      "orphan_engine_processes": 0
+    }
+  }
+}

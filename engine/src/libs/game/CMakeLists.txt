@@ -230,6 +230,7 @@ set(GAME_HEADERS
     ${GAME_INCLUDE_DIR}/globalfade.h
     ${GAME_INCLUDE_DIR}/itemdescription.h
     ${GAME_INCLUDE_DIR}/presentationgui.h
+    ${GAME_INCLUDE_DIR}/proceduralbody.h
     ${GAME_INCLUDE_DIR}/hudpresentation.h
     ${GAME_INCLUDE_DIR}/gui.h
     ${GAME_INCLUDE_DIR}/gui/actionbar.h
@@ -600,6 +601,7 @@ set(GAME_SOURCES
     ${GAME_SOURCE_DIR}/floatingtext.cpp
     ${GAME_SOURCE_DIR}/galaxymapstate.cpp
     ${GAME_SOURCE_DIR}/game.cpp
+    ${GAME_SOURCE_DIR}/proceduralbody.cpp
     ${GAME_SOURCE_DIR}/globalfade.cpp
     ${GAME_SOURCE_DIR}/harnesscommands.cpp
     ${GAME_SOURCE_DIR}/itemdescription.cpp

@@ -17,6 +17,7 @@
 
 #include "reone/game/game.h"
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/json.hpp>
 
 #include "reone/game/autolevel.h"
@@ -715,7 +716,8 @@ void Game::initConsole() {
     // per-model looks. None of it reaches the simulation.
     _console.registerCommand("sceneeffect",
                              "sceneeffect speedblur <0|1> [ratio] | forcesight <0|1> | fade <id> <alpha> | hilite <id> <r g b>|off | "
-                             "sightstyle <id> grey|translucent|glow [r g b a] | lookat <id> <bone> <x y z>|off",
+                             "sightstyle <id> grey|translucent|glow [r g b a] | lookat <id> <bone> <x y z>|off | "
+                             "procbody on|off|status <id|tag>",
                              [this](const ConsoleArgs &args) {
         auto text = [&args](size_t index, const char *def) { auto arg = args[index]; return arg ? std::string(*arg) : std::string(def); };
         auto what = text(1, "");
@@ -781,8 +783,40 @@ void Game::initConsole() {
                 }
                 model->setLookAtPoint(glm::vec3(number(4, 0.0f), number(5, 0.0f), number(6, 0.0f)));
             }
+        } else if (what == "procbody") {
+            const auto sub = text(2, "on");
+            if (sub == "on" || sub == "1") {
+                _proceduralBody.setEnabled(true);
+                _proceduralBody.update(*this, 0.0f);
+            } else if (sub == "off" || sub == "0") {
+                _proceduralBody.setEnabled(false);
+                _proceduralBody.update(*this, 0.0f);
+            } else if (sub == "status") {
+                std::shared_ptr<Creature> target;
+                if (auto id = args.get<int>(3)) {
+                    target = getObjectById<Creature>(static_cast<uint32_t>(*id));
+                }
+                if (!target) {
+                    const auto key = text(3, "");
+                    if (!key.empty() && _module && _module->area()) {
+                        for (const auto &obj : _module->area()->getObjectsByType(ObjectType::Creature)) {
+                            if (obj && boost::iequals(obj->tag(), key)) {
+                                target = std::static_pointer_cast<Creature>(obj);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!target) {
+                    throw std::runtime_error("no creature for procbody status");
+                }
+                _console.printLine(_proceduralBody.debugStatusJson(*this, *target));
+                return;
+            } else {
+                throw std::runtime_error("Usage: sceneeffect procbody on|off|status <id|tag>");
+            }
         } else {
-            throw std::runtime_error("Usage: sceneeffect speedblur|forcesight|fade|hilite|sightstyle|lookat ...");
+            throw std::runtime_error("Usage: sceneeffect speedblur|forcesight|fade|hilite|sightstyle|lookat|procbody ...");
         }
         _console.printLine("sceneeffect " + what);
     });
@@ -1490,6 +1524,10 @@ void Game::tick(float dt) {
     // animations to finish. It advances here, at the tick rate, so an
     // animation ends on the same tick at any frame rate.
     if (!_movie && getActiveCamera()) {
+        if (!graphics::isNoGpuMode()) {
+            GameplayRandomForbidden presentation;
+            _proceduralBody.update(*this, dt);
+        }
         auto &sceneGraph = _services.scene.graphs.get(kSceneMain);
         sceneGraph.setUpdateRoots(true);
         frameperf::Scope perfScope(frameperf::Phase::SimAnimation);
@@ -3581,6 +3619,23 @@ std::shared_ptr<Object> Game::conversationOwner() const {
         return nullptr;
     }
     return _conversation->inspectionState().owner;
+}
+
+bool Game::isCutsceneActive() const {
+    if (_cameraType == CameraType::Animated) {
+        return true;
+    }
+    if (_screen == Screen::Conversation && _conversation && _conversation->isRunning()) {
+        return _conversation->usesCameraAnimation(_conversation->cameraNode());
+    }
+    return false;
+}
+
+Conversation::PresentationReport Game::conversationPresentationReport() const {
+    if (_screen != Screen::Conversation || !_conversation || !_conversation->isRunning()) {
+        return {};
+    }
+    return _conversation->presentationReport();
 }
 
 void Game::setAutoCombat(Creature &creature, bool on) {

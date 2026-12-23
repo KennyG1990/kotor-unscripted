@@ -48,6 +48,7 @@
 #include "reone/game/object/item.h"
 #include "reone/game/object/module.h"
 #include "reone/game/party.h"
+#include "reone/graphics/context.h"
 #include "reone/scene/node/model.h"
 #include "reone/game/partyseats.h"
 #include "reone/game/reputes.h"
@@ -360,6 +361,10 @@ void Game::tickCoopClient(float dt) {
         tickMiniGameReplica(dt);
     }
     if (!_movie && getActiveCamera()) {
+        if (!graphics::isNoGpuMode()) {
+            GameplayRandomForbidden presentation;
+            _proceduralBody.update(*this, dt);
+        }
         auto &sceneGraph = _services.scene.graphs.get(kSceneMain);
         sceneGraph.setUpdateRoots(true);
         sceneGraph.updateModelRoots(dt);

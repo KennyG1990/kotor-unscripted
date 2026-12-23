@@ -32,6 +32,7 @@
 #include "../footplant.h"
 #include "../node.h"
 #include "../objectlights.h"
+#include "../proceduralbody.h"
 #include "../types.h"
 
 #include "dummy.h"
@@ -411,6 +412,19 @@ public:
 
     // END Body hit scorch marks
 
+    // Procedural body kinematics (PHYS-1)
+
+    const std::unordered_map<std::string, ModelNodeSceneNode *> &namedNodes() const { return _nodeByName; }
+
+    void setProceduralBodyPose(const ProceduralBodyPose &pose);
+    void clearProceduralBodyPose();
+    const ProceduralBodyPose &proceduralBodyPose() const { return _proceduralBodyPose; }
+    bool hasProceduralBodyPose() const { return _hasProceduralBodyPose; }
+    void restoreProceduralBodyPose();
+    bool applyProceduralHeadOffset(const glm::quat &deltaBodySpace, const glm::mat4 &bodyAbsInv);
+
+    // END Procedural body kinematics
+
 private:
     /** A bone turned toward a world point, or returning to rest from one. */
     struct LookAt {
@@ -517,6 +531,16 @@ private:
 
     /** Turns the look-at bone, if any, by one frame. */
     void applyLookAt(float dt);
+
+    struct ProceduralBoneBackup {
+        ModelNodeSceneNode *node {nullptr};
+        glm::mat4 localTransform {1.0f};
+    };
+    std::vector<ProceduralBoneBackup> _proceduralSavedBones;
+    ProceduralBodyPose _proceduralBodyPose;
+    bool _hasProceduralBodyPose {false};
+
+    void applyProceduralBodyPose();
 
     static AnimationBlendMode getAnimationBlendMode(int flags);
 

@@ -99,6 +99,7 @@
 #include "options.h"
 #include "party.h"
 #include "pazaaksession.h"
+#include "proceduralbody.h"
 #include "modmenu.h"
 #include "saveprovenance.h"
 #include "savegame.h"
@@ -868,6 +869,11 @@ public:
         return _screen == Screen::Conversation;
     }
 
+    bool isCutsceneActive() const;
+    Conversation::PresentationReport conversationPresentationReport() const;
+    ProceduralBodyController &proceduralBody() { return _proceduralBody; }
+    const ProceduralBodyController &proceduralBody() const { return _proceduralBody; }
+
     /** The object whose conversation owns the screen now, or null (none running, or its owner is gone). */
     std::shared_ptr<Object> conversationOwner() const;
 
@@ -1628,6 +1634,7 @@ private:
     MessageLog _messageLog;
     FloatingText _floatingText;
     VisualEffectPresenter _visualEffectPresenter;
+    ProceduralBodyController _proceduralBody;
     StatusSummaryAccumulator _statusSummary;
     DialogLocks _dialogLocks;
     std::set<int> _tutorialWindowsShown;

@@ -22,6 +22,7 @@
 #include <iterator>
 
 #include <glm/gtx/quaternion.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include "reone/system/renderdiag.h"
 
@@ -344,8 +345,11 @@ void ModelSceneNode::update(float dt) {
         }
         return;
     }
-    if (!_culled && _hitstopTimer <= 0.0f) {
-        restoreFootPlantBasePose(_footPlant);
+    if (_hitstopTimer <= 0.0f) {
+        if (!_culled) {
+            restoreFootPlantBasePose(_footPlant);
+        }
+        restoreProceduralBodyPose();
     }
     SceneNode::update(dt);
     updateAnimations(dt);
@@ -445,6 +449,9 @@ void ModelSceneNode::detach(const std::string &parentName) {
     auto it = _attachments.find(parentName);
     if (it == _attachments.end()) {
         return;
+    }
+    if (it->second && it->second->type() == SceneNodeType::Model) {
+        static_cast<ModelSceneNode *>(it->second)->restoreProceduralBodyPose();
     }
     if (it->second && it->second->parent()) {
         it->second->parent()->removeChild(*it->second);
@@ -1006,7 +1013,8 @@ void ModelSceneNode::updateAnimations(float dt) {
             restoreFootPlantBasePose(_footPlant);
     interp::snapBelow(*this);
         }
-        if (_hitstopTimer > 0.0f) {
+        const bool hitstopFrozen = _hitstopTimer > 0.0f;
+        if (hitstopFrozen) {
             _hitstopTimer = std::max(0.0f, _hitstopTimer - std::max(0.0f, dt));
         } else {
             applyAnimationStates(*_model->rootNode(), layerCount());
@@ -1049,6 +1057,30 @@ void ModelSceneNode::updateAnimations(float dt) {
             }
         }
         applyLookAt(dt);
+        if (!hitstopFrozen) {
+            applyProceduralBodyPose();
+        } else if (_hasProceduralBodyPose && _proceduralBodyPose.isActive()) {
+            if (auto *headAtt = getAttachment("headhook"); headAtt && headAtt->type() == SceneNodeType::Model) {
+                auto *headModel = static_cast<ModelSceneNode *>(headAtt);
+                if (headModel->_proceduralSavedBones.empty() && findProceduralBone(*headModel, "head_g") != nullptr) {
+                    const float w = _proceduralBodyPose.weight;
+                    const float torsoYaw = w * _proceduralBodyPose.torsoYawRad;
+                    const float torsoPitch = w * _proceduralBodyPose.torsoPitchRad;
+                    const float torsoRoll = w * _proceduralBodyPose.torsoRollRad;
+                    const float headYaw = w * _proceduralBodyPose.headYawRad;
+                    const float headPitch = w * _proceduralBodyPose.headPitchRad;
+                    const float headRoll = w * _proceduralBodyPose.headRollRad;
+                    const bool lookAtTorso = _lookAt.has_value() && boost::iequals(_lookAt->bone, "torso_g");
+                    const bool torsoActive = !lookAtTorso && (findProceduralBone(*this, "torso_g") != nullptr) &&
+                                             (std::abs(torsoYaw) > 1e-5f || std::abs(torsoPitch) > 1e-5f || std::abs(torsoRoll) > 1e-5f);
+                    const glm::quat qHead = torsoActive
+                                                ? (proceduralEulerToQuat(torsoYaw + headYaw, torsoPitch + headPitch, torsoRoll + headRoll) *
+                                                   glm::conjugate(proceduralEulerToQuat(torsoYaw, torsoPitch, torsoRoll)))
+                                                : proceduralEulerToQuat(headYaw, headPitch, headRoll);
+                    headModel->applyProceduralHeadOffset(qHead, _absTransformInv);
+                }
+            }
+        }
     }
     _culledLastTick = _culled;
 }
@@ -1140,6 +1172,101 @@ void ModelSceneNode::applyLookAt(float dt) {
 }
 
 // END Head look-at
+
+void ModelSceneNode::setProceduralBodyPose(const ProceduralBodyPose &pose) {
+    _proceduralBodyPose = clampProceduralBodyPose(pose);
+    _hasProceduralBodyPose = _proceduralBodyPose.isActive();
+    if (!_hasProceduralBodyPose) {
+        restoreProceduralBodyPose();
+        if (auto *headAtt = getAttachment("headhook"); headAtt && headAtt->type() == SceneNodeType::Model) {
+            static_cast<ModelSceneNode *>(headAtt)->restoreProceduralBodyPose();
+        }
+    }
+}
+
+void ModelSceneNode::clearProceduralBodyPose() {
+    _proceduralBodyPose = ProceduralBodyPose {};
+    _hasProceduralBodyPose = false;
+    restoreProceduralBodyPose();
+    if (auto *headAtt = getAttachment("headhook"); headAtt && headAtt->type() == SceneNodeType::Model) {
+        static_cast<ModelSceneNode *>(headAtt)->restoreProceduralBodyPose();
+    }
+}
+
+void ModelSceneNode::restoreProceduralBodyPose() {
+    if (_proceduralSavedBones.empty()) {
+        return;
+    }
+    for (auto it = _proceduralSavedBones.rbegin(); it != _proceduralSavedBones.rend(); ++it) {
+        if (it->node) {
+            it->node->setLocalTransform(it->localTransform);
+        }
+    }
+    _proceduralSavedBones.clear();
+}
+
+bool ModelSceneNode::applyProceduralHeadOffset(const glm::quat &deltaBodySpace, const glm::mat4 &bodyAbsInv) {
+    if (_lookAt.has_value()) {
+        return false;
+    }
+    ModelNodeSceneNode *head = findProceduralBone(*this, "head_g");
+    if (!head) {
+        return false;
+    }
+    const glm::mat4 baseLocal = head->localTransform();
+    if (!applyModelSpaceRotationToBone(*head, bodyAbsInv, deltaBodySpace)) {
+        return false;
+    }
+    _proceduralSavedBones.push_back(ProceduralBoneBackup {head, baseLocal});
+    return true;
+}
+
+void ModelSceneNode::applyProceduralBodyPose() {
+    if (!_hasProceduralBodyPose || !_proceduralBodyPose.isActive()) {
+        return;
+    }
+    const float w = _proceduralBodyPose.weight;
+    const float torsoYaw = w * _proceduralBodyPose.torsoYawRad;
+    const float torsoPitch = w * _proceduralBodyPose.torsoPitchRad;
+    const float torsoRoll = w * _proceduralBodyPose.torsoRollRad;
+    const float headYaw = w * _proceduralBodyPose.headYawRad;
+    const float headPitch = w * _proceduralBodyPose.headPitchRad;
+    const float headRoll = w * _proceduralBodyPose.headRollRad;
+
+    bool torsoApplied = false;
+    glm::quat qTorso(1.0f, 0.0f, 0.0f, 0.0f);
+    if (std::abs(torsoYaw) > 1e-5f || std::abs(torsoPitch) > 1e-5f || std::abs(torsoRoll) > 1e-5f) {
+        const bool lookAtTorso = _lookAt.has_value() && boost::iequals(_lookAt->bone, "torso_g");
+        if (!lookAtTorso) {
+            if (ModelNodeSceneNode *torso = findProceduralBone(*this, "torso_g")) {
+                const glm::mat4 baseLocal = torso->localTransform();
+                const glm::quat qTorsoCandidate = proceduralEulerToQuat(torsoYaw, torsoPitch, torsoRoll);
+                if (applyModelSpaceRotationToBone(*torso, _absTransformInv, qTorsoCandidate)) {
+                    _proceduralSavedBones.push_back(ProceduralBoneBackup {torso, baseLocal});
+                    qTorso = qTorsoCandidate;
+                    torsoApplied = true;
+                }
+            }
+        }
+    }
+
+    if (torsoApplied || std::abs(headYaw) > 1e-5f || std::abs(headPitch) > 1e-5f || std::abs(headRoll) > 1e-5f) {
+        // Compute exact total head orientation in body space less torso contribution
+        // so composed yaw+pitch has zero Euler cross-coupling overshoot.
+        const glm::quat qHead = torsoApplied
+                                    ? (proceduralEulerToQuat(torsoYaw + headYaw, torsoPitch + headPitch, torsoRoll + headRoll) * glm::conjugate(qTorso))
+                                    : proceduralEulerToQuat(headYaw, headPitch, headRoll);
+        SceneNode *headAtt = getAttachment("headhook");
+        if (headAtt && headAtt->type() == SceneNodeType::Model) {
+            auto *headModel = static_cast<ModelSceneNode *>(headAtt);
+            if (findProceduralBone(*headModel, "head_g") != nullptr) {
+                headModel->applyProceduralHeadOffset(qHead, _absTransformInv);
+                return;
+            }
+        }
+        applyProceduralHeadOffset(qHead, _absTransformInv);
+    }
+}
 
 void ModelSceneNode::updateAnimationChannel(AnimationChannel &channel, float dt) {
     // Take length from the lip animation, if any
@@ -1524,6 +1651,10 @@ void ModelSceneNode::setAnimationTime(float time) {
     if (looped) {
         channel.properties.flags ^= AnimationFlags::loop;
     }
+    restoreProceduralBodyPose();
+    if (auto *headAtt = getAttachment("headhook"); headAtt && headAtt->type() == SceneNodeType::Model) {
+        static_cast<ModelSceneNode *>(headAtt)->restoreProceduralBodyPose();
+    }
     channel.freeze = false;
     updateAnimations(0.0f);
     channel.freeze = frozen;
@@ -1547,6 +1678,13 @@ std::string ModelSceneNode::activeAnimationName() const {
 void ModelSceneNode::setModel(Model &model) {
     _footPlant.reset();
     interp::snapTree(*this);
+    restoreProceduralBodyPose();
+    if (auto *headAtt = getAttachment("headhook"); headAtt && headAtt->type() == SceneNodeType::Model) {
+        static_cast<ModelSceneNode *>(headAtt)->restoreProceduralBodyPose();
+    }
+    _proceduralSavedBones.clear();
+    _proceduralBodyPose = ProceduralBodyPose {};
+    _hasProceduralBodyPose = false;
     _children.clear();
 
     _model = &model;
