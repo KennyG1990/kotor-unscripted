@@ -106,6 +106,45 @@ static bool isTwinnedCandidateLive(
            !reputes.phasesConflict(caster.id(), cand.id());
 }
 
+/** BOND-1 Phase 2 Tier 7: self-only Force powers cast by one bond-mate also apply to the partner within bond distance. */
+static void mirrorForceBondSelfPower(
+    Game &game,
+    Creature &caster,
+    const Spell &spell,
+    const Object &target,
+    uint32_t castItem,
+    uint32_t castSerial) {
+    static thread_local bool sMirroringForceBond = false;
+    if (sMirroringForceBond) {
+        return;
+    }
+    if (target.id() != caster.id() ||
+        castItem != script::kObjectInvalid ||
+        spell.userType != 1 ||
+        spell.hostile ||
+        (spell.rangeLetter != 'P' && spell.range > 0.0f) ||
+        tactical_abilities::isCustomAbility(static_cast<int>(spell.type))) {
+        return;
+    }
+    auto partner = caster.activeForceBondPartner(7);
+    if (!partner) {
+        return;
+    }
+    struct MirrorGuard {
+        bool &flag;
+        explicit MirrorGuard(bool &f) : flag(f) { flag = true; }
+        ~MirrorGuard() { flag = false; }
+    } guard(sMirroringForceBond);
+    runScript(game, spell, *partner, *partner, script::kObjectInvalid, castSerial);
+    game.floatingText().addMessage(*partner, "FORCE-BOND!");
+    if (auto *coop = game.coop(); coop && coop->isHost()) {
+        coop->hostSendCombatLog(
+            &caster,
+            partner.get(),
+            "Combat: " + caster.name() + " shares " + spell.name + " with " + partner->name() + " via Force-Bond!");
+    }
+}
+
 static std::shared_ptr<Object> findTwinnedSecondTarget(
     Game &game,
     Creature &caster,
@@ -451,6 +490,13 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         }
         runScript(_game, *_spell, _impactCaller ? *_impactCaller : static_cast<const Object &>(caster), *_target,
                   _item ? _item.value()->id() : script::kObjectInvalid, _castSerial);
+        mirrorForceBondSelfPower(
+            _game,
+            caster,
+            *_spell,
+            *_target,
+            _item ? _item.value()->id() : script::kObjectInvalid,
+            _castSerial);
         if (paysForcePoints()) {
             refundUnusedRuntimeDynamicExtended(caster, *_spell, _appliedEmpowerMask, _castSerial);
         }
@@ -564,6 +610,13 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
         }
         runScript(_game, *_spell, _impactCaller ? *_impactCaller : static_cast<const Object &>(caster), *_target,
                   _item ? _item.value()->id() : script::kObjectInvalid, _castSerial);
+        mirrorForceBondSelfPower(
+            _game,
+            caster,
+            *_spell,
+            *_target,
+            _item ? _item.value()->id() : script::kObjectInvalid,
+            _castSerial);
         auto effectModule = _game.module();
         auto effectArea = effectModule ? effectModule->area() : nullptr;
         auto twinnedCreature = std::dynamic_pointer_cast<Creature>(_twinnedTarget);

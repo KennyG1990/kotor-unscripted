@@ -3,11 +3,11 @@ id: BOND-1
 title: Force-Bond Tiers Between the Player and a Force-Using Player2 Companion (SW5e Force-Bond)
 repo: kotor-unscripted
 milestone: v0.10.0-conquest-and-ailive
-status: In Progress
+status: Done
 labels: enhancement, companions, ai, force-powers, co-op, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/{force_bond.py,profile.py,engine.py,player2.py,compiler.py,controller.py}; kotor-coop/engine/{src/libs/game/coopgame.cpp,src/libs/game/object/creature.cpp,src/libs/game/action/castspellatobject.cpp}; SW5e (sw5e.com), Variant Rules, Force-Bond, as inspiration
+source_ref: kotor-coop/kotor_player2/{force_bond.py,mmo_mercenaries.py,profile.py,engine.py,player2.py,compiler.py,controller.py}; kotor-coop/engine/{include/reone/game/{coopsession.h,d20/sw5erules.h,object/creature.h},src/libs/game/{attack.cpp,coopfree.cpp,coopgame.cpp,action/castspellatobject.cpp,object/creature.cpp},test/game/{bond1.cpp,coopnet.cpp}}; SW5e (sw5e.com), Variant Rules, Force-Bond, as inspiration
 commits: -
-validation: Phase 1 (Tiers 1-3) VERIFIED (validation/2026-12-10-bond1-phase1-tiers-1-3-verification.json); Phase 2 (Tiers 5/7/8/10) deferred awaiting Ken on North Star principle 2 (#182 ruling #8)
+validation: Phase 1 (Tiers 1-3 single-player) VERIFIED (validation/2026-12-10-bond1-phase1-tiers-1-3-verification.json); Phase 2 (Tiers 5/7/8/10 Persistent Galaxy hired companions) VERIFIED (validation/2026-12-23-bond-1-phase2-hired-companions.json)
 ---
 
 # [BOND-1] Force-Bond Tiers Between the Player and a Force-Using Player2 Companion (SW5e Force-Bond)
@@ -77,4 +77,4 @@ Conversions are COMBAT-2's: one reaction per 3 s round, fired automatically by t
 ## Validation
 
 - pytest for `force_bond.py` (eligibility, progress maths, band pause, breaking) and the controller flow with Player2 answering (not a scripted stand-in), on the model Ken names. **Phase 1 (cleared Tiers 1-3: location, distant voice, emotion/condition/drift sense, forced `-10` shift & Will saves) VERIFIED** via `tests/test_force_bond.py` and live-LLM probe (`validation/2026-12-10-bond1-phase1-tiers-1-3-verification.json`).
-- **Phase 2 (Tiers 5, 7, 8, 10 combat boons & C++ `coopbond`):** Remains **deferred/In Progress** awaiting Ken's decision on North Star companion principle 2 (#182 ruling #8) before touching `engine/`.
+- **Phase 2 (Tiers 5, 7, 8, 10 combat boons & C++ `coopbond` / `coopsandbox bond`) VERIFIED** under Ken's 2026-12-13 ruling: single-player Player2 companions remain strictly at Phase 1 (`MAX_CLEARED_TIER = 3`, `combat_boons = ()`, zero `coopbond` calls), while Persistent Galaxy hired Force companions (`kotor_player2/mmo_mercenaries.py`) auto-bond with Force-using owners (1-bonded-merc cap), advance through Tiers 1-10 with distance gating, and activate C++ Tiers 5 (coordinated miss reroll once/round), 7 (personal self-only Force power mirroring via `k_sp1_generic`), 8 (cheat death `0 -> 1 HP` once/long rest shared across mates using partner's reaction), and 10 (damage `>= 25%` max HP split onto higher-HP% partner & healing split onto lower-HP% partner via transient `force_bond_share` long-rest pool, excluded from vault exports). Verified via `engine/test/game/bond1.cpp`, `CoopDedicatedSessionTest.sandbox_bond*`, full C++ `tests.exe`, `tests/test_force_bond.py`, `tests/test_mmo_mercenaries.py`, live 1920x1080 hidden-game checks, and `smoke_reone` (`free`/`story`) + `friend_seat_bot_check` (`validation/2026-12-23-bond-1-phase2-hired-companions.json`).

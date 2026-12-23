@@ -19869,6 +19869,96 @@ TEST_F(CoopDedicatedSessionTest, race6_selkath_tier3_non_force_gate_replication_
     checkBuildAndNonForceReject();
 }
 
+TEST_F(CoopDedicatedSessionTest, sandbox_bond_validates_enforces_exclusivity_and_excludes_pool_from_vault_export) {
+    _password = "tableword";
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_mode", "1"}, out));
+
+    // Even if a forged join payload carries `force_bond_share`, hostHandleGuest strips it.
+    auto forged = sampleGuest();
+    forged.chargePools.push_back(net::GuestChargePool {sw5e::kForceBondSharePoolId, 5, 5, 1, 5});
+    join(forged);
+    tick();
+
+    const uint32_t aliceId = guestId();
+    auto alice = _game->getObjectById<Creature>(aliceId);
+    ASSERT_TRUE(alice);
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kForceBondSharePoolId));
+
+    auto mercB = _game->newCreature();
+    mercB->setTag("merc_b");
+    mercB->setName("JediMercB");
+    mercB->setFaction(Faction::Player);
+    mercB->setMaxHitPoints(100);
+    mercB->setCurrentHitPoints(100);
+    _area->add(mercB);
+
+    auto mercC = _game->newCreature();
+    mercC->setTag("merc_c");
+    mercC->setName("JediMercC");
+    mercC->setFaction(Faction::Player);
+    mercC->setMaxHitPoints(100);
+    mercC->setCurrentHitPoints(100);
+    _area->add(mercC);
+
+    auto deadMerc = _game->newCreature();
+    deadMerc->setTag("dead_merc");
+    deadMerc->setMaxHitPoints(100);
+    deadMerc->setCurrentHitPoints(100);
+    _area->add(deadMerc);
+    deadMerc->damage(200, nullptr);
+    ASSERT_TRUE(deadMerc->isDead());
+
+    // Validation failures
+    EXPECT_NE("", _session->hostSandboxOp({"bond", "Alice", "0"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"bond", "Alice", std::to_string(mercB->id()), "11"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"bond", "Alice", "Alice", "5"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"bond", "NoSuchGuest", std::to_string(mercB->id()), "5"}, out));
+    EXPECT_NE("", _session->hostSandboxOp({"bond", "Alice", std::to_string(deadMerc->id()), "5"}, out));
+
+    // Tier 10 binds bidirectional pair and creates transient force_bond_share pool
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"bond", "Alice", std::to_string(mercB->id()), "10"}, out));
+    EXPECT_TRUE(out.at("ok").as_bool());
+    EXPECT_EQ(10, out.at("tier").to_number<int64_t>());
+    EXPECT_GE(out.at("sharePoolMax").to_number<int64_t>(), 1);
+    EXPECT_EQ(mercB->id(), alice->forceBondPartnerId());
+    EXPECT_EQ(alice->id(), mercB->forceBondPartnerId());
+    EXPECT_EQ(10, alice->forceBondTier());
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kForceBondSharePoolId));
+
+    // Vault export NEVER serializes transient force_bond_share pool
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"vault_export", "Alice"}, out));
+    const auto &players = out.at("players").as_array();
+    ASSERT_EQ(1u, players.size());
+    std::string rawVault = decodeBase64(std::string(players[0].as_object().at("b64").as_string().c_str()));
+    net::GuestCharacter exportedGuest;
+    ASSERT_TRUE(net::decode(std::vector<uint8_t>(rawVault.begin(), rawVault.end()), exportedGuest));
+    for (const auto &p : exportedGuest.chargePools) {
+        EXPECT_NE(sw5e::kForceBondSharePoolId, p.id);
+    }
+
+    // Re-bonding Alice to mercC clears mercB's backlink and removes tier-10 share pool at tier 8
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"bond", "Alice", std::to_string(mercC->id()), "8"}, out));
+    EXPECT_EQ(0u, mercB->forceBondPartnerId());
+    EXPECT_EQ(0, mercB->forceBondTier());
+    EXPECT_EQ(nullptr, mercB->chargePool(sw5e::kForceBondSharePoolId));
+    EXPECT_EQ(mercC->id(), alice->forceBondPartnerId());
+    EXPECT_EQ(alice->id(), mercC->forceBondPartnerId());
+    EXPECT_EQ(8, alice->forceBondTier());
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kForceBondSharePoolId));
+
+    // Clearing at tier 0 unbinds both creatures cleanly
+    out.clear();
+    ASSERT_EQ("", _session->hostSandboxOp({"bond", "Alice", std::to_string(mercC->id()), "0"}, out));
+    EXPECT_EQ(0u, alice->forceBondPartnerId());
+    EXPECT_EQ(0u, mercC->forceBondPartnerId());
+    EXPECT_EQ(0, alice->forceBondTier());
+    EXPECT_EQ(0, mercC->forceBondTier());
+}
+
 
 
 

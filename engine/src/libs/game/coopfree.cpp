@@ -566,7 +566,8 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
                    p.id == sw5e::kSpeciesDefiantPoolId ||
                    p.id == sw5e::kSpeciesInkCloudPoolId ||
                    p.id == sw5e::kSpeciesFearsomeRoarPoolId ||
-                   p.id == sw5e::kSpeciesVenomousClawsPoolId;
+                   p.id == sw5e::kSpeciesVenomousClawsPoolId ||
+                   p.id == sw5e::kForceBondSharePoolId;
         }),
         accepted.chargePools.end());
     auto why = hostCheckGuest(accepted);
@@ -981,6 +982,9 @@ void CoopSession::hostSyncGuest(HostClient &client, bool sendIt) {
         guest.chargePools.clear();
         constexpr int kMaxWirePool = static_cast<int>(net::kMaxGuestChargePoolValue);
         for (const auto &pool : creature->chargePools()) {
+            if (pool.id == sw5e::kForceBondSharePoolId) {
+                continue; // Transient pair-bound pool: never exported in guest vault state
+            }
             if (guest.chargePools.size() >= net::kMaxGuestChargePools) {
                 break;
             }
@@ -2260,6 +2264,78 @@ std::string CoopSession::hostAwakenGuest(const std::string &who, int spellId, in
         return "";
     }
     return "no such player";
+}
+
+std::string CoopSession::hostSetForceBond(const std::string &aRef, const std::string &bRef, int tier, boost::json::object &out) {
+    if (!isHost() || !freeMode()) {
+        return "coopbond: host, Free Mode only";
+    }
+    if (tier < 0 || tier > sw5e::kForceBondMaxTier) {
+        return "coopbond: tier must be 0..10";
+    }
+    auto resolveCreature = [&](const std::string &ref) -> std::shared_ptr<Creature> {
+        if (boost::iequals(ref, "@player") || boost::iequals(ref, "@leader")) {
+            auto leader = _game.party().getLeader();
+            return (leader && leader->isRuntimeLive()) ? leader : nullptr;
+        }
+        for (const auto &[connection, client] : _clients) {
+            (void)connection;
+            if (boost::iequals(client.name, ref) || std::to_string(client.clientId) == ref) {
+                auto c = client.guestId ? _game.getObjectById<Creature>(client.guestId) : nullptr;
+                return (c && c->isRuntimeLive()) ? c : nullptr;
+            }
+        }
+        try {
+            size_t idx = 0;
+            int oid = std::stoi(ref, &idx);
+            if (idx == ref.size() && oid > 0) {
+                auto c = _game.getObjectById<Creature>(static_cast<uint32_t>(oid));
+                return (c && c->isRuntimeLive()) ? c : nullptr;
+            }
+        } catch (const std::exception &) {
+        }
+        return nullptr;
+    };
+    auto clearBacklink = [&](Creature &c, uint32_t keepId) {
+        const uint32_t prevId = c.forceBondPartnerId();
+        if (prevId != 0 && prevId != keepId) {
+            if (auto prev = _game.getObjectById<Creature>(prevId); prev && prev->forceBondPartnerId() == c.id()) {
+                prev->setForceBond(0, 0);
+            }
+        }
+    };
+    auto a = resolveCreature(aRef);
+    auto b = resolveCreature(bRef);
+    if (!a || !b) {
+        return "coopbond: no such creature";
+    }
+    if (a->id() == b->id()) {
+        return "coopbond: cannot bond a creature to itself";
+    }
+    if (tier > 0 && (a->isDead() || b->isDead())) {
+        return "coopbond: bonded creatures must be alive";
+    }
+    if (tier == 0) {
+        clearBacklink(*a, 0);
+        clearBacklink(*b, 0);
+        a->setForceBond(0, 0);
+        b->setForceBond(0, 0);
+    } else {
+        clearBacklink(*a, b->id());
+        clearBacklink(*b, a->id());
+        a->setForceBond(b->id(), tier);
+        b->setForceBond(a->id(), tier);
+        a->syncForceBondSharePool(b.get());
+        b->syncForceBondSharePool(a.get());
+    }
+    out["ok"] = true;
+    out["a"] = a->id();
+    out["b"] = b->id();
+    out["tier"] = tier;
+    const auto *pool = a->chargePool(sw5e::kForceBondSharePoolId);
+    out["sharePoolMax"] = pool ? pool->max : 0;
+    out["sharePoolCurrent"] = pool ? pool->current : 0;
+    return "";
 }
 
 std::string CoopSession::hostSettleWager(const std::string &who, int deltaToGuest, boost::json::object &out) {
@@ -10366,7 +10442,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                        p.id == sw5e::kSpeciesDefiantPoolId ||
                        p.id == sw5e::kSpeciesInkCloudPoolId ||
                        p.id == sw5e::kSpeciesFearsomeRoarPoolId ||
-                       p.id == sw5e::kSpeciesVenomousClawsPoolId;
+                       p.id == sw5e::kSpeciesVenomousClawsPoolId ||
+                       p.id == sw5e::kForceBondSharePoolId;
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);
@@ -10841,6 +10918,14 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["ok"] = true;
         out["enabled"] = enabled;
         return "";
+    }
+
+    if (op == "bond") {
+        int tier = 0;
+        if (args.size() != 4 || !parseInt(args[3], tier)) {
+            return "Usage: coopsandbox bond <a_ref> <b_ref> <tier_0_10>";
+        }
+        return hostSetForceBond(args[1], args[2], tier, out);
     }
 
     return "coopsandbox: unknown operation '" + op + "'";

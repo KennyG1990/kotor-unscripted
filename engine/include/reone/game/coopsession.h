@@ -606,6 +606,11 @@ public:
      */
     std::string hostAwakenGuest(const std::string &who, int spellId, int baseFp, boost::json::object &out);
     /**
+     * Host, Free Mode (fork addition): establish or clear a Persistent Galaxy hired-companion Force-Bond (Tiers 0..10)
+     * between creatures `aRef` and `bRef` without altering single-player companion behavior.
+     */
+    std::string hostSetForceBond(const std::string &aRef, const std::string &bRef, int tier, boost::json::object &out);
+    /**
      * Host, Free Mode (fork addition): atomically transfer credits between the party purse and a guest's purse
      * (`deltaToGuest > 0` pays the guest from party gold; `< 0` pays the party from the guest's credits), clamped
      * strictly by what the paying side holds so total credits are conserved without touching cheat flags.

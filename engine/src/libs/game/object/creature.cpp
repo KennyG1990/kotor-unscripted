@@ -3352,10 +3352,66 @@ void Creature::damage(
         return;
     }
 
+    struct BondShareGuard {
+        Creature &self;
+        Creature &partner;
+        BondShareGuard(Creature &s, Creature &p) : self(s), partner(p) {
+            self.setForceBondSharingActive(true);
+            partner.setForceBondSharingActive(true);
+        }
+        ~BondShareGuard() {
+            self.setForceBondSharingActive(false);
+            partner.setForceBondSharingActive(false);
+        }
+    };
+
     if (amount < 0) {
         if (isHealBlocked()) {
             _game.floatingText().addMessage(*this, "HEAL BLOCKED");
             return;
+        }
+        const int requestedHeal = -amount;
+        if (requestedHeal >= 2 && !_forceBondSharingActive) {
+            if (auto partner = activeForceBondPartner(10);
+                partner &&
+                !partner->isForceBondSharingActive() &&
+                !partner->isHealBlocked() &&
+                partner->currentHitPoints() < partner->maxHitPoints()) {
+                const int64_t partnerShareNum =
+                    static_cast<int64_t>(partner->currentHitPoints()) * std::max(1, maxHitPoints());
+                const int64_t selfShareNum =
+                    static_cast<int64_t>(_currentHitPoints) * std::max(1, partner->maxHitPoints());
+                const auto *selfPool = chargePool(sw5e::kForceBondSharePoolId);
+                const auto *partnerPool = partner->chargePool(sw5e::kForceBondSharePoolId);
+                if (partnerShareNum < selfShareNum &&
+                    selfPool && selfPool->current >= 1 &&
+                    partnerPool && partnerPool->current >= 1 &&
+                    tryConsumeReaction(nullptr, false) &&
+                    spendCharge(sw5e::kForceBondSharePoolId, 1) &&
+                    partner->spendCharge(sw5e::kForceBondSharePoolId, 1)) {
+                    const int partnerHeal = requestedHeal / 2;
+                    const int selfHeal = requestedHeal - partnerHeal;
+                    int previousHitPoints = _currentHitPoints;
+                    _currentHitPoints = static_cast<int16_t>(std::max(
+                        static_cast<int>(_currentHitPoints),
+                        std::min(maxHitPoints() + _temporaryHitPoints, _currentHitPoints + selfHeal)));
+                    _game.floatingText().addHeal(*this, _currentHitPoints - previousHitPoints);
+                    {
+                        BondShareGuard guard(*this, *partner);
+                        partner->damage(-partnerHeal, nullptr);
+                    }
+                    _game.floatingText().addMessage(*this, "BOND HEAL SHARE!");
+                    _game.floatingText().addMessage(*partner, "BOND HEAL SHARE!");
+                    if (auto *coop = _game.coop(); coop && coop->isHost()) {
+                        coop->hostSendCombatLog(
+                            this,
+                            partner.get(),
+                            "Combat: " + _name + " shares " + std::to_string(partnerHeal) +
+                                " healing with " + partner->name() + " via Force-Bond!");
+                    }
+                    return;
+                }
+            }
         }
         // Heal instead of damage.
         int previousHitPoints = _currentHitPoints;
@@ -3372,6 +3428,41 @@ void Creature::damage(
     if (!deathEffect && amount > 0 && _reviveGraceTimer > 0.0f) {
         _game.floatingText().addMessage(*this, "REVIVE GRACE");
         return;
+    }
+    if (!deathEffect && amount >= 2 && !_forceBondSharingActive && _currentHitPoints > 0) {
+        const int targetMax = std::max(1, maxHitPoints());
+        if (static_cast<int64_t>(amount) * 4 >= static_cast<int64_t>(targetMax)) {
+            if (auto partner = activeForceBondPartner(10); partner && !partner->isForceBondSharingActive()) {
+                const int64_t partnerShareNum =
+                    static_cast<int64_t>(partner->currentHitPoints()) * targetMax;
+                const int64_t selfShareNum =
+                    static_cast<int64_t>(_currentHitPoints) * std::max(1, partner->maxHitPoints());
+                const auto *selfPool = chargePool(sw5e::kForceBondSharePoolId);
+                const auto *partnerPool = partner->chargePool(sw5e::kForceBondSharePoolId);
+                if (partnerShareNum > selfShareNum &&
+                    selfPool && selfPool->current >= 1 &&
+                    partnerPool && partnerPool->current >= 1 &&
+                    partner->tryConsumeReaction(damager.get(), false) &&
+                    spendCharge(sw5e::kForceBondSharePoolId, 1) &&
+                    partner->spendCharge(sw5e::kForceBondSharePoolId, 1)) {
+                    const int partnerShare = amount / 2;
+                    amount -= partnerShare;
+                    {
+                        BondShareGuard guard(*this, *partner);
+                        partner->damage(partnerShare, damager);
+                    }
+                    _game.floatingText().addMessage(*this, "BOND SHARE!");
+                    _game.floatingText().addMessage(*partner, "BOND SHARE!");
+                    if (auto *coop = _game.coop(); coop && coop->isHost()) {
+                        coop->hostSendCombatLog(
+                            partner.get(),
+                            this,
+                            "Combat: " + partner->name() + " shares " + std::to_string(partnerShare) +
+                                " damage with " + _name + " via Force-Bond!");
+                    }
+                }
+            }
+        }
     }
     int previousHitPoints = _currentHitPoints;
     setLastDamager(damager);
@@ -3487,6 +3578,31 @@ void Creature::damage(
             _game.floatingText().addMessage(*this, "SECOND HEART!");
             if (auto *coop = _game.coop(); coop && coop->isHost()) {
                 coop->hostSendCombatLog(this, nullptr, "Combat: " + _name + " cheats death via Second Heart (1 HP)!");
+            }
+            return;
+        }
+        if (auto partner = activeForceBondPartner(8);
+            partner &&
+            !partner->cheatDeathUsedThisLongRest() &&
+            partner->tryConsumeReaction(damager.get(), false)) {
+            if (amount > 0) {
+                if (isDebilitated()) {
+                    endConcentration("incapacitated");
+                } else {
+                    checkConcentrationOnDamage(amount);
+                }
+            }
+            _darkRegenCheatUsed = true;
+            _cheatDeathUsedThisLongRest = true;
+            partner->markCheatDeathUsedThisLongRest();
+            _currentHitPoints = 1;
+            _game.floatingText().addMessage(*this, "FORCE-BOND!");
+            _game.floatingText().addMessage(*partner, "BOND SAVED!");
+            if (auto *coop = _game.coop(); coop && coop->isHost()) {
+                coop->hostSendCombatLog(
+                    partner.get(),
+                    this,
+                    "Combat: " + partner->name() + " anchors " + _name + " at 1 HP via Force-Bond!");
             }
             return;
         }
@@ -9436,6 +9552,37 @@ sw5e::RollHookResult Creature::applyRollHooks(
             }
         }
 
+        // BOND-1 Phase 2 Tier 5: coordinated Force-Bond attack reroll once per round when both target the same foe.
+        if (kind == sw5e::RollKind::Attack && opponent != nullptr) {
+            const bool attackPassing =
+                currentlyPassing ||
+                ((carriedBonus != 0) &&
+                 (initialRoll.kept == 20 ||
+                  (initialRoll.kept != 1 &&
+                   (initialRoll.kept + modifier + carriedBonus) >= targetNumber)));
+            if (!attackPassing) {
+                if (auto partner = activeForceBondPartner(5);
+                    partner &&
+                    (partner->getAttackTarget().get() == opponent || partner->recentlyAttackedTarget(opponent->id())) &&
+                    tryConsumeForceBondReroll()) {
+                    std::vector<sw5e::RegisteredRollHook> bondHook {
+                        sw5e::RegisteredRollHook {0, [](const sw5e::RollHookContext &) {
+                            return sw5e::RollHookDecision {sw5e::RollHookAction::Reroll, 0, false, "Force-Bond"};
+                        }}};
+                    auto bondRes = sw5e::applyRollHooks(bondHook, initialRoll, ctx);
+                    bondRes.bonus += carriedBonus;
+                    _game.floatingText().addMessage(*this, "FORCE-BOND!");
+                    if (auto *coop = _game.coop(); coop && coop->isHost()) {
+                        coop->hostSendCombatLog(
+                            this,
+                            partner.get(),
+                            "Combat: " + _name + " rerolls a missed attack via Force-Bond with " + partner->name() + "!");
+                    }
+                    return bondRes;
+                }
+            }
+        }
+
         if (initialRoll.kept == 1) {
             auto module = _game.module();
             auto area = module ? module->area() : nullptr;
@@ -10181,6 +10328,7 @@ void Creature::onRested(sw5e::RestKind kind) {
     _duelistFeintTargetId = 0;
     _duelistFeintSeconds = 0.0f;
     _duelistRerollCooldown = 0.0f;
+    _forceBondRerollCooldown = 0.0f;
     _gwmRepeatCooldown = 0.0f;
     _foeSlayerCooldown = 0.0f;
     _brightBurnSeconds = 0.0f;
@@ -10916,6 +11064,103 @@ bool Creature::tryConsumeDuelistReroll() const {
     return true;
 }
 
+void Creature::setForceBond(uint32_t partnerId, int tier) {
+    int clamped = std::clamp(tier, 0, sw5e::kForceBondMaxTier);
+    if (clamped <= 0 || partnerId == 0 || partnerId == _id) {
+        _forceBondPartnerId = 0;
+        _forceBondTier = 0;
+        _forceBondRerollCooldown = 0.0f;
+        removeChargePool(sw5e::kForceBondSharePoolId);
+        return;
+    }
+    if (partnerId != _forceBondPartnerId) {
+        removeChargePool(sw5e::kForceBondSharePoolId);
+    }
+    _forceBondPartnerId = partnerId;
+    _forceBondTier = clamped;
+    if (_forceBondTier < 10) {
+        removeChargePool(sw5e::kForceBondSharePoolId);
+    }
+}
+
+void Creature::syncForceBondSharePool(const Creature *partner) {
+    if (_forceBondTier < 10 || partner == nullptr || _forceBondPartnerId != partner->id()) {
+        removeChargePool(sw5e::kForceBondSharePoolId);
+        return;
+    }
+    auto bestForceMod = [](const Creature &c) {
+        return std::max(
+            c.getEffectiveAbilityModifier(Ability::Wisdom),
+            c.getEffectiveAbilityModifier(Ability::Charisma));
+    };
+    const int maxUses = std::max(1, bestForceMod(*this) + bestForceMod(*partner));
+    const auto *existing = chargePool(sw5e::kForceBondSharePoolId);
+    const auto *partnerExisting = partner->chargePool(sw5e::kForceBondSharePoolId);
+    const int current = existing
+                            ? std::min(existing->current, maxUses)
+                            : (partnerExisting ? std::min(partnerExisting->current, maxUses) : maxUses);
+    setChargePool(sw5e::kForceBondSharePoolId, maxUses, sw5e::RestKind::Long, current);
+}
+
+std::shared_ptr<Creature> Creature::activeForceBondPartner(int minTier) const {
+    if (_forceBondTier < minTier || _forceBondPartnerId == 0) {
+        return nullptr;
+    }
+    auto module = _game.module();
+    auto area = module ? module->area() : nullptr;
+    if (!area) {
+        return nullptr;
+    }
+    auto partner = _game.getObjectById<Creature>(_forceBondPartnerId);
+    if (!partner || partner.get() == this || !partner->isRuntimeLive() ||
+        partner->isDead() || partner->isReplicaDowned() ||
+        area->isObjectPendingDestruction(*partner)) {
+        return nullptr;
+    }
+    const auto &creatures = area->getObjectsByType(ObjectType::Creature);
+    if (std::find(creatures.begin(), creatures.end(), partner) == creatures.end()) {
+        return nullptr;
+    }
+    if (partner->forceBondPartnerId() != _id || partner->forceBondTier() < minTier) {
+        return nullptr;
+    }
+    if (_services.game.reputes.phasesConflict(_id, partner->id())) {
+        return nullptr;
+    }
+    if (_forceBondTier <= 3) {
+        const float maxRange = (_forceBondTier == 1)
+                                   ? sw5e::kForceBondTier1RangeMeters
+                                   : (_forceBondTier == 2 ? sw5e::kForceBondTier2RangeMeters
+                                                          : sw5e::kForceBondTier3RangeMeters);
+        const float dx = _position.x - partner->position().x;
+        const float dy = _position.y - partner->position().y;
+        if ((dx * dx + dy * dy) > (maxRange * maxRange + 1e-3f)) {
+            return nullptr;
+        }
+    }
+    return partner;
+}
+
+void Creature::recordAttackTarget(uint32_t targetId) const {
+    if (targetId == 0) {
+        return;
+    }
+    _lastAttackedTargetId = targetId;
+    _lastAttackedTargetTimer = sw5e::kRoundSeconds;
+}
+
+bool Creature::recentlyAttackedTarget(uint32_t targetId) const {
+    return targetId != 0 && _lastAttackedTargetId == targetId && _lastAttackedTargetTimer > 0.0f;
+}
+
+bool Creature::tryConsumeForceBondReroll() const {
+    if (isDead() || isDebilitated() || _forceBondRerollCooldown > 0.0f) {
+        return false;
+    }
+    _forceBondRerollCooldown = sw5e::kRoundSeconds;
+    return true;
+}
+
 bool Creature::tryConsumeGwmRepeat() {
     if (isDead() || isDebilitated() || _gwmRepeatCooldown > 0.0f) {
         return false;
@@ -10941,6 +11186,7 @@ void Creature::resetCombat4State() {
     _duelistFeintTargetId = 0;
     _duelistFeintSeconds = 0.0f;
     _duelistRerollCooldown = 0.0f;
+    _forceBondRerollCooldown = 0.0f;
     _gwmRepeatCooldown = 0.0f;
 }
 
@@ -11628,6 +11874,15 @@ void Creature::updateTacticalAbilityTimers(float dt) {
     }
     if (_duelistRerollCooldown > 0.0f) {
         _duelistRerollCooldown = std::max(0.0f, _duelistRerollCooldown - step);
+    }
+    if (_forceBondRerollCooldown > 0.0f) {
+        _forceBondRerollCooldown = std::max(0.0f, _forceBondRerollCooldown - step);
+    }
+    if (_lastAttackedTargetTimer > 0.0f) {
+        _lastAttackedTargetTimer = std::max(0.0f, _lastAttackedTargetTimer - step);
+        if (_lastAttackedTargetTimer <= 0.0f) {
+            _lastAttackedTargetId = 0;
+        }
     }
     if (_gwmRepeatCooldown > 0.0f) {
         _gwmRepeatCooldown = std::max(0.0f, _gwmRepeatCooldown - step);

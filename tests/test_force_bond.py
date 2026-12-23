@@ -481,6 +481,67 @@ class ForceBondPhase1Tests(unittest.TestCase):
         self.assertIsNotNone(res_ok)
         self.assertEqual(res_ok['tier'], 1)
 
+    def test_phase1_defaults_stay_capped_at_tier3_while_hired_companion_unlocks_tier10(self) -> None:
+        self.assertEqual(force_bond.MAX_CLEARED_TIER, 3)
+        self.assertEqual(force_bond.HIRED_COMPANION_MAX_TIER, 10)
+
+        # Single-player defaults still clamp at Tier 3 and grant no combat boons
+        sp_clean = force_bond.clean_state({'status': 'active', 'tier': 10, 'willing': True})
+        self.assertEqual(sp_clean['tier'], 3)
+        self.assertEqual(force_bond.tier_effects(10)['combat_boons'], ())
+        sp_nxt, sp_res = force_bond.progress(sp_clean, 600.0, 'high', within_distance=True)
+        self.assertEqual(sp_nxt['tier'], 3)
+        self.assertFalse(sp_res['advanced'])
+
+        # Hired-companion helpers unlock Tiers 1..10 & exact combat boons (5, 7, 8, 10)
+        hc_clean = force_bond.clean_state(
+            {'status': 'active', 'tier': 10, 'willing': True},
+            max_tier=force_bond.HIRED_COMPANION_MAX_TIER,
+        )
+        self.assertEqual(hc_clean['tier'], 10)
+        self.assertEqual(force_bond.tier_effects(4, hired_companion=True)['combat_boons'], ())
+        self.assertEqual(force_bond.tier_effects(5, hired_companion=True)['combat_boons'], ('coordinated_reroll',))
+        self.assertEqual(
+            force_bond.tier_effects(7, hired_companion=True)['combat_boons'],
+            ('coordinated_reroll', 'shared_self_force_power'),
+        )
+        self.assertEqual(
+            force_bond.tier_effects(8, hired_companion=True)['combat_boons'],
+            ('coordinated_reroll', 'shared_self_force_power', 'bond_cheat_death'),
+        )
+        self.assertEqual(
+            force_bond.tier_effects(10, hired_companion=True)['combat_boons'],
+            ('coordinated_reroll', 'shared_self_force_power', 'bond_cheat_death', 'bond_damage_heal_share'),
+        )
+
+        # Step hired companion bond all the way from Tier 1 to Tier 10
+        cur = force_bond.form_bond(force_bond.default_state(), willing=True)
+        for expected_next in range(2, 11):
+            needed = force_bond.minutes_for_next_tier(
+                cur['tier'], minutes_per_week=60.0, max_tier=force_bond.HIRED_COMPANION_MAX_TIER,
+            )
+            self.assertEqual(needed, expected_next * 60.0)
+            cur, res = force_bond.progress(
+                cur,
+                needed,
+                'high',
+                within_distance=True,
+                minutes_per_week=60.0,
+                max_tier=force_bond.HIRED_COMPANION_MAX_TIER,
+            )
+            self.assertTrue(res['advanced'])
+            self.assertEqual(cur['tier'], expected_next)
+
+        self.assertIsNone(
+            force_bond.minutes_for_next_tier(10, minutes_per_week=60.0, max_tier=force_bond.HIRED_COMPANION_MAX_TIER),
+        )
+        summary = force_bond.hired_companion_bond_summary(cur, minutes_per_week=60.0)
+        self.assertEqual(summary['status'], 'active')
+        self.assertEqual(summary['tier'], 10)
+        self.assertEqual(summary['max_tier'], 10)
+        self.assertIsNone(summary['next_tier_minutes'])
+        self.assertEqual(len(summary['combat_boons']), 4)
+
 
 if __name__ == '__main__':
     unittest.main()

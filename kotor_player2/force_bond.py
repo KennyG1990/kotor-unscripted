@@ -19,6 +19,13 @@ from .profile import FORCED_MIND_STEP, side
 
 MAX_CLEARED_TIER = 3
 MAX_SPEC_TIER = 10
+HIRED_COMPANION_MAX_TIER = MAX_SPEC_TIER
+COMBAT_BOON_TIERS = {
+    5: 'coordinated_reroll',
+    7: 'shared_self_force_power',
+    8: 'bond_cheat_death',
+    10: 'bond_damage_heal_share',
+}
 DEFAULT_MINUTES_PER_WEEK = 60.0
 FORCED_DARK_SHIFT = -10
 HARD_REFUSE_TRUST = 20
@@ -133,19 +140,20 @@ def default_state():
     )
 
 
-def clean_state(raw):
-    """Validate and normalize persisted `profile['force_bond']` state."""
+def clean_state(raw, *, max_tier=MAX_CLEARED_TIER):
+    """Validate and normalize persisted `profile['force_bond']` (or hired-companion bond) state."""
     base = default_state()
     if not isinstance(raw, dict):
         return base
+    cap = _safe_int(max_tier, MAX_CLEARED_TIER, minimum=1, maximum=MAX_SPEC_TIER)
     status = raw.get('status')
     if status in VALID_STATUSES:
         base['status'] = status
     tier = raw.get('tier')
     if type(tier) is int:
-        base['tier'] = max(0, min(MAX_SPEC_TIER, tier))
+        base['tier'] = max(0, min(cap, tier))
     if base['status'] == 'active':
-        base['tier'] = max(1, min(MAX_CLEARED_TIER, base['tier']))
+        base['tier'] = max(1, min(cap, base['tier']))
     else:
         base['tier'] = 0
     if isinstance(raw.get('willing'), bool):
@@ -197,10 +205,11 @@ def within_bond_distance(tier, dist_m, *, same_area=True):
     return d <= float(limit) + 1e-6
 
 
-def minutes_for_next_tier(tier, minutes_per_week=DEFAULT_MINUTES_PER_WEEK):
+def minutes_for_next_tier(tier, minutes_per_week=DEFAULT_MINUTES_PER_WEEK, *, max_tier=MAX_CLEARED_TIER):
     """Minutes of bonded play needed to advance from `tier` to `tier + 1`, or None at cap."""
     t = _safe_int(tier, 0)
-    if t < 1 or t >= MAX_CLEARED_TIER:
+    cap = _safe_int(max_tier, MAX_CLEARED_TIER, minimum=1, maximum=MAX_SPEC_TIER)
+    if t < 1 or t >= cap:
         return None
     mpw = _safe_float(minutes_per_week, DEFAULT_MINUTES_PER_WEEK)
     if mpw <= 0.0:
@@ -208,16 +217,42 @@ def minutes_for_next_tier(tier, minutes_per_week=DEFAULT_MINUTES_PER_WEEK):
     return round((t + 1) * mpw, 3)
 
 
-def tier_effects(tier):
-    """Pure capability descriptor for `tier` (Phase 1 caps combat boons empty)."""
+def tier_effects(tier, *, hired_companion=False):
+    """Pure capability descriptor for `tier` (Phase 1 caps single-player combat boons empty;
+    Persistent Galaxy hired companions unlock combat Tiers 5, 7, 8, 10)."""
     t = _safe_int(tier, 0, minimum=0, maximum=MAX_SPEC_TIER)
+    combat_boons = (
+        tuple(name for req_tier, name in COMBAT_BOON_TIERS.items() if t >= req_tier)
+        if hired_companion
+        else ()
+    )
     return dict(
         tier=t,
         sense_location=t >= 1,
         distant_voice=t >= 2,
         sense_emotions=t >= 3,
         distance=bond_distance(t),
-        combat_boons=(),
+        combat_boons=combat_boons,
+    )
+
+
+def hired_companion_bond_summary(raw, *, minutes_per_week=DEFAULT_MINUTES_PER_WEEK):
+    """Return Persistent Galaxy hired-companion Force-Bond summary (up to Tier 10)."""
+    st = clean_state(raw, max_tier=HIRED_COMPANION_MAX_TIER)
+    tier = st['tier']
+    effects = tier_effects(tier, hired_companion=True)
+    return dict(
+        status=st['status'],
+        tier=tier,
+        max_tier=HIRED_COMPANION_MAX_TIER,
+        distance=effects['distance'],
+        combat_boons=effects['combat_boons'],
+        minutes_together=round(st['minutes_together'], 1),
+        next_tier_minutes=(
+            minutes_for_next_tier(tier, minutes_per_week=minutes_per_week, max_tier=HIRED_COMPANION_MAX_TIER)
+            if st['status'] == 'active'
+            else None
+        ),
     )
 
 
@@ -353,12 +388,13 @@ def progress(
     max_tier=MAX_CLEARED_TIER,
     played=0,
 ):
-    """Advance bonded play time and rank up tiers (capped at Phase 1 `max_tier`).
+    """Advance bonded play time and rank up tiers (single-player defaults to `MAX_CLEARED_TIER`,
+    while Persistent Galaxy hired companions can pass `max_tier=HIRED_COMPANION_MAX_TIER`).
 
     Pauses cleanly when `band == 'low'` or `not within_distance`.
     """
-    nxt = clean_state(state)
-    cap = _safe_int(max_tier, MAX_CLEARED_TIER, minimum=1, maximum=MAX_CLEARED_TIER)
+    cap = _safe_int(max_tier, MAX_CLEARED_TIER, minimum=1, maximum=MAX_SPEC_TIER)
+    nxt = clean_state(state, max_tier=cap)
     mins = _safe_float(minutes_together, 0.0, minimum=0.0)
     if nxt['status'] != 'active' or nxt['tier'] >= cap:
         return nxt, dict(advanced=False, paused_reason=None, tier=nxt['tier'])
@@ -369,7 +405,7 @@ def progress(
     nxt['minutes_together'] = round(nxt['minutes_together'] + mins, 3)
     was_tier = nxt['tier']
     while nxt['tier'] < cap:
-        needed = minutes_for_next_tier(nxt['tier'], minutes_per_week=minutes_per_week)
+        needed = minutes_for_next_tier(nxt['tier'], minutes_per_week=minutes_per_week, max_tier=cap)
         if needed is None or nxt['minutes_together'] + 1e-6 < needed:
             break
         nxt['minutes_together'] = round(max(0.0, nxt['minutes_together'] - needed), 3)

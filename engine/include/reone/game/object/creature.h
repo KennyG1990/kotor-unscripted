@@ -1044,6 +1044,23 @@ public:
     bool hasTargetLockOn(const Object &target) const;
     void resetProg1State();
 
+    /** BOND-1 Phase 2: Hired-companion Force-Bond state and combat hooks (Tiers 5, 7, 8, 10). */
+    uint32_t forceBondPartnerId() const { return _forceBondPartnerId; }
+    int forceBondTier() const { return _forceBondTier; }
+    bool cheatDeathUsedThisLongRest() const { return _cheatDeathUsedThisLongRest; }
+    void markCheatDeathUsedThisLongRest() {
+        _cheatDeathUsedThisLongRest = true;
+        _darkRegenCheatUsed = true;
+    }
+    bool isForceBondSharingActive() const { return _forceBondSharingActive; }
+    void setForceBondSharingActive(bool active) { _forceBondSharingActive = active; }
+    void setForceBond(uint32_t partnerId, int tier);
+    void syncForceBondSharePool(const Creature *partner);
+    std::shared_ptr<Creature> activeForceBondPartner(int minTier) const;
+    void recordAttackTarget(uint32_t targetId) const;
+    bool recentlyAttackedTarget(uint32_t targetId) const;
+    bool tryConsumeForceBondReroll() const;
+
     /** COMBAT-6: Weapon-Focus timed riders & Class Improvements (Steady Aim, Channel, Second Wind). */
     void syncCombat6Pools();
     void resetCombat6State();
@@ -1965,6 +1982,12 @@ private:
     float _leonineStillSeconds {0.0f};
     glm::vec3 _leonineLastPos {0.0f};
     mutable bool _surpriseAttackUsedThisCombat {false};
+    uint32_t _forceBondPartnerId {0};
+    int _forceBondTier {0};
+    mutable float _forceBondRerollCooldown {0.0f};
+    mutable uint32_t _lastAttackedTargetId {0};
+    mutable float _lastAttackedTargetTimer {0.0f};
+    bool _forceBondSharingActive {false};
 
     // END Animation
 

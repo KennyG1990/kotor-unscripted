@@ -15,8 +15,10 @@ from pathlib import Path
 import re
 import time
 
-from . import budget as budget_mod, factions as factions_mod, mmo_economy as econ, raid_storage, settings_page
+from . import budget as budget_mod, factions as factions_mod, force_bond, mmo_economy as econ, raid_storage, settings_page
 from .mmo_server import admission
+
+FORCE_CLASS_IDS: frozenset[int] = frozenset({3, 4, 5, 11, 12, 13, 14, 15, 16})
 
 
 _ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
@@ -385,6 +387,59 @@ def has_k2_content(daemon) -> bool:
     return bool(mode in ('k2', 'combined') or gid == 'k2')
 
 
+def is_force_merc(spec: MercenarySpec | None = None, *, ai_profile: str = '', fp_pool: int = 0) -> bool:
+    """Return True when the mercenary or lieutenant uses the Force."""
+    prof = str(spec.ai_profile if spec is not None else ai_profile or '').strip().lower()
+    fp = int(spec.fp_pool if spec is not None else fp_pool or 0)
+    return prof == 'force_adept' or fp > 0
+
+
+def owner_is_force_user(daemon, owner: str, guest_entry: dict | None = None) -> bool:
+    """Return True when the Persistent Galaxy player holds Force sensitivity or a Jedi/Sith class."""
+    g_info = (guest_entry or {}).get('guest') or {}
+    sheet = (guest_entry or {}).get('sheet') or {}
+    cids: set[int] = set()
+    for cid in (g_info.get('class_id'), sheet.get('class_id')):
+        if isinstance(cid, int) and not isinstance(cid, bool):
+            cids.add(cid)
+    for cls_list in (g_info.get('classes') or (), sheet.get('classes') or ()):
+        if not isinstance(cls_list, (list, tuple)):
+            continue
+        for entry in cls_list:
+            if isinstance(entry, dict):
+                val = entry.get('class')
+                if val is None:
+                    val = entry.get('id')
+                if val is None:
+                    val = entry.get('class_id')
+                if isinstance(val, int) and not isinstance(val, bool):
+                    cids.add(val)
+            elif isinstance(entry, int) and not isinstance(entry, bool):
+                cids.add(entry)
+    if cids & FORCE_CLASS_IDS:
+        return True
+    if bool(g_info.get('forceUser')) or bool(sheet.get('forceUser')):
+        return True
+    if int(g_info.get('maxFp') or 0) > 0 or int(sheet.get('maxFp') or 0) > 0:
+        return True
+    prec = None
+    if daemon is not None and hasattr(daemon, '_ensure_player'):
+        try:
+            prec = daemon._ensure_player(owner)
+        except Exception:
+            prec = None
+    if isinstance(prec, dict):
+        if prec.get('awakened') or prec.get('force_sensitive'):
+            return True
+        for key in ('class_id', 'jedi_class', 'advanced_class', 'prestige_class'):
+            val = prec.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val in FORCE_CLASS_IDS:
+                return True
+            if isinstance(val, str) and ('jedi' in val.lower() or 'sith' in val.lower()):
+                return True
+    return False
+
+
 def is_droid_merc(spec: MercenarySpec | None = None, *, tpl: str = '', preset_key: str = '') -> bool:
     if str(preset_key or '').strip().lower() in DROID_LIEUTENANT_PRESETS:
         return True
@@ -690,13 +745,17 @@ class MercenaryManager:
         )
         self.active_mercs[mid] = rec
 
+        bond_note = self._attach_force_bond_if_eligible(
+            daemon, guest_entry, owner, spec, rec, mid, is_lieutenant=True, ts=ts
+        )
+
         members_after, _ = self.group_members_for(daemon, owner)
         used = len(members_after) + len(self.mercs_for_group(daemon, members_after))
         proto_note = f" [Fitted: {', '.join(rec['protocol_names'])}]" if rec['protocol_names'] else ''
         return (
             True,
             f"[LIEUTENANT] {rec['name']} ({rec['title']}, {rec['role'].title()}, {hp_val} HP) joined {owner} "
-            f"[{extra_upkeep} cr/hr, budget-guarded AI]{proto_note} ({used}/{MAX_GROUP_SLOTS} party slots).",
+            f"[{extra_upkeep} cr/hr, budget-guarded AI]{proto_note}{bond_note} ({used}/{MAX_GROUP_SLOTS} party slots).",
             rec,
         )
 
@@ -1196,17 +1255,77 @@ class MercenaryManager:
             daemon.bounty_mgr.evaluate_title_unlocks(prec)
         daemon._save_players(names=[owner])
 
+        bond_note = self._attach_force_bond_if_eligible(
+            daemon, guest_entry, owner, spec, rec, mid, is_lieutenant=False, ts=ts
+        )
+
         members, _ = self.group_members_for(daemon, owner)
         used = len(members) + len(self.mercs_for_group(daemon, members))
         proto_note = f" [Fitted: {', '.join(rec['protocol_names'])}]" if rec['protocol_names'] else ''
         msg = (
-            f"[MERC HIRED] {spec.name} ({spec.role.title()}, {hp_val} HP){proto_note} joined {owner} "
+            f"[MERC HIRED] {spec.name} ({spec.role.title()}, {hp_val} HP){proto_note}{bond_note} joined {owner} "
             f"[-{total_cost} cr, {total_upkeep} cr/hr] ({used}/{MAX_GROUP_SLOTS} party slots)."
         )
         return True, msg, rec
 
+    def _owner_bonded_merc(self, owner: str, *, exclude_mid: int = 0) -> dict | None:
+        low = str(owner or '').strip().lower()
+        for r in self.active_mercs.values():
+            if int(r.get('id') or 0) == int(exclude_mid):
+                continue
+            if str(r.get('owner') or '').strip().lower() == low and int(r.get('force_bond_tier') or 0) > 0:
+                return r
+        return None
+
+    def _attach_force_bond_if_eligible(
+        self,
+        daemon,
+        guest_entry: dict | None,
+        owner: str,
+        spec: MercenarySpec,
+        rec: dict,
+        mid: int,
+        *,
+        is_lieutenant: bool,
+        ts: float,
+    ) -> str:
+        if not is_force_merc(spec) or not owner_is_force_user(daemon, owner, guest_entry):
+            return ''
+        if self._owner_bonded_merc(owner, exclude_mid=mid) is not None:
+            return ''
+        key_part = str(rec.get('persona_key') or spec.key if is_lieutenant else spec.key).strip().lower()
+        bond_key = f"{'lt' if is_lieutenant else 'merc'}:{key_part}"
+        prec = daemon._ensure_player(owner, mark_dirty=True)
+        bonds = prec.setdefault('hired_force_bonds', {})
+        st = force_bond.clean_state(bonds.get(bond_key), max_tier=force_bond.HIRED_COMPANION_MAX_TIER)
+        if st['status'] != 'active':
+            st = force_bond.form_bond(st, willing=True)
+        tier = max(1, min(force_bond.HIRED_COMPANION_MAX_TIER, int(st['tier'])))
+        bonds[bond_key] = st
+        daemon._dirty_players.add(owner)
+        daemon._save_players(names=[owner])
+
+        owner_gid = int(((guest_entry or {}).get('guest') or {}).get('id') or 0)
+        bound_gid = 0
+        if owner_gid > 0:
+            try:
+                daemon._sandbox_op('bond', owner_gid, int(mid), tier)
+                bound_gid = owner_gid
+            except RuntimeError:
+                pass
+        rec['force_bond_key'] = bond_key
+        rec['force_bond_tier'] = tier
+        rec['force_bond_owner_gid'] = bound_gid
+        rec['last_bond_tick_at'] = float(ts)
+        return f' [Force-Bond Tier {tier}]'
+
     def _remove_merc_object(self, daemon, mid: int) -> None:
-        self.active_mercs.pop(int(mid), None)
+        rec = self.active_mercs.pop(int(mid), None)
+        if isinstance(rec, dict) and int(rec.get('force_bond_owner_gid') or 0) > 0 and int(rec.get('force_bond_tier') or 0) > 0:
+            try:
+                daemon._sandbox_op('bond', int(rec['force_bond_owner_gid']), int(mid), 0)
+            except RuntimeError:
+                pass
         try:
             daemon._sandbox_op('remove_object', int(mid))
         except RuntimeError:
@@ -1367,6 +1486,59 @@ class MercenaryManager:
             og = oc.get('guest') or {}
             opos = og.get('position') or (daemon.districts.get('hub_plaza') if hasattr(daemon, 'districts') else None) or [0.0, 0.0, 0.0]
             mpos = m.get('pos') or list(opos)
+            dist_owner_now = math.dist(mpos[:2], opos[:2])
+
+            # Hired-companion Force-Bond progression (Persistent Galaxy Tiers 1..10)
+            bkey = m.get('force_bond_key')
+            btier = int(m.get('force_bond_tier') or 0)
+            if bkey and btier >= 1:
+                cur_gid = int(og.get('id') or 0)
+                prev_gid = int(m.get('force_bond_owner_gid') or 0)
+                if cur_gid > 0 and cur_gid != prev_gid:
+                    try:
+                        daemon._sandbox_op('bond', cur_gid, int(mid), btier)
+                    except RuntimeError:
+                        pass
+                    m['force_bond_owner_gid'] = cur_gid
+                last_at = float(m.get('last_bond_tick_at') or now)
+                elapsed_sec = max(0.0, float(now) - last_at)
+                m['last_bond_tick_at'] = float(now)
+                if elapsed_sec > 0.0 and btier < force_bond.HIRED_COMPANION_MAX_TIER:
+                    prec_b = daemon._ensure_player(owner, mark_dirty=False)
+                    bonds = prec_b.setdefault('hired_force_bonds', {})
+                    st_b = force_bond.clean_state(bonds.get(bkey), max_tier=force_bond.HIRED_COMPANION_MAX_TIER)
+                    mpw = getattr(daemon, 'bond_minutes_per_week', force_bond.DEFAULT_MINUTES_PER_WEEK)
+                    within_b = force_bond.within_bond_distance(btier, dist_owner_now, same_area=True)
+                    nxt_b, res_b = force_bond.progress(
+                        st_b,
+                        elapsed_sec / 60.0,
+                        'high',
+                        within_distance=within_b,
+                        minutes_per_week=mpw,
+                        max_tier=force_bond.HIRED_COMPANION_MAX_TIER,
+                    )
+                    if nxt_b != st_b:
+                        bonds[bkey] = nxt_b
+                        daemon._dirty_players.add(owner)
+                    if res_b.get('advanced'):
+                        new_tier = int(nxt_b['tier'])
+                        m['force_bond_tier'] = new_tier
+                        if cur_gid > 0:
+                            try:
+                                daemon._sandbox_op('bond', cur_gid, int(mid), new_tier)
+                            except RuntimeError:
+                                pass
+                        daemon._save_players(names=[owner])
+                        summary_b = force_bond.hired_companion_bond_summary(nxt_b, minutes_per_week=mpw)
+                        boon = force_bond.COMBAT_BOON_TIERS.get(new_tier)
+                        boon_note = f' ({boon.replace("_", " ")})' if boon else ''
+                        daemon._say_to_player(
+                            owner,
+                            oc,
+                            f"[FORCE-BOND] Bond with {m['name']} deepened to Tier {new_tier}{boon_note} "
+                            f"(reach {summary_b['distance']}).",
+                        )
+
             members, _ = self.group_members_for(daemon, owner)
             party_clients = [client_by_low[mn.lower()] for mn in members if mn.lower() in client_by_low]
             party_gids = {
@@ -1514,6 +1686,7 @@ class MercenaryManager:
         desc = ', '.join(
             f"#{i + 1} {'[LT] ' if m.get('is_lieutenant') else ''}{m['name']} ({m['role']}, {m['hp']}/{m['maxhp']}HP)"
             + (f" [{' + '.join(m['protocol_names'])}]" if m.get('protocol_names') else '')
+            + (f" [Bond T{int(m['force_bond_tier'])}]" if int(m.get('force_bond_tier') or 0) > 0 else '')
             for i, m in enumerate(owned)
         )
         return f"[MERC ROSTER] {owner} ({len(members) + len(group_mercs)}/{MAX_GROUP_SLOTS} group slots): {desc}"

@@ -525,6 +525,15 @@ constexpr float kSpeciesBoostSpeedDurationSeconds = kRoundSeconds;              
 constexpr int kSpeciesMaxHitDice = 20;
 constexpr int kSpeciesSavingFaceCap = 5;
 
+/**
+ * BOND-1 Phase 2: Persistent Galaxy hired-companion Force-Bond constants (Tiers 5, 7, 8, 10).
+ */
+constexpr char kForceBondSharePoolId[] = "force_bond_share";
+constexpr int kForceBondMaxTier = 10;
+constexpr float kForceBondTier1RangeMeters = 3.0f;
+constexpr float kForceBondTier2RangeMeters = 9.0f;
+constexpr float kForceBondTier3RangeMeters = 90.0f;
+
 } // namespace sw5e
 
 } // namespace game

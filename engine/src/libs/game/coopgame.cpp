@@ -1189,6 +1189,22 @@ void Game::initCoopConsole() {
         }
         _console.printLine(json::serialize(out));
     });
+    _console.registerCommand("coopbond", "co-op Free Mode host: set or clear Persistent Galaxy hired-companion Force-Bond (0..10): coopbond <a_ref> <b_ref> <tier>", [this](const ConsoleArgs &args) {
+        namespace json = boost::json;
+        auto tier = args.get<int>(3);
+        if (args.size() != 4 || !tier) {
+            throw std::runtime_error("Usage: coopbond <a_ref> <b_ref> <tier_0_10>");
+        }
+        if (!_coop || !_coop->isHost()) {
+            throw std::runtime_error("only the host can set a Force-Bond");
+        }
+        json::object out;
+        auto why = _coop->hostSetForceBond(std::string(*args[1]), std::string(*args[2]), *tier, out);
+        if (!why.empty()) {
+            throw std::runtime_error(why);
+        }
+        _console.printLine(json::serialize(out));
+    });
     _console.registerCommand("coopwager", "co-op Free Mode host: settle a credit wager between party gold and a guest's purse: coopwager <player name|client id> <delta to guest>", [this](const ConsoleArgs &args) {
         namespace json = boost::json;
         auto delta = args.get<int>(2);
@@ -1205,7 +1221,7 @@ void Game::initCoopConsole() {
         }
         _console.printLine(json::serialize(out));
     });
-    _console.registerCommand("coopsandbox", "co-op Free Mode host: atomic dedicated sandbox API (init_host|spawn|grant|perk|abort_dialog|tune_npc|npc_status|move|revive|redirect|set_faction|kill|inspect_barks|inspect_hud|vault_mode|vault_export|vault_import|spawn_placeable|remove_object|interact_register|interact_poll|send_menu|mmo_hud|mmo_hud_to|phase|say_phase|say_to|open_doors|telegraph|telegraph_clear|aoe_resolve)", [this](const ConsoleArgs &args) {
+    _console.registerCommand("coopsandbox", "co-op Free Mode host: atomic dedicated sandbox API (init_host|spawn|grant|perk|abort_dialog|tune_npc|npc_status|move|revive|redirect|set_faction|kill|inspect_barks|inspect_hud|vault_mode|vault_export|vault_import|spawn_placeable|remove_object|interact_register|interact_poll|send_menu|mmo_hud|mmo_hud_to|phase|say_phase|say_to|open_doors|telegraph|telegraph_clear|aoe_resolve|bond)", [this](const ConsoleArgs &args) {
         bool clientInspect = (args.size() >= 2 && args[1] && (*args[1] == "inspect_barks" || *args[1] == "inspect_hud"));
         if (!_coop || (!clientInspect && !_coop->isHost())) {
             throw std::runtime_error("coopsandbox: not a co-op host");
