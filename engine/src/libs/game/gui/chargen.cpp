@@ -626,7 +626,10 @@ void CharacterGeneration::reloadCharacterModel() {
         .invoke();
 
     _controls.MODEL_LBL->setSceneName(kSceneCharGen);
-    _controls.PORTRAIT_LBL->setBorderFill(_services.game.portraits.getTextureByAppearance(_character.appearance));
+    auto previewPortrait = (_previewCreature && _previewCreature->portrait())
+                               ? _previewCreature->portrait()
+                               : _services.game.portraits.getTextureByAppearance(_character.appearance);
+    _controls.PORTRAIT_LBL->setBorderFill(std::move(previewPortrait));
 }
 
 std::shared_ptr<ModelSceneNode> CharacterGeneration::getCharacterModel(ISceneGraph &sceneGraph) {

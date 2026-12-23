@@ -512,9 +512,13 @@ constexpr char kSpeciesSavingFacePoolId[] = "species_saving_face";
 constexpr char kSpeciesDefiantPoolId[] = "species_defiant";
 constexpr char kSpeciesInkCloudPoolId[] = "species_ink_cloud";
 constexpr char kSpeciesFearsomeRoarPoolId[] = "species_fearsome_roar";
+constexpr char kSpeciesVenomousClawsPoolId[] = "species_venomous_claws";
 
 constexpr float kSpeciesRangeMeters = 9.0f;
 constexpr float kSpeciesInkCloudRangeMeters = 3.0f;
+constexpr float kSpeciesVenomClawsRangeMeters = 3.0f;
+constexpr float kSpeciesVenomClawsDurationSeconds = 12.0f;
+constexpr float kSpeciesVenomClawsPeriodSeconds = 3.0f;
 constexpr float kSpeciesInkCloudDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
 constexpr float kSpeciesFearsomeRoarDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
 constexpr float kSpeciesBoostSpeedDurationSeconds = kRoundSeconds;              // 3.0f

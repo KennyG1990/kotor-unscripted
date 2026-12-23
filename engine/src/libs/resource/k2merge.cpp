@@ -310,7 +310,10 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Ink Cloud",
         "Quarren Species Trait: Expel a 3 m blinding cone (Fortitude save or Blinded for 6 s; Proficiency bonus uses per long rest).",
         "Fearsome Roar",
-        "Tusken Species Trait: Unleash a terrifying roar at nearby foes (Will save vs Fear for 6 s; once per long rest)."};
+        "Tusken Species Trait: Unleash a terrifying roar at nearby foes (Will save vs Fear for 6 s; once per long rest).",
+        // RACE-6: Selkath activated trait strings (indices 198..199, resolved via kOwnStrRefFlag)
+        "Venomous Claws",
+        "Selkath Species Trait: Slash a melee target for 1d4 + Str/Dex claw damage; target makes a Fortitude save or suffers Poison over 12 s (1/Short Rest)."};
     return kStrings;
 }
 
@@ -673,6 +676,8 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellRace5StartRow + 1, "SW_AGGRESSIVE", 192, 193, "ip_f_spd_01", "1", "0", "1", "L", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
         {kOwnSpellRace5StartRow + 2, "SW_INK_CLOUD", 194, 195, "ip_f_aura_01", "1", "0", "1", "S", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
         {kOwnSpellRace5StartRow + 3, "SW_FEARSOME_ROAR", 196, 197, "ip_f_mnd_01", "1", "0", "1", "S", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
+        // RACE-6: Selkath Venomous Claws (`spells.2da` row 362)
+        {kOwnSpellRace6StartRow + 0, "SW_VENOMOUS_CLAWS", 198, 199, "ip_f_str_01", "1", "0", "1", "S", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
     };
     return kSpells;
 }

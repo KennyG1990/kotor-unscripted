@@ -352,6 +352,16 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
                 if (!traits->hasFearsomeRoar || !pool || pool->current < 1 || !foeFearable) {
                     continue;
                 }
+            } else if (sid == tactical_abilities::kSpeciesVenomousClaws) {
+                const auto *pool = creature.chargePool(sw5e::kSpeciesVenomousClawsPoolId);
+                const bool foeClawable = std::any_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    return enemy.hitPoints > 0 &&
+                           !enemy.hasSpellEffect(sid) &&
+                           glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY) <= sw5e::kSpeciesVenomClawsRangeMeters;
+                });
+                if (!traits->hasVenomousClaws || !pool || pool->current < 1 || !foeClawable) {
+                    continue;
+                }
             }
         }
         auto spell = spells.get(type);

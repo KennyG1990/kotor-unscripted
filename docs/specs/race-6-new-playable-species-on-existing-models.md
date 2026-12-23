@@ -3,11 +3,11 @@ id: RACE-6
 title: New Playable Species on Existing Game Models (Selkath, Ithorian, Jawa, Gamorrean; Droids Researched)
 repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
-status: In Progress
+status: Done
 labels: enhancement, character, graphics, networking, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/engine/{include/reone/game/species.h,src/libs/game/species.cpp,src/libs/game/object/creature.cpp,src/libs/game/gui/chargen.cpp,include/reone/net/protocol.h}; KotOR and KotOR II appearance.2da (modeltype column); SW5e (sw5e.com), Species (Selkath, Ithorian, Jawa, Gamorrean, Droid classes), as inspiration
-commits: gemini/race6-phase0 (Phase 0 feasibility gate)
-validation: VERIFIED (Phase 0): K1 (509 rows) & K2 (671 rows) binary 2DA+MDL audit + live hidden-game OpenGL renders for all 8 RACE-6 candidates + P_HK47 baseline (0 orphans, all 11 PNGs inspected + Challenger R2 PASS CLEAN)
+source_ref: kotor-coop/engine/{include/reone/game/{species.h,d20/{speciestraits.h,sw5erules.h,tacticalabilities.h}},include/reone/resource/k2merge.h,include/reone/scene/node/mesh.h,src/libs/game/{species.cpp,coopfree.cpp,coopgame.cpp,darksidecorrupt.cpp,companionbrainrunner.cpp,d20/{speciestraits.cpp,tacticalabilities.cpp},gui/{actionbar.cpp,chargen.cpp,chargen/portraitselect.cpp},object/creature.cpp},src/libs/resource/k2merge.cpp,src/libs/scene/{graph.cpp,node/mesh.cpp}}
+commits: gemini/race6-phase0 (Phase 0); gemini/race-6-phase1 (Phase 1 Selkath)
+validation: VERIFIED (Phase 1): ENGINE_SHA256 a52b9888be304df6e5b2ba8573974e7b910a0ff4146f9e74ff988fa7fc516115; C++ GTest targeted 162/162 & full 4489 ran (4476 passed, 13 skipped, 0 failed); pytest 4604 passed / 12 skipped; ruff clean; live K1+K2 + Win32 Debug Heap 3-round shard redirect (0 crashes, 0 orphans, 3x 1080p PNGs inspected); friend_seat_bot_check 9/9; smoke free 32/32 & story 24/24 -> validation/2026-12-23-race6-phase1-selkath.json
 ---
 
 # [RACE-6] New Playable Species on Existing Game Models (Selkath, Ithorian, Jawa, Gamorrean; Droids Researched)
@@ -38,8 +38,11 @@ SW5e lists many species KotOR's world already shows as NPCs: Selkath on Manaan, 
 ## Scope & Target Functions
 
 - Phase 0 (gate — DONE): binary K1 (`509` rows) & K2 (`671` rows) `appearance.2da` + `models.bif` audit + hidden-engine OpenGL captures (`cooplegend`, `g_a_class6001` armor, `g_w_vbroswrd01` melee, `g_w_blstrpstl001` blaster, `g_w_lghtsbr01` + `saber on` lightsaber, `listanim`, `playanim`, height lineup, and `camerahook` vs simulated `+1.58m` human eye camera framing) across all 8 candidates + `P_HK47`.
-- Phase 1 (gated on Ken rulings for Open Decisions 1-3): `species.h` `SpeciesTier::Tier3CreatureModel` and registry rows for approved species; `creature.cpp` appearance selection (`whole-body`, fixed attire, `rhand_g` fallback if Gamorrean approved, `CreatureSize::Small` if Jawa ever retargeted); `chargen.cpp` picker entries; RACE-4 portraits; RACE-5 trait rows.
-- `protocol.h` / `coopBuildVersion`: new species ids must be refused by old builds.
+- Phase 1 (Selkath — DONE):
+  - `engine/include/reone/game/species.h` & `engine/src/libs/game/species.cpp`: `SpeciesTier::Tier3CreatureModel = 3`, `nonForceOnly` species metadata, Selkath (`n_selkath`, `appearance.2da` row `40`, `ModelType::Creature`, 5 palettes: `reef_teal`, `cobalt_deep`, `coral_fin`, `emerald_kelp`, `abyssal_slate`), catalog total `24` (excluding `ithorian`, `jawa`, `gamorrean`, `hk47`, `drdprot`, `drdwar`).
+  - `engine/src/libs/game/object/creature.cpp` & `darksidecorrupt.cpp`: Tier 3 `loadAppearanceProperties()` / `getBodyModelName()` / `getBodyTextureName()` / `getHeadModelName()` handling, `selkath` skin vs wetsuit/steel mask (`organicMaskWeight`) + Dark Side stage IV side-eye glow, `renderSpeciesModelPortrait()` `ModelRendered` bust portraits (`__species_model_port:selkath:...`), and non-owning raw pointer fix in `applySpeciesAndDarkSideTextures()`.
+  - `engine/src/libs/scene/graph.cpp`, `engine/include/reone/scene/node/mesh.h`, `engine/src/libs/scene/node/mesh.cpp`: scrub cached render/leaf/light/emitter vectors in `SceneGraph::clear()` and `SceneGraph::removeRoot()` and retain synthesized diffuse textures via `_ownedDiffuse` (`MeshSceneNode::setLocalMainTexture(std::shared_ptr<Texture>)`), eliminating the `0xc0000005` UAF exposed during cross-shard redirects (`danm14aa -> danm13`).
+  - `engine/include/reone/game/d20/{speciestraits.h,sw5erules.h,tacticalabilities.h}`, `engine/src/libs/game/d20/{speciestraits.cpp,tacticalabilities.cpp}`, `engine/include/reone/resource/k2merge.h`, `engine/src/libs/resource/k2merge.cpp`, `engine/src/libs/game/gui/{actionbar.cpp,chargen.cpp,chargen/portraitselect.cpp}`, `engine/src/libs/game/{companionbrainrunner.cpp,coopfree.cpp,coopgame.cpp}`: `SW_VENOMOUS_CLAWS` (`kOwnSpellRace6StartRow = 362`, `1/Short Rest`, `1d4 + max(Str,Dex)` slash + Fortitude poison), non-Force gating in chargen/awakening/promotion (`Force-Insensitive`), `coopBuildVersion` bump `mp14 -> mp15`, and C++/Python unit regressions (`tests/test_race6_tier3_selkath.py`, `engine/test/scene/mesh.cpp`, `engine/test/game/{species.cpp,d20/speciestraits.cpp,coopnet.cpp}`, `engine/test/resource/k2merge.cpp`).
 
 ## Design & Contracts
 
@@ -49,15 +52,11 @@ SW5e lists many species KotOR's world already shows as NPCs: Selkath on Manaan, 
 - **Droids:** SW5e droids are full species with their own rules (no Force, repair instead of healing). KotOR already separates droid classes (`ClassType::CombatDroid`, `ExpertDroid`). NPC droids (`C_DrdProt`, `C_DrdAssassin`, `C_DrdWar`) lack `rhand` weapon hooks; `P_HK47` (`F`, `74`/`78` unique anims, `rhand`+`lhand`+`b5a*`/`b6a*`/`b7a*`/`b9a*`) and `C_DrdAstro` (`P_T3M3`/`P_T3M4`, `F`, `67`/`71` anims) are complete models and belong in a separate playable-droids spec reusing `DROID-1` protocols if pursued.
 - **Camera framing:** All audited models carry `camerahook` and `talkdummy` (`DialogGUI` frames directly on `camerahook`); Phase 0 visual check proved a simulated `+1.58m` human eye offset shoots above Jawa (`1.066m`), whereas targeting `camerahook` (`1.07m` Jawa, `1.70m` Gamorrean, `1.71m` Selkath) frames every species cleanly.
 
-## Open Decisions (Ken)
+## Settled Decisions (#182 + Phase 0 Gate)
 
-1. **Which species to pursue in Phase 1 (recommended from Phase 0 gate):**
-   - **Selkath (`N_Selkath`, PASS):** Only candidate with complete creature locomotion/death/combat anims (`37`) AND working `rhand`/`lhand` attachment for melee, blasters, and ignited lightsabers. Ready for Phase 1 immediately.
-   - **Gamorrean (`C_Gammorean`, CONDITIONAL):** Full melee/death anims (`33`/`34`) and `camZ=1.698m`, but lacks `rhand` (holds baked right-hand battle axe via `rhand_g -> weapondummy -> waraxe_001` with `lhand` empty; cannot show swapped `rhand` weapons without bone fallback or baked-axe design acceptance) and lacks blaster anims (`b0a*`). Recommend either melee-only fixed-axe visual or dropping.
-   - **Ithorian (`C_Ithorian`, FAIL on retail assets):** Zero combat/Force anims (`16` ambient anims) and no `rhand`/`lhand`. Drop unless custom animations are authored.
-   - **Jawa (`C_Jawa`, FAIL on retail assets):** Only `10` anims with zero combat and zero death (`cdie`/`cdead`) anims despite working `rhand`/`lhand`. Drop unless custom animations are authored.
-2. **Selkath saber policy:** Accept `Selkath` using `ModelType::Creature` combat animations (`creadyr` + `m0a1`/`g0a1`/`b0a1`) when wielding a lightsaber (visibly ignites and attaches cleanly on `rhand`, without humanoid `g2r1` saber-form katas), OR restrict Selkath to non-Force / blaster+melee only.
-3. **Playable droids:** Separate spec on `P_HK47` + `P_T3M3`/`P_T3M4`/`C_DrdAstro` (reusing `DROID-1`) or out of scope; drop `C_DrdProt`/`C_DrdAssassin`/`C_DrdWar` (`rhand` missing / missing attack sets).
+1. **Approved Phase 1 species:** **Selkath (`n_selkath`, `Tier3CreatureModel`)** implemented and shipped (`24` total species in `buildSpeciesCatalog()`). Failed/incomplete Phase 0 candidates (`ithorian`, `jawa`, `gamorrean`, `hk47`, `drdprot`, `drdwar`) are excluded.
+2. **Non-Force policy:** Settled on **non-Force only** (`nonForceOnly = true`, `forceInsensitive = true`), enforced in chargen class/portrait selection, `coopawaken`, and `coopsandbox promote_class`.
+3. **Playable droids & custom-anim bipeds:** Out of scope for Phase 1; any future work requires dedicated specs/assets.
 
 ## Acceptance Criteria
 
@@ -92,4 +91,10 @@ SW5e lists many species KotOR's world already shows as NPCs: Selkath on Manaan, 
   - Sanitized summary recorded in `validation/2026-12-22-race6-phase0-feasibility.json`.
   - Independent `research` Challenger R2 (`RACE-6 Phase 0 Challenger`): `VERDICT: PASS (CLEAN)` (all 9 candidates programmatically cross-checked against retail K1/K2 archives, `test_spec_sheets.py`, and all 11 PNGs).
   - `python -m pytest tests/test_spec_sheets.py -q`: `5 passed`.
-- **Phase 1:** Pending Ken rulings on Open Decisions 1-3 (then GTests for registry/tier/`SpeciesLook` + `tools/smoke_reone.py` + `tools/friend_seat_bot_check.py`).
+- **Phase 1 Implementation & Verification (Selkath `Tier3CreatureModel`, `mp15`, `ENGINE_SHA256=a52b9888be304df6e5b2ba8573974e7b910a0ff4146f9e74ff988fa7fc516115`, `0` orphans):**
+  - Targeted C++ GTest (`*MeshSceneNode*:*SceneGraph*:*Species*:*K2Merge*:*CoopNetTest*:*CoopDedicatedSessionTest*`): `162/162` passed (`672 ms`).
+  - Full C++ GTest (`tests.exe --gtest_brief=1`): `4489` ran, `4476` passed, `13` skipped, `0` failed (`90455 ms`).
+  - Shard-redirect UAF reproducers (3x simultaneous `danm14aa <-> danm13` round-trips under Win32 `DEBUG_ONLY_THIS_PROCESS` + 2x Pass A + Pass B `camera free` + `capture`): `0` access violations, `0` orphans.
+  - Live hidden-game K1 (`danm14aa` + `danm13`) & K2 (`151har`) audit: `species_count=24`, `selkath` Tier 3 `non_force_only=True`, `coopawaken` & `promote_class` refused (`Force-Insensitive`), `body_texture=""` with `g_a_class4001` equipped, `w_vbroswrd_001` / `w_blstrpstl_001` attached, `coopdump` synced (`localSpecies="selkath"`, `localSkinVariant` `0`/`1`, `localDarkSideStage=4`), `cooppower 362` Venomous Claws damaged hostile `g_thug01` (`500 -> 489` HP), post-combat `danm14aa -> danm13` redirect survived (`1` Selkath replicated), K2 `151har` `coral_fin` (`skin_variant=2`) verified, and all `3` `1920x1080` PNGs (`race6_selkath_reef_live.png`, `race6_selkath_cobalt_dark_live.png`, `race6_selkath_k2_live.png`) directly visually inspected.
+  - Regression controls: `friend_seat_bot_check.py` `9/9`, `smoke_reone.py --mode free` `32/32`, `smoke_reone.py --mode story` `24/24`, `ruff check --select F821,F823,F811,F704,F706 kotor_player2` clean, full `pytest -q` `4604 passed, 12 skipped` (`735.23s`).
+  - Sanitized validation report: `validation/2026-12-23-race6-phase1-selkath.json`.

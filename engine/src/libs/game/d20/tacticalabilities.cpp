@@ -51,6 +51,7 @@
 #include "reone/game/effect/linkeffects.h"
 #include "reone/game/effect/movementspeeddecrease.h"
 #include "reone/game/effect/movementspeedincrease.h"
+#include "reone/game/effect/poison.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/temporaryhitpoints.h"
 #include "reone/game/effect/visual.h"
@@ -804,6 +805,9 @@ float customAbilityCastRange(int spellId, float spellRange) {
     if (spellId == kSpeciesFearsomeRoar) {
         return std::max(0.5f, sw5e::kSpeciesRangeMeters - 0.5f);
     }
+    if (spellId == kSpeciesVenomousClaws) {
+        return std::max(0.5f, sw5e::kSpeciesVenomClawsRangeMeters - 0.5f);
+    }
     return spellRange;
 }
 
@@ -988,6 +992,9 @@ int abilityFromName(const std::string &name) {
     if (key == "361" || key == "fearsome_roar" || key == "sw_fearsome_roar") {
         return kSpeciesFearsomeRoar;
     }
+    if (key == "362" || key == "venomous_claws" || key == "sw_venomous_claws") {
+        return kSpeciesVenomousClaws;
+    }
     return 0;
 }
 
@@ -1091,6 +1098,8 @@ const char *abilityName(int spellId) {
         return "Ink Cloud";
     case kSpeciesFearsomeRoar:
         return "Fearsome Roar";
+    case kSpeciesVenomousClaws:
+        return "Venomous Claws";
     default:
         return "Ability";
     }
@@ -1159,6 +1168,7 @@ float cooldownSeconds(int spellId) {
     case kSpeciesLeonineAgility:
     case kSpeciesInkCloud:
     case kSpeciesFearsomeRoar:
+    case kSpeciesVenomousClaws:
         return 0.0f;
     default:
         return 0.0f;
@@ -1343,6 +1353,9 @@ std::vector<int> speciesAbilitiesDue(std::string_view speciesId) {
     }
     if (traits->hasFearsomeRoar) {
         due.push_back(kSpeciesFearsomeRoar);
+    }
+    if (traits->hasVenomousClaws) {
+        due.push_back(kSpeciesVenomousClaws);
     }
     return due;
 }
@@ -3763,6 +3776,97 @@ AbilityExecResult executeCustomAbility(
             tgtCreature.get(),
             caster.name() + " lets out a Fearsome Roar (DC " + std::to_string(dc) +
                 ": " + std::to_string(feared) + "/" + std::to_string(victims.size()) + " frightened 6 s)");
+        return {true, "ok"};
+    }
+
+    case kSpeciesVenomousClaws: {
+        const auto *traits = caster.activeSpeciesTraits();
+        if (!traits || !traits->hasVenomousClaws) {
+            return {false, "unavailable"};
+        }
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        if (!tgtCreature || tgtCreature->isDead() || tgtCreature->plotFlag() ||
+            !isEnemyBetween(game, caster, *tgtCreature)) {
+            tgtCreature.reset();
+            float bestDist = std::numeric_limits<float>::infinity();
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto cand = std::static_pointer_cast<Creature>(obj);
+                if (!cand || cand->isDead() || cand->plotFlag() ||
+                    !isEnemyBetween(game, caster, *cand)) {
+                    continue;
+                }
+                const float d = glm::distance(caster.position(), cand->position());
+                if (d <= sw5e::kSpeciesVenomClawsRangeMeters && d < bestDist &&
+                    !closedDoorBlocksSegment(*area, caster.position(), cand->position())) {
+                    bestDist = d;
+                    tgtCreature = std::move(cand);
+                }
+            }
+        }
+        if (!tgtCreature) {
+            game.floatingText().addMessage(caster, "No Hostile Target");
+            return {false, "invalid_target"};
+        }
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kSpeciesVenomClawsRangeMeters) {
+            return {false, "out_of_range"};
+        }
+        if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+            return {false, "blocked_by_door"};
+        }
+        caster.syncSpeciesPools();
+        if (!cheat && !caster.spendCharge(sw5e::kSpeciesVenomousClawsPoolId, 1)) {
+            game.floatingText().addMessage(caster, "Requires Short Rest");
+            return {false, "no_charges"};
+        }
+        caster.face(*tgtCreature);
+        const int strMod = caster.getEffectiveAbilityModifier(Ability::Strength);
+        const int dexMod = caster.getEffectiveAbilityModifier(Ability::Dexterity);
+        const int clawDmg = std::max(1, randomInt(1, 4) + std::max(strMod, dexMod));
+        auto dmg = std::make_shared<DamageEffect>(clawDmg, DamageType::Slashing, DamagePower::Normal);
+        dmg->setSaveFacingCreator(casterPtr);
+        dmg->setSaveFacingSpellId(spellId);
+        tgtCreature->applyEffect(std::move(dmg), DurationType::Instant);
+
+        const int conMod = caster.getEffectiveAbilityModifier(Ability::Constitution);
+        const int dc = sw5e::saveDC(level, conMod);
+        bool poisoned = false;
+        bool immune = false;
+        if (!tgtCreature->isDead()) {
+            if (tgtCreature->hasEffectImmunity(ImmunityType::Poison, &caster)) {
+                addEffectImmunityFeedback(game, &caster, *tgtCreature, ImmunityType::Poison);
+                immune = true;
+            } else {
+                PoisonProfile profile;
+                profile.saveDC = dc;
+                profile.duration = sw5e::kSpeciesVenomClawsDurationSeconds;
+                profile.period = sw5e::kSpeciesVenomClawsPeriodSeconds;
+                profile.hitPointDamage = std::max(2, sw5e::proficiencyBonus(level));
+                removeEffectsBySpellId(*tgtCreature, kSpeciesVenomousClaws);
+                applyTaggedTempEffect(
+                    *tgtCreature,
+                    casterPtr,
+                    kSpeciesVenomousClaws,
+                    std::make_shared<PoisonEffect>(Poison::DamageAverage, profile),
+                    sw5e::kSpeciesVenomClawsDurationSeconds);
+                poisoned = hasTaggedEffect(*tgtCreature, kSpeciesVenomousClaws, caster.id());
+                game.floatingText().addMessage(*tgtCreature, poisoned ? "POISONED!" : "RESISTED!");
+            }
+        }
+        addCombatFlashRing(
+            game,
+            "race6_claws_" + std::to_string(caster.id()),
+            tgtCreature->position(),
+            1.2f,
+            glm::vec3(0.20f, 0.85f, 0.35f),
+            0.45f);
+        game.floatingText().addMessage(caster, "VENOMOUS CLAWS!");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " slashes " + tgtCreature->name() + " with Venomous Claws for " +
+                std::to_string(clawDmg) + " damage (" +
+                (immune ? "poison immune" : (poisoned ? "poisoned DC " + std::to_string(dc) : "resisted DC " + std::to_string(dc))) + ")");
         return {true, "ok"};
     }
 

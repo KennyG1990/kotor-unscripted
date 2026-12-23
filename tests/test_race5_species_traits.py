@@ -1,6 +1,7 @@
 """Tests for RACE-5 playable species gameplay traits daemon/RCON/spec integration."""
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -93,10 +94,12 @@ class Race5SpeciesTraitsTests(unittest.TestCase):
 
         self.assertIn('id: RACE-5', spec_text)
         self.assertIn('constexpr int kOwnSpellRace5StartRow = 358;', k2merge_h)
-        self.assertIn('constexpr int kOwnSpellFirstFreeStringIndex = 198;', k2merge_h)
+        m_free = re.search(r"constexpr int kOwnSpellFirstFreeStringIndex = (\d+);", k2merge_h)
+        self.assertIsNotNone(m_free)
+        self.assertGreaterEqual(int(m_free.group(1)), 198)
         for name in ('kSpeciesLeonineAgility = 358', 'kSpeciesAggressive = 359', 'kSpeciesInkCloud = 360', 'kSpeciesFearsomeRoar = 361'):
             self.assertIn(name, tactical_h)
-        self.assertIn('kotor-unscripted-2026.12-mp14', coopgame_cpp)
+        self.assertRegex(coopgame_cpp, r'kotor-unscripted-2026\.12-mp\d+')
 
 
 if __name__ == '__main__':

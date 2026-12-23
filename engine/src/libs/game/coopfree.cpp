@@ -34,6 +34,7 @@
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/gearcheck.h"
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/prestige.h"
 #include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/spells.h"
 #include "reone/game/d20/sw5erules.h"
@@ -305,8 +306,20 @@ std::string CoopSession::hostCheckGuest(const GuestCharacter &guest, bool truste
         return "hit points or credits out of range";
     }
     if (!guest.species.empty()) {
-        if (!findPlayableSpecies(guest.species.speciesId) || guest.species.headResRef.size() > 32) {
+        const SpeciesSpec *sp = findPlayableSpecies(guest.species.speciesId);
+        if (!sp || guest.species.headResRef.size() > 32) {
             return "unknown species";
+        }
+        if (sp->nonForceOnly) {
+            for (const auto &entry : guest.classes) {
+                auto ct = static_cast<ClassType>(entry.clazz);
+                if (ct == ClassType::JediGuardian ||
+                    ct == ClassType::JediConsular ||
+                    ct == ClassType::JediSentinel ||
+                    prestige::isPrestigeClass(ct)) {
+                    return sp->displayName + " are non-Force only";
+                }
+            }
         }
     }
     if (!guest.originId.empty() || guest.originSkillMask != 0) {
@@ -552,7 +565,8 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
                    p.id == sw5e::kSpeciesSavingFacePoolId ||
                    p.id == sw5e::kSpeciesDefiantPoolId ||
                    p.id == sw5e::kSpeciesInkCloudPoolId ||
-                   p.id == sw5e::kSpeciesFearsomeRoarPoolId;
+                   p.id == sw5e::kSpeciesFearsomeRoarPoolId ||
+                   p.id == sw5e::kSpeciesVenomousClawsPoolId;
         }),
         accepted.chargePools.end());
     auto why = hostCheckGuest(accepted);
@@ -2218,7 +2232,10 @@ std::string CoopSession::hostAwakenGuest(const std::string &who, int spellId, in
             return "that player's character is not here";
         }
         if (creature->isForceInsensitiveSpecies()) {
-            return "Rakata are Force-Insensitive";
+            const SpeciesSpec *sp = !creature->speciesLook().empty()
+                                        ? findPlayableSpecies(creature->speciesLook().speciesId)
+                                        : nullptr;
+            return (sp ? sp->displayName : std::string("This species")) + " are Force-Insensitive";
         }
         creature->attributes().addFeat(FeatType::ForceSensitive);
         creature->attributes().addSpell(static_cast<SpellType>(spellId));
@@ -8528,14 +8545,19 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "target class did not load";
         }
 
+        const SpeciesSpec *guestSpec = !guest.species.empty() ? findPlayableSpecies(guest.species.speciesId) : nullptr;
+        if (!guestSpec && creature && !creature->speciesLook().empty()) {
+            guestSpec = findPlayableSpecies(creature->speciesLook().speciesId);
+        }
         const bool guestForceInsensitive =
-            _game.speciesTraitsEnabled() &&
-            ((creature && creature->isForceInsensitiveSpecies()) ||
-             (!guest.species.empty() &&
-              speciesTraits(guest.species.speciesId) &&
-              speciesTraits(guest.species.speciesId)->forceInsensitive));
+            (guestSpec && guestSpec->nonForceOnly) ||
+            (_game.speciesTraitsEnabled() &&
+             ((creature && creature->isForceInsensitiveSpecies()) ||
+              (!guest.species.empty() &&
+               speciesTraits(guest.species.speciesId) &&
+               speciesTraits(guest.species.speciesId)->forceInsensitive)));
         if ((targetForce || targetPrestige) && guestForceInsensitive) {
-            return "Rakata are Force-Insensitive";
+            return (guestSpec ? guestSpec->displayName : std::string("This species")) + " are Force-Insensitive";
         }
         const bool hasForceSpell = std::any_of(attrs.spells().begin(), attrs.spells().end(), [&](SpellType st) {
             return tactical_abilities::isForcePowerSpell(_game, static_cast<uint32_t>(st));
@@ -10343,7 +10365,8 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                        p.id == sw5e::kSpeciesSavingFacePoolId ||
                        p.id == sw5e::kSpeciesDefiantPoolId ||
                        p.id == sw5e::kSpeciesInkCloudPoolId ||
-                       p.id == sw5e::kSpeciesFearsomeRoarPoolId;
+                       p.id == sw5e::kSpeciesFearsomeRoarPoolId ||
+                       p.id == sw5e::kSpeciesVenomousClawsPoolId;
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);

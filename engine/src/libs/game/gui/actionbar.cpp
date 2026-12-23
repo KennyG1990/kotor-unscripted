@@ -276,6 +276,11 @@ static std::string getDescription(const ContextAction &action, const Creature &c
                 return str(boost::format("%s (%d/%d)") % action.spell->name % pool->current % pool->max);
             }
         }
+        if (sid == tactical_abilities::kSpeciesVenomousClaws) {
+            if (const auto *pool = creature.chargePool(sw5e::kSpeciesVenomousClawsPoolId)) {
+                return str(boost::format("%s (%d/%d)") % action.spell->name % pool->current % pool->max);
+            }
+        }
     }
     return action.spell->name;
 }

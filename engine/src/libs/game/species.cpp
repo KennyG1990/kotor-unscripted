@@ -150,6 +150,16 @@ std::vector<SpeciesPalette> makeScalePalettes(const std::initializer_list<std::p
     return out;
 }
 
+std::vector<SpeciesPalette> makeSelkathPalettes() {
+    return {
+        {"reef_teal", "Reef Teal", 162.0f, 0.0f, 1.0f, 1.0f, {0.94f, 0.74f, 0.10f}, {0.14f, 0.18f, 0.20f}, false},
+        {"cobalt_deep", "Deep Cobalt", 214.0f, 0.78f, 0.96f, 0.96f, {0.94f, 0.74f, 0.10f}, {0.14f, 0.14f, 0.22f}, false},
+        {"coral_fin", "Coral Reef", 16.0f, 0.76f, 1.04f, 0.98f, {0.94f, 0.74f, 0.10f}, {0.17f, 0.12f, 0.14f}, false},
+        {"emerald_kelp", "Kelp Emerald", 138.0f, 0.78f, 0.95f, 0.96f, {0.94f, 0.74f, 0.10f}, {0.13f, 0.18f, 0.18f}, false},
+        {"abyssal_slate", "Abyssal Slate", 218.0f, 0.68f, 0.42f, 0.84f, {0.96f, 0.26f, 0.10f}, {0.11f, 0.11f, 0.16f}, false},
+    };
+}
+
 std::vector<SpeciesSpec> buildSpeciesCatalog() {
     std::vector<SpeciesSpec> list;
 
@@ -305,6 +315,15 @@ std::vector<SpeciesSpec> buildSpeciesCatalog() {
         makeScalePalettes({{"warm_tan", "Warm Tan"}, {"pale", "Ash Flesh"}, {"russet", "Russet"}, {"ochre", "Dusty Ochre"}},
                           {22.0f, 200.0f, 14.0f, 34.0f}, {0.0f, 0.52f, 0.62f, 0.58f}),
         "Full combat & Force anims; Sullustan skin palettes & dark-side eyes; fixed attire."
+    });
+
+    // Tier 3: Whole-body creature-animation species (1 species; non-Force only)
+    list.push_back({
+        "selkath", "Selkath", SpeciesTier::Tier3CreatureModel, DarkSideMode::ProceduralSkin, true,
+        40, 40, "n_selkath", "n_selkath", "", "", "", "", false,
+        makeSelkathPalettes(),
+        "Whole-body Selkath creature model; melee & blaster hooks; non-Force only; fixed attire.",
+        true
     });
 
     return list;

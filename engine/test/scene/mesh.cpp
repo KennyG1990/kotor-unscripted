@@ -693,16 +693,21 @@ namespace {
 
 class StubSkyRenderPipeline : public IRenderPipeline {
 public:
-    explicit StubSkyRenderPipeline(Texture &tex) :
-        _tex(tex) {}
+    explicit StubSkyRenderPipeline(Texture &tex, IRenderPass *opaquePass = nullptr) :
+        _tex(tex), _opaquePass(opaquePass) {}
 
     void init() override {}
     void reset() override {}
-    void inRenderPass(RenderPassName, std::function<void(IRenderPass &)>) override {}
+    void inRenderPass(RenderPassName name, std::function<void(IRenderPass &)> fn) override {
+        if (_opaquePass && name == RenderPassName::OpaqueGeometry && fn) {
+            fn(*_opaquePass);
+        }
+    }
     Texture &render() override { return _tex; }
 
 private:
     Texture &_tex;
+    IRenderPass *_opaquePass {nullptr};
 };
 
 } // namespace
@@ -796,6 +801,115 @@ TEST(SceneGraph, outdoor_skybox_persists_in_render_when_containing_room_is_culle
     graphicsOpt.gradingProfile = "manaan";
     scene->render({64, 64});
     EXPECT_FLOAT_EQ(0.0f, capturedGlobals.atmosParams.w);
+
+    scene->clear();
+    scene.reset();
+}
+
+TEST(MeshSceneNode, set_local_main_texture_shared_retains_texture_lifetime) {
+    MeshFixture fixture;
+    fixture.addMesh(1, "selkath", "");
+    fixture.build();
+    auto &mesh = fixture.meshNode("selkath");
+    ASSERT_FALSE(mesh.shouldRender());
+
+    auto synthTex = makeNamedTexture("__species:selkath_test");
+    std::weak_ptr<Texture> weakSynth = synthTex;
+    mesh.setLocalMainTexture(synthTex);
+    synthTex.reset();
+
+    ASSERT_FALSE(weakSynth.expired());
+    ASSERT_NE(nullptr, mesh.diffuseTexture());
+    EXPECT_EQ("__species:selkath_test", mesh.diffuseTexture()->name());
+    EXPECT_TRUE(mesh.shouldRender());
+    EXPECT_FALSE(mesh.isSkybox());
+
+    mesh.setLocalMainTexture(fixture.texture.get());
+    EXPECT_TRUE(weakSynth.expired());
+    EXPECT_EQ(fixture.texture.get(), mesh.diffuseTexture());
+}
+
+TEST(MeshSceneNode, scene_graph_clear_and_remove_root_scrub_cached_render_lists) {
+    reone::markMainThread();
+    GraphicsOptions graphicsOpt;
+    graphicsOpt.atmosphere = false;
+    graphicsOpt.shadows = false;
+    graphicsOpt.particles = false;
+
+    MockRenderPipelineFactory pipelineFactory;
+    TestGraphicsModule graphicsModule;
+    TestAudioModule audioModule;
+    TestResourceModule resourceModule;
+    graphicsModule.init();
+    audioModule.init();
+    resourceModule.init();
+
+    Texture stubTex("stub_scene", TextureType::TwoDim, Texture::Properties {});
+    MainTexCapturePass opaquePass;
+    EXPECT_CALL(pipelineFactory, create(_, _))
+        .WillRepeatedly(testing::Invoke([&](RendererType, glm::ivec2) {
+            return std::make_unique<StubSkyRenderPipeline>(stubTex, &opaquePass);
+        }));
+    EXPECT_CALL(graphicsModule.uniforms(), setGlobals(_))
+        .WillRepeatedly(Return());
+    EXPECT_CALL(graphicsModule.uniforms(), setScreenEffect(_))
+        .WillRepeatedly(Return());
+    EXPECT_CALL(graphicsModule.uniforms(), setLocals(_))
+        .WillRepeatedly(Return());
+
+    auto scene = std::make_unique<SceneGraph>(
+        "test", pipelineFactory, graphicsOpt,
+        graphicsModule.services(), audioModule.services(), resourceModule.services());
+    auto camera = scene->newCamera();
+    camera->setPerspectiveProjection(glm::radians(55.0f), 1.0f, 0.1f, 250.0f);
+    camera->setLocalTransform(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 4.0f)));
+    scene->setActiveCamera(camera.get());
+
+    auto makeCreatureNode = [&]() {
+        auto root = std::make_shared<ModelNode>(0, "root_c", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, nullptr);
+        auto bodyNode = std::make_shared<ModelNode>(1, "selkath", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true, root.get());
+        auto tm = std::make_shared<ModelNode::TriangleMesh>();
+        tm->render = true;
+        tm->mesh = makeBoxMesh(1.0f);
+        bodyNode->setMesh(tm);
+        root->addChild(bodyNode);
+        auto mdl = std::make_shared<Model>("n_selkath", 0, root, std::vector<std::shared_ptr<Animation>>(), "", 1.0f);
+        auto modelNode = scene->newModel(*mdl, ModelUsage::Creature);
+        auto *mesh = static_cast<MeshSceneNode *>(modelNode->getNodeByName("selkath"));
+        auto syn = makeNamedTexture("__species:selkath_uaf_guard");
+        mesh->setLocalMainTexture(syn);
+        syn.reset();
+        return std::make_pair(mdl, modelNode);
+    };
+
+    auto [mdl1, node1] = makeCreatureNode();
+    scene->addRoot(node1);
+    scene->updatePresentation(0.016f);
+    scene->render({64, 64});
+    EXPECT_NE(std::string::npos, scene->roomOcclusionStatsJson().find("\"opaqueMeshes\":1"))
+        << scene->roomOcclusionStatsJson();
+
+    scene->clear();
+    node1.reset();
+    mdl1.reset();
+    opaquePass.lastMainTex = nullptr;
+    scene->render({64, 64});
+    EXPECT_NE(std::string::npos, scene->roomOcclusionStatsJson().find("\"opaqueMeshes\":0"))
+        << scene->roomOcclusionStatsJson();
+    EXPECT_EQ(nullptr, opaquePass.lastMainTex);
+
+    auto [mdl2, node2] = makeCreatureNode();
+    scene->addRoot(node2);
+    scene->updatePresentation(0.016f);
+    EXPECT_NE(std::string::npos, scene->roomOcclusionStatsJson().find("\"opaqueMeshes\":1"))
+        << scene->roomOcclusionStatsJson();
+
+    scene->removeRoot(*node2);
+    opaquePass.lastMainTex = nullptr;
+    scene->render({64, 64});
+    EXPECT_NE(std::string::npos, scene->roomOcclusionStatsJson().find("\"opaqueMeshes\":0"))
+        << scene->roomOcclusionStatsJson();
+    EXPECT_EQ(nullptr, opaquePass.lastMainTex);
 
     scene->clear();
     scene.reset();

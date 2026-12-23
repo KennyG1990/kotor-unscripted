@@ -305,8 +305,8 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(57u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellRace5StartRow + 4, ownSpellEndRow());
+    EXPECT_EQ(58u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellRace6StartRow + 1, ownSpellEndRow());
     EXPECT_EQ(50u, ownFeatRegistry().size());
     EXPECT_EQ(kOwnFeatProg1StartRow + 9, ownFeatEndRow());
 
@@ -512,6 +512,15 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 196), spellRows[kOwnSpellRace5StartRow + 3].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 197), spellRows[kOwnSpellRace5StartRow + 3].values[2]);
     EXPECT_EQ("Fearsome Roar", k2MergeOwnStrings()[196]);
+
+    EXPECT_EQ("SW_VENOMOUS_CLAWS", spellRows[kOwnSpellRace6StartRow + 0].values[0]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace6StartRow + 0].values[4]);
+    EXPECT_EQ("0x1102", spellRows[kOwnSpellRace6StartRow + 0].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace6StartRow + 0].values[9]);
+    EXPECT_EQ("0", spellRows[kOwnSpellRace6StartRow + 0].values[23]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 198), spellRows[kOwnSpellRace6StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 199), spellRows[kOwnSpellRace6StartRow + 0].values[2]);
+    EXPECT_EQ("Venomous Claws", k2MergeOwnStrings()[198]);
 
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);

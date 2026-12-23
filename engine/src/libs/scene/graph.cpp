@@ -110,8 +110,27 @@ void SceneGraph::clear() {
     _groundTelegraphs.clear();
     _saberMarks.clear();
     _transientLights.clear();
+    _flareLights.clear();
+    _opaqueMeshes.clear();
+    _transparentMeshes.clear();
+    _glowMeshes.clear();
+    _overlayMeshes.clear();
+    _shadowMeshes.clear();
+    _lights.clear();
+    _emitters.clear();
+    _opaqueLeafs.clear();
+    _transparentLeafs.clear();
     _walkObstacleFilter = nullptr;
     _roomOcclusion.clear([this](uint32_t id) { deleteOcclusionQuery(id); });
+}
+
+static bool isNodeInSubtree(const SceneNode *candidate, const SceneNode *root) {
+    for (const SceneNode *p = candidate; p; p = p->parent()) {
+        if (p == root) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void startLightPresence(SceneNode &node) {
@@ -177,6 +196,45 @@ void SceneGraph::removeRoot(ModelSceneNode &node) {
         _modelRoots.end(),
         [&node](auto &root) { return root.get() == &node; });
     _modelRoots.erase(it, _modelRoots.end());
+    auto scrubVec = [&node](auto &vec) {
+        vec.erase(
+            std::remove_if(vec.begin(), vec.end(), [&node](const auto *p) {
+                return isNodeInSubtree(p, &node);
+            }),
+            vec.end());
+    };
+    scrubVec(_opaqueMeshes);
+    scrubVec(_transparentMeshes);
+    scrubVec(_glowMeshes);
+    scrubVec(_overlayMeshes);
+    scrubVec(_shadowMeshes);
+    scrubVec(_lights);
+    scrubVec(_emitters);
+    scrubVec(_flareLights);
+    auto scrubLeafs = [&node](auto &leafs) {
+        for (auto lit = leafs.begin(); lit != leafs.end();) {
+            if (isNodeInSubtree(lit->first, &node)) {
+                lit = leafs.erase(lit);
+                continue;
+            }
+            lit->second.erase(
+                std::remove_if(lit->second.begin(), lit->second.end(), [&node](const auto *p) {
+                    return isNodeInSubtree(p, &node);
+                }),
+                lit->second.end());
+            if (lit->second.empty()) {
+                lit = leafs.erase(lit);
+            } else {
+                ++lit;
+            }
+        }
+    };
+    scrubLeafs(_opaqueLeafs);
+    scrubLeafs(_transparentLeafs);
+    if (_shadowLight && isNodeInSubtree(_shadowLight, &node)) {
+        _shadowLight = nullptr;
+        _shadowActive = false;
+    }
     _roomOcclusion.removeRoom(&node, [this](uint32_t id) { deleteOcclusionQuery(id); });
 }
 
@@ -197,6 +255,11 @@ void SceneGraph::removeRoot(TriggerSceneNode &node) {
 }
 
 void SceneGraph::removeRoot(GrassSceneNode &node) {
+    _opaqueLeafs.erase(
+        std::remove_if(_opaqueLeafs.begin(), _opaqueLeafs.end(), [&node](const auto &entry) {
+            return entry.first == &node;
+        }),
+        _opaqueLeafs.end());
     auto it = std::remove_if(
         _grassRoots.begin(),
         _grassRoots.end(),

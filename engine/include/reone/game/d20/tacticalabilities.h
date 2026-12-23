@@ -205,13 +205,14 @@ constexpr int kFirstGadgetSpell = kGadgetJumpJet;
 constexpr int kLastPhase1GadgetSpell = kGadgetTargetLock;
 constexpr int kGadgetRowMax = 357;
 
-// RACE-5: Playable Species Activated Traits (`spells.2da` rows 358..361).
+// RACE-5 / RACE-6: Playable Species Activated Traits (`spells.2da` rows 358..362).
 constexpr int kSpeciesLeonineAgility = 358;
 constexpr int kSpeciesAggressive = 359;
 constexpr int kSpeciesInkCloud = 360;
 constexpr int kSpeciesFearsomeRoar = 361;
+constexpr int kSpeciesVenomousClaws = 362;
 constexpr int kFirstSpeciesAbility = kSpeciesLeonineAgility;
-constexpr int kLastSpeciesAbility = kSpeciesFearsomeRoar;
+constexpr int kLastSpeciesAbility = kSpeciesVenomousClaws;
 
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;

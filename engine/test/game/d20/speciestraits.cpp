@@ -260,6 +260,7 @@ struct SpeciesHarness {
         regSpell(tactical_abilities::kSpeciesAggressive, 1, 0, true, 28.0f, 0x1102u);
         regSpell(tactical_abilities::kSpeciesInkCloud, 1, 0, true, 10.0f, 0x1102u);
         regSpell(tactical_abilities::kSpeciesFearsomeRoar, 1, 0, true, 10.0f, 0x1102u);
+        regSpell(tactical_abilities::kSpeciesVenomousClaws, 1, 0, true, 3.0f, 0x1102u);
 
         game = std::make_unique<Game>(GameID::KotOR, "", engine.options(), engine.services(), console);
         game->initLocalServices();
@@ -317,7 +318,7 @@ TEST(SpeciesTraitsTest, all_23_playable_species_covered_with_valid_asi_and_unkno
     const auto &playable = allPlayableSpecies();
     const auto &specs = allSpeciesTraits();
     EXPECT_EQ(playable.size(), specs.size());
-    EXPECT_EQ(23u, specs.size());
+    EXPECT_EQ(24u, specs.size());
 
     for (const auto &sp : playable) {
         const SpeciesTraitsSpec *tr = speciesTraits(sp.id);
@@ -814,4 +815,59 @@ TEST(SpeciesTraitsEngineTest, companion_brain_guards_species_abilities_and_story
     ASSERT_NE(nullptr, quar4->chargePool(sw5e::kSpeciesInkCloudPoolId));
     EXPECT_EQ(3, quar4->chargePool(sw5e::kSpeciesInkCloudPoolId)->max);
     EXPECT_EQ(2, quar4->chargePool(sw5e::kSpeciesInkCloudPoolId)->current);
+}
+
+TEST(SpeciesTraitsEngineTest, selkath_claws_non_force_gate_venomous_claws_and_short_rest_refill) {
+    SpeciesHarness h;
+    EXPECT_FALSE(h.game->speciesTraitsEnabled());
+
+    // Selkath is non-Force-only even when species_traits=false (Rakata stays false until enabled).
+    auto selOff = h.spawnActor("SelOff", glm::vec3(0.0f), Faction::Player, ClassType::Scoundrel, 1, "selkath");
+    auto rakOff = h.spawnActor("RakOff", glm::vec3(2.0f, 0.0f, 0.0f), Faction::Player, ClassType::Soldier, 1, "rakata");
+    EXPECT_TRUE(selOff->isForceInsensitiveSpecies());
+    EXPECT_EQ(0, selOff->maxForcePoints());
+    EXPECT_FALSE(rakOff->isForceInsensitiveSpecies());
+
+    CoopLevelUpChoice jediPick;
+    jediPick.clazz = static_cast<int>(ClassType::JediGuardian);
+    CreatureAttributes validated;
+    selOff->setXP(1000);
+    EXPECT_EQ(
+        net::CommandReject::ClassLocked,
+        validateCoopLevelUp(*h.game, *selOff, 2, jediPick, validated, /*restrictJediMulticlass=*/false));
+
+    // Enabling species_traits activates Int+2/Cha+1, 1d4 finesse claws, and 1/Short Rest SW_VENOMOUS_CLAWS.
+    h.game->setSpeciesTraitsEnabled(true);
+    auto selkath = h.spawnActor("SelkathPC", glm::vec3(0.0f, 5.0f, 0.0f), Faction::Player, ClassType::Scoundrel, 1, "selkath");
+    selkath->attributes().setAbilityScore(Ability::Dexterity, 16); // +3 > Str +0
+    EXPECT_EQ(12, selkath->getEffectiveAbilityScore(Ability::Intelligence));
+    EXPECT_EQ(11, selkath->getEffectiveAbilityScore(Ability::Charisma));
+    EXPECT_TRUE(selkath->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesVenomousClaws)));
+    ASSERT_NE(nullptr, selkath->chargePool(sw5e::kSpeciesVenomousClawsPoolId));
+    EXPECT_EQ(1, selkath->chargePool(sw5e::kSpeciesVenomousClawsPoolId)->max);
+    EXPECT_EQ(1, selkath->chargePool(sw5e::kSpeciesVenomousClawsPoolId)->current);
+
+    auto bonus = selkath->getAttackBonusBreakdown(nullptr, nullptr, false);
+    EXPECT_EQ(3, bonus.dexterityModifier);
+    EXPECT_EQ(3, selkath->getPhysicalDamageBonus(nullptr, false));
+
+    auto foe = h.spawnActor("SelFoe", glm::vec3(0.0f, 6.8f, 0.0f), Faction::Hostile1, ClassType::Soldier, 2);
+    foe->setForcedNextD20(1);
+    auto clawSpell = h.engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kSpeciesVenomousClaws));
+    ASSERT_TRUE(clawSpell);
+
+    const int hpBefore = foe->currentHitPoints();
+    auto res1 = tactical_abilities::executeCustomAbility(*h.game, *selkath, foe, *clawSpell, false);
+    ASSERT_TRUE(res1.ok) << res1.reason;
+    EXPECT_LT(foe->currentHitPoints(), hpBefore);
+    EXPECT_TRUE(foe->hasEffect(EffectType::Poison));
+    EXPECT_EQ(0, selkath->chargePool(sw5e::kSpeciesVenomousClawsPoolId)->current);
+
+    // Exhausted until Short Rest.
+    auto res2 = tactical_abilities::executeCustomAbility(*h.game, *selkath, foe, *clawSpell, false);
+    EXPECT_FALSE(res2.ok);
+    EXPECT_EQ("no_charges", res2.reason);
+
+    selkath->onRested(sw5e::RestKind::Short);
+    EXPECT_EQ(1, selkath->chargePool(sw5e::kSpeciesVenomousClawsPoolId)->current);
 }

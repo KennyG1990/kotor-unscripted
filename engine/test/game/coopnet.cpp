@@ -683,7 +683,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp14";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp15";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -717,7 +717,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp14",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp15",
               coopBuildVersion({}));
 }
 
@@ -19732,6 +19732,141 @@ TEST_F(CoopNetTest, ship3_phased_placeable_walkmesh_collides_only_within_matchin
     ON_CALL(_engine.sceneModule().graphs(), get(_)).WillByDefault(ReturnRef(_sceneGraph));
     realGraph.reset();
     mockRep.pvpDelegate = nullptr;
+}
+
+TEST_F(CoopDedicatedSessionTest, race6_selkath_tier3_non_force_gate_replication_and_build_mismatch) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    ON_CALL(_engine.gameModule().feats(), get(_)).WillByDefault(Invoke([&env](FeatType ft) {
+        return env.feats->get(ft);
+    }));
+    // Provide minimal 41-row appearance table with row 40 = Selkath (N_Selkath, modeltype L).
+    std::vector<std::string> appCols {"label", "race", "racetex", "modeltype", "walkdist", "rundist", "moverate", "perspace", "creperspace", "sizecategory", "footsteptype", "envmap"};
+    std::vector<resource::TwoDA::Row> appRows;
+    for (int i = 0; i <= 40; ++i) {
+        if (i == 40) {
+            appRows.push_back(resource::TwoDA::newRow(std::to_string(i), {"Alien_Selkath_01", "N_Selkath", "", "L", "1.7", "5.4", "NORM", "0.35", "0.4", "3", "0", "DEFAULT"}));
+        } else {
+            appRows.push_back(resource::TwoDA::newRow(std::to_string(i), {"Human_" + std::to_string(i), "P_Male", "", "B", "1.7", "5.4", "NORM", "0.5", "0.6", "3", "0", "DEFAULT"}));
+        }
+    }
+    auto app2da = std::make_shared<resource::TwoDA>(appCols, std::move(appRows));
+    ON_CALL(_engine.resourceModule().twoDas(), get("appearance")).WillByDefault(Return(app2da));
+    auto forceCure = std::make_shared<Spell>();
+    forceCure->type = static_cast<SpellType>(20);
+    forceCure->name = "Cure";
+    forceCure->userType = 1;
+    forceCure->forcePoints = 15;
+    forceCure->hostile = false;
+    forceCure->range = 10.0f;
+    ON_CALL(_engine.gameModule().spells(), get(static_cast<SpellType>(20))).WillByDefault(Return(forceCure));
+    _password = "tableword";
+
+    // 1. Versioned coopBuildVersion mp14 old build & Jedi Selkath rejection helper (runs after _session checks).
+    auto checkBuildAndNonForceReject = [&]() {
+        auto hubVer = std::make_unique<MultiHubHostTransport>();
+        auto *hubPtr = hubVer.get();
+        CoopConfig hostCfg;
+        hostCfg.role = CoopRole::Host;
+        hostCfg.mode = "free";
+        hostCfg.dedicated = true;
+        hostCfg.askToJoin = false;
+        hostCfg.maxClients = 4;
+        hostCfg.password = "tableword";
+        hostCfg.build = coopBuildVersion({});
+        hostCfg.k1 = {true, 1, 2, 3};
+        auto verSession = std::make_shared<CoopSession>(*_game, hostCfg, std::move(hubVer));
+
+        net::Hello oldHello;
+        oldHello.protocol = net::kProtocolVersion;
+        oldHello.mode = "free";
+        oldHello.build = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp14";
+        oldHello.playerName = "OldClient";
+        oldHello.k1 = {true, 1, 2, 3};
+        oldHello.password = "tableword";
+        hubPtr->connect(7);
+        hubPtr->push(7, net::encode(oldHello));
+        verSession->pollNetwork();
+        bool rejectedOld = false;
+        for (const auto &pkt : hubPtr->outbound[7]) {
+            net::Reject rej;
+            if (net::decode(pkt, rej) && rej.reason == net::RejectReason::BuildMismatch) {
+                rejectedOld = true;
+            }
+        }
+        EXPECT_TRUE(rejectedOld);
+
+        net::Hello okHello = oldHello;
+        okHello.build = coopBuildVersion({});
+        okHello.playerName = "BadJediSelkath";
+        hubPtr->connect(8);
+        hubPtr->push(8, net::encode(okHello));
+        verSession->pollNetwork();
+
+        net::GuestCharacter badSelkath = sampleGuest();
+        badSelkath.name = "BadJediSelkath";
+        badSelkath.species.speciesId = "selkath";
+        badSelkath.classes = {{static_cast<int16_t>(ClassType::JediGuardian), 2}};
+        hubPtr->push(8, net::encode(badSelkath));
+        verSession->pollNetwork();
+        bool rejectedNonForce = false;
+        for (const auto &pkt : hubPtr->outbound[8]) {
+            net::Reject rej;
+            if (net::decode(pkt, rej) && rej.reason == net::RejectReason::Malformed &&
+                rej.detail.find("non-Force only") != std::string::npos) {
+                rejectedNonForce = true;
+            }
+        }
+        EXPECT_TRUE(rejectedNonForce);
+    };
+
+    // 2. Valid Scoundrel Selkath joins cleanly; forged kSpeciesVenomousClaws spell & pool are stripped.
+    net::GuestCharacter selkathGuest = sampleGuest();
+    selkathGuest.species.speciesId = "selkath";
+    selkathGuest.species.skinVariant = 1;
+    selkathGuest.spells.push_back(static_cast<uint16_t>(tactical_abilities::kSpeciesVenomousClaws));
+    selkathGuest.chargePools.push_back(net::GuestChargePool {sw5e::kSpeciesVenomousClawsPoolId, 1, 1, 0, 1});
+    join(selkathGuest);
+    tick();
+
+    uint32_t gid = guestId();
+    if (gid == 0u) {
+        auto rejList = _client.take<net::Reject>(net::MessageType::Reject);
+        std::string rejInfo;
+        for (const auto &r : rejList) {
+            rejInfo += std::to_string(static_cast<int>(r.reason)) + ":" + r.detail + ";";
+        }
+        FAIL() << "guestId()==0 status=" << boost::json::serialize(_session->statusJson()) << " rejects=" << rejInfo;
+    }
+    auto alice = _game->getObjectById<Creature>(gid);
+    ASSERT_TRUE(alice);
+    EXPECT_EQ("selkath", alice->speciesLook().speciesId);
+    EXPECT_EQ(1u, alice->speciesLook().skinVariant);
+    EXPECT_EQ(Creature::ModelType::Creature, alice->modelType());
+    EXPECT_TRUE(alice->isForceInsensitiveSpecies());
+    EXPECT_EQ("", alice->bodyTextureName());
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesVenomousClaws)));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kSpeciesVenomousClawsPoolId));
+
+    // 4. Even with species_traits=0, Selkath blocks awakening & Jedi class promotion.
+    ASSERT_FALSE(_game->speciesTraitsEnabled());
+    boost::json::object awakenOut;
+    EXPECT_EQ("Selkath are Force-Insensitive", _session->hostAwakenGuest("Alice", 20, 40, awakenOut));
+    boost::json::object promoOut;
+    EXPECT_EQ(
+        "Selkath are Force-Insensitive",
+        _session->hostSandboxOp({"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))}, promoOut));
+    EXPECT_EQ(0, alice->maxForcePoints());
+
+    // 5. Enabling species_traits=1 grants Selkath SW_VENOMOUS_CLAWS & 1/1 pool.
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"species_traits", "1"}, out));
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesVenomousClaws)));
+    ASSERT_NE(nullptr, alice->chargePool(sw5e::kSpeciesVenomousClawsPoolId));
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSpeciesVenomousClawsPoolId)->current);
+    checkBuildAndNonForceReject();
 }
 
 

@@ -110,6 +110,7 @@ public:
 
     void setMainTexture(graphics::Texture *texture) override;
     void setLocalMainTexture(graphics::Texture *texture);
+    void setLocalMainTexture(std::shared_ptr<graphics::Texture> texture);
     void setEnvironmentMap(graphics::Texture *texture) override;
     void setAlpha(float alpha) { _alpha = alpha; }
     void setSelfIllumColor(glm::vec3 color) { _selfIllumColor = std::move(color); }
@@ -158,6 +159,7 @@ private:
         graphics::Texture *envmap {nullptr};
         graphics::Texture *bumpmap {nullptr};
     } _nodeTextures;
+    std::shared_ptr<graphics::Texture> _ownedDiffuse;
 
     // Surface detail (Tier 4): the generated maps this node's diffuse
     // texture resolved to, re-resolved when the textures' generation or the

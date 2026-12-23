@@ -1,0 +1,96 @@
+{
+  "report": "RACE-6 Phase 1 (#204) Playable Selkath (Tier3CreatureModel, SW_VENOMOUS_CLAWS, mp15) & SceneGraph/MeshSceneNode Redirect UAF Fix",
+  "date": "2026-12-23",
+  "branch": "gemini/race-6-phase1",
+  "base_commit": "062289fdc141670c5df6c5daff25c9771c7453dd",
+  "engine_sha256": "a52b9888be304df6e5b2ba8573974e7b910a0ff4146f9e74ff988fa7fc516115",
+  "issues": {
+    "204": {
+      "title": "[RACE-6] New Playable Species on Existing Game Models (Phase 1: Selkath)",
+      "summary": "Implemented playable Selkath on SpeciesTier::Tier3CreatureModel (n_selkath, appearance.2da row 40, ModelType::Creature) with 5 skin palettes (reef_teal, cobalt_deep, coral_fin, emerald_kelp, abyssal_slate), skin-only vs wetsuit/steel dark-side mask and side-eye corruption, ModelRendered bust portraits, SW_VENOMOUS_CLAWS (spells.2da row 362 / kOwnSpellRace6StartRow = 362, 1/Short Rest 1d4+max(Str,Dex) slash + Fortitude poison), non-Force gating in chargen/coopawaken/promote_class, build tag bump mp14 -> mp15, and excluded all failed Phase 0 candidates (ithorian, jawa, gamorrean, hk47, drdprot, drdwar).",
+      "uaf_fix": "Live danm14aa -> danm13 shard-redirect QA caught a 0xc0000005 access violation at engine.exe+0x4d1f5 (MeshSceneNode::isSkybox -> _nodeTextures.diffuse->name()). Root cause: SceneGraph::clear() and removeRoot() left stale MeshSceneNode* entries in _opaqueMeshes/_transparentMeshes/_glowMeshes/_overlayMeshes/_shadowMeshes/_lights/_emitters/_flareLights/_opaqueLeafs/_transparentLeafs rendered before the destination scene refreshed, while Creature teardown freed _speciesVisualTextures. Fixed by scrubbing cached render lists in SceneGraph::clear()/removeRoot() and holding shared ownership via MeshSceneNode::_ownedDiffuse and Creature::applySpeciesAndDarkSideTextures() lifetime ordering."
+    }
+  },
+  "suites": {
+    "cpp_gtest_targeted": {
+      "filter": "*MeshSceneNode*:*SceneGraph*:*Species*:*K2Merge*:*CoopNetTest*:*CoopDedicatedSessionTest*",
+      "ran": 162,
+      "passed": 162,
+      "failed": 0,
+      "duration_ms": 672
+    },
+    "cpp_gtest_full": {
+      "ran": 4489,
+      "passed": 4476,
+      "skipped": 13,
+      "failed": 0,
+      "duration_ms": 90455
+    },
+    "python_pytest_full": {
+      "passed": 4604,
+      "skipped": 12,
+      "failed": 0,
+      "duration_sec": 735.23
+    },
+    "ruff_check": {
+      "select": "F821,F823,F811,F704,F706",
+      "target": "kotor_player2",
+      "passed": true
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0
+    },
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0
+    },
+    "redirect_crash_reproducers": {
+      "debug_heap_3round_danm14aa_danm13_dual_selkath": {
+        "rounds": 3,
+        "crashes": 0,
+        "passed": true
+      },
+      "pass_a_2round_plus_pass_b_camera_free_capture_simultaneous_redirect": {
+        "passed": true,
+        "crashes": 0
+      }
+    },
+    "live_race6_k1_and_k2": {
+      "k1_danm14aa_and_danm13": {
+        "species_count": 24,
+        "selkath_tier": 3,
+        "non_force_only": true,
+        "failed_phase0_excluded": ["ithorian", "jawa", "gamorrean", "hk47", "drdprot", "drdwar"],
+        "coopawaken_refused": true,
+        "promote_class_refused": true,
+        "reef_body_texture": "",
+        "cobalt_body_texture": "",
+        "reef_weapon_model": "w_vbroswrd_001",
+        "cobalt_weapon_model": "w_blstrpstl_001",
+        "coopdump_synced_selkath_count": 2,
+        "cobalt_dark_side_stage": 4,
+        "venomous_claws_spell_id": 362,
+        "thug_hp_before": 500,
+        "thug_hp_after": 489,
+        "post_combat_redirect_danm13_selkath_count": 1
+      },
+      "k2_151har": {
+        "species": "selkath",
+        "skin_variant": 2,
+        "palette": "coral_fin",
+        "weapon": "w_melee_01"
+      },
+      "captures_1080p": {
+        "reef_danm14aa": { "width": 1920, "height": 1080, "bytes": 4060784, "mean_rgb": [93.4, 70.6, 55.6] },
+        "cobalt_dark4_danm14aa": { "width": 1920, "height": 1080, "bytes": 4027633, "mean_rgb": [86.5, 69.1, 57.5] },
+        "coral_k2_151har": { "width": 1920, "height": 1080, "bytes": 2626915, "mean_rgb": [43.3, 46.0, 47.5] }
+      }
+    }
+  },
+  "orphan_engine_processes": 0
+}

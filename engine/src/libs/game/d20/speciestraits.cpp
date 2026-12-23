@@ -354,6 +354,20 @@ const std::vector<SpeciesTraitsSpec> &allSpeciesTraits() {
             skillBit(SkillType::ComputerUse), false,
             {FeatType::Invalid, FeatType::Invalid, FeatType::Invalid, FeatType::Invalid},
             0},
+        // 24. Selkath: Int +2, Cha +1; Claws 1d4 finesse; Force-Insensitive (non-Force only); Venomous Claws.
+        SpeciesTraitsSpec {
+            "selkath",
+            {0, 0, 0, 2, 0, 1},
+            false,
+            4, true, 0, 0,
+            false, false, false, false,
+            false, false, true, false,
+            false, false, false, false, false, false,
+            false, false, false, false,
+            0, false,
+            {FeatType::Invalid, FeatType::Invalid, FeatType::Invalid, FeatType::Invalid},
+            0,
+            true},
     };
     return kTraits;
 }

@@ -56,6 +56,7 @@ void MeshSceneNode::init() {
 }
 
 void MeshSceneNode::initTextures() {
+    _ownedDiffuse.reset();
     std::shared_ptr<ModelNode::TriangleMesh> mesh(_modelNode.mesh());
     if (!mesh) {
         return;
@@ -914,12 +915,20 @@ bool MeshSceneNode::isLightingEnabled() const {
 
 void MeshSceneNode::setMainTexture(Texture *texture) {
     ModelNodeSceneNode::setMainTexture(texture);
+    _ownedDiffuse.reset();
     _nodeTextures.diffuse = texture;
     refreshAdditionalTextures();
 }
 
 void MeshSceneNode::setLocalMainTexture(Texture *texture) {
+    _ownedDiffuse.reset();
     _nodeTextures.diffuse = texture;
+    refreshAdditionalTextures();
+}
+
+void MeshSceneNode::setLocalMainTexture(std::shared_ptr<Texture> texture) {
+    _ownedDiffuse = std::move(texture);
+    _nodeTextures.diffuse = _ownedDiffuse.get();
     refreshAdditionalTextures();
 }
 

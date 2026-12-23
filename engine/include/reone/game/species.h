@@ -16,6 +16,7 @@ namespace game {
 enum class SpeciesTier : uint8_t {
     Tier1FullArmor = 1,
     Tier2FixedAttire = 2,
+    Tier3CreatureModel = 3,
 };
 
 enum class DarkSideMode : uint8_t {
@@ -54,6 +55,7 @@ struct SpeciesSpec {
     bool authoredDarkBase {false};
     std::vector<SpeciesPalette> palettes;
     std::string notes;
+    bool nonForceOnly {false};
 };
 
 struct SpeciesLook {
@@ -70,7 +72,7 @@ struct SpeciesLook {
     bool operator!=(const SpeciesLook &o) const { return !(*this == o); }
 };
 
-/** Canonical Tier 1 (full armor) and Tier 2 (full-anim fixed-attire) playable species. */
+/** Canonical Tier 1 (full armor), Tier 2 (full-anim fixed-attire) and Tier 3 (creature-anim) playable species. */
 const std::vector<SpeciesSpec> &allPlayableSpecies();
 
 /** Case-insensitive lookup by species id (e.g. "twilek", "chiss", "wookiee"). */

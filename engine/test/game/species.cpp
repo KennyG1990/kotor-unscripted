@@ -44,12 +44,13 @@ std::vector<uint8_t> solidPatch(int w, int h, uint8_t r, uint8_t g, uint8_t b, u
 
 } // namespace
 
-TEST(SpeciesRegistry, lists_all_23_t1_and_t2_species_with_valid_palettes) {
+TEST(SpeciesRegistry, lists_all_24_t1_t2_and_t3_species_with_valid_palettes) {
     const auto &all = allPlayableSpecies();
-    ASSERT_EQ(23u, all.size());
+    ASSERT_EQ(24u, all.size());
 
     int t1 = 0;
     int t2 = 0;
+    int t3 = 0;
     std::set<std::string> ids;
     for (const auto &s : all) {
         EXPECT_TRUE(ids.insert(s.id).second) << "Duplicate species id: " << s.id;
@@ -60,18 +61,39 @@ TEST(SpeciesRegistry, lists_all_23_t1_and_t2_species_with_valid_palettes) {
             EXPECT_FALSE(s.defaultMaleHead.empty()) << s.id;
             EXPECT_GE(s.k1k2MaleBodyApp, 0);
             EXPECT_GE(s.k1k2FemaleBodyApp, 0);
-        } else {
+        } else if (s.tier == SpeciesTier::Tier2FixedAttire) {
             ++t2;
             EXPECT_FALSE(s.fixedMaleBodyModel.empty()) << s.id;
+            EXPECT_TRUE(s.fixedMaleBodyTex.empty()) << s.id;
+            EXPECT_TRUE(s.fixedFemaleBodyTex.empty()) << s.id;
+        } else {
+            ++t3;
+            EXPECT_EQ(SpeciesTier::Tier3CreatureModel, s.tier);
+            EXPECT_EQ("n_selkath", s.fixedMaleBodyModel);
+            EXPECT_EQ(40, s.k1k2MaleBodyApp);
+            EXPECT_EQ(40, s.k1k2FemaleBodyApp);
+            EXPECT_TRUE(s.nonForceOnly);
             EXPECT_TRUE(s.fixedMaleBodyTex.empty()) << s.id;
             EXPECT_TRUE(s.fixedFemaleBodyTex.empty()) << s.id;
         }
     }
     EXPECT_EQ(10, t1);
     EXPECT_EQ(13, t2);
+    EXPECT_EQ(1, t3);
     ASSERT_NE(nullptr, findPlayableSpecies("Twilek"));
     ASSERT_NE(nullptr, findPlayableSpecies("WOOKIEE"));
+    const SpeciesSpec *selkath = findPlayableSpecies("SELKATH");
+    ASSERT_NE(nullptr, selkath);
+    EXPECT_EQ(SpeciesTier::Tier3CreatureModel, selkath->tier);
+    EXPECT_TRUE(selkath->nonForceOnly);
+    EXPECT_EQ(5u, selkath->palettes.size());
+    // Failed / out-of-scope Phase 0 candidates never appear in the playable registry.
     EXPECT_EQ(nullptr, findPlayableSpecies("hutt"));
+    EXPECT_EQ(nullptr, findPlayableSpecies("ithorian"));
+    EXPECT_EQ(nullptr, findPlayableSpecies("jawa"));
+    EXPECT_EQ(nullptr, findPlayableSpecies("gamorrean"));
+    EXPECT_EQ(nullptr, findPlayableSpecies("hk47"));
+    EXPECT_EQ(nullptr, findPlayableSpecies("drdprot"));
 }
 
 TEST(SpeciesDarkSide, good_evil_thresholds_map_to_stages_0_through_4) {
@@ -137,6 +159,38 @@ TEST(SpeciesDarkSide, alien_meshes_without_authored_dark_base_leave_skin_clean_a
     transformSpeciesAndDarkSideRgba(d0, 8, 8, *devaronian, 0, 0, 0, CorruptionRegion::Skin, false);
     transformSpeciesAndDarkSideRgba(d4, 8, 8, *devaronian, 0, 0, 4, CorruptionRegion::Skin, false);
     EXPECT_EQ(std::vector<uint8_t>(d0), std::vector<uint8_t>(d4));
+}
+
+TEST(SpeciesDarkSide, selkath_recolors_skin_preserves_wetsuit_and_steel_trim_cleanly) {
+    const SpeciesSpec *selkath = findPlayableSpecies("selkath");
+    ASSERT_NE(nullptr, selkath);
+
+    auto patch = solidPatch(4, 1, 164, 137, 82);
+    // Pixel 0: warm Selkath tan skin (h=40, s=0.50, lum=0.54)
+    // Pixel 1: dark charcoal wetsuit (lum=0.14 < 0.24) -> must remain unchanged
+    patch[4] = 36; patch[5] = 34; patch[6] = 38;
+    // Pixel 2: cool slate harness/flipper trim (h=215, s=0.23, lum=0.25) -> must remain unchanged
+    patch[8] = 57; patch[9] = 64; patch[10] = 74;
+    // Pixel 3: white tooth highlight -> must remain unchanged
+    patch[12] = 230; patch[13] = 230; patch[14] = 228;
+
+    auto cobalt = patch;
+    transformSpeciesAndDarkSideRgba(cobalt, 4, 1, *selkath, 1, 0, 0, CorruptionRegion::Skin, false);
+    EXPECT_GT(cobalt[2], cobalt[0] + 35); // Skin shifted to Deep Cobalt (B > R)
+    EXPECT_EQ(36, cobalt[4]);
+    EXPECT_EQ(34, cobalt[5]);
+    EXPECT_EQ(38, cobalt[6]);
+    EXPECT_EQ(57, cobalt[8]);
+    EXPECT_EQ(64, cobalt[9]);
+    EXPECT_EQ(74, cobalt[10]);
+    EXPECT_EQ(230, cobalt[12]);
+
+    // Eyeball shifts to Sith glow at Dark IV
+    auto eye = solidPatch(2, 1, 45, 85, 65);
+    eye[0] = 0; eye[1] = 0; eye[2] = 0;
+    transformSpeciesAndDarkSideRgba(eye, 2, 1, *selkath, 0, 0, 4, CorruptionRegion::Eyeball, false);
+    EXPECT_EQ(0, eye[0]);
+    EXPECT_GT(eye[4], eye[6] + 60);
 }
 
 TEST(SpeciesLightSide, good_evil_thresholds_and_visual_transforms_leave_alien_skin_untouched) {
@@ -338,9 +392,9 @@ TEST(SpeciesDarkSide, synthesize_preserves_opaque_rgb8_for_dxt1_and_rgba8_for_dx
     checkCase("rgba8_4x4", graphics::PixelFormat::RGBA8, 4u * 4u * 4u, graphics::PixelFormat::RGBA8, 4u * 4u * 4u);
 }
 
-TEST(SpeciesPortraitPolicy, classifies_all_23_species_and_genders_without_gaps) {
+TEST(SpeciesPortraitPolicy, classifies_all_24_species_and_genders_without_gaps) {
     const auto &all = allPlayableSpecies();
-    ASSERT_EQ(23u, all.size());
+    ASSERT_EQ(24u, all.size());
 
     std::set<std::string> nativePcIds {"human", "chiss", "mirialan", "rattataki"};
     std::set<std::string> companionIds {"zabrak", "cathar", "miraluka"};

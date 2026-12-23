@@ -76,6 +76,7 @@ struct SpeciesTraitsSpec {
         FeatType::Invalid,
         FeatType::Invalid};
     uint8_t proficiencyFeatCount {0};
+    bool hasVenomousClaws {false};   // Selkath: SW_VENOMOUS_CLAWS (1d4+mod melee strike + Poison, 1/short rest)
 };
 
 const std::vector<SpeciesTraitsSpec> &allSpeciesTraits();

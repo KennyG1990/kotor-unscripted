@@ -131,6 +131,13 @@ float organicMaskWeight(const SpeciesSpec &spec, float hDeg, float s, float v, f
     if (spec.id == "duros" && (hDeg <= 22.0f || hDeg >= 338.0f) && s > 0.44f && v > 0.22f) {
         return 0.0f;
     }
+    // Selkath N_Selkath01 keeps warm tan bare skin (h < 75 or h > 320, lum >= 0.24) distinct from dark wetsuit and cool steel trim
+    if (spec.id == "selkath") {
+        if (lum < 0.24f || (hDeg >= 75.0f && hDeg <= 320.0f)) {
+            return 0.0f;
+        }
+        return smoothstepf(0.24f, 0.34f, lum) * teethW * smoothstepf(0.10f, 0.20f, s);
+    }
     if (spec.id == "zabrak") {
         // Bao-Dur's dark facial tattoos stay protected below v=0.14 while lit skin tints vividly
         if (v < 0.14f) {
@@ -570,7 +577,7 @@ SpeciesPortraitResolution resolveSpeciesPortraitPolicy(
         return out;
     }
 
-    // Remaining 14 species + Female Wookiee have no native retail icon.
+    // Remaining Tier 2/Tier 3 species + Female Wookiee have no native retail icon.
     out.mode = SpeciesPortraitMode::ModelRendered;
     out.tintNative = false;
     return out;

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 
+#include "reone/game/d20/prestige.h"
 #include "reone/game/darksidecorrupt.h"
 #include "reone/game/di/services.h"
 #include "reone/game/game.h"
@@ -53,6 +54,20 @@ namespace reone {
 namespace game {
 
 static constexpr float kModelScale = 0.2f;
+
+namespace {
+
+bool isSpeciesAllowedForClass(const SpeciesSpec &spec, ClassType cls) {
+    if (!spec.nonForceOnly) {
+        return true;
+    }
+    return cls != ClassType::JediGuardian &&
+           cls != ClassType::JediConsular &&
+           cls != ClassType::JediSentinel &&
+           !prestige::isPrestigeClass(cls);
+}
+
+} // namespace
 
 void PortraitSelection::onGUILoaded() {
     if (!isTSL()) {
@@ -175,7 +190,16 @@ void PortraitSelection::addSpeciesPickerControls() {
             if (all.empty()) {
                 return;
             }
-            _speciesIndex = (_speciesIndex + 1) % all.size();
+            const ClassType cls = _charGen.character().attributes.getEffectiveClass();
+            size_t nextIdx = _speciesIndex;
+            for (size_t step = 1; step <= all.size(); ++step) {
+                size_t cand = (_speciesIndex + step) % all.size();
+                if (isSpeciesAllowedForClass(all[cand], cls)) {
+                    nextIdx = cand;
+                    break;
+                }
+            }
+            _speciesIndex = nextIdx;
             _skinVariant = 0;
             refreshSpeciesControls();
             loadCurrentPortrait();
@@ -365,13 +389,19 @@ void PortraitSelection::resetCurrentPortrait() {
     _speciesIndex = 0;
     _skinVariant = 0;
     if (!saved.empty()) {
+        const ClassType cls = _charGen.character().attributes.getEffectiveClass();
         for (size_t i = 0; i < all.size(); ++i) {
-            if (all[i].id == saved.speciesId) {
+            if (all[i].id == saved.speciesId && isSpeciesAllowedForClass(all[i], cls)) {
                 _speciesIndex = i;
                 _skinVariant = saved.skinVariant;
                 break;
             }
         }
+    }
+    if (!all.empty() && _speciesIndex < all.size() &&
+        !isSpeciesAllowedForClass(all[_speciesIndex], _charGen.character().attributes.getEffectiveClass())) {
+        _speciesIndex = 0;
+        _skinVariant = 0;
     }
     int appearance = _charGen.character().appearance;
     auto maybePortrait = std::find_if(_filteredPortraits.begin(), _filteredPortraits.end(), [&appearance](const Portrait &portrait) {

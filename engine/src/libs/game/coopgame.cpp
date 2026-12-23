@@ -2337,7 +2337,7 @@ void Game::initCoopConsole() {
         out["creatures"] = std::move(arr);
         _console.printLine(boost::json::serialize(out));
     });
-    _console.registerCommand("specieslist", "list playable Tier 1 and Tier 2 species JSON", [=](const ConsoleArgs &) {
+    _console.registerCommand("specieslist", "list playable Tier 1, Tier 2 and Tier 3 species JSON", [=](const ConsoleArgs &) {
         boost::json::array arr;
         for (const auto &spec : allPlayableSpecies()) {
             boost::json::object item;
@@ -2346,6 +2346,7 @@ void Game::initCoopConsole() {
             item["tier"] = static_cast<int>(spec.tier);
             item["dark_mode"] = static_cast<int>(spec.darkSideMode);
             item["supports_female"] = spec.supportsFemale;
+            item["non_force_only"] = spec.nonForceOnly;
             boost::json::array pals;
             for (const auto &p : spec.palettes) {
                 pals.push_back(boost::json::value(p.id));
@@ -2578,7 +2579,7 @@ void Game::initCoopConsole() {
 
 std::string coopBuildVersion(const std::filesystem::path &executable) {
     (void)executable;
-    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp14";
+    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp15";
     std::string cleanTag;
     if (const char *envTag = std::getenv("REONE_COOP_BUILD_ID")) {
         for (const unsigned char *p = reinterpret_cast<const unsigned char *>(envTag); *p && cleanTag.size() < 40; ++p) {
