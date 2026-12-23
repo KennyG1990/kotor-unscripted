@@ -171,7 +171,7 @@ def test_pure_k1_isolation_vs_combined_lv50_scaling_and_hqs():
     assert factions_mod.hq_zone_for_mode('hunters_lodge', 'k1') == 'tat_m17ad'
 
     # Combined scales K1 up to Lv 40-42 and puts endgame raids at Lv 50 + upgrades HQs to K2 hubs.
-    assert sandbox_mod.zone_target_level('501ond', 'combined') == 36
+    assert sandbox_mod.zone_target_level('502ond', 'combined') == 36
     assert sandbox_mod.zone_target_level('unk_m41aa', 'combined') == 40
     assert sandbox_mod.zone_target_level('raid_leviathan', 'combined') == 42
     assert sandbox_mod.zone_target_level('raid_star_forge', 'combined') == 50

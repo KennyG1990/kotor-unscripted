@@ -616,11 +616,7 @@ void Door::setLocked(bool locked) {
     _locked = locked;
 }
 
-void Door::unsealPlotLockForSandbox() {
-    _locked = false;
-    _keyRequired = false;
-    _keyName.clear();
-    _plot = false;
+void Door::stripStoryScriptsForSandbox() {
     _trapFlag = 0;
     _onClosed.clear();
     _onDamaged.clear();
@@ -637,6 +633,14 @@ void Door::unsealPlotLockForSandbox() {
     _onDialog.clear();
     _onHeartbeat.clear();
     _onUserDefined.clear();
+}
+
+void Door::unsealPlotLockForSandbox() {
+    _locked = false;
+    _keyRequired = false;
+    _keyName.clear();
+    _plot = false;
+    stripStoryScriptsForSandbox();
 }
 
 std::vector<glm::vec3> Door::useWorldPositions() const {

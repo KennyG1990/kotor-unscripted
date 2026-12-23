@@ -44,7 +44,7 @@ DEFAULT_TTL = {'krayt': 1800.0, 'boss': 1800.0, 'flashpoint': 1200.0, 'galaxy_ev
 SHAKING = {'krayt': ('stirring', 'open', 'surfaced', 'fighting'), 'boss': ('awake', 'fighting'),
            'flashpoint': ('awake', 'fighting'), 'galaxy_event': ('fighting',), 'rift': ('awake',)}
 # Zones that feel an event in a neighbouring zone (the krayt is felt in Anchorhead and at the Sand People enclave).
-NEAR_ZONES = {'tat_m18aa': ('tat_m17aa', 'tat_m17ad', 'tat_m20aa')}
+NEAR_ZONES = {'tat_m18aa': ('tat_m17ab', 'tat_m17aa', 'tat_m17ad', 'tat_m20aa')}
 TREMOR_GAP_SEC = (35.0, 75.0)   # between tremors felt by one player, drawn at random
 FOOTFALL_HEAVY_M = 45.0          # a boss's footfalls shake hard this close
 FOOTFALL_LIGHT_M = 120.0         # and lightly out to here

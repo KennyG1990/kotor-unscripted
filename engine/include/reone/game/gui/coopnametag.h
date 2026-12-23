@@ -2,6 +2,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
+#include <vector>
+
 #include <glm/geometric.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/mat4x4.hpp>
@@ -16,6 +20,18 @@ struct CoopNameTagProjection {
     bool visible {false};
     float screenX {0.0f};
     float screenY {0.0f};
+    float distance {0.0f};
+};
+
+struct CoopNameTagLayoutItem {
+    size_t index {0};
+    float screenX {0.0f};
+    float screenY {0.0f};
+    float width {0.0f};
+    float height {0.0f};
+    float distance {0.0f};
+    int priority {0};
+    bool suppressed {false};
 };
 
 /**
@@ -42,8 +58,8 @@ inline CoopNameTagProjection projectCoopNameTag(
         return out;
     }
     glm::vec3 headPos = objectPos + glm::vec3(0.0f, 0.0f, tagHeight);
-    if (glm::dot(cameraForward, headPos - cameraPos) <= minForwardDistance ||
-        glm::distance(cameraPos, headPos) > maxDistance) {
+    float dist = glm::distance(cameraPos, headPos);
+    if (glm::dot(cameraForward, headPos - cameraPos) <= minForwardDistance || dist > maxDistance) {
         return out;
     }
     const glm::vec4 viewport(0.0f, 0.0f, 1.0f, 1.0f);
@@ -66,7 +82,130 @@ inline CoopNameTagProjection projectCoopNameTag(
     out.visible = true;
     out.screenX = pHead.x * screenWidth;
     out.screenY = (1.0f - pHead.y) * screenHeight;
+    out.distance = dist;
     return out;
+}
+
+inline glm::vec3 advanceCoopNameTagLosOrigin(
+    const glm::vec3 &cameraPos,
+    const glm::vec3 &targetPos,
+    float backoff = 0.15f) {
+    glm::vec3 delta = targetPos - cameraPos;
+    float len = glm::length(delta);
+    if (len <= 1e-4f || backoff <= 0.0f) {
+        return cameraPos;
+    }
+    float step = std::min(backoff, len * 0.25f);
+    return cameraPos + (delta / len) * step;
+}
+
+/**
+ * Clamp projected nameplates inside screen safe margins and greedily resolve
+ * 2D collisions in (priority desc, distance asc, index asc) order by lifting
+ * lower-priority plates upward or suppressing distant lower-priority overlap.
+ */
+inline void resolveCoopNameTagOverlaps(
+    std::vector<CoopNameTagLayoutItem> &items,
+    float screenWidth,
+    float screenHeight,
+    float gapY = 3.0f,
+    float marginX = 8.0f,
+    float marginTop = 24.0f,
+    float marginBottom = 48.0f,
+    int maxLiftSteps = 3) {
+    if (items.empty() || screenWidth <= 0.0f || screenHeight <= 0.0f) {
+        return;
+    }
+    maxLiftSteps = std::max(0, maxLiftSteps);
+    std::vector<size_t> order(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [&items](size_t a, size_t b) {
+        const auto &ia = items[a];
+        const auto &ib = items[b];
+        if (ia.priority != ib.priority) {
+            return ia.priority > ib.priority;
+        }
+        if (ia.distance != ib.distance) {
+            return ia.distance < ib.distance;
+        }
+        return ia.index < ib.index;
+    });
+
+    struct PlacedBox {
+        float left;
+        float top;
+        float right;
+        float bottom;
+    };
+    std::vector<PlacedBox> placed;
+    placed.reserve(items.size());
+
+    constexpr float kPadX = 4.0f;
+    for (size_t idx : order) {
+        auto &item = items[idx];
+        item.suppressed = false;
+        float itemH = std::max(1.0f, item.height);
+        float halfW = std::max(1.0f, item.width * 0.5f);
+        float halfH = itemH * 0.5f;
+
+        float minX = halfW + marginX;
+        float maxX = screenWidth - halfW - marginX;
+        item.screenX = (minX <= maxX) ? std::clamp(item.screenX, minX, maxX) : (screenWidth * 0.5f);
+
+        float minY = marginTop + halfH;
+        float maxY = screenHeight - marginBottom - halfH;
+        item.screenY = (minY <= maxY) ? std::clamp(item.screenY, minY, maxY) : (screenHeight * 0.5f);
+
+        float baseY = item.screenY;
+        float left = item.screenX - halfW;
+        float right = item.screenX + halfW;
+
+        bool fits = true;
+        for (int step = 0; step <= maxLiftSteps; ++step) {
+            float top = item.screenY - halfH;
+            float bottom = item.screenY + halfH;
+            bool collided = false;
+            float lowestCollidingTop = top;
+            for (const auto &pb : placed) {
+                bool overlapsX = (left - kPadX < pb.right) && (right + kPadX > pb.left);
+                bool overlapsY = (top < pb.bottom + gapY) && (bottom + gapY > pb.top);
+                if (overlapsX && overlapsY) {
+                    if (!collided || pb.top < lowestCollidingTop) {
+                        lowestCollidingTop = pb.top;
+                    }
+                    collided = true;
+                }
+            }
+            if (!collided) {
+                break;
+            }
+            if (step == maxLiftSteps) {
+                fits = false;
+                break;
+            }
+            constexpr float kClearanceEps = 1e-3f;
+            float nextY = std::min(item.screenY - kClearanceEps, lowestCollidingTop - halfH - gapY - kClearanceEps);
+            if ((nextY - halfH < marginTop) || ((baseY - nextY) > 3.5f * itemH)) {
+                fits = false;
+                break;
+            }
+            item.screenY = nextY;
+        }
+
+        if (!fits) {
+            if (item.priority >= 3) {
+                item.screenY = baseY;
+                item.suppressed = false;
+                placed.push_back({left, item.screenY - halfH, right, item.screenY + halfH});
+            } else {
+                item.suppressed = true;
+            }
+        } else {
+            placed.push_back({left, item.screenY - halfH, right, item.screenY + halfH});
+        }
+    }
 }
 
 } // namespace game

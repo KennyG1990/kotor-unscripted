@@ -164,6 +164,7 @@ void Engine::init() {
     _movieModule = std::make_unique<MovieModule>();
     _scriptModule = std::make_unique<ScriptModule>();
     _systemModule->init();
+    loadtelemetry::emitStage("init", "shaders", "compiling graphics pipeline");
     _graphicsModule->init();
     _audioModule->init();
     _movieModule->init();
@@ -232,6 +233,7 @@ void Engine::initGameSession(bool startNetworking) {
         *_audioModule,
         *_sceneModule,
         *_scriptModule);
+    loadtelemetry::emitStage("mount_k1", _options.game.path.filename().string(), "indexing game archives");
     _resourceModule->init();
     _sceneModule->init();
     _guiModule->init();
@@ -292,6 +294,7 @@ void Engine::initGameSession(bool startNetworking) {
     _services->graphics.context.setDefaultViewport(
         glm::ivec4(0, 0, _options.graphics.width, _options.graphics.height),
         _window->drawableSize());
+    loadtelemetry::emitStage("mount_k1", "", "initializing menus and interface");
     _game->init();
 
     // Co-op networking stays off unless asked for: --host / --join here, or
@@ -346,6 +349,9 @@ void Engine::initGameSession(bool startNetworking) {
         if (!startCoopSession(*_game, launch, error)) {
             loadtelemetry::emitFatal(launch.role == CoopRole::Host ? "net_listen" : "net_connect", "", "co-op: " + error);
             throw std::runtime_error("co-op: " + error);
+        }
+        if (joining && _console) {
+            _console->execute("skipmovie");
         }
     } else {
         loadtelemetry::emitStage("ready", "", "local session initialized");
@@ -445,9 +451,14 @@ void Engine::performEpochSwitch(const game::Game::EpochSwitchRequest &req) {
     std::string error;
     if (!startCoopSession(*_game, launch, error)) {
         warn("Co-op: epoch switch connect to " + req.targetAddress + " failed: " + error);
-    } else if (auto *coop = _game->coop()) {
-        for (const auto &line : req.chatHistory) {
-            coop->chatLog().add(line);
+    } else {
+        if (_console) {
+            _console->execute("skipmovie");
+        }
+        if (auto *coop = _game->coop()) {
+            for (const auto &line : req.chatHistory) {
+                coop->chatLog().add(line);
+            }
         }
     }
     _ticks = _services->system.clock.micros();
@@ -480,6 +491,13 @@ int Engine::run() {
     // come out as very nearly the whole clock epoch - the counter runs from
     // system boot, so it was routinely days.
     _ticks = clock.micros();
+
+    if (!_options.graphics.headless && !_options.graphics.dedicatedNoGpu && _window && !_window->isRevealed()) {
+        _window->reveal();
+        if (_game) {
+            _game->applyDisplayModeChange();
+        }
+    }
 
     bool quit = false;
     while (!quit) {

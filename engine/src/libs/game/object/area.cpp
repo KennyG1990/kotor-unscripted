@@ -745,10 +745,13 @@ void Area::loadDoors(const resource::Gff &gff, const SerializedIdentityContext &
         if (identityContext.isSerializedState()) {
             door->captureSaveRecord(*doorGff, identityContext, {SaveRecordOriginKind::ActiveGitObject, _name});
         }
-        if (noStory && !door->isStatic() && door->linkedToModule().empty() &&
-            door->isLocked() && (door->plotFlag() || door->isKeyRequired())) {
-            door->unsealPlotLockForSandbox();
-            ++_sandboxUnsealedDoors;
+        if (noStory && !door->isStatic()) {
+            if (door->isLocked() && (door->plotFlag() || door->isKeyRequired())) {
+                door->unsealPlotLockForSandbox();
+                ++_sandboxUnsealedDoors;
+            } else if (!door->linkedToModule().empty()) {
+                door->stripStoryScriptsForSandbox();
+            }
         }
         add(door);
     }
@@ -880,11 +883,14 @@ void Area::purgeSandboxStoryObjects() {
                 continue;
             }
             auto &door = static_cast<Door &>(*obj);
-            if (!door.isStatic() && door.linkedToModule().empty() &&
-                door.isLocked() && (door.plotFlag() || door.isKeyRequired())) {
-                door.unsealPlotLockForSandbox();
-                ++_sandboxUnsealedDoors;
-                unsealedAny = true;
+            if (!door.isStatic()) {
+                if (door.isLocked() && (door.plotFlag() || door.isKeyRequired())) {
+                    door.unsealPlotLockForSandbox();
+                    ++_sandboxUnsealedDoors;
+                    unsealedAny = true;
+                } else if (!door.linkedToModule().empty()) {
+                    door.stripStoryScriptsForSandbox();
+                }
             }
         }
     }

@@ -394,7 +394,7 @@ class ServerLeadTests(unittest.TestCase):
     def test_the_way_there_exists_a_spaceport_has_a_local_transit_kiosk(self):
         # Blind testers told "take local transit to the Hunting Lodge" walked the spaceport looking for it (2026-12-11).
         with tempfile.TemporaryDirectory() as tmp:
-            daemon, host, clock = _boot(Path(tmp), 'tat_m17aa', level=3)
+            daemon, host, clock = _boot(Path(tmp), 'tat_m17ab', level=3)
             kiosk = daemon.terminals['local_transit']
             self.assertEqual(kiosk['name'], 'Local City Transit')
             self.assertIn('Local City Transit', [pl['name'] for pl in area_mod.build_area_card(daemon)['places']])
@@ -408,7 +408,7 @@ class ServerLeadTests(unittest.TestCase):
 
     def test_a_lead_names_the_first_step_the_player_can_see(self):
         with tempfile.TemporaryDirectory() as tmp:
-            daemon, host, clock = _boot(Path(tmp), 'tat_m17aa', level=3)
+            daemon, host, clock = _boot(Path(tmp), 'tat_m17ab', level=3)
             here = (host.clients[0].get('guest') or {}).get('position')
             step = daemon._first_step_words('local transit to Anchorhead Hunting Lodge', here)
             self.assertTrue(step.startswith('the Local City Transit'), step)

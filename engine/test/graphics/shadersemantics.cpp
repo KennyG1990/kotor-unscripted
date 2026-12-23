@@ -315,3 +315,22 @@ TEST(StepF7GraphicsPolishAndPerf, adaptive_cloud_steps_horizon_shoulder_and_face
     EXPECT_NE(std::string::npos, opaq.find("facetCrease"));
     EXPECT_NE(std::string::npos, opaq.find("worldSlopeSoft"));
 }
+
+TEST(StepF7GraphicsPolishAndPerf, night_outdoor_lightmap_and_rim_scale_by_sky_day_factor) {
+    auto opaq = readShader("f_rtr_opaqmodel.glsl");
+    ASSERT_FALSE(opaq.empty());
+
+    auto dayFactor = opaq.find("float skyDayFactor = clamp(uAtmosParams.w, 0.0, 1.0);");
+    auto nightFloor = opaq.find("vec3 nightFloor = mix(vec3(0.32, 0.38, 0.52), vec3(0.56), skyDayFactor);");
+    auto nightLm = opaq.find("lit *= mix(vec3(0.42, 0.50, 0.68), vec3(1.0), skyDayFactor);");
+    auto viewRim = opaq.find("mix(0.35, 1.0, skyDayFactor)");
+
+    EXPECT_NE(std::string::npos, dayFactor);
+    EXPECT_NE(std::string::npos, nightFloor);
+    EXPECT_NE(std::string::npos, nightLm);
+    EXPECT_NE(std::string::npos, viewRim);
+    EXPECT_EQ(std::string::npos, opaq.find("smoothstep(0.55, 1.05, sunPeak)"));
+    EXPECT_LT(dayFactor, nightFloor);
+    EXPECT_LT(dayFactor, nightLm);
+    EXPECT_LT(nightLm, viewRim);
+}

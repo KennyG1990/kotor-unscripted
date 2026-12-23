@@ -39,6 +39,9 @@ class WorldDirectorMixin(
     _SAFE_ZONE_STORY_AMBUSHER_TAGS = frozenset({
         'trooper1', 'droid1', 'droid2', 'calonord', 'darthbandon',
     })
+    _MANAAN_BAY_SITH_TAGS = frozenset({
+        'g_darkjedi01', 'g_sithtroop02', 'g_sithtroop06',
+    })
     _FORCE_BOSS_SPELLS = '19,20,17,40,22,31,26,25,35,38,11,15,32,4'
     _FORCE_ADEPT_SPELLS = '18,48,30,23,45,43,9,15,49'
     _MELEE_FEATS = '11,28'

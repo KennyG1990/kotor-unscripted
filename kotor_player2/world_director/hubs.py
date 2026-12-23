@@ -8,6 +8,57 @@ from .. import sandbox as sandbox_mod
 class HubSetupMixin:
     """Hub set-up: clearing story blockers, placing terminals, safe arrival spots."""
 
+    def _protected_daemon_actor_ids(self) -> set[int]:
+        """Collect all daemon-managed NPC IDs so cutscene cleanup never deletes active spawns."""
+        protected_ids = {int(x) for x in (getattr(self, 'leader_id', 0), getattr(self, 'player_id', 0)) if int(x or 0) > 0}
+        for rec in (getattr(self, 'hub_legends', None) or {}).values():
+            if isinstance(rec, dict) and int(rec.get('id') or 0) > 0:
+                protected_ids.add(int(rec['id']))
+        qb = getattr(self, 'quest_broker', None)
+        if isinstance(qb, dict) and int(qb.get('id') or 0) > 0:
+            protected_ids.add(int(qb['id']))
+        hmgr = getattr(self, 'holodeck_mgr', None)
+        if hmgr is not None and hasattr(hmgr, 'active_mob_ids'):
+            protected_ids.update(int(mid) for mid in hmgr.active_mob_ids() if int(mid or 0) > 0)
+        mmgr = getattr(self, 'merc_mgr', None)
+        if mmgr is not None and isinstance(getattr(mmgr, 'active_mercs', None), dict):
+            protected_ids.update(int(mid) for mid in mmgr.active_mercs.keys() if int(mid or 0) > 0)
+        for bot in (getattr(self, 'roaming_bots', None) or {}).values():
+            if isinstance(bot, dict) and int(bot.get('id') or 0) > 0:
+                protected_ids.add(int(bot['id']))
+        for rec in (getattr(self, 'trials', None) or {}).values():
+            if isinstance(rec, dict) and int(rec.get('champion_id') or 0) > 0:
+                protected_ids.add(int(rec['champion_id']))
+        for rec in (getattr(self, 'hidden_spawns', None) or {}).values():
+            if isinstance(rec, dict) and int(rec.get('champion_id') or 0) > 0:
+                protected_ids.add(int(rec['champion_id']))
+        for sp in (getattr(self, 'dq_spawns', None) or {}).values():
+            if not isinstance(sp, dict):
+                continue
+            for sk in ('champion_id', 'thief_id', 'vip_id', 'hostage_id', 'patron_id'):
+                if int(sp.get(sk) or 0) > 0:
+                    protected_ids.add(int(sp[sk]))
+            for arr_sk in ('suspect_ids', 'disputant_ids'):
+                for sid_v in (sp.get(arr_sk) or ()):
+                    if int(sid_v or 0) > 0:
+                        protected_ids.add(int(sid_v))
+        vendor = getattr(self, 'zone_consignment_vendor', None)
+        if isinstance(vendor, dict) and int(vendor.get('id') or 0) > 0:
+            protected_ids.add(int(vendor['id']))
+        for pv in (getattr(self, 'zone_player_vendors', None) or {}).values():
+            if isinstance(pv, dict) and int(pv.get('id') or 0) > 0:
+                protected_ids.add(int(pv['id']))
+        gar = getattr(self, 'zone_garrison', None) or {}
+        if isinstance(gar, dict):
+            protected_ids.update(int(pid) for pid in (gar.get('patrol_ids') or ()) if int(pid or 0) > 0)
+            gqm = gar.get('quartermaster')
+            if isinstance(gqm, dict) and int(gqm.get('id') or 0) > 0:
+                protected_ids.add(int(gqm['id']))
+        ev_active = getattr(getattr(self, 'event_mgr', None), 'active_event', None)
+        if isinstance(ev_active, dict):
+            protected_ids.update(int(mid) for mid in (ev_active.get('mob_ids') or ()) if int(mid or 0) > 0)
+        return protected_ids
+
     def _clear_story_blockers(self, dump: dict):
         """Ensure real-time dedicated host is never held by pause, movie, vanilla dialog, or hub cutscene thugs."""
         if dump.get('paused'):
@@ -53,16 +104,7 @@ class HubSetupMixin:
             and self.zone.zone_id != sandbox_mod.EBON_HAWK_ZONE_ID
         )
         if self.zone.is_safe_zone or strip_non_ebon_ship_npcs:
-            protected_ids = {self.leader_id, self.player_id}
-            for rec in (getattr(self, 'hub_legends', None) or {}).values():
-                if isinstance(rec, dict) and int(rec.get('id') or 0) > 0:
-                    protected_ids.add(int(rec['id']))
-            qb = getattr(self, 'quest_broker', None)
-            if isinstance(qb, dict) and int(qb.get('id') or 0) > 0:
-                protected_ids.add(int(qb['id']))
-            hmgr = getattr(self, 'holodeck_mgr', None)
-            if hmgr is not None and hasattr(hmgr, 'active_mob_ids'):
-                protected_ids.update(int(mid) for mid in hmgr.active_mob_ids() if int(mid) > 0)
+            protected_ids = self._protected_daemon_actor_ids()
             for obj in dump.get('nearby') or ():
                 if not isinstance(obj, dict) or obj.get('type') != 'creature' or obj.get('dead'):
                     continue
@@ -72,7 +114,12 @@ class HubSetupMixin:
                 tag_low = str(obj.get('tag') or '').strip().lower()
                 if tag_low.startswith(('mmo_', 'p2legend_', 'merc_', 'holo_')):
                     continue
-                should_strip = strip_non_ebon_ship_npcs or (
+                is_manaan_bay_sith = (
+                    self.zone.zone_id == 'manm26ad'
+                    and tag_low in self._MANAAN_BAY_SITH_TAGS
+                    and (obj.get('hostile') or obj.get('faction') == 1)
+                )
+                should_strip = strip_non_ebon_ship_npcs or is_manaan_bay_sith or (
                     self.zone.is_safe_zone and tag_low in self._SAFE_ZONE_STORY_AMBUSHER_TAGS
                 )
                 if should_strip and oid not in self._removed_story_ids:
@@ -84,10 +131,11 @@ class HubSetupMixin:
         return set(self._removed_story_ids)
 
     def _spawn_placeable_terminal(self, appearance: int, tag: str, role: str, pos, name: str, facing: float = 0.0,
-                                  *, avoid_pts=()):
+                                  *, avoid_pts=(), door_pts=()):
         px, py, pz = float(pos[0]), float(pos[1]), float(pos[2])
         seed_pos = self._safe_point((px, py, pz), clearance=0.95) if role == 'rift_holo' else (px, py, pz)
         avoid = [tuple(float(v) for v in p[:2]) for p in (avoid_pts or ()) if p]
+        door_xy = [tuple(float(v) for v in p[:2]) for p in (door_pts or ()) if p and len(p) >= 2]
         for rec in self.terminals.values():
             rpos = rec.get('pos')
             if rpos and len(rpos) >= 2:
@@ -106,8 +154,10 @@ class HubSetupMixin:
         try:
             for idx_o, (dx, dy) in enumerate(offsets):
                 cand_pt = seed_pos if idx_o == 0 else (px + dx, py + dy, pz)
-                if role != 'rift_holo' and any(math.hypot(cand_pt[0] - ax, cand_pt[1] - ay) < 2.2 for ax, ay in avoid):
-                    # Skip tight candidate coordinates unless we have no clear fallback yet.
+                near_avoid = any(math.hypot(cand_pt[0] - ax, cand_pt[1] - ay) < 2.2 for ax, ay in avoid)
+                near_door = any(math.hypot(cand_pt[0] - dx2, cand_pt[1] - dy2) < 2.8 for dx2, dy2 in door_xy)
+                if role != 'rift_holo' and (near_avoid or near_door):
+                    # Skip tight/doorway candidate coordinates unless we have no clear fallback yet.
                     if idx_o < len(offsets) - 1 or best_oid > 0:
                         continue
                 cand_res = self._sandbox_op(
@@ -128,11 +178,15 @@ class HubSetupMixin:
                 ax_pt = (float(rx), float(ry)) if (rx is not None and ry is not None) else (cand_pt[0], cand_pt[1])
                 d_base = math.hypot(ax_pt[0] - base_xy[0], ax_pt[1] - base_xy[1]) if base_xy is not None else 99.0
                 d_min = min((math.hypot(ax_pt[0] - ax, ax_pt[1] - ay) for ax, ay in avoid), default=99.0)
+                d_door = min((math.hypot(ax_pt[0] - dx2, ax_pt[1] - dy2) for dx2, dy2 in door_xy), default=99.0)
+                door_ok = d_door >= 2.8
                 wall_ok = ('wall_hugged' not in cand_res or bool(cand_res.get('wall_hugged')))
                 score = (
+                    1 if door_ok else 0,
                     1 if d_base >= 1.8 else 0,
                     1 if d_min >= 2.0 else 0,
                     1 if wall_ok else 0,
+                    round(min(d_door, 6.0), 2),
                     round(min(d_base, 6.0), 2),
                     round(min(d_min, 6.0), 2),
                 )
@@ -151,7 +205,7 @@ class HubSetupMixin:
                         self._sandbox_op('remove_object', cand_id)
                     except RuntimeError:
                         pass
-                if wall_ok and d_min >= 2.0 and d_base >= 1.8:
+                if door_ok and wall_ok and d_min >= 2.0 and d_base >= 1.8:
                     break
             if best_oid > 0 and isinstance(best_res, dict):
                 rx = best_res.get('x')
@@ -251,6 +305,14 @@ class HubSetupMixin:
         bx, by, bz = float(base_pt[0]), float(base_pt[1]), float(base_pt[2])
         occupied_terms = []
         avoid = [base_pt]
+        door_pts = [
+            tuple(float(v) for v in obj['pos'][:2])
+            for obj in (nearby or ())
+            if isinstance(obj, dict)
+            and ('door' in str(obj.get('type') or '').lower() or 'trigger' in str(obj.get('type') or '').lower())
+            and isinstance(obj.get('pos'), (list, tuple))
+            and len(obj['pos']) >= 2
+        ]
         if sandbox_mod.is_ship_zone(self.zone.zone_id):
             non_ebon_ship = self.zone.zone_id != sandbox_mod.EBON_HAWK_ZONE_ID
 
@@ -367,13 +429,26 @@ class HubSetupMixin:
             if rec_bench:
                 occupied_terms.append(rec_bench['pos'])
         elif self.zone.is_hub and self.zone.is_safe_zone:
+            safe_walkable = [
+                pt for pt in (walkable_pts or ())
+                if all(math.hypot(float(pt[0]) - dx, float(pt[1]) - dy) >= 2.8 for dx, dy in door_pts)
+            ] if walkable_pts else ()
+
+            def _hub_seed(fallback_pt):
+                if safe_walkable:
+                    scratch = list(avoid) + list(occupied_terms)
+                    return self._pick_clear_hub_spot(
+                        base_pt, safe_walkable, scratch, min_base=2.5, max_base=11.0, min_sep=2.4,
+                    )
+                return fallback_pt
+
             is_spaceport = self.zone.zone_id in sandbox_mod.PLANET_SPACEPORT.values()
             t_role = 'ebon_board' if is_spaceport else 'local_transit'
             t_tag = 'mmo_ebon_board' if is_spaceport else 'mmo_local_transit'
             t_name = 'Ebon Hawk Docking Terminal' if is_spaceport else 'Local City Transit'
             rec1 = self._spawn_placeable_terminal(
                 self.PLC_INFO_TERMINAL, t_tag, t_role,
-                (bx + 2.8, by + 2.4, bz), t_name, avoid_pts=avoid,
+                _hub_seed((bx + 2.8, by + 2.4, bz)), t_name, avoid_pts=avoid + occupied_terms, door_pts=door_pts,
             )
             if rec1:
                 occupied_terms.append(rec1['pos'])
@@ -382,25 +457,29 @@ class HubSetupMixin:
                 # docking terminal.
                 rec_lt = self._spawn_placeable_terminal(
                     self.PLC_INFO_TERMINAL, 'mmo_local_transit', 'local_transit',
-                    (bx + 5.2, by + 0.6, bz), 'Local City Transit', avoid_pts=avoid + occupied_terms,
+                    _hub_seed((bx + 5.2, by + 0.6, bz)), 'Local City Transit',
+                    avoid_pts=avoid + occupied_terms, door_pts=door_pts,
                 )
                 if rec_lt:
                     occupied_terms.append(rec_lt['pos'])
             rec2 = self._spawn_placeable_terminal(
-                self.PLC_FOOTLOCKER, 'mmo_kolto_tank', 'kolto_tank',
-                (bx - 3.2, by + 2.2, bz), 'Sanctuary Med-Station', avoid_pts=avoid,
+                self.PLC_INFO_TERMINAL, 'mmo_kolto_tank', 'kolto_tank',
+                _hub_seed((bx - 3.2, by + 2.2, bz)), 'Sanctuary Med-Station',
+                avoid_pts=avoid + occupied_terms, door_pts=door_pts,
             )
             if rec2:
                 occupied_terms.append(rec2['pos'])
             rec3 = self._spawn_placeable_terminal(
                 self.PLC_COMP_PANEL, 'mmo_ops_board', 'ops_board',
-                (bx + 0.4, by - 3.2, bz), 'Galactic Operations Console', avoid_pts=avoid,
+                _hub_seed((bx + 0.4, by - 3.2, bz)), 'Galactic Operations Console',
+                avoid_pts=avoid + occupied_terms, door_pts=door_pts,
             )
             if rec3:
                 occupied_terms.append(rec3['pos'])
             rec4 = self._spawn_placeable_terminal(
                 self.PLC_INFO_TERMINAL, 'mmo_holodeck', 'holodeck_term',
-                (bx - 2.8, by - 2.8, bz), 'Combat Holodeck Terminal', avoid_pts=avoid + occupied_terms,
+                _hub_seed((bx - 2.8, by - 2.8, bz)), 'Combat Holodeck Terminal',
+                avoid_pts=avoid + occupied_terms, door_pts=door_pts,
             )
             if rec4:
                 occupied_terms.append(rec4['pos'])
@@ -408,12 +487,14 @@ class HubSetupMixin:
             if self.zone.zone_id == 'unk_m41aa' or self.zone.kind in ('flashpoint', 'raid'):
                 rec = self._spawn_placeable_terminal(
                     self.PLC_INFO_TERMINAL, 'mmo_ebon_board', 'ebon_board',
-                    (bx + 3.0, by + 2.4, bz), 'Ebon Hawk Docking Terminal', avoid_pts=avoid,
+                    (bx + 3.0, by + 2.4, bz), 'Ebon Hawk Docking Terminal',
+                    avoid_pts=avoid + occupied_terms, door_pts=door_pts,
                 )
             else:
                 rec = self._spawn_placeable_terminal(
                     self.PLC_INFO_TERMINAL, 'mmo_local_transit', 'local_transit',
-                    (bx + 3.0, by + 2.4, bz), 'Surface Speeder Transit', avoid_pts=avoid,
+                    (bx + 3.0, by + 2.4, bz), 'Surface Speeder Transit',
+                    avoid_pts=avoid + occupied_terms, door_pts=door_pts,
                 )
             if rec:
                 occupied_terms.append(rec['pos'])

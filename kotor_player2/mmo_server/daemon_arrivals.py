@@ -192,6 +192,63 @@ class ArrivalsMixin:
                     best_pt = safe
         return best_pt
 
+    def _resolve_walkmesh_entry_point(
+        self,
+        wp_raw,
+        *,
+        clearance: float = 0.75,
+        max_xy_drift: float = 10.0,
+    ) -> tuple[float, float, float] | None:
+        """Probe candidate Z elevations so waypoints authored below floor (e.g. manm26ac z=7.5) land on walkmesh."""
+        raw = _valid_pos(wp_raw)
+        if raw is None:
+            return None
+        wx, wy, wz = raw
+        vanilla = _valid_pos(getattr(self, '_vanilla_entry_pos', None))
+        default_z = vanilla[2] if vanilla is not None else wz
+        cand_zs: list[float] = []
+        for cand_z in (wz, default_z + 1.5, max(wz, default_z) + 60.0, 1024.0):
+            if math.isfinite(cand_z) and all(abs(cand_z - prev) >= 0.25 for prev in cand_zs):
+                cand_zs.append(float(cand_z))
+
+        saw_explicit_rejection = False
+        fallback_pt: tuple[float, float, float] | None = None
+        for cand_z in cand_zs:
+            try:
+                res = self._sandbox_op(
+                    'safe_point',
+                    f'{wx:.2f}',
+                    f'{wy:.2f}',
+                    f'{cand_z:.2f}',
+                    f'{float(clearance):.2f}',
+                )
+            except RuntimeError:
+                continue
+            if not isinstance(res, dict) or not res.get('ok'):
+                continue
+            pt = (
+                _valid_pos((res.get('x'), res.get('y'), res.get('z')))
+                if ('x' in res and 'y' in res and 'z' in res)
+                else None
+            )
+            if 'on_walkmesh' in res:
+                if (
+                    res.get('on_walkmesh') is True
+                    and pt is not None
+                    and math.hypot(pt[0] - wx, pt[1] - wy) <= max_xy_drift
+                ):
+                    return pt
+                saw_explicit_rejection = True
+                continue
+            if pt is not None:
+                fallback_pt = pt
+            break
+        if saw_explicit_rejection:
+            return None
+        if fallback_pt is not None:
+            return fallback_pt
+        return _valid_pos(self._safe_point(raw, clearance=clearance)) or raw
+
     def _current_epoch_tag(self) -> str:
         return 'k2' if (self.zone.game_id == 'k2' or self.config.galaxy_mode == 'k2') else 'k1'
 
@@ -311,12 +368,41 @@ class ArrivalsMixin:
         guest_positions: dict[str, tuple[float, float, float]],
         needs_kit: bool = False,
         moved_district: bool = False,
+        prec: dict | None = None,
     ) -> None:
         g = (guest_entry or {}).get('guest') or {}
         gpos_vec = _valid_pos(g.get('position') or g.get('pos') or guest_entry.get('pos'))
+        if prec is None:
+            prec = self.players.get(gname)
+        moved_entry = False
+        pending_cleared = False
+        pending_z = str((prec or {}).get('pending_entry_zone') or '').strip().lower()
+        pending_wp = str((prec or {}).get('pending_entry_waypoint') or '').strip().lower()
+        if isinstance(prec, dict) and (pending_z or pending_wp):
+            prec['pending_entry_zone'] = ''
+            prec['pending_entry_waypoint'] = ''
+            self._dirty_players.add(gname)
+            pending_cleared = True
+            if pending_z == self.zone.zone_id and pending_wp:
+                wp_raw = (getattr(self, '_entry_waypoints', None) or {}).get(pending_wp)
+                if wp_raw is not None:
+                    safe_wp = self._resolve_walkmesh_entry_point(wp_raw, clearance=0.75)
+                    if safe_wp is not None:
+                        occupied = self._occupied_arrival_positions(guest_positions, gname)
+                        dest = self._arrival_slot_pos(safe_wp, occupied, slot_hint=idx)
+                        moved_entry = self._move_guest(tref, dest)
+                        if moved_entry:
+                            guest_positions[gname] = dest
+        if pending_cleared:
+            try:
+                self._save_players(names=[gname])
+                self._dirty_players.discard(gname)
+            except (travel_profiles.Paused, vaults.OwnerConflict, RuntimeError):
+                pass
         moved_hub = False
         if (
             not moved_district
+            and not moved_entry
             and self.zone.zone_id in ZONE_HUB_SPAWN_OVERRIDES
             and self.districts.get('hub_plaza')
         ):
@@ -336,7 +422,7 @@ class ArrivalsMixin:
                 moved_hub = self._move_guest(tref, dest)
                 if moved_hub:
                     guest_positions[gname] = dest
-        if not moved_district and not moved_hub and gpos_vec is not None:
+        if not moved_district and not moved_entry and not moved_hub and gpos_vec is not None:
             occupied = self._occupied_arrival_positions(guest_positions, gname)
             if any(
                 math.hypot(gpos_vec[0] - ox, gpos_vec[1] - oy) < self.ARRIVAL_ACCEPT_SEPARATION
@@ -687,7 +773,11 @@ class ArrivalsMixin:
             if needs_kit and not resuming_here and not admission.held(self, gname):
                 cls_key = self._guest_class_key(c, prec, allow_vault_export=True)
                 self._grant_starter_kit(c, cls_key, announce=True)
-                if not prec.get('district') and self.districts:
+                has_pending_entry = (
+                    str(prec.get('pending_entry_zone') or '').strip().lower() == self.zone.zone_id
+                    and bool(str(prec.get('pending_entry_waypoint') or '').strip())
+                )
+                if not has_pending_entry and not prec.get('district') and self.districts:
                     dname = DISTRICT_ORDER[idx % len(DISTRICT_ORDER)]
                     prec['district'] = dname
                     if dname != 'hub_plaza':
@@ -723,6 +813,7 @@ class ArrivalsMixin:
                     guest_positions=guest_positions,
                     needs_kit=needs_kit,
                     moved_district=moved_district,
+                    prec=prec,
                 )
         stale_blk_now = getattr(self, '_stale_gateway_vault_blocked', None)
         for dname in sorted(prev_active - connected_now):

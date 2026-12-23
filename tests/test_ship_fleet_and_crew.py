@@ -188,7 +188,7 @@ class ShipFleetAndCrewTests(unittest.TestCase):
         return host, daemon
 
     def test_capital_hulls_and_bug_206_rancor_boss_names(self):
-        self.assertEqual(len(sandbox_mod.SANDBOX_ZONES), 43)
+        self.assertEqual(len(sandbox_mod.SANDBOX_ZONES), 53)
         self.assertEqual(len(sandbox_mod.SHIP_HULLS), 7)
         for key, mod in (
             ('ship_leviathan_cmd', 'lev_m40ab'),

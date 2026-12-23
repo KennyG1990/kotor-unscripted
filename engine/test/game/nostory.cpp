@@ -442,6 +442,190 @@ TEST_F(NoStoryTest, area_load_git_filters_story_triggers_encounters_and_unseals_
     _game->setCoopSession(nullptr);
 }
 
+TEST_F(NoStoryTest, linked_plot_transition_door_unseals_under_nostory_and_stays_locked_in_story) {
+    auto linkedPlotDoor = Gff::Builder()
+                              .type(8)
+                              .field(Gff::Field::newCExoString("Tag", "k33b_dor_academy"))
+                              .field(Gff::Field::newByte("OpenState", 0))
+                              .field(Gff::Field::newByte("Locked", 1))
+                              .field(Gff::Field::newByte("Plot", 1))
+                              .field(Gff::Field::newByte("Static", 0))
+                              .field(Gff::Field::newByte("KeyRequired", 1))
+                              .field(Gff::Field::newByte("LinkedToFlags", 1))
+                              .field(Gff::Field::newCExoString("LinkedTo", "from_academy"))
+                              .field(Gff::Field::newResRef("LinkedToModule", "korr_m33ab"))
+                              .build();
+    auto linkedStaticDoor = Gff::Builder()
+                                .type(8)
+                                .field(Gff::Field::newCExoString("Tag", "linked_static"))
+                                .field(Gff::Field::newByte("OpenState", 0))
+                                .field(Gff::Field::newByte("Locked", 1))
+                                .field(Gff::Field::newByte("Plot", 1))
+                                .field(Gff::Field::newByte("Static", 1))
+                                .field(Gff::Field::newByte("LinkedToFlags", 1))
+                                .field(Gff::Field::newCExoString("LinkedTo", "from_static"))
+                                .field(Gff::Field::newResRef("LinkedToModule", "korr_m33ab"))
+                                .build();
+    auto are = Gff::Builder().type(0xffffffff).build();
+    auto git = Gff::Builder()
+                   .type(0xffffffff)
+                   .field(Gff::Field::newList("Creature List", {}))
+                   .field(Gff::Field::newList("Door List", {linkedPlotDoor, linkedStaticDoor}))
+                   .field(Gff::Field::newList("Placeable List", {}))
+                   .field(Gff::Field::newList("TriggerList", {}))
+                   .field(Gff::Field::newList("Encounter List", {}))
+                   .field(Gff::Field::newList("StoreList", {}))
+                   .field(Gff::Field::newList("WaypointList", {}))
+                   .field(Gff::Field::newList("SoundList", {}))
+                   .field(Gff::Field::newList("List", {}))
+                   .build();
+
+    // 1. Positive control: host CoopSession with noStory=true unseals non-static linked transition doors.
+    auto [hostTr, clientTr] = net::createLoopbackPair();
+    CoopConfig cfg;
+    cfg.role = CoopRole::Host;
+    cfg.mode = "free";
+    cfg.noStory = true;
+    cfg.build = "build-ns-linked-door";
+    cfg.k1 = {true, 1, 2, 3};
+    auto host = std::make_shared<CoopSession>(*_game, cfg, std::move(hostTr));
+    _game->setCoopSession(host);
+
+    auto areaNoStory = _game->newArea();
+    TestGameModule::setActiveModuleArea(*_game, areaNoStory);
+    areaNoStory->load("test_linked_ns", *are, *git, SerializedIdentityContext::templateResource("test_linked_ns"));
+
+    EXPECT_EQ(1u, areaNoStory->sandboxUnsealedDoors());
+    auto acadDoor = std::dynamic_pointer_cast<Door>(areaNoStory->getObjectByTag("k33b_dor_academy"));
+    auto staticDoor = std::dynamic_pointer_cast<Door>(areaNoStory->getObjectByTag("linked_static"));
+    ASSERT_NE(nullptr, acadDoor);
+    ASSERT_NE(nullptr, staticDoor);
+    EXPECT_EQ("korr_m33ab", acadDoor->linkedToModule());
+    EXPECT_FALSE(acadDoor->isLocked()) << "non-static linked plot transition door must unseal under --coop-no-story";
+    EXPECT_TRUE(staticDoor->isLocked()) << "static linked door must remain locked";
+
+    // 2. Negative control: normal mode (noStory=false) keeps linked transition door locked until retroactive purge.
+    _game->setCoopSession(nullptr);
+    CoopConfig storyCfg;
+    storyCfg.role = CoopRole::Host;
+    storyCfg.mode = "story";
+    storyCfg.noStory = false;
+    storyCfg.build = "build-story-linked-door";
+    storyCfg.k1 = {true, 1, 2, 3};
+    auto [hostTr2, clientTr2] = net::createLoopbackPair();
+    auto storyHost = std::make_shared<CoopSession>(*_game, storyCfg, std::move(hostTr2));
+    _game->setCoopSession(storyHost);
+
+    auto areaStory = _game->newArea();
+    TestGameModule::setActiveModuleArea(*_game, areaStory);
+    areaStory->load("test_linked_story", *are, *git, SerializedIdentityContext::templateResource("test_linked_story"));
+    auto storyDoor = std::dynamic_pointer_cast<Door>(areaStory->getObjectByTag("k33b_dor_academy"));
+    ASSERT_NE(nullptr, storyDoor);
+    EXPECT_TRUE(storyDoor->isLocked());
+    EXPECT_EQ(0u, areaStory->sandboxUnsealedDoors());
+
+    areaStory->purgeSandboxStoryObjects();
+    EXPECT_EQ(1u, areaStory->sandboxUnsealedDoors());
+    EXPECT_FALSE(storyDoor->isLocked());
+
+    _game->setCoopSession(nullptr);
+}
+
+TEST_F(NoStoryTest, linked_transition_door_with_onopen_becomes_area_exit_under_nostory) {
+    auto linkedOnOpenDoor = Gff::Builder()
+                                .type(8)
+                                .field(Gff::Field::newCExoString("Tag", "man26aa_door05"))
+                                .field(Gff::Field::newByte("OpenState", 0))
+                                .field(Gff::Field::newByte("Locked", 0))
+                                .field(Gff::Field::newByte("Static", 0))
+                                .field(Gff::Field::newByte("LinkedToFlags", 2))
+                                .field(Gff::Field::newCExoString("LinkedTo", "from26a"))
+                                .field(Gff::Field::newResRef("LinkedToModule", "manm26ac"))
+                                .field(Gff::Field::newResRef("OnOpen", "k_pman_door04"))
+                                .build();
+    auto staticLinkedOnOpenDoor = Gff::Builder()
+                                      .type(8)
+                                      .field(Gff::Field::newCExoString("Tag", "static_onopen"))
+                                      .field(Gff::Field::newByte("OpenState", 0))
+                                      .field(Gff::Field::newByte("Locked", 0))
+                                      .field(Gff::Field::newByte("Static", 1))
+                                      .field(Gff::Field::newByte("LinkedToFlags", 2))
+                                      .field(Gff::Field::newCExoString("LinkedTo", "from_static"))
+                                      .field(Gff::Field::newResRef("LinkedToModule", "manm26ac"))
+                                      .field(Gff::Field::newResRef("OnOpen", "k_pman_door04"))
+                                      .build();
+    auto are = Gff::Builder().type(0xffffffff).build();
+    auto git = Gff::Builder()
+                   .type(0xffffffff)
+                   .field(Gff::Field::newList("Creature List", {}))
+                   .field(Gff::Field::newList("Door List", {linkedOnOpenDoor, staticLinkedOnOpenDoor}))
+                   .field(Gff::Field::newList("Placeable List", {}))
+                   .field(Gff::Field::newList("TriggerList", {}))
+                   .field(Gff::Field::newList("Encounter List", {}))
+                   .field(Gff::Field::newList("StoreList", {}))
+                   .field(Gff::Field::newList("WaypointList", {}))
+                   .field(Gff::Field::newList("SoundList", {}))
+                   .field(Gff::Field::newList("List", {}))
+                   .build();
+
+    // 1. Positive control: noStory=true strips OnOpen on non-static linked door so it becomes an AreaExit.
+    auto [hostTr, clientTr] = net::createLoopbackPair();
+    CoopConfig cfg;
+    cfg.role = CoopRole::Host;
+    cfg.mode = "free";
+    cfg.noStory = true;
+    cfg.build = "build-ns-onopen-door";
+    cfg.k1 = {true, 1, 2, 3};
+    auto host = std::make_shared<CoopSession>(*_game, cfg, std::move(hostTr));
+    _game->setCoopSession(host);
+
+    auto areaNoStory = _game->newArea();
+    TestGameModule::setActiveModuleArea(*_game, areaNoStory);
+    areaNoStory->load("test_linked_onopen_ns", *are, *git, SerializedIdentityContext::templateResource("test_linked_onopen_ns"));
+
+    EXPECT_EQ(0u, areaNoStory->sandboxUnsealedDoors());
+    auto manaanDoor = std::dynamic_pointer_cast<Door>(areaNoStory->getObjectByTag("man26aa_door05"));
+    auto staticDoor = std::dynamic_pointer_cast<Door>(areaNoStory->getObjectByTag("static_onopen"));
+    ASSERT_NE(nullptr, manaanDoor);
+    ASSERT_NE(nullptr, staticDoor);
+    EXPECT_EQ("manm26ac", manaanDoor->linkedToModule());
+    EXPECT_TRUE(manaanDoor->getOnOpen().empty());
+    EXPECT_TRUE(manaanDoor->isAreaExit()) << "non-static linked door with OnOpen must become an area exit under --coop-no-story";
+    EXPECT_EQ("k_pman_door04", staticDoor->getOnOpen());
+    EXPECT_FALSE(staticDoor->isAreaExit());
+
+    // 2. Negative control: normal mode (noStory=false) keeps OnOpen intact until retroactive purge.
+    _game->setCoopSession(nullptr);
+    CoopConfig storyCfg;
+    storyCfg.role = CoopRole::Host;
+    storyCfg.mode = "story";
+    storyCfg.noStory = false;
+    storyCfg.build = "build-story-onopen-door";
+    storyCfg.k1 = {true, 1, 2, 3};
+    auto [hostTr2, clientTr2] = net::createLoopbackPair();
+    auto storyHost = std::make_shared<CoopSession>(*_game, storyCfg, std::move(hostTr2));
+    _game->setCoopSession(storyHost);
+
+    auto areaStory = _game->newArea();
+    TestGameModule::setActiveModuleArea(*_game, areaStory);
+    areaStory->load("test_linked_onopen_story", *are, *git, SerializedIdentityContext::templateResource("test_linked_onopen_story"));
+    auto storyDoor = std::dynamic_pointer_cast<Door>(areaStory->getObjectByTag("man26aa_door05"));
+    ASSERT_NE(nullptr, storyDoor);
+    EXPECT_EQ("k_pman_door04", storyDoor->getOnOpen());
+    EXPECT_FALSE(storyDoor->isAreaExit());
+
+    areaStory->purgeSandboxStoryObjects();
+    EXPECT_EQ(0u, areaStory->sandboxUnsealedDoors());
+    EXPECT_TRUE(storyDoor->getOnOpen().empty());
+    EXPECT_TRUE(storyDoor->isAreaExit());
+
+    areaStory->purgeSandboxStoryObjects();
+    EXPECT_EQ(0u, areaStory->sandboxUnsealedDoors());
+    EXPECT_TRUE(storyDoor->isAreaExit());
+
+    _game->setCoopSession(nullptr);
+}
+
 TEST_F(NoStoryTest, runtime_seals_suppress_spell_cast_at_sync_client_flags_and_avoid_terminal_wedge) {
     // 1. ScriptEventQueue::dispatch SpellCastAt seal + negative check.
     auto victim = addCreature("victim");

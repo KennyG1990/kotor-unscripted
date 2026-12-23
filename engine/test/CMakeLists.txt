@@ -144,6 +144,7 @@ set(TESTS_SOURCES
     ${TESTS_SOURCE_DIR}/game/messagebus.cpp
     ${TESTS_SOURCE_DIR}/game/minigame.cpp
     ${TESTS_SOURCE_DIR}/game/coopminigame.cpp
+    ${TESTS_SOURCE_DIR}/game/coopnametag.cpp
     ${TESTS_SOURCE_DIR}/game/coopchat.cpp
     ${TESTS_SOURCE_DIR}/game/coopchatui.cpp
     ${TESTS_SOURCE_DIR}/game/coopjoinqueue.cpp

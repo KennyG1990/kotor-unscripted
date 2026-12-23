@@ -337,6 +337,18 @@ class InteractionsMixin:
                 )
             elif role == 'kolto_tank':
                 tref = str(int(cid))
+                gdata = (guest or {}).get('guest') or {}
+                gid = int(gdata.get('id') or 0)
+                pre_hp = int(gdata.get('hp') or 0)
+                pre_maxhp = int(gdata.get('maxHp') or gdata.get('maxhp') or 0)
+                if gid > 0:
+                    try:
+                        st = self._sandbox_op('npc_status', str(gid))
+                        if isinstance(st, dict) and int(st.get('maxhp') or 0) > 0:
+                            pre_hp = int(st.get('hp') or pre_hp)
+                            pre_maxhp = int(st.get('maxhp') or pre_maxhp)
+                    except RuntimeError:
+                        pass
                 rested_ok = True
                 try:
                     rres = self._sandbox_op('rest', tref)
@@ -359,14 +371,56 @@ class InteractionsMixin:
                         lambda p=pname, g=guest: self._handle_align_command(p, g, 'dark'),
                         lambda p=pname, g=guest: self._handle_align_command(p, g, 'neutral'),
                     ])
+                if rested_ok:
+                    if gid > 0:
+                        try:
+                            self._sandbox_op('vfx', 1011, gid)
+                        except RuntimeError:
+                            pass
+                    already_full = pre_maxhp > 0 and pre_hp >= pre_maxhp
+                    healed_hp = max(0, pre_maxhp - pre_hp) if pre_maxhp > 0 else 0
+                    if already_full:
+                        chat_msg = (
+                            f"[MED-STATION] {pname}: already at full health "
+                            f"({pre_hp}/{pre_maxhp} HP) - Force & rested abilities refreshed."
+                        )
+                        menu_text = (
+                            f"Kolto scan confirms full health ({pre_hp}/{pre_maxhp} HP) "
+                            f"- Force & rested abilities refreshed.\n\nSelect a {service_label}:"
+                        )
+                    elif healed_hp > 0:
+                        chat_msg = (
+                            f"[MED-STATION] {pname}: Kolto bath restored +{healed_hp} HP "
+                            f"({pre_maxhp}/{pre_maxhp} HP) & refreshed rested abilities."
+                        )
+                        menu_text = (
+                            f"Your wounds are bathed in medicinal Kolto (+{healed_hp} HP to "
+                            f"{pre_maxhp}/{pre_maxhp} HP & rested abilities restored).\n\n"
+                            f"Select a {service_label}:"
+                        )
+                    else:
+                        chat_msg = (
+                            f"[MED-STATION] {pname}: Kolto bath complete - "
+                            "HP & rested abilities refreshed."
+                        )
+                        menu_text = (
+                            "Your wounds are bathed in medicinal Kolto "
+                            f"(+100% HP & rested abilities restored).\n\nSelect a {service_label}:"
+                        )
+                else:
+                    chat_msg = (
+                        f"[MED-STATION] {pname}: active combat detected - "
+                        "step clear of enemies for full Kolto restoration."
+                    )
+                    menu_text = (
+                        "Kolto sensors detect active combat - full rest unavailable right now."
+                        f"\n\nSelect a {service_label}:"
+                    )
+                self._say_to_player(pname, guest, chat_msg)
                 spec = {
                     'button': 'Kolto Station',
                     'title': 'KOLTO BACTA STATION',
-                    'text': (
-                        f'Your wounds are bathed in medicinal Kolto (+100% HP & rested abilities restored).\n\nSelect a {service_label}:'
-                        if rested_ok else
-                        f'Kolto sensors detect active combat - full rest unavailable right now.\n\nSelect a {service_label}:'
-                    ),
+                    'text': menu_text,
                     'rows': rows,
                     'back': 'Close',
                 }
@@ -381,10 +435,16 @@ class InteractionsMixin:
                 comlink_mod.open_bank_menu(self, int(cid), pname, guest)
             elif role == 'module_transition':
                 target_mod = str(ev.get('tag') or '').strip().lower()
+                entry_wp = str(ev.get('action') or '').strip().lower()
                 if target_mod == sandbox_mod.EBON_HAWK_ZONE_ID or sandbox_mod.is_ship_zone(target_mod):
                     self._board_ship(pname, guest, '', clients=clients)
                 elif target_mod in sandbox_mod.ZONE_BY_ID:
-                    self._travel_to_zone(pname, target_mod, guest_entry=guest)
+                    self._travel_to_zone(
+                        pname,
+                        target_mod,
+                        guest_entry=guest,
+                        entry_waypoint=entry_wp,
+                    )
                 else:
                     cd_key = (pname.lower(), target_mod)
                     if (now - float(self._sealed_transit_cd.get(cd_key, 0.0))) >= 10.0:

@@ -27,9 +27,9 @@ def _load_key_resrefs(key_path: Path, res_type: int) -> set[str]:
 
 class All39ZonesIntegrityTests(unittest.TestCase):
     def test_exact_39_zone_inventory_and_ebon_hawk_reachability(self):
-        self.assertEqual(len(sandbox_mod.SANDBOX_ZONES), 43)
-        self.assertEqual(sum(1 for z in sandbox_mod.SANDBOX_ZONES if z.game_id == 'k1'), 30)
-        self.assertEqual(sum(1 for z in sandbox_mod.SANDBOX_ZONES if z.game_id == 'k2'), 13)
+        self.assertEqual(len(sandbox_mod.SANDBOX_ZONES), 53)
+        self.assertEqual(sum(1 for z in sandbox_mod.SANDBOX_ZONES if z.game_id == 'k1'), 37)
+        self.assertEqual(sum(1 for z in sandbox_mod.SANDBOX_ZONES if z.game_id == 'k2'), 16)
         for z in sandbox_mod.SANDBOX_ZONES:
             if z.zone_id == sandbox_mod.EBON_HAWK_ZONE_ID:
                 continue

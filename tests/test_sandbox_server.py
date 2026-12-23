@@ -1265,7 +1265,7 @@ class SandboxAdversarialQoLTests(unittest.TestCase):
             self.assertEqual(sbx_mod.resolve_zone('dantooine').zone_id, 'danm13')
             self.assertEqual(sbx_mod.resolve_zone('courtyard').zone_id, 'danm14aa')
             self.assertEqual(sbx_mod.resolve_zone('cantina').zone_id, 'tar_m02ae')
-            self.assertEqual(sbx_mod.resolve_zone('hub').zone_id, 'manm26aa')
+            self.assertEqual(sbx_mod.resolve_zone('hub').zone_id, 'manm26ad')
             daemon.step()
 
             # Test !zones hq, !boss, !where
@@ -1961,16 +1961,16 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
             def spawner(shard_cfg, shard_dir):
                 h = FakeDedicatedHost(module=sbx_clu._module_for_zone(shard_cfg.zone_id))
-                if shard_cfg.zone_id != 'manm26aa':
+                if shard_cfg.zone_id != 'manm26ad':
                     h.clients = []  # The prewarmed destination has no guest before travel.
                 hosts[shard_cfg.zone_id] = h
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 
-            # Negative boundary: span skips 27015 cleanly when base port is 27014; defaults to manm26aa City Hub
+            # Negative boundary: span skips 27015 cleanly when base port is 27014; defaults to manm26ad Docking Bay Hub
             cfg = sbx_srv.SandboxServerConfig(
                 port=27014, shard_port_span=8, bot_count=0,
             ).clean()
-            self.assertEqual(cfg.zone_id, 'manm26aa')
+            self.assertEqual(cfg.zone_id, 'manm26ad')
             cluster = sbx_clu.SandboxClusterCoordinator(mod_root, mod_root / 'cluster', cfg, shard_spawner=spawner)
             cluster.boot_gateway()
             fp = cluster.ensure_shard('fp_enclave')
@@ -1978,9 +1978,9 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             self.assertGreaterEqual(fp['port'], 27016)
             self.assertLess(fp['port'], 27014 + 8)
 
-            # All 3 City Hub Terminals spawned in safe Spaceport Hub (manm26aa) + HUD Safe Zone ON;
+            # All City Hub Terminals spawned in safe Spaceport Hub (manm26ad) + HUD Safe Zone ON;
             # click ebon_board -> remote ModMenu -> !_menu 0 boards ebo_m12aa -> Galaxy Map -> Boarding Ramp -> fp_enclave!
-            hub_host = hosts['manm26aa']
+            hub_host = hosts['manm26ad']
             self.assertEqual({p['role'] for p in hub_host.placeables}, {'ebon_board', 'local_transit', 'kolto_tank', 'ops_board', 'craft_bench', 'holodeck_term', 'job_board'})
             board_term = next(p for p in hub_host.placeables if p['role'] == 'ebon_board')
             self.assertTrue(board_term['tag'].startswith('mmo_'))
@@ -2103,14 +2103,14 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
             mod_root = _make_fake_mod_root(Path(tmp) / 'mod')
             mod_dir = mod_root / 'test-install' / 'modules'
             mod_dir.mkdir(parents=True, exist_ok=True)
-            for rim in ('manm26aa.rim', 'danm13.rim', 'tat_m17aa.rim', 'ebo_m12aa.rim'):
+            for rim in ('manm26ad.rim', 'manm26aa.rim', 'danm13.rim', 'tat_m17ab.rim', 'tat_m17aa.rim', 'ebo_m12aa.rim'):
                 (mod_dir / rim).write_bytes(b'RIM ')
 
             hosts = {}
 
             def spawner(shard_cfg, shard_dir):
                 h = FakeDedicatedHost(module=sbx_clu._module_for_zone(shard_cfg.zone_id))
-                if shard_cfg.zone_id == 'manm26aa':
+                if shard_cfg.zone_id == 'manm26ad':
                     h.clients = [
                         dict(id=1, name='Aria', guest=dict(id=201, name='Aria', level=5, xp=1000, credits=200, hp=80, position=[10.0, 10.0, 0.0])),
                         dict(id=2, name='Kira', guest=dict(id=202, name='Kira', level=5, xp=1000, credits=200, hp=80, position=[11.0, 10.0, 0.0])),
@@ -2122,13 +2122,13 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 return dict(proc=None, host=h, log_handle=None, runtime_dir=shard_dir, control_port=0)
 
             cfg = sbx_srv.SandboxServerConfig(
-                zone_id='manm26aa', port=27060, shard_port_span=10, bot_count=0,
+                zone_id='manm26ad', port=27060, shard_port_span=10, bot_count=0,
             ).clean()
             cluster = sbx_clu.SandboxClusterCoordinator(mod_root, mod_root / 'cluster', cfg, shard_spawner=spawner)
             try:
                 gw = cluster.boot_gateway()
                 gw_d = gw['daemon']
-                gw_h = hosts['manm26aa']
+                gw_h = hosts['manm26ad']
 
                 # Form Party #1 (Aria leader, Kira member); SoloVex stays solo
                 gw_d._handle_party_command('Aria', _entry(gw_h, 'Aria'), 'invite Kira', gw_h.clients)
@@ -2150,7 +2150,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 self.assertIn('Solo', spec_vex['rows'][0])
                 self.assertIn("Aria's Ebon Hawk", spec_kira['rows'][0])
 
-                # Individual walk-on boarding: Aria boards FIRST -> Kira and SoloVex stay on manm26aa!
+                # Individual walk-on boarding: Aria boards FIRST -> Kira and SoloVex stay on manm26ad!
                 gw_d._board_ship('Aria', _entry(gw_h, 'Aria'), '', clients=gw_h.clients)
                 cluster.step_all()
                 self.assertIn('ebo_m12aa', cluster.shards)
@@ -2201,13 +2201,13 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 kira_nav = json.loads(base64.b64decode(ebo_h.menus_sent[-1][1]).decode('utf-8'))
                 settings_page._validate_spec(kira_nav)
                 self.assertEqual(kira_nav['title'], 'EBON HAWK - NAV CONSOLE')
-                self.assertFalse(ebo_d._chart_ebon_hawk_course('Kira', 'tat_m17aa', ebo_h.clients))
+                self.assertFalse(ebo_d._chart_ebon_hawk_course('Kira', 'tat_m17ab', ebo_h.clients))
                 self.assertTrue(any(who == '2' and 'Only Party Leader Aria' in msg for who, msg in ebo_h.direct_messages))
                 self.assertEqual(ebo_d._ship_instance_for('Aria')['ship_planet'], 'danm13')
 
-                # SoloVex charts tat_m17aa on Solo Ebon Hawk -> say_phase goes ONLY to solo_pid!
+                # SoloVex charts tat_m17ab on Solo Ebon Hawk -> say_phase goes ONLY to solo_pid!
                 ebo_h.phase_messages.clear()
-                self.assertTrue(ebo_d._chart_ebon_hawk_course('SoloVex', 'tat_m17aa', ebo_h.clients))
+                self.assertTrue(ebo_d._chart_ebon_hawk_course('SoloVex', 'tat_m17ab', ebo_h.clients))
                 self.assertEqual([pm[0] for pm in ebo_h.phase_messages], [solo_pid])
                 self.assertEqual(ebo_d._ship_instance_for('Aria')['ship_planet'], 'danm13')
 
@@ -2219,7 +2219,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 ebo_h.chat_lines.append('SoloVex: !_menu 0')
                 cluster.step_all()
                 self.assertEqual([r[0] for r in ebo_h.redirects], ['3'])
-                self.assertIn('SoloVex', hosts['tat_m17aa'].vault_store)
+                self.assertIn('SoloVex', hosts['tat_m17ab'].vault_store)
                 self.assertEqual(len(ebo_h.clients), 2)
 
                 # Test dynamic mid-ship !party leave re-phases Kira into solo, then re-join and leader disembarks BOTH together!
@@ -2236,7 +2236,7 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
 
                 # Verify ramp reads course dynamically even if course changed after ramp menu opened,
                 # AND another shard's periodic sync_vault_snapshots() cannot clobber Aria's ship_planet!
-                self.assertTrue(ebo_d._chart_ebon_hawk_course('Aria', 'tat_m17aa', ebo_h.clients))
+                self.assertTrue(ebo_d._chart_ebon_hawk_course('Aria', 'tat_m17ab', ebo_h.clients))
                 ebo_h.redirects.clear()
                 ebo_h.interactions.append(dict(clientId=1, player='Aria', actorId=201, targetId=ramp['id'], tag=ramp['tag'], role='ebon_ramp'))
                 cluster.step_all()
@@ -2244,9 +2244,9 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 settings_page._validate_spec(aria_ramp)
                 self.assertIn('Disembark Crew (2)', aria_ramp['rows'][0])
                 self.assertTrue(ebo_d._chart_ebon_hawk_course('Aria', 'danm13', ebo_h.clients))
-                tat_d = cluster.shards['tat_m17aa']['daemon']
-                hosts['tat_m17aa'].clients = [dict(id=3, name='SoloVex', guest=dict(id=203, name='SoloVex', level=5, xp=1000, credits=200, hp=80, position=[12.0, 10.0, 0.0]))]
-                tat_d.players['Aria'] = dict(tat_d._ensure_player('Aria'), ship_planet='manm26aa')
+                tat_d = cluster.shards['tat_m17ab']['daemon']
+                hosts['tat_m17ab'].clients = [dict(id=3, name='SoloVex', guest=dict(id=203, name='SoloVex', level=5, xp=1000, credits=200, hp=80, position=[12.0, 10.0, 0.0]))]
+                tat_d.players['Aria'] = dict(tat_d._ensure_player('Aria'), ship_planet='manm26ad')
                 tat_d.sync_vault_snapshots()
                 self.assertEqual(ebo_d._ship_instance_for('Aria', refresh_owner=True)['ship_planet'], 'danm13')
                 ebo_h.chat_lines.append('Aria: !_menu 0')
@@ -2369,12 +2369,12 @@ class SandboxPartyAndPvpTests(unittest.TestCase):
                 self.assertIn(8804, remaining_ids)
 
                 # 2. Check exact placeables.2da IDs across Hub, Spaceport, Ebon Hawk, and Open-World zones (never 103 or 63!)
-                cluster.ensure_shard('manm26aa')
+                cluster.ensure_shard('manm26ad')
                 cluster.ensure_shard('ebo_m12aa')
                 cluster.ensure_shard('danm14aa')
                 for zname, expected_roles in (
-                    ('tar_m02aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 39, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
-                    ('manm26aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 39, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
+                    ('tar_m02aa', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 53, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
+                    ('manm26ad', {'ebon_board': 53, 'local_transit': 53, 'kolto_tank': 53, 'ops_board': 23, 'craft_bench': 168, 'holodeck_term': 53, 'job_board': 53}),
                     ('ebo_m12aa', {'galaxy_map': 23, 'ebon_ramp': 53, 'kolto_tank': 67, 'holodeck_term': 53, 'ship_vault': 67, 'craft_bench': 23}),
                     ('danm14aa', {'local_transit': 53, 'craft_node_0': 72, 'craft_node_1': 133, 'craft_node_2': 77, 'conquest_beacon': 53}),
                 ):

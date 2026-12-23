@@ -1226,8 +1226,8 @@
                 <option value="korr_m33aa">[K1] Korriban — Dreshdae &amp; Sith Academy</option>
                 <option value="danm13">[K1] Dantooine — Jedi Enclave</option>
                 <option value="tar_m02aa">[K1] Taris — Upper City Promenade</option>
-                <option value="tat_m17aa">[K1] Tatooine — Anchorhead Spaceport</option>
-                <option value="manm26aa">[K1] Manaan — Ahto West Plaza</option>
+                <option value="tat_m17ab">[K1] Tatooine — Docking Bay</option>
+                <option value="manm26ad">[K1] Manaan — Docking Bay</option>
                 <option value="kas_m22aa">[K1] Kashyyyk — Czerka Landing Port</option>
                 <option value="liv_m99aa">[K1] Mandalore Sector — Yavin Orbital Station</option>
                 <option value="unk_m41aa">[K1] Lehon — Rakata Prime Beach</option>
@@ -1237,7 +1237,7 @@
                 <option value="201tel">[K2] Telos — Citadel Station Promenade</option>
                 <option value="301nar">[K2] Nar Shaddaa — Refugee Landing Pad</option>
                 <option value="401dxn">[K2] Dxun — Jungle &amp; Mandalorian Outpost</option>
-                <option value="501ond">[K2] Onderon — Iziz Western Square</option>
+                <option value="501ond">[K2] Onderon — Iziz Spaceport</option>
                 <option value="601dan">[K2] Dantooine (K2) — Khoonda Landing Pad</option>
                 <option value="701kor">[K2] Korriban (K2) — Ruined Dreshdae &amp; Valley</option>
                 <option value="901mal">[K2] Malachor V — Shattered Surface</option>
@@ -3129,7 +3129,7 @@ function _renderDirectoryList() {
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
             <span style="font-size:13px;font-weight:700;color:var(--gold-bright);">${escapeHtml(srv.server_name || 'KotOR Server')}</span>
             <span class="status-dot-pill pill-setup" style="font-size:10px;padding:1px 6px;">${escapeHtml(modeLabel)}</span>
-            <span style="font-size:11px;color:var(--cyan);font-family:Consolas,monospace;">${escapeHtml(srv.zone_id || 'manm26aa')}</span>
+            <span style="font-size:11px;color:var(--cyan);font-family:Consolas,monospace;">${escapeHtml(srv.zone_id || 'manm26ad')}</span>
           </div>
           <div style="font-size:11px;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;">
             <span>👥 <b>${escapeHtml(playersStr)}</b></span>
@@ -3469,7 +3469,7 @@ function _syncServerActionButtons(srv) {
   if (srv && srv.running) {
     const shards = Array.isArray(srv.active_shards) && srv.active_shards.length ? srv.active_shards.length : 1;
     if (statusPill) {
-      statusPill.innerHTML = `<span style="color:#4ade80;font-weight:700;">● Local Dedicated Server ONLINE</span> on port <b>${Number(cfg.port || 27016)}</b> (gateway <b>${escapeHtml(cfg.zone_id || 'manm26aa')}</b>, ${shards} shard(s), PID ${Number(srv.pid || 0)}).`;
+      statusPill.innerHTML = `<span style="color:#4ade80;font-weight:700;">● Local Dedicated Server ONLINE</span> on port <b>${Number(cfg.port || 27016)}</b> (gateway <b>${escapeHtml(cfg.zone_id || 'manm26ad')}</b>, ${shards} shard(s), PID ${Number(srv.pid || 0)}).`;
     }
     if (stopBtn) stopBtn.style.display = 'inline-flex';
     if (startBtn) {
@@ -3704,7 +3704,7 @@ function populateSandboxModal() {
     zoneSel.innerHTML = sbx.zones.map(z =>
       `<option value="${escapeHtml(z.id)}"${z.installed === false ? ' disabled' : ''}>${escapeHtml(z.label)}${z.weather ? ' • ' + escapeHtml(z.weather) : ''}</option>`
     ).join('');
-    zoneSel.value = (sbx.defaults && sbx.defaults.zone_id) || 'manm26aa';
+    zoneSel.value = (sbx.defaults && sbx.defaults.zone_id) || 'manm26ad';
   }
   _renderClientStartZones((cliModeSel && cliModeSel.value) || srvMode);
   if (!botsSel.options.length && Array.isArray(sbx.bot_presets)) {

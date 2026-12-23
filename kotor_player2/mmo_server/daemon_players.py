@@ -6,10 +6,20 @@ import json
 import os
 import threading
 import time
-from . import admission, alignment, party_delivery, profile_refresh, profile_writes, ship_delivery, travel_profiles, vaults
+from . import (
+    admission,
+    alignment,
+    party_delivery,
+    profile_refresh,
+    profile_writes,
+    ship_delivery,
+    travel_profiles,
+    vaults,
+)
 from .. import destiny as destiny_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import origins as origins_mod
+from .. import sandbox as sandbox_mod
 
 
 class PlayerRecordsMixin:
@@ -432,11 +442,13 @@ class PlayerRecordsMixin:
             uniques_earned=[],
             nonforce_spec='',
             starter_feats_granted=False,
-            ship_planet='manm26aa',
+            ship_planet=sandbox_mod.DEFAULT_HUB_ZONE_ID,
             last_zone='',
             align_light_boon=0,
             align_dark_boon=0,
             align_mastery_spell=0,
+            pending_entry_zone='',
+            pending_entry_waypoint='',
             unlocked_ships=['ship_ebon_hawk'],
             active_ship_hull='ship_ebon_hawk',
             ship_guest_invites=[],
@@ -500,8 +512,10 @@ class PlayerRecordsMixin:
         rec.setdefault('uniques_earned', [])
         rec.setdefault('nonforce_spec', '')
         rec.setdefault('starter_feats_granted', False)
-        rec.setdefault('ship_planet', 'manm26aa')
+        rec.setdefault('ship_planet', sandbox_mod.DEFAULT_HUB_ZONE_ID)
         rec.setdefault('last_zone', '')
+        rec.setdefault('pending_entry_zone', '')
+        rec.setdefault('pending_entry_waypoint', '')
         rec.setdefault('unlocked_ships', ['ship_ebon_hawk'])
         rec.setdefault('active_ship_hull', 'ship_ebon_hawk')
         rec.setdefault('ship_guest_invites', [])

@@ -48,6 +48,8 @@ public:
 
     void init();
     void deinit();
+    void reveal();
+    bool isRevealed() const { return _revealed; }
 
     void applyDisplayMode(const GraphicsOptions &options);
     std::vector<DisplayModeInfo> queryDisplayModes() const;
@@ -78,6 +80,7 @@ private:
     GraphicsOptions &_options;
 
     bool _inited {false};
+    bool _revealed {false};
 
     SDL_Window *_window {nullptr};
     SDL_GLContext _context {nullptr};

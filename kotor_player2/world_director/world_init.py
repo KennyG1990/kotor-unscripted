@@ -81,6 +81,27 @@ class WorldInitMixin:
             obj for obj in (dump.get('nearby') or [])
             if not (isinstance(obj, dict) and int(obj.get('id') or 0) in removed_ids)
         ]
+        # Map lowercase waypoint tags (preferred) and door tags to coordinates so
+        # doorway module_transition arrivals place guests at LinkedTo entry waypoints.
+        entry_waypoints: dict[str, tuple[float, float, float]] = {}
+        default_z = float(lpos[2] if isinstance(lpos, (list, tuple)) and len(lpos) >= 3 else 0.0)
+        for otype in ('door', 'waypoint'):
+            for obj in nearby:
+                if not isinstance(obj, dict) or str(obj.get('type') or '').strip().lower() != otype:
+                    continue
+                tag = str(obj.get('tag') or '').strip().lower()
+                pos = obj.get('pos')
+                if not tag or not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                    continue
+                try:
+                    wx = float(pos[0])
+                    wy = float(pos[1])
+                    wz = float(pos[2]) if len(pos) >= 3 else default_z
+                except (TypeError, ValueError):
+                    continue
+                if all(math.isfinite(v) for v in (wx, wy, wz)):
+                    entry_waypoints[tag] = (wx, wy, wz)
+        self._entry_waypoints = entry_waypoints
         self._zone_has_default_hostiles = any(
             isinstance(obj, dict)
             and obj.get('type') == 'creature'

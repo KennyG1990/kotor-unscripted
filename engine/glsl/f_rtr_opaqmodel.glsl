@@ -409,16 +409,22 @@ void main() {
         bool isChar = isFeatureEnabled(FEATURE_OBJECTLIGHTS);
         float strength = isChar ? mix(0.55, 0.34, faceSkin) : 0.85;
 
-        vec3 sunNorm = uAtmosSunColor.rgb / max(max(uAtmosSunColor.r, max(uAtmosSunColor.g, uAtmosSunColor.b)), 1.0);
+        float sunPeak = max(uAtmosSunColor.r, max(uAtmosSunColor.g, uAtmosSunColor.b));
+        float skyDayFactor = clamp(uAtmosParams.w, 0.0, 1.0);
+        vec3 sunNorm = uAtmosSunColor.rgb / max(sunPeak, 1.0);
         vec3 warmLift = mix(vec3(1.0), sunNorm * 1.14, (isChar ? 0.30 : 0.48) * sunVis * strength * sunCloudTrans);
-        vec3 hemiBalanced = clamp(hemiIrr * 0.96, vec3(0.56), vec3(1.16));
+        vec3 nightFloor = mix(vec3(0.32, 0.38, 0.52), vec3(0.56), skyDayFactor);
+        vec3 hemiBalanced = clamp(hemiIrr * 0.96, nightFloor, vec3(1.16));
         vec3 hemiShade = isChar
                              ? mix(vec3(1.0), hemiBalanced, 0.24 * (1.0 - sunVis * sunCloudTrans * 0.65))
                              : mix(vec3(1.0), hemiBalanced, mix(0.28, 0.58, clamp(uWeatherConfig.y * 0.7 + (1.0 - sunVis * sunCloudTrans) * 0.4, 0.0, 1.0)));
         lit *= warmLift * hemiShade;
+        if (!isChar && isFeatureEnabled(FEATURE_LIGHTMAP)) {
+            lit *= mix(vec3(0.42, 0.50, 0.68), vec3(1.0), skyDayFactor);
+        }
 
         float viewRim = pow(clamp(1.0 - dot(normal, viewDir), 0.0, 1.0), 3.0);
-        lit += sunNorm * (viewRim * sunVis * sunCloudTrans * 0.14 * strength);
+        lit += sunNorm * (viewRim * sunVis * sunCloudTrans * 0.14 * strength * mix(0.35, 1.0, skyDayFactor));
 
         if (isFeatureEnabled(FEATURE_HASHEDALPHATEST) && !isChar && !atmosWater) {
             float leafMask = smoothstep(0.04, 0.28, mainTexSample.g - mainTexSample.r * 0.48);

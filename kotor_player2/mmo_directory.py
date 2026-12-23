@@ -278,7 +278,7 @@ def normalize_directory_entry(payload: dict, *, remote_addr: str = '') -> dict:
         raw_sid = hashlib.sha1(f'{address}|{server_name}'.encode('utf-8')).hexdigest()[:16]
 
     galaxy_mode = sandbox_mod.normalize_galaxy_mode(payload.get('galaxy_mode') or 'k1')
-    zone_id = _clean_single_line(payload.get('zone_id'), 24, 'manm26aa').lower()
+    zone_id = _clean_single_line(payload.get('zone_id'), 24, sandbox_mod.DEFAULT_HUB_ZONE_ID).lower()
     if zone_id not in sandbox_mod.ZONE_BY_ID:
         zone_id = '301nar' if galaxy_mode == 'k2' else sandbox_mod.DEFAULT_HUB_ZONE_ID
 
@@ -791,7 +791,7 @@ class DirectoryPublisher:
         live = self._status_getter() if callable(self._status_getter) else {}
         live = live if isinstance(live, dict) else {}
         players = int(live.get('players') or 0)
-        zone_id = str(live.get('zone_id') or getattr(cfg, 'zone_id', 'manm26aa') or 'manm26aa')
+        zone_id = str(live.get('zone_id') or getattr(cfg, 'zone_id', sandbox_mod.DEFAULT_HUB_ZONE_ID) or sandbox_mod.DEFAULT_HUB_ZONE_ID)
         pub_host = str(getattr(cfg, 'public_host', '') or '').strip()
         port = int(getattr(cfg, 'port', 27016) or 27016)
         payload = {

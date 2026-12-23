@@ -187,7 +187,7 @@ class ShipHullsTests(unittest.TestCase):
         return host, daemon
 
     def test_ship_hull_catalog_and_route_rules(self):
-        self.assertEqual(len(sandbox_mod.SANDBOX_ZONES), 43)
+        self.assertEqual(len(sandbox_mod.SANDBOX_ZONES), 53)
         self.assertEqual(len(sandbox_mod.SHIP_HULLS), 7)
         for sz in ('ebo_m12aa', 'ship_corvette', 'ship_sith_cruiser', 'ship_exile_yacht', 'ship_leviathan_cmd', 'ship_harbinger', 'ship_peragus_station'):
             self.assertTrue(sandbox_mod.is_ship_zone(sz), sz)
