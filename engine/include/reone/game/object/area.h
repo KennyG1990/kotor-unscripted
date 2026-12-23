@@ -79,6 +79,7 @@ public:
         std::string sceneName,
         Game &game,
         ServicesView &services);
+    ~Area() override;
 
     static bool classof(const Object *from) {
         return from->type() == ObjectType::Area;
@@ -567,6 +568,9 @@ private:
     };
     std::vector<DoorBarrierSig> _lastPathBarrierSig;
     bool _pathBarriersInited {false};
+    mutable const void *_walkFilterGraph {nullptr};
+
+    void ensureWalkObstacleFilter(scene::ISceneGraph &sceneGraph) const;
 
     void init();
 

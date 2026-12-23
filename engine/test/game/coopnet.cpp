@@ -1630,6 +1630,14 @@ public:
         }
     }
 
+    static void emitPendingEventAndTick(CoopSession &session, const net::NetEvent &ev) {
+        if (session._hostModule.expired() && session._game.module()) {
+            session._hostModule = session._game.module();
+        }
+        session._pendingEvents.push_back(ev);
+        session.afterTick();
+    }
+
     static void applyRecon(CoopSession &session, uint32_t tick, std::map<uint32_t, net::EntityState> entities) {
         auto recon = std::make_shared<CoopSession::Recon>();
         recon->tick = tick;
@@ -19338,6 +19346,392 @@ TEST_F(CoopDedicatedSessionTest, cross_epoch_crafted_armor_remaps_with_wards_int
     EXPECT_EQ("g_a_class6001", boost::to_lower_copy(wornRet->blueprintResRef()));
     EXPECT_EQ("cr_272_mind", wornRet->craftId());
     EXPECT_TRUE(aliceRet->passesGearCheck(ImmunityType::MindSpells));
+}
+
+TEST_F(CoopNetTest, ship3_phase_set_obj_and_spawn_placeable_isolate_snapshots_events_and_interactions) {
+    NiceMock<MockStrings> pStrings;
+    NiceMock<MockTwoDAs> pTwoDas;
+    Classes pClasses(pStrings, pTwoDas);
+    std::map<ClassType, std::shared_ptr<CreatureClass>> pMade;
+    ON_CALL(_engine.gameModule().classes(), get(_)).WillByDefault(Invoke([&](ClassType type) {
+        auto &made = pMade[type];
+        if (!made) {
+            made = std::make_shared<CreatureClass>(type, pClasses, pStrings, pTwoDas);
+        }
+        return made;
+    }));
+    TwoDA::Builder plcBuilder;
+    plcBuilder.columns({"modelname"});
+    plcBuilder.row({"plc_comp"});
+    auto plc2da = std::shared_ptr<TwoDA>(plcBuilder.build());
+    ON_CALL(_engine.resourceModule().twoDas(), get(std::string("placeables"))).WillByDefault(Return(plc2da));
+    ON_CALL(_engine.resourceModule().models(), get(std::string("plc_comp"))).WillByDefault(Return(std::shared_ptr<graphics::Model>()));
+
+    Reputes realReputes(_engine.services().resource.twoDas);
+    auto &mockRep = _engine.gameModule().reputes();
+    mockRep.pvpDelegate = &realReputes;
+    ON_CALL(mockRep, getIsEnemy(Matcher<const Creature &>(_), Matcher<const Creature &>(_)))
+        .WillByDefault(Invoke([&](const Creature &s, const Creature &t) { return realReputes.getIsEnemy(s, t); }));
+    ON_CALL(mockRep, getIsFriend(Matcher<const Creature &>(_), Matcher<const Creature &>(_)))
+        .WillByDefault(Invoke([&](const Creature &s, const Creature &t) { return realReputes.getIsFriend(s, t); }));
+    ON_CALL(mockRep, getIsNeutral(Matcher<const Creature &>(_), Matcher<const Creature &>(_)))
+        .WillByDefault(Invoke([&](const Creature &s, const Creature &t) { return realReputes.getIsNeutral(s, t); }));
+
+    auto hub = std::make_unique<MultiHubHostTransport>();
+    auto *hubPtr = hub.get();
+    CoopConfig hostCfg;
+    hostCfg.role = CoopRole::Host;
+    hostCfg.mode = "free";
+    hostCfg.dedicated = true;
+    hostCfg.maxClients = 16;
+    hostCfg.build = "build-ship3";
+    hostCfg.k1 = {true, 1, 2, 3};
+    auto hostSession = std::make_shared<CoopSession>(*_game, hostCfg, std::move(hub));
+
+    boost::json::object out;
+    ASSERT_EQ("", hostSession->hostSandboxOp({"phase", "status"}, out));
+    EXPECT_TRUE(out.at("supports_set_obj").as_bool());
+
+    ASSERT_EQ("", hostSession->hostSandboxOp({"phase", "expect", "Alice", "1000001"}, out));
+    ASSERT_EQ("", hostSession->hostSandboxOp({"phase", "expect", "Bob", "1000002"}, out));
+
+    auto connectPlayer = [&](net::ConnectionId conn, const std::string &name) {
+        net::Hello h;
+        h.build = "build-ship3";
+        h.mode = "free";
+        h.playerName = name;
+        h.k1 = {true, 1, 2, 3};
+        hubPtr->connect(conn);
+        hubPtr->push(conn, net::encode(h));
+        hostSession->pollNetwork();
+
+        net::GuestCharacter g;
+        g.name = name;
+        g.classes.push_back({static_cast<int16_t>(ClassType::Soldier), 3});
+        for (int i = 0; i < 6; ++i) {
+            g.abilities[i] = 10;
+        }
+        g.baseHp = 40;
+        g.currentHp = 40;
+        hubPtr->push(conn, net::encode(g));
+        hostSession->pollNetwork();
+    };
+    connectPlayer(1, "Alice");
+    connectPlayer(2, "Bob");
+    connectPlayer(3, "Carol");
+
+    auto area = _game->module()->area();
+    ASSERT_TRUE(area);
+    auto makeChar = [&](const glm::vec3 &pos) {
+        auto c = _game->newCreature();
+        c->setPosition(pos);
+        c->setMaxHitPoints(40);
+        c->setCurrentHitPoints(40);
+        c->setFaction(Faction::Player);
+        c->setPuppet(true);
+        area->add(c);
+        return c;
+    };
+    auto cAlice = makeChar({5.0f, 5.0f, 0.0f});
+    auto cBob = makeChar({5.0f, 5.0f, 0.0f});
+    auto cCarol = makeChar({5.0f, 5.0f, 0.0f});
+    auto npcCrew = _game->newCreature();
+    npcCrew->setTag("p2legend_s3_1_capt");
+    npcCrew->setName("Captain Kael");
+    npcCrew->setPosition({6.5f, 5.0f, 0.0f});
+    npcCrew->setMaxHitPoints(80);
+    npcCrew->setCurrentHitPoints(80);
+    npcCrew->setFaction(Faction::Friendly1);
+    npcCrew->setPuppet(true);
+    area->add(npcCrew);
+
+    // 1. Atomic phase spawn_placeable assigns phase before add and registers interactable role.
+    out.clear();
+    ASSERT_EQ("", hostSession->hostSandboxOp({
+        "phase", "spawn_placeable", "1000001", "0", "s3_forge_1", "ship3_bay_crafting_forge",
+        "6.0", "5.0", "0.0", "0.0", "Crafting Forge"
+    }, out));
+    const uint32_t plcId = out.at("id").to_number<uint32_t>();
+    EXPECT_EQ(1000001u, out.at("phase_id").to_number<uint32_t>());
+    EXPECT_EQ(1000001u, realReputes.phaseOf(plcId));
+
+    // 2. phase set_obj assigns crew NPC phase and rejects missing or player-controlled IDs.
+    out.clear();
+    ASSERT_EQ("", hostSession->hostSandboxOp({"phase", "set_obj", std::to_string(npcCrew->id()), "1000001"}, out));
+    EXPECT_EQ(1000001u, realReputes.phaseOf(npcCrew->id()));
+    ASSERT_EQ("", hostSession->hostSandboxOp({"interact_register", std::to_string(npcCrew->id()), "ship3_crew_captain"}, out));
+    EXPECT_NE("", hostSession->hostSandboxOp({"phase", "set_obj", "0", "1000001"}, out));
+    EXPECT_NE("", hostSession->hostSandboxOp({"phase", "set_obj", "999999", "1000001"}, out));
+
+    TestGameModule::advanceTick(*_game);
+    std::map<uint32_t, net::EntityState> ents;
+    for (const auto &c : {cAlice, cBob, cCarol, npcCrew}) {
+        net::EntityState st;
+        st.id = c->id();
+        st.type = static_cast<uint8_t>(ObjectType::Creature);
+        ents.emplace(c->id(), st);
+    }
+    if (auto plcObj = _game->getObjectById(plcId)) {
+        net::EntityState st;
+        st.id = plcObj->id();
+        st.type = static_cast<uint8_t>(ObjectType::Placeable);
+        ents.emplace(plcObj->id(), st);
+    }
+    net::WorldState world;
+    hubPtr->outbound[1].clear();
+    hubPtr->outbound[2].clear();
+    hubPtr->outbound[3].clear();
+    TestCoopSession::bindGuestAndSendSnapshots(
+        *hostSession,
+        {{"Alice", cAlice->id()}, {"Bob", cBob->id()}, {"Carol", cCarol->id()}},
+        ents,
+        world);
+
+    // Confirm phase set_obj rejects bound guest creatures after binding.
+    EXPECT_NE("", hostSession->hostSandboxOp({"phase", "set_obj", std::to_string(cAlice->id()), "1000002"}, out));
+
+    // 3. Snapshot visibility: Alice sees plcId + npcCrew; Bob (1000002) and Carol (0) see neither.
+    auto snapshotIdsFor = [&](net::ConnectionId conn) {
+        std::set<uint32_t> ids;
+        for (const auto &pkt : hubPtr->outbound[conn]) {
+            net::Snapshot snap;
+            if (net::decode(pkt, snap)) {
+                for (const auto &rec : snap.entities) {
+                    ids.insert(rec.state.id);
+                }
+            }
+        }
+        return ids;
+    };
+    auto aliceSeen = snapshotIdsFor(1);
+    auto bobSeen = snapshotIdsFor(2);
+    auto carolSeen = snapshotIdsFor(3);
+    EXPECT_TRUE(aliceSeen.count(plcId));
+    EXPECT_TRUE(aliceSeen.count(npcCrew->id()));
+    EXPECT_FALSE(bobSeen.count(plcId));
+    EXPECT_FALSE(bobSeen.count(npcCrew->id()));
+    EXPECT_FALSE(carolSeen.count(plcId));
+    EXPECT_FALSE(carolSeen.count(npcCrew->id()));
+
+    // 3b. EventBatch isolation: phased events reach Alice only; public events reach Alice, Bob, and Carol (phase 0).
+    hubPtr->outbound[1].clear();
+    hubPtr->outbound[2].clear();
+    hubPtr->outbound[3].clear();
+    {
+        net::NetEvent phasedEv;
+        phasedEv.kind = net::EventKind::VfxBegin;
+        phasedEv.handle = 7001u;
+        phasedEv.row = 12u;
+        phasedEv.a = npcCrew->id();
+        phasedEv.b = plcId;
+        TestCoopSession::emitPendingEventAndTick(*hostSession, phasedEv);
+
+        net::NetEvent publicEv;
+        publicEv.kind = net::EventKind::VfxBegin;
+        publicEv.handle = 7002u;
+        publicEv.row = 13u;
+        publicEv.a = cCarol->id();
+        publicEv.b = 0u;
+        TestCoopSession::emitPendingEventAndTick(*hostSession, publicEv);
+    }
+    auto batchEventsFor = [&](net::ConnectionId conn) {
+        std::vector<net::NetEvent> outEvents;
+        for (const auto &pkt : hubPtr->outbound[conn]) {
+            net::EventBatch eb;
+            if (net::decode(pkt, eb)) {
+                outEvents.insert(outEvents.end(), eb.events.begin(), eb.events.end());
+            }
+        }
+        return outEvents;
+    };
+    auto hasEventHandle = [](const std::vector<net::NetEvent> &evs, uint32_t handle) {
+        return std::any_of(evs.begin(), evs.end(), [handle](const net::NetEvent &ev) { return ev.handle == handle; });
+    };
+    auto refsPhasedIds = [&](const std::vector<net::NetEvent> &evs) {
+        return std::any_of(evs.begin(), evs.end(), [&](const net::NetEvent &ev) {
+            return ev.a == npcCrew->id() || ev.b == npcCrew->id() || ev.a == plcId || ev.b == plcId;
+        });
+    };
+    auto aliceBatches = batchEventsFor(1);
+    auto bobBatches = batchEventsFor(2);
+    auto carolBatches = batchEventsFor(3);
+    EXPECT_TRUE(hasEventHandle(aliceBatches, 7001u));
+    EXPECT_TRUE(hasEventHandle(aliceBatches, 7002u));
+    EXPECT_FALSE(refsPhasedIds(bobBatches));
+    EXPECT_TRUE(hasEventHandle(bobBatches, 7002u));
+    EXPECT_FALSE(refsPhasedIds(carolBatches)) << "Phase-0 viewer Carol must never receive phased object events";
+    EXPECT_TRUE(hasEventHandle(carolBatches, 7002u));
+
+    // 4. Interaction isolation: out-of-phase UseObject (Bob + Carol) is rejected cleanly; Alice's queues events.
+    out.clear();
+    ASSERT_EQ("", hostSession->hostSandboxOp({"interact_poll"}, out));
+    std::map<net::ConnectionId, uint32_t> nextSeq;
+    auto sendUse = [&](net::ConnectionId conn, uint32_t actor, uint32_t target) {
+        net::Command cmd;
+        cmd.seq = ++nextSeq[conn];
+        cmd.type = net::CommandType::UseObject;
+        cmd.actor = actor;
+        cmd.target = target;
+        hubPtr->push(conn, net::encode(cmd));
+    };
+    sendUse(2, cBob->id(), plcId);
+    sendUse(2, cBob->id(), npcCrew->id());
+    sendUse(3, cCarol->id(), plcId);
+    sendUse(3, cCarol->id(), npcCrew->id());
+    hostSession->pollNetwork();
+    hostSession->beforeTick();
+
+    out.clear();
+    ASSERT_EQ("", hostSession->hostSandboxOp({"interact_poll"}, out));
+    EXPECT_TRUE(out.at("events").as_array().empty()) << "Out-of-phase clicks must not queue SandboxInteraction";
+
+    sendUse(1, cAlice->id(), plcId);
+    sendUse(1, cAlice->id(), npcCrew->id());
+    hostSession->pollNetwork();
+    hostSession->beforeTick();
+
+    out.clear();
+    ASSERT_EQ("", hostSession->hostSandboxOp({"interact_poll"}, out));
+    const auto &evs = out.at("events").as_array();
+    ASSERT_EQ(2u, evs.size());
+    EXPECT_EQ("Alice", std::string(evs[0].at("player").as_string().c_str()));
+    EXPECT_EQ("ship3_bay_crafting_forge", std::string(evs[0].at("role").as_string().c_str()));
+    EXPECT_EQ("ship3_crew_captain", std::string(evs[1].at("role").as_string().c_str()));
+
+    // 5. remove_object clears Reputes phase mapping cleanly.
+    ASSERT_EQ("", hostSession->hostSandboxOp({"remove_object", std::to_string(plcId)}, out));
+    ASSERT_EQ("", hostSession->hostSandboxOp({"remove_object", std::to_string(npcCrew->id())}, out));
+    EXPECT_EQ(0u, realReputes.phaseOf(plcId));
+    EXPECT_EQ(0u, realReputes.phaseOf(npcCrew->id()));
+
+    mockRep.pvpDelegate = nullptr;
+}
+
+TEST_F(CoopNetTest, ship3_phased_placeable_walkmesh_collides_only_within_matching_phase) {
+    reone::markMainThread();
+    struct NoGpuGuard {
+        bool prev {false};
+        NoGpuGuard() : prev(graphics::isNoGpuMode()) { graphics::setNoGpuMode(true); }
+        ~NoGpuGuard() { graphics::setNoGpuMode(prev); }
+    } noGpuGuard;
+
+    Reputes realReputes(_engine.services().resource.twoDas);
+    auto &mockRep = _engine.gameModule().reputes();
+    mockRep.pvpDelegate = &realReputes;
+
+    auto realGraph = std::make_unique<scene::SceneGraph>(
+        "ship3_walkmesh_phase_test",
+        _engine.sceneModule().renderPipelineFactory(),
+        _engine.options().graphics,
+        _engine.graphicsModule().services(),
+        _engine.audioModule().services(),
+        _engine.resourceModule().services());
+    realGraph->setWalkcheckSurfaces({1});
+    EXPECT_CALL(_engine.sceneModule().graphs(), get(_))
+        .Times(AnyNumber())
+        .WillRepeatedly(ReturnRef(*realGraph));
+
+    TwoDA::Builder pb;
+    pb.columns({"modelname"});
+    pb.row({"testplc"});
+    auto plc2da = std::shared_ptr<TwoDA>(pb.build());
+    EXPECT_CALL(_engine.resourceModule().twoDas(), get("placeables"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(plc2da));
+
+    auto rootNode = std::make_shared<graphics::ModelNode>(
+        0, "testplc", glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f), false, nullptr);
+    auto model = std::make_shared<graphics::Model>(
+        "testplc",
+        graphics::MdlClassification::other,
+        rootNode,
+        std::vector<std::shared_ptr<graphics::Animation>> {},
+        "",
+        1.0f);
+    model->init();
+    EXPECT_CALL(_engine.resourceModule().models(), get("testplc"))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(model));
+
+    auto pwk = std::make_shared<graphics::Walkmesh>();
+    pwk->vertices = {
+        glm::vec3(0.0f, -2.0f, -0.5f),
+        glm::vec3(0.0f, 2.0f, -0.5f),
+        glm::vec3(0.0f, 0.0f, 1.5f)};
+    pwk->faces = {{{0, 1, 2}}};
+    pwk->normals = {glm::vec3(-1.0f, 0.0f, 0.0f)};
+    pwk->materials = {1};
+    EXPECT_CALL(_engine.resourceModule().walkmeshes(), get(_, _))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(std::shared_ptr<graphics::Walkmesh>()));
+    EXPECT_CALL(_engine.resourceModule().walkmeshes(), get("testplc", ResType::Pwk))
+        .Times(AnyNumber())
+        .WillRepeatedly(Return(pwk));
+
+    auto localArea = _game->newArea();
+    auto spawnPlc = [&](const std::string &tag, float x, uint32_t phaseId) {
+        auto gff = Gff::Builder()
+                       .field(Gff::Field::newCExoString("Tag", tag))
+                       .field(Gff::Field::newDword("Appearance", 0u))
+                       .field(Gff::Field::newByte("Useable", 1))
+                       .field(Gff::Field::newFloat("X", x))
+                       .field(Gff::Field::newFloat("Y", 0.0f))
+                       .field(Gff::Field::newFloat("Z", 0.0f))
+                       .build();
+        auto plc = _game->newPlaceableFromGff(*gff, "mmo_plc");
+        if (phaseId != 0u) {
+            realReputes.setPhase(plc->id(), phaseId);
+        }
+        localArea->add(plc);
+        return plc;
+    };
+
+    auto plcPhased = spawnPlc("s3_phased_forge", 5.0f, 1000001u);
+    auto plcPublic = spawnPlc("s3_public_kiosk", 9.0f, 0u);
+    ASSERT_TRUE(plcPhased->walkmesh());
+    ASSERT_TRUE(plcPublic->walkmesh());
+
+    auto makeMover = [&](uint32_t phaseId) {
+        auto c = _game->newCreature();
+        localArea->add(c);
+        if (phaseId != 0u) {
+            realReputes.setPhase(c->id(), phaseId);
+        }
+        return c;
+    };
+    auto moverA = makeMover(1000001u);
+    auto moverB = makeMover(1000002u);
+    auto mover0 = makeMover(0u);
+
+    const glm::vec3 fromPhased(4.4f, 0.0f, 0.1f);
+    const glm::vec3 toPhased(5.6f, 0.0f, 0.1f);
+    EXPECT_FALSE(localArea->isStraightWalkClear(fromPhased, toPhased, moverA.get()));
+    EXPECT_TRUE(localArea->isStraightWalkClear(fromPhased, toPhased, moverB.get()));
+    EXPECT_TRUE(localArea->isStraightWalkClear(fromPhased, toPhased, mover0.get()));
+    EXPECT_TRUE(localArea->isStraightWalkClear(fromPhased, toPhased, nullptr));
+
+    const glm::vec3 fromPublic(8.4f, 0.0f, 0.1f);
+    const glm::vec3 toPublic(9.6f, 0.0f, 0.1f);
+    EXPECT_FALSE(localArea->isStraightWalkClear(fromPublic, toPublic, moverA.get()));
+    EXPECT_FALSE(localArea->isStraightWalkClear(fromPublic, toPublic, moverB.get()));
+    EXPECT_FALSE(localArea->isStraightWalkClear(fromPublic, toPublic, mover0.get()));
+    EXPECT_FALSE(localArea->isStraightWalkClear(fromPublic, toPublic, nullptr));
+
+    TestGameModule::removeObject(*_game, plcPhased->id());
+    TestGameModule::removeObject(*_game, plcPublic->id());
+    TestGameModule::removeObject(*_game, moverA->id());
+    TestGameModule::removeObject(*_game, moverB->id());
+    TestGameModule::removeObject(*_game, mover0->id());
+    plcPhased.reset();
+    plcPublic.reset();
+    moverA.reset();
+    moverB.reset();
+    mover0.reset();
+    localArea.reset();
+    testing::Mock::VerifyAndClearExpectations(&_engine.sceneModule().graphs());
+    ON_CALL(_engine.sceneModule().graphs(), get(_)).WillByDefault(ReturnRef(_sceneGraph));
+    realGraph.reset();
+    mockRep.pvpDelegate = nullptr;
 }
 
 

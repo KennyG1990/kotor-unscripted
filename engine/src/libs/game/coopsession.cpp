@@ -1753,6 +1753,13 @@ void CoopSession::beforeTick() {
                         if (!itarget && command.target != 0 && _sandboxInteractables.count(command.target) > 0) {
                             itarget = _game.getObjectById(command.target);
                         }
+                        if (itarget) {
+                            const uint32_t targetPhase = _game.services().game.reputes.phaseOf(itarget->id());
+                            if (targetPhase != 0u && targetPhase != client.phaseId) {
+                                itarget.reset();
+                                reason = CommandReject::TargetInvalid;
+                            }
+                        }
                         auto iactor = _game.getObjectById<Creature>(controlled);
                         std::string irole;
                         if (itarget) {
@@ -2476,9 +2483,19 @@ void CoopSession::afterTick() {
     batch.tick = static_cast<uint32_t>(_game.tickCount());
     batch.events = std::move(_pendingEvents);
     _pendingEvents.clear();
-    bool anyPhased = _isolateNewGuests || std::any_of(_clients.begin(), _clients.end(), [](const auto &entry) {
-        return entry.second.phaseId != 0;
+    const auto &reputes = _game.services().game.reputes;
+    bool anyEventPhased = std::any_of(batch.events.begin(), batch.events.end(), [&](const auto &ev) {
+        if (ev.kind == net::EventKind::VfxEnd) {
+            return false;
+        }
+        return (ev.a != 0 && reputes.phaseOf(ev.a) != 0) ||
+               (ev.b != 0 && reputes.phaseOf(ev.b) != 0) ||
+               (ev.kind == net::EventKind::SaberThrow && ev.row != 0 && reputes.phaseOf(ev.row) != 0);
     });
+    bool anyPhased = _isolateNewGuests || anyEventPhased ||
+                     std::any_of(_clients.begin(), _clients.end(), [](const auto &entry) {
+                         return entry.second.phaseId != 0;
+                     });
     std::vector<uint8_t> eventBytes;
     if (!batch.events.empty()) {
         if (batch.events.size() > kMaxEvents) {
@@ -2488,7 +2505,6 @@ void CoopSession::afterTick() {
             eventBytes = encode(batch);
         }
     }
-    const auto &reputes = _game.services().game.reputes;
     for (auto &[connection, client] : _clients) {
         if (client.welcomed && client.moduleGeneration == _generation) {
             hostSendSnapshot(client, entities, world);
@@ -2501,7 +2517,7 @@ void CoopSession::afterTick() {
                     filtered.tick = batch.tick;
                     uint32_t cphase = client.phaseId;
                     for (const auto &ev : batch.events) {
-                        if (ev.kind == net::EventKind::VfxEnd || cphase == 0) {
+                        if (ev.kind == net::EventKind::VfxEnd) {
                             filtered.events.push_back(ev);
                             continue;
                         }
@@ -2609,7 +2625,7 @@ void CoopSession::hostSendSnapshot(HostClient &client, const std::map<uint32_t, 
     std::set<uint32_t> nextAoiVisible;
 
     for (const auto &[id, current] : entities) {
-        if (clientPhase != 0 && id != client.guestId) {
+        if (id != client.guestId) {
             uint32_t entPhase = reputes.phaseOf(id);
             if (entPhase != 0 && entPhase != clientPhase) {
                 continue;

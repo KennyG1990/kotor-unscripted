@@ -7627,9 +7627,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         return "";
     }
 
-    if (op == "spawn_placeable") {
-        if (args.size() < 9) {
-            return "Usage: coopsandbox spawn_placeable <appearance> <tag> <role> <x> <y> <z> <facing> <name...>";
+    auto spawnSandboxPlaceable = [&](uint32_t phaseId, size_t argOffset, boost::json::object &outObj) -> std::string {
+        if (args.size() < argOffset + 8) {
+            return argOffset == 3u
+                       ? "Usage: coopsandbox phase spawn_placeable <phase_id> <appearance> <tag> <role> <x> <y> <z> <facing> <name...>"
+                       : "Usage: coopsandbox spawn_placeable <appearance> <tag> <role> <x> <y> <z> <facing> <name...>";
         }
         auto module = _game.module();
         auto area = module ? module->area() : nullptr;
@@ -7638,15 +7640,16 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         int appearance = 0;
         float x = 0.0f, y = 0.0f, z = 0.0f, facing = 0.0f;
-        if (!parseInt(args[1], appearance) || appearance < 0 || appearance >= 100000 ||
-            !parseFloat(args[4], x) || !parseFloat(args[5], y) || !parseFloat(args[6], z) || !parseFloat(args[7], facing)) {
+        if (!parseInt(args[argOffset], appearance) || appearance < 0 || appearance >= 100000 ||
+            !parseFloat(args[argOffset + 3], x) || !parseFloat(args[argOffset + 4], y) ||
+            !parseFloat(args[argOffset + 5], z) || !parseFloat(args[argOffset + 6], facing)) {
             return "coopsandbox spawn_placeable: invalid numeric argument";
         }
-        std::string tag = args[2].substr(0, 32);
-        std::string role = args[3].substr(0, 32);
+        std::string tag = args[argOffset + 1].substr(0, 32);
+        std::string role = args[argOffset + 2].substr(0, 32);
         std::string name;
-        for (size_t i = 8; i < args.size(); ++i) {
-            if (i > 8) {
+        for (size_t i = argOffset + 7; i < args.size(); ++i) {
+            if (i > argOffset + 7) {
                 name += ' ';
             }
             name += args[i];
@@ -7669,24 +7672,38 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "coopsandbox spawn_placeable: failed to instantiate";
         }
         placeable->setName(name.substr(0, 32));
+        if (phaseId != 0u) {
+            _game.services().game.reputes.setPhase(placeable->id(), phaseId);
+        }
         bool wallHugged = false;
         if (role == "rift_holo") {
             area->snapObjectToWalkmeshSafe(*placeable, 0.75f, 14.0f);
+        } else if (role == "ship3_bay_trophy_hall") {
+            area->snapObjectToWalkmeshSafe(*placeable, 0.60f, 8.0f);
+        } else if (role.rfind("ship3_bay_", 0) == 0) {
+            wallHugged = area->snapPlaceableAgainstWall(*placeable, 0.45f, 4.5f);
         } else {
             wallHugged = area->snapPlaceableAgainstWall(*placeable, 0.45f, 7.0f);
         }
         area->add(placeable);
         _sandboxInteractables[placeable->id()] = role;
-        out["ok"] = true;
-        out["id"] = placeable->id();
-        out["tag"] = placeable->tag();
-        out["role"] = role;
-        out["x"] = placeable->position().x;
-        out["y"] = placeable->position().y;
-        out["z"] = placeable->position().z;
-        out["facing"] = placeable->getFacing();
-        out["wall_hugged"] = wallHugged;
+        outObj["ok"] = true;
+        outObj["id"] = placeable->id();
+        outObj["tag"] = placeable->tag();
+        outObj["role"] = role;
+        outObj["x"] = placeable->position().x;
+        outObj["y"] = placeable->position().y;
+        outObj["z"] = placeable->position().z;
+        outObj["facing"] = placeable->getFacing();
+        outObj["wall_hugged"] = wallHugged;
+        if (phaseId != 0u) {
+            outObj["phase_id"] = phaseId;
+        }
         return "";
+    };
+
+    if (op == "spawn_placeable") {
+        return spawnSandboxPlaceable(0u, 1u, out);
     }
 
     if (op == "remove_object") {
@@ -7697,7 +7714,15 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (!parseInt(args[1], oid) || oid <= 0) {
             return "coopsandbox remove_object: invalid object id";
         }
-        _sandboxInteractables.erase(static_cast<uint32_t>(oid));
+        const uint32_t uid = static_cast<uint32_t>(oid);
+        _sandboxInteractables.erase(uid);
+        _game.services().game.reputes.setPhase(uid, 0u);
+        _standInSource.erase(uid);
+        _legends.erase(
+            std::remove_if(_legends.begin(), _legends.end(), [uid](const LegendNpc &leg) {
+                return leg.creatureId == uid;
+            }),
+            _legends.end());
         auto module = _game.module();
         auto area = module ? module->area() : nullptr;
         auto obj = area ? _game.getObjectById(static_cast<uint32_t>(oid)) : nullptr;
@@ -8122,7 +8147,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
 
     if (op == "phase") {
         if (args.size() < 2) {
-            return "Usage: coopsandbox phase <isolate|expect|set|status|clear_all> ...";
+            return "Usage: coopsandbox phase <isolate|expect|set|set_id|set_obj|spawn_placeable|status|clear_all> ...";
         }
         auto parseUint = [](const std::string &s, uint32_t &val) -> bool {
             if (s.empty() || s[0] == '-') {
@@ -8220,6 +8245,41 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             return "";
         }
+        if (sub == "set_obj") {
+            if (args.size() < 4) {
+                return "Usage: coopsandbox phase set_obj <object_id> <phase_id>";
+            }
+            int oid = 0;
+            uint32_t pid = 0;
+            if (!parseInt(args[2], oid) || oid <= 0) {
+                return "coopsandbox phase set_obj: invalid object id";
+            }
+            if (!parseUint(args[3], pid)) {
+                return "coopsandbox phase set_obj: invalid phase_id";
+            }
+            auto obj = _game.getObjectById(static_cast<uint32_t>(oid));
+            if (!obj || !obj->isRuntimeLive()) {
+                return "no such object";
+            }
+            if (isPlayerControlled(obj->id()) || _game.party().isMember(*obj)) {
+                return "coopsandbox phase set_obj: use phase set for player guests";
+            }
+            _game.services().game.reputes.setPhase(obj->id(), pid);
+            out["ok"] = true;
+            out["id"] = obj->id();
+            out["phase_id"] = pid;
+            return "";
+        }
+        if (sub == "spawn_placeable") {
+            if (args.size() < 11) {
+                return "Usage: coopsandbox phase spawn_placeable <phase_id> <appearance> <tag> <role> <x> <y> <z> <facing> <name...>";
+            }
+            uint32_t pid = 0;
+            if (!parseUint(args[2], pid)) {
+                return "coopsandbox phase spawn_placeable: invalid phase_id";
+            }
+            return spawnSandboxPlaceable(pid, 3u, out);
+        }
         if (sub == "clear_all") {
             _isolateNewGuests = false;
             _expectedPhases.clear();
@@ -8245,10 +8305,11 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             out["ok"] = true;
             out["isolate"] = _isolateNewGuests;
+            out["supports_set_obj"] = true;
             out["guests"] = std::move(arr);
             return "";
         }
-        return "Usage: coopsandbox phase <isolate|expect|set|status|clear_all> ...";
+        return "Usage: coopsandbox phase <isolate|expect|set|set_id|set_obj|spawn_placeable|status|clear_all> ...";
     }
 
     if (op == "say_phase") {

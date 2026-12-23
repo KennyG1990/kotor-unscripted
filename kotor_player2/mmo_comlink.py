@@ -1787,3 +1787,114 @@ def open_holodeck_menu(daemon, cid: int, pname: str, guest_entry: dict, page: in
     return daemon.send_remote_menu(int(cid), spec, actions)
 
 
+@travel_profiles.guarded
+def open_ship_salvage_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    """Open Quartermaster Salvage Ops `ModMenuScreen` (`SHIP-3` walking Quartermaster click)."""
+    prec = travel_profiles.read(daemon, pname)
+    fleet_mod.ensure_fleet_fields(prec)
+    unlocked = set(daemon._player_unlocked_ships(prec))
+    cost_f, dur_f, _stage_hull, _eng_t = fleet_mod._active_mission_discounts(prec, unlocked=unlocked)
+    m_cost = int(cost_f)
+    m_dur = int(dur_f)
+    missions = [m for m in prec['ship_missions'] if isinstance(m, dict)]
+    now_ts = time.time()
+    ready_n = sum(1 for m in missions if now_ts >= float(m.get('ready_at') or 0.0))
+    qm_rk = fleet_mod.crew_rank(prec, 'quartermaster', active_only=True)
+    lines = [
+        f"Quartermaster Rank: {qm_rk}/3 | Active: {len(missions)}/{fleet_mod.MISSION_MAX_ACTIVE}",
+        f"Ready to Claim: {ready_n} | Batch Cost: {m_cost} cr ({m_dur}s)",
+        'Dispatch a planetary salvage team or claim loot:',
+    ]
+    spec = settings_page._validate_spec({
+        'button': 'Quartermaster',
+        'title': 'QUARTERMASTER SALVAGE OPS',
+        'text': settings_page._wrap_desc(lines, width=44).replace('—', '-')[:1990],
+        'rows': [
+            _clip(f'1. Launch Ore Survey ({m_cost}cr)', 62),
+            _clip(f'2. Launch Crystal Survey ({m_cost}cr)', 62),
+            _clip(f'3. Launch Bio Survey ({m_cost}cr)', 62),
+            _clip(f'4. Claim Ready Salvage ({ready_n})', 62),
+            '5. < Back to Fleet Ops',
+        ],
+        'back': 'Close',
+    })
+    return daemon.send_remote_menu(
+        int(cid),
+        spec,
+        [
+            lambda c=int(cid), p=pname, g=guest_entry: (
+                daemon._say_to_player(p, g, fleet_mod.start_salvage_mission(daemon, g, p, 'ore')[1]),
+                open_ship_salvage_menu(daemon, c, p, g),
+            ),
+            lambda c=int(cid), p=pname, g=guest_entry: (
+                daemon._say_to_player(p, g, fleet_mod.start_salvage_mission(daemon, g, p, 'crystal')[1]),
+                open_ship_salvage_menu(daemon, c, p, g),
+            ),
+            lambda c=int(cid), p=pname, g=guest_entry: (
+                daemon._say_to_player(p, g, fleet_mod.start_salvage_mission(daemon, g, p, 'bio')[1]),
+                open_ship_salvage_menu(daemon, c, p, g),
+            ),
+            lambda c=int(cid), p=pname, g=guest_entry: (
+                daemon._say_to_player(p, g, fleet_mod.claim_salvage_missions(daemon, p)[1]),
+                open_ship_salvage_menu(daemon, c, p, g),
+            ),
+            lambda c=int(cid), p=pname, g=guest_entry: open_ship_fleet_menu(daemon, c, p, g),
+        ],
+    )
+
+
+@travel_profiles.guarded
+def open_ship_trophy_menu(daemon, cid: int, pname: str, guest_entry: dict) -> bool:
+    """Open Flagship Trophy Gallery & Honours `ModMenuScreen` (`SHIP-3`)."""
+    owner = pname
+    hull_key = ''
+    hull_short = 'Flagship'
+    if hasattr(daemon, '_ship_instance_for'):
+        sinfo = daemon._ship_instance_for(pname, refresh_owner=True) or {}
+        owner = str(sinfo.get('owner') or pname).strip() or pname
+        hull_key = str(sinfo.get('hull_key') or '').strip().lower()
+        hull_short = str(sinfo.get('hull_short') or hull_short)
+    prec = travel_profiles.read(daemon, owner) if owner != pname else travel_profiles.read(daemon, pname)
+    fleet_mod.ensure_fleet_fields(prec)
+    if not hull_key:
+        active = daemon._active_ship_hull_for(owner)
+        hull_key = active.key
+        hull_short = active.short_name
+    cur_zid = str(getattr(getattr(daemon, 'zone', None), 'zone_id', '') or '').strip().lower()
+    shard_hull = sandbox_mod.SHIP_HULL_BY_ZONE_ID.get(cur_zid)
+    if shard_hull is not None:
+        hull_key = shard_hull.key
+        hull_short = shard_hull.short_name
+    trophy_t = fleet_mod.bay_tier(prec, hull_key, 'trophy_hall')
+    boss_kills = int(prec.get('boss_kills') or 0)
+    raid_clears = int(prec.get('raid_clears') or 0)
+    conq_pts = int(prec.get('conquest_points') or 0)
+    bay_lvls = sum(int(v or 0) for v in (prec['ship_upgrades'].get(hull_key) or {}).values())
+    lines = [
+        f"Owner: {owner} | {hull_short} (Trophy T{trophy_t}/3)",
+        f"Raid Clears: {raid_clears} | World Bosses: {boss_kills}",
+        f"Conquest Honours: {conq_pts} | Deck Tiers: {bay_lvls}",
+        'Showcase galactic conquests aboard your ship.',
+    ]
+    spec = settings_page._validate_spec({
+        'button': 'Trophy Hall',
+        'title': 'FLAGSHIP TROPHY GALLERY',
+        'text': settings_page._wrap_desc(lines, width=44).replace('—', '-')[:1990],
+        'rows': [
+            '1. Upgrade Homestead Deck Bays',
+            '2. Open Fleet Ops & Crew Roster',
+            '3. View Raid Attunements & Keys',
+        ],
+        'back': 'Close',
+    })
+    return daemon.send_remote_menu(
+        int(cid),
+        spec,
+        [
+            lambda c=int(cid), p=pname, g=guest_entry: open_ship_upgrades_menu(daemon, c, p, g, page=0),
+            lambda c=int(cid), p=pname, g=guest_entry: open_ship_fleet_menu(daemon, c, p, g),
+            lambda c=int(cid), p=pname, g=guest_entry: open_raid_attunement_menu(daemon, c, p, g),
+        ],
+    )
+
+

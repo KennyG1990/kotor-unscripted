@@ -209,6 +209,8 @@ class CombatLoopMixin:
                 managed_ids.update(int(mid) for mid in (ev_active.get('mob_ids') or ()) if mid)
             if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
                 managed_ids.update(self.holodeck_mgr.active_mob_ids())
+            if hasattr(self, '_ship3_managed_ids'):
+                managed_ids.update(self._ship3_managed_ids())
             managed_ids.update(x for x in (self.leader_id, self.player_id) if x)
             pacify_radius = 65.0 if self.zone.kind in ('hq', 'sanctuary') else 24.0
             for cid_raw, obj in by_id.items():

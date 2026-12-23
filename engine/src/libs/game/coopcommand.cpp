@@ -231,7 +231,10 @@ net::CommandReject validateCoopCommand(
         if (distance2d(actor->position(), target->position()) > kCoopMaxCommandRange) {
             return CommandReject::TargetTooFar;
         }
-        if (game.services().game.reputes.phasesConflict(actor->id(), target->id())) {
+        const auto &reputes = game.services().game.reputes;
+        const uint32_t targetPhase = reputes.phaseOf(target->id());
+        const uint32_t actorPhase = reputes.phaseOf(actor->id());
+        if ((targetPhase != 0u && targetPhase != actorPhase) || reputes.phasesConflict(actor->id(), target->id())) {
             return CommandReject::TargetInvalid;
         }
         targets.target = std::move(target);

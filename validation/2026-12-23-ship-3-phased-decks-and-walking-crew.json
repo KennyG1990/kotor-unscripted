@@ -1,0 +1,106 @@
+{
+  "report": "SHIP-3 (#211) Phased Per-Owner Flagship Deck Hardpoints & Visible Walking Crew NPCs",
+  "date": "2026-12-23",
+  "branch": "gemini/ship-3-main",
+  "base_commit": "4c2ddb87e670af651c54ae94a5c4563643508e36",
+  "issues": {
+    "211": {
+      "title": "[SHIP-3] Phased Per-Owner Flagship Deck Hardpoints & Visible Walking Crew NPCs",
+      "summary": "Landed C++ per-object phasing hooks (coopsandbox phase set_obj, phase spawn_placeable, phase_id support in cooplegend, snapshot/EventBatch/interaction/walkmesh phase isolation in coopcommand/coopsession/area/placeable/scenegraph) plus Python ShipDeckMixin & mmo_ship_fleet hardpoint/crew orchestration with fail-closed capability probing, unique bay slot tags, patrol-vs-bay >=1.8m clearance, retail K1/K2 matching B-model humanoid crew appearances (37, 195, 38, 367, 18), epoch-safe weapons (g_w_vbroswrd01 vs w_melee_01), and K1/K2 shared placeable props (23, 39, 53, 133).",
+      "hardening_fixes": [
+        "Replaced debug/droid/companion crew appearances (1, 2, 4, 5, 6) with verified K1+K2 humanoid officer appearances (37, 195, 38, 367, 18) and gated K2 armed crew onto w_melee_01.",
+        "Widened bay slot tag suffix from slot_key[:10] to slot_key[:18] so trophy_slot_1 and trophy_slot_2 never collide on s3b_<hex>_trophy_slo.",
+        "Excluded assigned non-crew bay slots from crew patrol waypoint generation in ShipDeckMixin so patrolling crew keep >=1.8m clearance from bay placeables.",
+        "Swapped cargo_vault placeable from dark 1.95m wall locker (67) to hip-height metallic chest (39 PLC_FootLker) and medbay to sleek kiosk (53 PLC_InfoTerm) after 1080p visual inspection.",
+        "Fixed SHIP-3 CoopNetTest command sequence monotonicity and missing beforeTick() pump after pollNetwork()."
+      ]
+    }
+  },
+  "suites": {
+    "cpp_gtest_targeted": {
+      "filter": "*ship3*:*Ship3*:*phase*:*Phase*",
+      "ran": 18,
+      "passed": 18,
+      "failed": 0
+    },
+    "cpp_gtest_full": {
+      "ran": 4484,
+      "passed": 4471,
+      "skipped": 13,
+      "failed": 0
+    },
+    "python_ship3_unit": {
+      "file": "tests/test_ship_hardpoints_and_crew_npcs.py",
+      "passed": 5,
+      "failed": 0
+    },
+    "python_pytest_full_run1": {
+      "passed": 4601,
+      "skipped": 12,
+      "failed": 1,
+      "duration_sec": 816.27,
+      "transient_flake": "tests/test_factions.py::FactionDaemonWorkflowTests::test_gang_join_rival_conflict_leave_quests_perks_and_hidden_quest (WinError 32 openrouter-spend.json teardown lock; passed in run 2 & rerun)"
+    },
+    "python_pytest_full_run2": {
+      "passed": 4601,
+      "skipped": 12,
+      "failed": 1,
+      "duration_sec": 796.48,
+      "transient_flake": "tests/test_launcher_join_code.py::LauncherJoinCodeHttpTests::test_http_api_host_reissue_join_stop_security_and_redaction (WinError 10053 loopback reset; passed in run 1 & rerun)"
+    },
+    "python_pytest_targeted_rerun": {
+      "files": [
+        "tests/test_factions.py",
+        "tests/test_launcher_join_code.py",
+        "tests/test_spec_sheets.py",
+        "tests/test_ship_hardpoints_and_crew_npcs.py"
+      ],
+      "failed": 0
+    },
+    "ruff_check": {
+      "select": "F821,F823,F811,F704,F706",
+      "target": "kotor_player2",
+      "passed": true
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0
+    },
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0
+    },
+    "live_ship3_k1_and_k2": {
+      "k1_lev_m40ab": {
+        "vane_bays": 4,
+        "vane_crew": 2,
+        "rook_bays": 1,
+        "cross_phase_visibility_isolated": true,
+        "forge_menu_opened": "in_game_menu",
+        "quartermaster_menu_opened": "in_game_menu",
+        "cross_phase_click_blocked": true,
+        "quartermaster_walk_delta_m": 1.86,
+        "empty_phase_reap_verified": true,
+        "captures_1080p": {
+          "vane": { "width": 1920, "height": 1080, "bytes": 1927181, "mean_rgb": [33.0, 43.4, 59.1] },
+          "vane_crew": { "width": 1920, "height": 1080, "bytes": 1925552, "mean_rgb": [33.2, 43.7, 59.3] },
+          "rook": { "width": 1920, "height": 1080, "bytes": 1924982, "mean_rgb": [33.0, 43.5, 59.1] }
+        }
+      },
+      "k2_151har": {
+        "bays": 6,
+        "crew": 5,
+        "all_11_replicated_to_client": true,
+        "captures_1080p": {
+          "deck_bays": { "width": 1920, "height": 1080, "bytes": 2881584, "mean_rgb": [39.6, 44.6, 47.6] },
+          "crew_and_vault": { "width": 1920, "height": 1080, "bytes": 2581398, "mean_rgb": [72.3, 79.6, 83.2] }
+        }
+      }
+    }
+  },
+  "orphan_engine_processes": 0
+}

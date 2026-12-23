@@ -153,6 +153,16 @@ class DaemonCoreMixin:
         self._phase_bindings = {}
         self._phase_client_ids = False
         self._alignment_client_ids = False
+        self._ship3_phase_obj_supported = None
+        self._ship3_capability_logged = False
+        self._ship_deck_slots = {}
+        self._ship_door_pts = []
+        self._ship_patrol_pts = []
+        self._ship_deck_phases = {}
+        self._ship3_object_phase = {}
+        self._ship3_dirty_phases = set()
+        self._ship3_last_sync_at = 0.0
+        self._ship3_reap_grace_sec = float(fleet_mod.SHIP3_REAP_GRACE_SEC)
         self._synced_contestant = {}
         self._beacon_contestant_until = {}
         self._zone_entry_grace_sent = set()
@@ -658,6 +668,8 @@ class DaemonCoreMixin:
             self.krayt_mgr.step(self, clients, by_id, now)
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             self.holodeck_mgr.step(self, clients, by_id, now, polled_events=polled_events)
+        if hasattr(self, '_step_ship_deck_phases'):
+            self._step_ship_deck_phases(clients, by_id, now)
         if getattr(self, 'society_sim', None) is not None:
             try:
                 self.society_sim.step(self, by_id, clients, now)
@@ -797,6 +809,11 @@ class DaemonCoreMixin:
         if hasattr(self, 'holodeck_mgr') and self.holodeck_mgr is not None:
             try:
                 self.holodeck_mgr.cleanup(self)
+            except Exception:
+                pass
+        if hasattr(self, '_reap_all_ship_deck_phases'):
+            try:
+                self._reap_all_ship_deck_phases()
             except Exception:
                 pass
         for _sim_attr in ('society_sim', 'hub_memory_sim'):

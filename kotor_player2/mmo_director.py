@@ -64,6 +64,10 @@ from .world_director.loot import (  # noqa: F401
 from .world_director.paths import (  # noqa: F401
     _segment_clear_of_triggers,
 )
+from .world_director.ship_deck import (  # noqa: F401
+    SHIP3_HARDPOINT_ORDER,
+    ShipDeckMixin,
+)
 from .world_director.director import (  # noqa: F401
     WorldDirectorMixin,
 )

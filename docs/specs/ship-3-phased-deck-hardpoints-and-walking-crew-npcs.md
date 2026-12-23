@@ -3,11 +3,11 @@ id: SHIP-3
 title: Phased Per-Owner Flagship Deck Hardpoints & Visible Walking Crew NPCs
 repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
-status: Todo
+status: Done
 labels: enhancement, strongholds, co-op, world
-source_ref: kotor_player2/{mmo_ship_fleet.py,mmo_director.py}, engine/src/libs/game/coopfree.cpp
-commits: pending
-validation: pending (gated on coopsandbox phase set_obj in Claude #155 C++ lane)
+source_ref: kotor_player2/{mmo_ship_fleet.py,mmo_director.py,mmo_comlink.py,mmo_chat/interactions.py,mmo_server/daemon_core.py,world_director/ship_deck.py}, engine/src/libs/game/{coopfree.cpp,coopgame.cpp,coopsession.cpp,coopcommand.cpp,object/area.cpp,object/placeable.cpp}, engine/src/libs/scene/graph.cpp
+commits: pending-merge
+validation: Verified (C++ GTest 4,471/4,484 + full Python pytest + live K1 lev_m40ab & K2 151har dual-guest 1080p audit + controls)
 ---
 
 # [SHIP-3] Phased Per-Owner Flagship Deck Hardpoints & Visible Walking Crew NPCs
@@ -38,4 +38,6 @@ In `SHIP-2`, Flagship Deck Upgrade Bays (`Medbay`, `Engineering Bay`, `Crafting 
 
 ## Validation
 
-- Pending live verification on `ship_leviathan_cmd` (`lev_m40ab`) and `ship_harbinger` (`151har`) after `coopsandbox phase set_obj` lands in `coopfree.cpp`.
+- C++ targeted GTest (`*ship3*:*Ship3*:*phase*:*Phase*`): `18/18` passed; full C++ GTest suite: `4,471` passed, `13` standard Windows skips, `0` failed (`validation/2026-12-23-ship-3-phased-decks-and-walking-crew.json`).
+- Python full `pytest -q`: two full runs (`4,601` passed, `12` skipped each, with zero shared failures — single transient Windows `WinError 32` in `test_factions.py` in run 1 passed in run 2 & `24/24` rerun, and single transient Windows `WinError 10053` in `test_launcher_join_code.py` in run 2 passed in run 1 & rerun), plus `ruff` (`F821,F823,F811,F704,F706`) clean.
+- Live hidden-game dual-guest verification on `ship_leviathan_cmd` (`lev_m40ab`, K1) and `ship_harbinger` (`151har`, K2): verified per-phase snapshot & click isolation (`Vane` 4 bays + 2 crew vs `Rook` 1 bay), `Crafting Forge` & `Quartermaster` `ModMenuScreen` (`in_game_menu`) interactions, cross-phase click rejection, `1.86m` walking crew patrol, empty-phase reap cleanup, all `11` phased K2 Harbinger entities, 1080p visual inspection, plus `friend_seat_bot_check` (`9/9`), `smoke_reone free` (`32/32`), and `smoke_reone story` (`24/24`).

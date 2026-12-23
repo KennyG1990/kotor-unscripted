@@ -57,6 +57,8 @@ class HubSetupMixin:
         ev_active = getattr(getattr(self, 'event_mgr', None), 'active_event', None)
         if isinstance(ev_active, dict):
             protected_ids.update(int(mid) for mid in (ev_active.get('mob_ids') or ()) if int(mid or 0) > 0)
+        if hasattr(self, '_ship3_managed_ids'):
+            protected_ids.update(self._ship3_managed_ids())
         return protected_ids
 
     def _clear_story_blockers(self, dump: dict):

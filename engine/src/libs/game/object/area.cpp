@@ -178,6 +178,37 @@ Area::Area(
     _heartbeatTimer.reset(kHeartbeatInterval);
 }
 
+Area::~Area() {
+    if (_walkFilterGraph) {
+        try {
+            _services.scene.graphs.get(_sceneName).setWalkObstacleFilter({});
+        } catch (...) {
+        }
+        _walkFilterGraph = nullptr;
+    }
+}
+
+void Area::ensureWalkObstacleFilter(scene::ISceneGraph &sceneGraph) const {
+    if (_walkFilterGraph == &sceneGraph) {
+        return;
+    }
+    _walkFilterGraph = &sceneGraph;
+    auto *reputes = &_services.game.reputes;
+    sceneGraph.setWalkObstacleFilter([reputes](const scene::IUser *moverUser, const scene::IUser *obstacleUser) -> bool {
+        const auto *obsObj = dynamic_cast<const Object *>(obstacleUser);
+        if (!obsObj) {
+            return true;
+        }
+        uint32_t obsPhase = reputes->phaseOf(obsObj->id());
+        if (obsPhase == 0u) {
+            return true;
+        }
+        const auto *moverObj = dynamic_cast<const Object *>(moverUser);
+        uint32_t moverPhase = moverObj ? reputes->phaseOf(moverObj->id()) : 0u;
+        return moverPhase == obsPhase;
+    });
+}
+
 void Area::init() {
     _objectsByType.insert(std::make_pair(ObjectType::Creature, ObjectList()));
     _objectsByType.insert(std::make_pair(ObjectType::Item, ObjectList()));
@@ -506,6 +537,7 @@ void Area::setFogColor(const glm::vec3 &color) {
 
 void Area::applySceneProperties() {
     auto &sceneGraph = _services.scene.graphs.get(_sceneName);
+    ensureWalkObstacleFilter(sceneGraph);
     sceneGraph.setAmbientLightColor(_ambientColor);
 
     auto fogProperties = FogProperties();
@@ -1326,6 +1358,7 @@ void Area::doDestroyObject(uint32_t objectId, bool destroyRuntimeObject) {
         }
     }
     detachObjectRuntime(object);
+    _services.game.reputes.setPhase(object->id(), 0u);
     if (destroyRuntimeObject) {
         _game.destroyRuntimeObjectGraph(object);
     }
@@ -1384,6 +1417,7 @@ std::optional<glm::vec3> Area::walkablePointAt(const glm::vec3 &position) {
 
 bool Area::isStraightWalkClear(const glm::vec3 &origin, const glm::vec3 &dest, const Object *exclude) {
     auto &sceneGraph = _services.scene.graphs.get(_sceneName);
+    ensureWalkObstacleFilter(sceneGraph);
     Collision collision;
     return !sceneGraph.testWalk(origin, dest, exclude, collision);
 }
@@ -1415,6 +1449,7 @@ bool Area::landObject(Object &object) {
 
 float Area::measureWallClearance(const glm::vec3 &point, float maxProbe, const Object *exclude) const {
     auto &sceneGraph = _services.scene.graphs.get(_sceneName);
+    ensureWalkObstacleFilter(sceneGraph);
     Collision centerCol;
     if (!sceneGraph.testElevation(point, centerCol)) {
         return 0.0f;
@@ -1505,6 +1540,7 @@ bool Area::snapObjectToWalkmeshSafe(Object &object, float minWallClearance, floa
 
 bool Area::snapPlaceableAgainstWall(Object &object, float wallStandOff, float maxSearchRadius) {
     auto &sceneGraph = _services.scene.graphs.get(_sceneName);
+    ensureWalkObstacleFilter(sceneGraph);
     float halfWidth = 0.55f;
     float halfDepth = 0.55f;
     if (auto node = object.sceneNode()) {
@@ -1654,10 +1690,17 @@ bool Area::snapPlaceableAgainstWall(Object &object, float wallStandOff, float ma
             }
         }
         if (!tooClose) {
+            const uint32_t selfPhase = _services.game.reputes.phaseOf(object.id());
             if (auto pit = _objectsByType.find(ObjectType::Placeable); pit != _objectsByType.end()) {
                 for (const auto &plcObj : pit->second) {
-                    if (plcObj && plcObj.get() != &object && plcObj->isRuntimeLive() &&
-                        glm::distance2(glm::vec2(candGround), glm::vec2(plcObj->position())) < 1.6f * 1.6f) {
+                    if (!plcObj || plcObj.get() == &object || !plcObj->isRuntimeLive()) {
+                        continue;
+                    }
+                    const uint32_t otherPhase = _services.game.reputes.phaseOf(plcObj->id());
+                    if (otherPhase != 0u && otherPhase != selfPhase) {
+                        continue;
+                    }
+                    if (glm::distance2(glm::vec2(candGround), glm::vec2(plcObj->position())) < 1.6f * 1.6f) {
                         tooClose = true;
                         break;
                     }
@@ -2087,6 +2130,7 @@ bool Area::moveCreature(const std::shared_ptr<Creature> &creature, const glm::ve
     }
 
     auto &sceneGraph = _services.scene.graphs.get(_sceneName);
+    ensureWalkObstacleFilter(sceneGraph);
     Collision collision;
 
     // Set creature facing
@@ -2199,6 +2243,7 @@ bool Area::moveCreature(const std::shared_ptr<Creature> &creature, const glm::ve
 
 bool Area::knockbackCreature(Creature &creature, const glm::vec2 &dir, float distance, bool ignoreObstacles) {
     auto &sceneGraph = _services.scene.graphs.get(_sceneName);
+    ensureWalkObstacleFilter(sceneGraph);
     Collision collision;
 
     glm::vec3 origin(creature.position());
@@ -2260,7 +2305,9 @@ bool Area::findCreatureCollision(
         if (&other == &creature || &other == ignoredCreature) {
             continue;
         }
-        if (_services.game.reputes.phasesConflict(creature.id(), other.id())) {
+        const uint32_t moverPhase = _services.game.reputes.phaseOf(creature.id());
+        const uint32_t otherPhase = _services.game.reputes.phaseOf(other.id());
+        if (otherPhase != 0u && otherPhase != moverPhase) {
             continue;
         }
 

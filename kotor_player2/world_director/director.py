@@ -8,6 +8,7 @@ from .leads import LeadsMixin
 from .hubs import HubSetupMixin
 from .npc_barks import NpcBarksMixin
 from .respawns import RespawnsMixin
+from .ship_deck import ShipDeckMixin
 from .spawning import SpawningMixin
 from .world_events import WorldEventsMixin
 from .world_cues import WorldCuesMixin
@@ -19,6 +20,7 @@ class WorldDirectorMixin(
     NpcBarksMixin,
     SpawningMixin,
     HubSetupMixin,
+    ShipDeckMixin,
     HubGuidesMixin,
     LeadsMixin,
     WorldCuesMixin,

@@ -237,6 +237,8 @@ class WorldInitMixin:
         safe_zone_active = self._zone_is_safe()
         occupied_hub = [base_pt]
         occupied_hub.extend(self._spawn_hub_terminals(base_pt, nearby, safe_zone_active, walkable_pts=walkable_pts))
+        if sandbox_mod.is_ship_zone(self.zone.zone_id) and hasattr(self, '_init_ship_deck_hardpoints'):
+            self._init_ship_deck_hardpoints(base_pt, walkable_pts, nearby)
 
         hq_spec, hq_npcs = factions_mod.hq_npcs_for_zone(self.zone.zone_id, galaxy_mode=self.config.galaxy_mode)
         if hq_npcs:

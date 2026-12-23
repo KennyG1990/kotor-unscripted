@@ -37,6 +37,7 @@
 #include "weatheraudio.h"
 
 #include <filesystem>
+#include <functional>
 
 namespace reone {
 
@@ -134,6 +135,9 @@ public:
     virtual std::vector<float> walkableElevationsAt(const glm::vec2 &point) const = 0;
     virtual bool testLineOfSight(const glm::vec3 &origin, const glm::vec3 &dest, Collision &outCollision) const = 0;
     virtual bool testWalk(const glm::vec3 &origin, const glm::vec3 &dest, const IUser *excludeUser, Collision &outCollision) const = 0;
+
+    using WalkObstacleFilter = std::function<bool(const IUser *mover, const IUser *obstacle)>;
+    virtual void setWalkObstacleFilter(WalkObstacleFilter filter) {}
 
     /** maxDistance: metres from the camera; 0 keeps the default range. */
     virtual ModelSceneNode *pickModelAt(int x, int y, IUser *except = nullptr, float maxDistance = 0.0f) const = 0;
@@ -411,6 +415,7 @@ public:
     std::vector<float> walkableElevationsAt(const glm::vec2 &point) const override;
     bool testLineOfSight(const glm::vec3 &origin, const glm::vec3 &dest, Collision &outCollision) const override;
     bool testWalk(const glm::vec3 &origin, const glm::vec3 &dest, const IUser *excludeUser, Collision &outCollision) const override;
+    void setWalkObstacleFilter(WalkObstacleFilter filter) override { _walkObstacleFilter = std::move(filter); }
 
     ModelSceneNode *pickModelAt(int x, int y, IUser *except = nullptr, float maxDistance = 0.0f) const override;
     std::optional<std::reference_wrapper<ModelSceneNode>> pickModelRay(const glm::vec3 &origin, const glm::vec3 &dir) const override;
@@ -540,6 +545,7 @@ private:
     std::set<uint32_t> _walkableSurfaces;
     std::set<uint32_t> _walkcheckSurfaces;
     std::set<uint32_t> _lineOfSightSurfaces;
+    WalkObstacleFilter _walkObstacleFilter;
 
     // END Surfaces
 

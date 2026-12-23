@@ -110,6 +110,7 @@ void SceneGraph::clear() {
     _groundTelegraphs.clear();
     _saberMarks.clear();
     _transientLights.clear();
+    _walkObstacleFilter = nullptr;
     _roomOcclusion.clear([this](uint32_t id) { deleteOcclusionQuery(id); });
 }
 
@@ -2773,6 +2774,9 @@ bool SceneGraph::testWalk(const glm::vec3 &origin, const glm::vec3 &dest, const 
             continue;
         }
         if (!root->walkmesh().isAreaWalkmesh()) {
+            if (_walkObstacleFilter && !_walkObstacleFilter(excludeUser, root->user())) {
+                continue;
+            }
             float distance2 = root->getSquareDistanceTo(origin);
             if (distance2 > kMaxCollisionDistanceWalk2) {
                 continue;

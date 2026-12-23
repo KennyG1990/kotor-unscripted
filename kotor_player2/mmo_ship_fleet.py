@@ -16,6 +16,105 @@ PAYROLL_INTERVAL_SEC = 1800.0
 MAX_CREW_RANK = 3
 CREW_HIRE_COSTS = {1: 800, 2: 1600, 3: 2800}
 CREW_UPKEEP_COSTS = {1: 100, 2: 200, 3: 320}
+SHIP3_MIN_CLEARANCE_M = 1.8
+SHIP3_REAP_GRACE_SEC = 15.0
+
+SHIP3_BAY_HARDPOINTS: dict[str, dict] = {
+    'medbay': {
+        'slots': ('medbay_slot',),
+        'role': 'ship3_bay_medbay',
+        'appearance': 53,
+        'title': 'Orbital Medbay Station',
+    },
+    'engineering_bay': {
+        'slots': ('engineering_slot',),
+        'role': 'ship3_bay_engineering_bay',
+        'appearance': 23,
+        'title': 'Reactor Console',
+    },
+    'crafting_forge': {
+        'slots': ('forge_slot',),
+        'role': 'ship3_bay_crafting_forge',
+        'appearance': 23,
+        'title': 'Master Crafting Forge',
+    },
+    'cargo_vault': {
+        'slots': ('vault_slot',),
+        'role': 'ship3_bay_cargo_vault',
+        'appearance': 39,
+        'title': 'Expanded Cargo Vault',
+    },
+    'tactical_holodeck': {
+        'slots': ('holodeck_slot',),
+        'role': 'ship3_bay_tactical_holodeck',
+        'appearance': 53,
+        'title': 'Tactical Holodeck Node',
+    },
+    'trophy_hall': {
+        'slots': ('trophy_slot_1', 'trophy_slot_2'),
+        'role': 'ship3_bay_trophy_hall',
+        'appearance': 133,
+        'title': 'Flagship Trophy Display',
+    },
+}
+
+SHIP3_CREW_POSTS: dict[str, dict] = {
+    'captain': {
+        'slot': 'crew_post_1',
+        'role': 'ship3_crew_captain',
+        'class_key': 'guardian',
+        'appearance': 37,  # Republic_Officer_Mal_White (K1+K2 modeltype B)
+        'armor_tpl': 'g_a_clothes01',
+        'weapon_tpl': 'g_w_vbroswrd01',
+        'weapon_tpl_k2': 'w_melee_01',
+        'title': 'Flagship Captain',
+    },
+    'engineer': {
+        'slot': 'crew_post_2',
+        'role': 'ship3_crew_engineer',
+        'class_key': 'scoundrel',
+        'appearance': 195,  # Czerka_Officer_White (K1+K2 modeltype B)
+        'armor_tpl': 'g_a_clothes01',
+        'weapon_tpl': '',
+        'weapon_tpl_k2': '',
+        'title': 'Chief Engineer',
+    },
+    'armorer': {
+        'slot': 'crew_post_3',
+        'role': 'ship3_crew_armorer',
+        'class_key': 'soldier',
+        'appearance': 38,  # Republic_Soldier_Mal_White (K1+K2 modeltype B)
+        'armor_tpl': 'g_a_clothes01',
+        'weapon_tpl': 'g_w_vbroswrd01',
+        'weapon_tpl_k2': 'w_melee_01',
+        'title': 'Shipboard Armorer',
+    },
+    'medic': {
+        'slot': 'crew_post_4',
+        'role': 'ship3_crew_medic',
+        'class_key': 'consular',
+        'appearance': 367,  # Republic_Officer_Fem_White (K1+K2 modeltype B)
+        'armor_tpl': 'g_a_clothes01',
+        'weapon_tpl': '',
+        'weapon_tpl_k2': '',
+        'title': 'Medical Officer',
+    },
+    'quartermaster': {
+        'slot': 'crew_post_5',
+        'role': 'ship3_crew_quartermaster',
+        'class_key': 'scout',
+        'appearance': 18,  # Czerka_Officer_Asian (K1+K2 modeltype B)
+        'armor_tpl': 'g_a_clothes01',
+        'weapon_tpl': '',
+        'weapon_tpl_k2': '',
+        'title': 'Quartermaster',
+    },
+}
+
+
+def _notify_ship_deck_changed(daemon, pname: str) -> None:
+    if daemon is not None and hasattr(daemon, '_mark_ship_deck_dirty'):
+        daemon._mark_ship_deck_dirty(pname)
 ENGINEER_FUEL_DISCOUNT = {1: 0.15, 2: 0.25, 3: 0.35}
 ENGINEER_REFUEL_CYCLES = 3
 ARMORER_QUALITY_BONUS = {0: 0, 1: 15, 2: 25, 3: 35}
@@ -555,6 +654,7 @@ def hire_or_promote_crew(
             _refund_credits(daemon, guest_entry, pname, cost)
             return False, f"[CREW] {pname}: failed saving crew contract ({err})."
 
+    _notify_ship_deck_changed(daemon, pname)
     verb = 'hired' if cur_rank == 0 else 'promoted'
     return True, (
         f"[CREW] {pname} {verb} {CREW_ROLES[role]['label']} (Rank {next_rank}, {cost} cr; "
@@ -576,6 +676,7 @@ def fire_crew(daemon, pname: str, role_query: str) -> tuple[bool, str]:
         prec['ship_crew'].pop(role, None)
         daemon._dirty_players.add(pname)
         daemon._save_players(names=[pname])
+    _notify_ship_deck_changed(daemon, pname)
     return True, f"[CREW] {pname} dismissed {CREW_ROLES[role]['label']}."
 
 
@@ -633,6 +734,8 @@ def deposit_fuel_escrow(daemon, guest_entry: dict | None, pname: str, amount_raw
             _refund_credits(daemon, guest_entry, pname, amt)
             return False, f"[ESCROW] {pname}: save failed ({err})."
 
+    if resumed:
+        _notify_ship_deck_changed(daemon, pname)
     extra = f" | Resumed crew: {', '.join(resumed)}" if resumed else ''
     return True, f"[ESCROW] {pname} deposited {amt} cr (Escrow balance: {prec['ship_fuel_escrow']} cr){extra}."
 
@@ -693,6 +796,8 @@ def process_crew_payroll(
                 travel_profiles.save(daemon, [pname])
             except travel_profiles.Paused:
                 return []
+            if any('[CREW PAUSED]' in n for n in notes):
+                _notify_ship_deck_changed(daemon, pname)
     return notes
 
 
@@ -814,6 +919,7 @@ def upgrade_deck_bay(
             _refund_credits(daemon, guest_entry, pname, cost)
             return False, f"[DECK UPGRADE] {pname}: failed saving upgrade ({err})."
 
+    _notify_ship_deck_changed(daemon, pname)
     return True, (
         f"[DECK UPGRADED] {pname} built {hull.short_name} -> {DECK_BAYS[bay]['label']} Tier {nxt_t} ({cost} cr)!"
     )

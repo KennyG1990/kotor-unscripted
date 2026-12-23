@@ -9,6 +9,7 @@ from .. import mmo_crafting as craft_mod
 from .. import mmo_ship_fleet as fleet_mod
 from .. import mmo_vendors as vendors_mod
 from .. import sandbox as sandbox_mod
+from .. import settings_page
 from ..mmo_server import admission, profile_refresh, transit, travel_profiles
 from ..mmo_director import CHEST_LOOT_TABLE
 from ..mmo_director import K2_CHEST_LOOT_TABLE
@@ -658,6 +659,62 @@ class InteractionsMixin:
                 self._handle_claim_command(pname, guest, now)
             elif role == 'arena_challenge':
                 self._trigger_arena_challenge(pname, guest, now)
+            elif role.startswith(('ship3_bay_', 'ship3_crew_')):
+                sinfo = self._ship_instance_for(pname, refresh_owner=True)
+                obj_meta = (getattr(self, '_ship3_object_phase', None) or {}).get(target_id)
+                if obj_meta is not None and int(obj_meta.get('phase_id') or 0) != int((sinfo or {}).get('phase_id') or 0):
+                    continue
+                if role in ('ship3_bay_crafting_forge', 'ship3_crew_armorer'):
+                    craft_mod.open_workbench_menu(self, int(cid), pname, guest)
+                elif role in ('ship3_bay_medbay', 'ship3_crew_medic'):
+                    tref = str(int(cid))
+                    rested_ok = True
+                    try:
+                        rres = self._sandbox_op('rest', tref)
+                        if isinstance(rres, dict) and rres.get('rested') is False:
+                            rested_ok = False
+                    except RuntimeError:
+                        rested_ok = False
+                    crate_cost, disc_note = fleet_mod.medpac_requisition_cost(self, pname, 200)
+                    cost_lbl = f'{crate_cost}cr [{disc_note}]' if disc_note else f'{crate_cost}cr'
+                    med_lines = [
+                        'Medbay restored 100% HP & abilities.' if rested_ok else 'Medbay sensors detect active combat.',
+                        f'Discounted Kolto supply: {cost_lbl}.',
+                    ]
+                    spec = settings_page._validate_spec({
+                        'button': 'Ship Medbay',
+                        'title': 'FLAGSHIP MEDBAY STATION',
+                        'text': settings_page._wrap_desc(med_lines, width=44).replace('—', '-')[:1990],
+                        'rows': [
+                            f'1. Requisition Medpac & Crystal ({crate_cost}cr)'[:62],
+                            '2. Crew Roster & Payroll Escrow',
+                            '3. Homestead Deck Upgrade Bays',
+                        ],
+                        'back': 'Close',
+                    })
+                    self.send_remote_menu(
+                        int(cid),
+                        spec,
+                        [
+                            lambda p=pname, g=guest: self._buy_kolto_crystal(p, g),
+                            lambda c=int(cid), p=pname, g=guest: comlink_mod.open_ship_crew_menu(self, c, p, g, page=0),
+                            lambda c=int(cid), p=pname, g=guest: comlink_mod.open_ship_upgrades_menu(self, c, p, g, page=0),
+                        ],
+                    )
+                elif role == 'ship3_bay_cargo_vault':
+                    comlink_mod.open_bank_menu(self, int(cid), pname, guest)
+                elif role == 'ship3_bay_tactical_holodeck':
+                    comlink_mod.open_holodeck_menu(self, int(cid), pname, guest, page=0)
+                elif role == 'ship3_bay_engineering_bay':
+                    comlink_mod.open_ship_upgrades_menu(self, int(cid), pname, guest, page=0)
+                elif role == 'ship3_bay_trophy_hall':
+                    comlink_mod.open_ship_trophy_menu(self, int(cid), pname, guest)
+                elif role == 'ship3_crew_captain':
+                    comlink_mod.open_ship_staging_menu(self, int(cid), pname, guest, page=0)
+                elif role == 'ship3_crew_engineer':
+                    comlink_mod.open_ship_crew_menu(self, int(cid), pname, guest, page=0)
+                elif role == 'ship3_crew_quartermaster':
+                    comlink_mod.open_ship_salvage_menu(self, int(cid), pname, guest)
             elif role.startswith('merc_') and hasattr(self, 'merc_mgr') and self.merc_mgr is not None:
                 with profile_refresh.action(self, pname, guest):
                     self.merc_mgr.handle_interact(self, int(cid), pname, role, target_id)

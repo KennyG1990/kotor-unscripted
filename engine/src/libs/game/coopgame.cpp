@@ -1462,6 +1462,15 @@ void Game::initCoopConsole() {
             auto it = obj.find(key);
             return (it != obj.end() && it->value().is_int64()) ? static_cast<int>(it->value().as_int64()) : defVal;
         };
+        uint32_t phaseId = 0;
+        if (auto itPhase = obj.find("phase_id"); itPhase != obj.end()) {
+            if (itPhase->value().is_uint64() && itPhase->value().as_uint64() <= std::numeric_limits<uint32_t>::max()) {
+                phaseId = static_cast<uint32_t>(itPhase->value().as_uint64());
+            } else if (itPhase->value().is_int64() && itPhase->value().as_int64() >= 0 &&
+                       static_cast<uint64_t>(itPhase->value().as_int64()) <= std::numeric_limits<uint32_t>::max()) {
+                phaseId = static_cast<uint32_t>(itPhase->value().as_int64());
+            }
+        }
         std::string name = boost::trim_copy(strField("name"));
         if (name.empty()) {
             throw std::runtime_error("cooplegend requires a non-empty name");
@@ -1479,7 +1488,11 @@ void Game::initCoopConsole() {
             tag = "p2legend_" + (tag.empty() ? "vet" : tag.substr(0, 18));
         }
         if (auto existing = area->getObjectByTag(tag)) {
-            if (auto liveCr = std::dynamic_pointer_cast<Creature>(existing); liveCr && liveCr->isRuntimeLive() && !liveCr->isDead()) {
+            if (auto liveCr = std::dynamic_pointer_cast<Creature>(existing);
+                liveCr && liveCr->isRuntimeLive() && !liveCr->isDead() && !area->isObjectPendingDestruction(*liveCr)) {
+                if (phaseId != 0) {
+                    _services.game.reputes.setPhase(liveCr->id(), phaseId);
+                }
                 _coop->hostRegisterLegend(liveCr->id(), tag, name, _module->name());
                 _console.printLine(json::serialize(json::object {
                     {"id", liveCr->id()},
@@ -1528,26 +1541,57 @@ void Game::initCoopConsole() {
             }
         }
 
-        float facing = leader->getFacing();
-        const std::array<glm::vec2, 6> candidates {{
-            {std::cos(facing) * 3.0f - std::sin(facing) * 1.4f, std::sin(facing) * 3.0f + std::cos(facing) * 1.4f},
-            {std::cos(facing) * 3.0f + std::sin(facing) * 1.4f, std::sin(facing) * 3.0f - std::cos(facing) * 1.4f},
-            {2.8f, 1.5f},
-            {-2.8f, 1.5f},
-            {2.2f, -2.2f},
-            {1.5f, 0.8f},
-        }};
-        bool placed = false;
-        for (const auto &off : candidates) {
-            creature->setPosition(leader->position() + glm::vec3(off.x, off.y, 0.0f));
-            if (area->landObject(*creature)) {
-                placed = true;
-                break;
+        bool hasCustomPos = false;
+        glm::vec3 customPos {0.0f};
+        if (auto itPos = obj.find("pos"); itPos != obj.end() && itPos->value().is_array() && itPos->value().as_array().size() >= 3) {
+            const auto &arr = itPos->value().as_array();
+            auto readNum = [](const json::value &v, float &outVal) -> bool {
+                if (v.is_double()) {
+                    outVal = static_cast<float>(v.as_double());
+                } else if (v.is_int64()) {
+                    outVal = static_cast<float>(v.as_int64());
+                } else if (v.is_uint64()) {
+                    outVal = static_cast<float>(v.as_uint64());
+                } else {
+                    return false;
+                }
+                return std::isfinite(outVal);
+            };
+            if (readNum(arr[0], customPos.x) && readNum(arr[1], customPos.y) && readNum(arr[2], customPos.z)) {
+                hasCustomPos = true;
             }
         }
-        if (!placed) {
-            creature->setPosition(leader->position() + glm::vec3(1.2f, 0.8f, 0.0f));
-            area->landObject(*creature);
+
+        if (phaseId != 0) {
+            _services.game.reputes.setPhase(creature->id(), phaseId);
+        }
+        if (hasCustomPos) {
+            creature->setPosition(customPos);
+            if (!area->snapObjectToWalkmeshSafe(*creature, 0.45f, 4.0f)) {
+                area->landObject(*creature);
+            }
+        } else {
+            float facing = leader->getFacing();
+            const std::array<glm::vec2, 6> candidates {{
+                {std::cos(facing) * 3.0f - std::sin(facing) * 1.4f, std::sin(facing) * 3.0f + std::cos(facing) * 1.4f},
+                {std::cos(facing) * 3.0f + std::sin(facing) * 1.4f, std::sin(facing) * 3.0f - std::cos(facing) * 1.4f},
+                {2.8f, 1.5f},
+                {-2.8f, 1.5f},
+                {2.2f, -2.2f},
+                {1.5f, 0.8f},
+            }};
+            bool placed = false;
+            for (const auto &off : candidates) {
+                creature->setPosition(leader->position() + glm::vec3(off.x, off.y, 0.0f));
+                if (area->landObject(*creature)) {
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                creature->setPosition(leader->position() + glm::vec3(1.2f, 0.8f, 0.0f));
+                area->landObject(*creature);
+            }
         }
         glm::vec2 toLeader = glm::vec2(leader->position()) - glm::vec2(creature->position());
         if (glm::length(toLeader) > 0.05f) {
@@ -1557,13 +1601,17 @@ void Game::initCoopConsole() {
         creature->updateModelAnimation();
         _coop->hostRegisterLegend(creature->id(), tag, name, _module->name());
 
-        _console.printLine(json::serialize(json::object {
+        json::object outObj {
             {"id", creature->id()},
             {"tag", tag},
             {"name", name},
             {"duplicate", false},
             {"position", json::array {creature->position().x, creature->position().y, creature->position().z}},
-        }));
+        };
+        if (phaseId != 0) {
+            outObj["phase_id"] = phaseId;
+        }
+        _console.printLine(json::serialize(outObj));
     });
     _console.registerCommand("cooplevelup", "co-op client: level up the companion through the level-up screens (Recommended): cooplevelup", [=](const ConsoleArgs &) {
         auto &session = clientSession();
