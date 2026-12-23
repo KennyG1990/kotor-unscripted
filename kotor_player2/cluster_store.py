@@ -87,6 +87,16 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS vendor_fees (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        operation TEXT UNIQUE NOT NULL,
+        kind TEXT NOT NULL,
+        reference TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        wallet INTEGER NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS vendor_rollback (
         name TEXT PRIMARY KEY COLLATE NOCASE,
         operation TEXT UNIQUE NOT NULL,

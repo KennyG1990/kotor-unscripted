@@ -1,6 +1,7 @@
-"""Collect stall overflow once, even if the host reply or the final save is lost."""
+"""Deliver stall overflow and unsold listings once across the host and saved market."""
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import dataclass
 from uuid import uuid4
 
 from .cluster_store import profile_version, transaction_held
@@ -73,18 +74,39 @@ def _guard(manager):
     return nullcontext() if manager.lock is lock else lock
 
 
-def _load(manager, vid, name, expected):
-    state = manager.cluster_store.load_vendors_unlocked(strict=True)
-    holder = state['player_vendors'][vid]
-    if (holder.get('owner') != name or holder.get('owner_lower') != name.lower()
-            or holder.get('vendor_id', vid) != vid or 'pending_payout' in holder
-            or holder.get('claim_items') != expected):
-        raise ValueError('Changed return queue')
-    holder['return_revision'] = uuid4().hex
-    return state, holder
+@dataclass
+class _Overflow:
+    requires_vault = False
+    vid: str
+    queue: list
+
+    def stage(self, store, name, ticket, applied):
+        state = store.load_vendors_unlocked(strict=True)
+        holder = state['player_vendors'][self.vid]
+        finishing = ticket is not None and applied is not None
+        expected = self.queue[1:] if finishing else self.queue
+        if (holder.get('owner') != name or holder.get('owner_lower') != name.lower()
+                or holder.get('vendor_id', self.vid) != self.vid or 'pending_payout' in holder
+                or holder.get('claim_items') != expected):
+            raise ValueError('Changed return queue')
+        _linked(state, self.vid, name, self.queue[0])
+        holder['return_revision'] = uuid4().hex
+        if finishing:
+            if holder.get('pending_claim') != ticket:
+                raise ValueError('Changed claim')
+            del holder['pending_claim']
+            if not applied:
+                holder['claim_items'].insert(0, ticket['item'])
+        else:
+            if not ready(holder, name):
+                raise ValueError('Already reserved')
+            holder['claim_items'].pop(0)
+            if ticket is not None:
+                holder['pending_claim'] = ticket
+        return state
 
 
-def _locker(manager, daemon, row, name, vid, queue):
+def _locker(manager, daemon, row, name, source, item):
     craft = daemon.craft_mgr
     store = manager.cluster_store
     if craft.cluster_store is not store:
@@ -96,20 +118,17 @@ def _locker(manager, daemon, row, name, vid, queue):
         cache = craft.data['players']
         if type(cache) is not dict:
             raise ValueError('Unavailable crafting cache')
-        with store.transaction_unlocked():
-            state, holder = _load(manager, vid, name, queue)
-            if not ready(holder, name) or admission.held(daemon, name) or admission.service_blocked(daemon, name):
-                raise ValueError('Claim held')
-            _linked(state, vid, name, queue[0])
+        with store.transaction_unlocked() as db:
+            _profile(daemon, db, name, store.load_vault_record_unlocked(name))
+            state = source.stage(store, name, None, True)
             record = store.read_locker_unlocked(key)
             if record is None:
                 record = craft._empty_crafter(name)
             if record.get('name', name) != name:
                 raise ValueError('Changed locker owner')
-            error = bank_locker._credit(craft, record, queue[0]['metadata'])
+            error = bank_locker._credit(craft, record, item['metadata'])
             if error:
                 return False
-            holder['claim_items'].pop(0)
             store.write_locker_unlocked(key, record)
             rev = store.save_vendors_unlocked(state)
         cache[key] = record
@@ -143,28 +162,16 @@ def _profile(daemon, db, name, before):
     return player
 
 
-def _commit(manager, daemon, vid, name, expected, before, snapshot, ticket, applied=None):
-    """Compare the same queue, owner and vault under the write lock on both sides of the grant."""
+def _commit(manager, daemon, source, name, before, snapshot, ticket, applied=None):
+    """Compare the same source, owner and vault under the write lock on both sides of the grant."""
     store = manager.cluster_store
     versions = {}
     with _guard(manager):
         with store.transaction_unlocked() as db:
-            state, holder = _load(manager, vid, name, expected)
             if store.load_vault_record_unlocked(name) != before:
                 raise ValueError('Inventory changed')
             player = _profile(daemon, db, name, before)
-            _linked(state, vid, name, ticket['item'])
-            if applied is None:
-                if not ready(holder, name):
-                    raise ValueError('Already reserved')
-                holder['claim_items'].pop(0)
-                holder['pending_claim'] = ticket
-            else:
-                if holder.get('pending_claim') != ticket:
-                    raise ValueError('Changed claim')
-                del holder['pending_claim']
-                if not applied:
-                    holder['claim_items'].insert(0, ticket['item'])
+            state = source.stage(store, name, ticket, applied)
             if snapshot:
                 key, token, payload = snapshot
                 if before[0] and (key != before[0] or vaults.token_id(token) != vaults.token_id(before[1])):
@@ -187,22 +194,22 @@ def _commit(manager, daemon, vid, name, expected, before, snapshot, ticket, appl
         manager._paused = False
 
 
-def _physical(manager, daemon, row, name, vid, queue):
+def _physical(manager, daemon, row, name, source, item):
     store = manager.cluster_store
     with _guard(manager):
         before = store.load_vault_record_unlocked(name)
-    bag = bank_items._prepare(daemon, row, name, dict(queue[0], count=1))
+    bag = bank_items._prepare(daemon, row, name, dict(item, count=1))
     if any(c.isspace() for c in bag.connection):
         raise ValueError('Unsupported connection name')
     count = bag.count()
     if bag.craft and count:
         raise ValueError('Item already present')
     capture = daemon.config.authoritative_vault
-    if not capture and before[0]:
+    if not capture and (before[0] or source.requires_vault):
         raise ValueError('Cannot update saved inventory')
     initial = bank_credits._capture(daemon, row, name, bag.connection, before[1])[name] if capture else None
-    ticket = dict(id=uuid4().hex, item=queue[0], bag=count)
-    _commit(manager, daemon, vid, name, queue, before, initial, ticket)
+    ticket = dict(id=uuid4().hex, item=item, bag=count)
+    _commit(manager, daemon, source, name, before, initial, ticket)
     applied = bag.move(count, 1)
     after = None
     if capture:
@@ -211,8 +218,20 @@ def _physical(manager, daemon, row, name, vid, queue):
             raise ValueError('Inventory snapshot did not advance')
     if bank_credits._connection(daemon, row, name) != bag.connection:
         raise ValueError('Recipient changed')
-    _commit(manager, daemon, vid, name, queue[1:], initial or before, after, ticket, applied)
+    _commit(manager, daemon, source, name, initial or before, after, ticket, applied)
     return applied
+
+
+def locker_item(item):
+    return item.get('metadata', {}).get('craft_kind') in ('essence', 'schematic', 'subcomponent')
+
+
+def deliver_one(manager, daemon, row, name, source, item):
+    """Reserve before touching a host. Locker changes share a single SQLite commit."""
+    if manager.cluster_store is not daemon.cluster_store or transaction_held(daemon.craft_mgr.lock):
+        raise ValueError('Incompatible storage')
+    deliver = _locker if locker_item(item) else _physical
+    return deliver(manager, daemon, deepcopy(row), name, source, item)
 
 
 def collect(manager, daemon, row, name, vid, items):
@@ -221,14 +240,11 @@ def collect(manager, daemon, row, name, vid, items):
         return 0, 'Hyperspace transit in progress - services unavailable until arrival.'
     delivered = 0
     try:
-        if manager.cluster_store is not daemon.cluster_store or transaction_held(daemon.craft_mgr.lock):
-            raise ValueError('Incompatible storage')
         queue = deepcopy(items)
+        source = _Overflow(vid, queue)
         row = deepcopy(row)
         while queue:
-            kind = queue[0].get('metadata', {}).get('craft_kind')
-            deliver = _locker if kind in ('essence', 'schematic', 'subcomponent') else _physical
-            if not deliver(manager, daemon, row, name, vid, queue):
+            if not deliver_one(manager, daemon, row, name, source, queue[0]):
                 return delivered, 'Make room before collecting the remaining items.'
             delivered += 1
             queue.pop(0)

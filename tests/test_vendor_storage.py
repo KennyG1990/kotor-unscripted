@@ -1,7 +1,6 @@
 """Atomic vendor ledger storage, concurrency, rollback and recovery checks (#579)."""
 from __future__ import annotations
 
-import json
 import sqlite3
 import sys
 import threading
@@ -231,21 +230,23 @@ def test_competing_shelf_rent_preserves_winner_refunds_loser_and_retries(tmp_pat
         vm1, vm2 = d1.vendor_mgr, d2.vendor_mgr
         t0 = 1_700_000_000.0
 
-        orig_save = vm1._save_unlocked
+        # Let a separate writer win after debit but before the atomic wallet + shelf commit.
+        original = d1._sandbox_op
         competed = {'ran': False}
 
-        def raced_save():
-            if not competed['ran']:
+        def race(op, *args, **kw):
+            result = original(op, *args, **kw)
+            if op == 'vendor_credits' and not competed['ran']:
                 competed['ran'] = True
                 ok2, msg2 = vm2.rent_shelf(d2, host2.clients[1], 'Bastila', now_ts=t0 + 1)
                 assert ok2, msg2
-            return orig_save()
+            return result
 
-        vm1._save_unlocked = raced_save
+        d1._sandbox_op = race
         try:
             ok1, msg1 = vm1.rent_shelf(d1, host1.clients[0], 'Revan', now_ts=t0)
         finally:
-            vm1._save_unlocked = orig_save
+            d1._sandbox_op = original
 
         assert competed['ran']
         assert not ok1
@@ -454,3 +455,110 @@ def test_sequence_regression_raises_unreadable_market(tmp_path):
         assert saved['next_vendor_id'] == 3
     finally:
         store.close()
+
+
+@pytest.mark.parametrize('operation', ['consign', 'stock', 'deed'])
+@pytest.mark.parametrize('damage', ['missing', 'reset'])
+def test_saved_counter_cannot_replace_another_seller(tmp_path, operation, damage):
+    from copy import deepcopy
+
+    stores = []
+    try:
+        host, daemon = _make_world(tmp_path, stores)
+        vm = daemon.vendor_mgr
+        buyer, seller = host.clients[:2]
+        ts = 1_700_000_000
+        if operation == 'deed':
+            assert vm.buy_vendor_deed(daemon, seller, 'Bastila')[0]
+            counter, table, prefix = 'next_vendor_id', 'player_vendors', 'v'
+        else:
+            _seed_listing(host, daemon, now_ts=ts)
+            if operation == 'stock':
+                assert vm.buy_vendor_deed(daemon, buyer, 'Revan')[0]
+                assert vm.deploy_vendor(daemon, buyer, 'Revan', 'v0001', 'stronghold', hook_index=3, now_ts=ts)[0]
+            host.bags['Revan'].append(dict(resref='g_i_medpac001', name='Medpac', stack=1, equipped=False))
+            counter, table, prefix = 'next_listing_id', 'listings', 'L'
+
+        def submit():
+            if operation == 'deed':
+                return vm.buy_vendor_deed(daemon, buyer, 'Revan')
+            if operation == 'stock':
+                return vm.stock_vendor_item(daemon, buyer, 'Revan', 'v0001', 'Medpac', 350, now_ts=ts + 1)
+            return vm.consign_item(daemon, buyer, 'Revan', 'Medpac', 350, now_ts=ts + 1)
+
+        store = daemon.cluster_store
+        original = store.load_vendors(strict=True)[table][prefix + '0001']
+        with store.transaction() as db:
+            if damage == 'reset':
+                db.execute("UPDATE vendor_meta SET value_json='1' WHERE key=?", (counter,))
+            else:
+                db.execute('DELETE FROM vendor_meta WHERE key=?', (counter,))
+        before = _snapshot(store.db_path)
+        bags, wallets, commands = deepcopy(host.bags), host.wallets.copy(), len(host.commands)
+        ok, message = submit()
+        assert not ok and 'paused' in message.lower()
+        assert _snapshot(store.db_path) == before
+        assert (host.bags, host.wallets, len(host.commands)) == (bags, wallets, commands)
+        with store.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO vendor_meta (key, value_json) VALUES (?, '2')", (counter,))
+        ok, message = submit()
+        assert ok, message
+        with store_mod.ClusterStore(tmp_path, keep_open=False) as reopened:
+            state = reopened.load_vendors(strict=True)
+        assert state[table][prefix + '0001'] == original
+        assert state[table][prefix + '0002']['owner'] == 'Revan'
+        assert state[counter] == 3
+    finally:
+        for store in stores:
+            store.close()
+
+
+@pytest.mark.parametrize('table,counter,prefix', [
+    ('listings', 'next_listing_id', 'L'),
+    ('player_vendors', 'next_vendor_id', 'v'),
+])
+@pytest.mark.parametrize('number', [4, 10000, 2**53 + 1])
+def test_counter_behind_a_gap_cannot_be_saved(tmp_path, table, counter, prefix, number):
+    state = VendorManager._empty_state()
+    state[table] = {prefix + '1': {}, prefix + '_old': {}, f'{prefix}{number:04d}': {}}
+    with store_mod.ClusterStore(tmp_path) as store:
+        with pytest.raises(vendor_storage.UnreadableMarket):
+            store.save_vendors(state, expected=None)
+        assert store.load_vendors(strict=True) is None
+        state[counter] = number + 1
+        store.save_vendors(state, expected=None)
+        assert store.load_vendors(strict=True) == state
+
+
+@pytest.mark.parametrize('pending', [False, True])
+def test_older_return_still_reserves_its_original_number(pending):
+    item = {'listing_id': 'L0020'}
+    stall = {'pending_claim': {'item': item}} if pending else {'claim_items': [item]}
+    state = VendorManager._empty_state()
+    state['player_vendors']['v1'] = stall
+    with pytest.raises(vendor_storage.UnreadableMarket):
+        vendor_storage.revision(state)
+    state['next_listing_id'] = 21
+    assert vendor_storage.revision(state)
+
+
+@pytest.mark.parametrize('records', [
+    {'listings': {'custom': {'listing_id': 'L0001'}}},
+    {'listings': {'custom': {'vendor_id': 'v0001'}}},
+    {'player_vendors': {'custom': {'vendor_id': 'v0001'}}},
+    {'npc_quota': {'seller': [{'listing_id': 'L0001'}]}},
+    {'payout_history': [{'vendor_id': 'v0001'}]},
+])
+def test_retained_market_references_also_reserve_numbers(records):
+    state = dict(VendorManager._empty_state(), **records)
+    with pytest.raises(vendor_storage.UnreadableMarket):
+        vendor_storage.revision(state)
+    state.update(next_listing_id=2, next_vendor_id=2)
+    assert vendor_storage.revision(state)
+
+
+def test_unpadded_or_custom_keys_do_not_collide_with_new_ids():
+    state = VendorManager._empty_state()
+    state['listings'] = {'L1': {}, 'L00001': {}, 'L_pending': {}}
+    state['player_vendors'] = {'v1': {}, 'v00001': {}}
+    assert vendor_storage.revision(state)

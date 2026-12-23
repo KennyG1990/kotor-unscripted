@@ -257,9 +257,6 @@ def main(lab, phase=None, engine_exit=False, wallet_limit=False):
     finally:
         for name in ('Vex', 'Lyra'):
             engine.discard_engine_copy_at_exit(run / name)
-        report = dict(engine=engines['sha256'], interruption=phase, engine_exit=engine_exit, wallet_limit=wallet_limit, results=results)
-        (run / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf8')
-        print(run.name, len(results), 'checks')
         for channel in channels:
             try:
                 channel.cmd('quit')
@@ -277,6 +274,10 @@ def main(lab, phase=None, engine_exit=False, wallet_limit=False):
                     proc.wait(timeout=5)
             for log in logs:
                 log.close()
+        # A failed evidence write must never strand a test host or client.
+        report = dict(engine=engines['sha256'], interruption=phase, engine_exit=engine_exit, wallet_limit=wallet_limit, results=results)
+        (run / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf8')
+        print(run.name, len(results), 'checks')
 
 
 if __name__ == '__main__':
