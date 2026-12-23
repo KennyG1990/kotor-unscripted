@@ -255,6 +255,7 @@ set(GAME_HEADERS
     ${GAME_INCLUDE_DIR}/gui/computercam.h
     ${GAME_INCLUDE_DIR}/gui/confirmpopup.h
     ${GAME_INCLUDE_DIR}/gui/coopmenu.h
+    ${GAME_INCLUDE_DIR}/gui/cooppalette.h
     ${GAME_INCLUDE_DIR}/gui/modmenu.h
     ${GAME_INCLUDE_DIR}/modmenu.h
     ${GAME_INCLUDE_DIR}/gui/container.h

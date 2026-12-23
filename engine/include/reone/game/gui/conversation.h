@@ -38,7 +38,7 @@ class Conversation : public GameGUI {
 
 public:
     Conversation(Game &game, ServicesView &services) :
-        GameGUI(game, services, PresentationFamily::Game) {
+        GameGUI(game, services, PresentationFamily::Hud) {
     }
 
     bool handle(const input::Event &event) override;

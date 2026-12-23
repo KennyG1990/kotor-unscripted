@@ -1,0 +1,108 @@
+{
+  "report": "PG-UI (#606 / #597) Complete KotOR II Presentation in Persistent Galaxy",
+  "date": "2026-12-23",
+  "branch": "gemini/pg-ui-k2-presentation",
+  "base_commit": "54942b131837fd98367f41945b1210c82bbad873",
+  "engine_sha256": "368dfa1ad65d31e244d6271b536c08bd8270c576a4099f59396c8fa9afa7116c",
+  "issues": {
+    "606": {
+      "title": "[PG-UI] Complete KotOR II presentation in Persistent Galaxy",
+      "summary": "Added CoopHudPalette (obsidian-jade K2 theme vs preserved K1 cyan/navy fallback) across HoloChat, Sanctuary, Objective Tracker, Raid Boss Ward, Quick Wheel, Reconnect banner, and in-world tag/primer accents; styled ModMenuScreen, CoopMenu, savename popups, and options scroll thumbs for K2; and routed Conversation (DialogGUI, ComputerGUI), ComputerCamGUI, and Pazaak screens through PresentationFamily::Hud / Menu with isTSL() layout and art selection while preserving _game.isTSL() game rules and keeping GalaxyMap on PresentationFamily::Game."
+    },
+    "597": {
+      "title": "[PG-UI] Check KotOR II presentation coverage on a Combined Galaxy client",
+      "summary": "Extended #597 feasibility baseline to full visual & test coverage across server menus, custom HUD overlays, dialogue, computer terminals, and Pazaak in K1 Combined Galaxy mode (--hud k2 --k2game <K2>) with verified K1 fallback."
+    }
+  },
+  "suites": {
+    "cpp_gtest_targeted": {
+      "filter": "*P1K2Menus*:*ModMenu*:*CoopChat*:*Pazaak*:*Dialog*:*Computer*:*GalaxyMap*:*CoopNet*",
+      "ran": 358,
+      "passed": 358,
+      "failed": 0,
+      "duration_ms": 633
+    },
+    "cpp_gtest_full": {
+      "ran": 4492,
+      "passed": 4479,
+      "skipped": 13,
+      "failed": 0,
+      "duration_ms": 154858
+    },
+    "python_pytest_targeted": {
+      "suites": [
+        "tests/test_spec_sheets.py",
+        "tests/test_mod_settings.py",
+        "tests/test_mmo_economy_and_comlink.py",
+        "tests/test_combined_k1_k2_galaxy.py",
+        "tests/test_sandbox_server.py",
+        "tests/test_launcher_join_code.py",
+        "tests/test_pazaak.py",
+        "tests/test_repo_path_hygiene.py"
+      ],
+      "passed": 81,
+      "failed": 0,
+      "duration_sec": 109.52
+    },
+    "ruff_check": {
+      "select": "F821,F823,F811,F704,F706",
+      "target": "kotor_player2",
+      "passed": true
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0
+    },
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0
+    },
+    "live_pgui_k2_and_k1_fallback": {
+      "checks_passed": 8,
+      "checks_total": 8,
+      "captures_1080p": {
+        "k2_hud_chat_zone": {
+          "width": 1920,
+          "height": 1080,
+          "bytes": 2675377,
+          "mean_rgb": [58.6, 78.7, 73.2]
+        },
+        "k2_quickwheel": {
+          "width": 1920,
+          "height": 1080,
+          "bytes": 2628804,
+          "mean_rgb": [58.0, 78.4, 73.0]
+        },
+        "k2_modmenu": {
+          "width": 1920,
+          "height": 1080,
+          "bytes": 727532,
+          "mean_rgb": [29.1, 33.0, 23.4]
+        },
+        "k2_dialog": {
+          "width": 1920,
+          "height": 1080,
+          "bytes": 1917813,
+          "mean_rgb": [46.5, 49.0, 59.5]
+        },
+        "k2_pazaak": {
+          "width": 1920,
+          "height": 1080,
+          "bytes": 1398434,
+          "mean_rgb": [63.8, 58.6, 51.9]
+        },
+        "k1_fallback_hud": {
+          "width": 1920,
+          "height": 1080,
+          "bytes": 2737071,
+          "mean_rgb": [58.8, 78.6, 76.2]
+        }
+      }
+    }
+  },
+  "orphan_engine_processes": 0
+}

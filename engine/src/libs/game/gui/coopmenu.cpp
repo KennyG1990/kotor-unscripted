@@ -8,6 +8,7 @@
 #include "reone/game/coopprompts.h"
 #include "reone/game/coopsession.h"
 #include "reone/game/game.h"
+#include "reone/gui/control.h"
 #include "reone/gui/control/button.h"
 #include "reone/gui/control/label.h"
 #include "reone/gui/control/listbox.h"
@@ -92,12 +93,25 @@ void CoopMenu::onGUILoaded() {
         if (auto proto = _controls.LB_DESC->protoItemOrNull()) {
             proto->setTextPaddingLeft(8);
         }
+        if (isTSL()) {
+            _controls.LB_DESC->setTintBorderFill(true);
+        }
+    }
+    if (isTSL()) {
+        fillK2SectionStrip(findControl<Control>("LBL_BAR1"), findControl<Control>("LBL_BAR2"));
+        for (auto &button : _controls.buttons) {
+            enableK2ButtonBodyFill(button);
+        }
+        enableK2ButtonBodyFill(_controls.BTN_BACK);
     }
 
     // The code box: the game's own name-entry popup, a private copy too.
     _entryGUI = _presentation.guis.getPrivateCopy(guiResRef("savename"), [this](IGUI &gui) {
         gui.setResolution(isTSL() ? 800 : 640, isTSL() ? 600 : 480);
         gui.setScaling(IGUI::ScalingMode::Center);
+        if (isTSL()) {
+            gui.setTintBorderFills(true);
+        }
     });
     if (_entryGUI) {
         _entryText = std::static_pointer_cast<Label>(_entryGUI->findControl("EDITBOX"));
@@ -110,9 +124,15 @@ void CoopMenu::onGUILoaded() {
         if (_entryOk) {
             _entryOk->setTextMessage("Connect");
             _entryOk->setOnClick([this]() { connect(); });
+            if (isTSL()) {
+                enableK2ButtonBodyFill(_entryOk);
+            }
         }
         if (_entryCancel) {
             _entryCancel->setOnClick([this]() { closeEntry(); });
+            if (isTSL()) {
+                enableK2ButtonBodyFill(_entryCancel);
+            }
         }
     }
 }

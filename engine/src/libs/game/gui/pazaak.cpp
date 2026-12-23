@@ -250,7 +250,7 @@ void setBoardSlot(
 } // namespace
 
 PazaakWagerGUI::PazaakWagerGUI(Game &game, ServicesView &services) :
-    GameGUI(game, services, PresentationFamily::Game) {
+    GameGUI(game, services, PresentationFamily::Menu) {
     _resRef = guiResRef("pazaakwager");
 }
 
@@ -315,7 +315,7 @@ void PazaakWagerGUI::refresh() {
 }
 
 PazaakSetupGUI::PazaakSetupGUI(Game &game, ServicesView &services) :
-    GameGUI(game, services, PresentationFamily::Game) {
+    GameGUI(game, services, PresentationFamily::Menu) {
     _resRef = guiResRef("pazaaksetup");
 }
 
@@ -450,10 +450,10 @@ void PazaakSetupGUI::refresh() {
         setCardFace(
             *_controls.availableButtons[i],
             *_controls.availableLabels[i],
-            handCardTexture(collection[i].definition, CardSign::Positive, _game.isTSL()),
+            handCardTexture(collection[i].definition, CardSign::Positive, isTSL()),
             text,
             remaining > 0 && session->chosenCards().size() < kSideDeckSize,
-            _game.isTSL());
+            isTSL());
         _controls.availableButtons[i]->setSelected(
             _selectedAvailable && *_selectedAvailable == i);
         _controls.availableCounts[i]->setTextMessage(std::to_string(remaining));
@@ -471,10 +471,10 @@ void PazaakSetupGUI::refresh() {
         setCardFace(
             *_controls.chosenButtons[i],
             *_controls.chosenLabels[i],
-            handCardTexture(definition, CardSign::Positive, _game.isTSL()),
+            handCardTexture(definition, CardSign::Positive, isTSL()),
             collectionCardText(definition),
             true,
-            _game.isTSL());
+            isTSL());
     }
     _controls.accept->setDisabled(!session->canConfirmSetup());
     if (_controls.cancel) {
@@ -489,7 +489,7 @@ void PazaakSetupGUI::refresh() {
 }
 
 PazaakBoardGUI::PazaakBoardGUI(Game &game, ServicesView &services) :
-    GameGUI(game, services, PresentationFamily::Game) {
+    GameGUI(game, services, PresentationFamily::Menu) {
     _resRef = guiResRef("pazaakgame");
 }
 
@@ -662,7 +662,7 @@ void PazaakBoardGUI::refresh() {
         return;
     }
     PazaakBoardProjection projection(session->boardProjection());
-    bool tsl = _game.isTSL();
+    bool tsl = isTSL();
 
     _controls.playerName->setTextMessage(projection.playerName);
     _controls.opponentName->setTextMessage(projection.opponentName);

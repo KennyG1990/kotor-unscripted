@@ -7,6 +7,7 @@
 
 #include "reone/game/gui/hud.h"
 #include "reone/game/gui/coopnametag.h"
+#include "reone/game/gui/cooppalette.h"
 
 #include "reone/game/coopsession.h"
 #include "reone/game/d20/forms.h"
@@ -248,6 +249,7 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
     }
     auto &font = *_guestListFont;
     float scale = std::min(options.width / 800.0f, options.height / 600.0f) * options.guiScale * options.guiTextScale;
+    const auto pal = coopHudPalette(isTSL());
     _services.graphics.uniforms.setGlobals([&options](auto &globals) {
         globals.reset();
         globals.projection = glm::ortho(0.0f, static_cast<float>(options.width), static_cast<float>(options.height), 0.0f, 0.0f, 100.0f);
@@ -428,7 +430,7 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
                         fillRect(_services, {x - hw * 0.5f - 1.5f, hy - lineHeight * 0.44f - 1.5f},
                                  {hw + 3.0f, lineHeight * 0.88f + 3.0f}, borderCol);
                         fillRect(_services, {x - hw * 0.5f, hy - lineHeight * 0.44f},
-                                 {hw, lineHeight * 0.88f}, glm::vec4(0.06f, 0.08f, 0.12f, 0.88f));
+                                 {hw, lineHeight * 0.88f}, pal.reviveHintBg);
                         font.render(hint, glm::vec3(x, hy, 0.0f), textCol, TextGravity::CenterCenter, scale * 0.82f);
                     }
                 }
@@ -484,8 +486,8 @@ void HUD::renderCoopNameTags(std::vector<conditionlayout::Box> *bounds) {
             float y = (minY <= maxY) ? std::clamp(proj.screenY, minY, maxY) : (static_cast<float>(options.height) * 0.5f);
             reserve(x, y + barH * 0.5f, pw, totalH);
             fillRect(_services, {x - pw * 0.5f, y - lineHeight * 0.52f}, {pw, lineHeight + barH + 2.0f * scale},
-                     glm::vec4(0.04f, 0.12f, 0.20f, 0.88f));
-            font.render(tag, glm::vec3(x, y - 2.0f * scale, 0.0f), glm::vec4(0.38f, 0.94f, 1.0f, 1.0f),
+                     pal.primerBg);
+            font.render(tag, glm::vec3(x, y - 2.0f * scale, 0.0f), pal.primerText,
                         TextGravity::CenterCenter, scale * 0.88f);
             float frac = std::clamp(primer.secondsLeft / 5.0f, 0.0f, 1.0f);
             fillRect(_services, {x - pw * 0.5f + 2.0f * scale, y + lineHeight * 0.42f},
@@ -684,6 +686,7 @@ void HUD::renderMmoHudOverlays() {
     auto &font = *_guestListFont;
     float scale = std::clamp(std::min(options.width / 800.0f, options.height / 600.0f) * options.guiScale * options.guiTextScale, 0.85f, 3.2f);
     float pad = 8.0f * scale;
+    const auto pal = coopHudPalette(isTSL());
 
     _services.graphics.uniforms.setGlobals([&options](auto &globals) {
         globals.reset();
@@ -715,10 +718,10 @@ void HUD::renderMmoHudOverlays() {
                             float boxY = 12.0f * scale;
                             float borderPx = std::max(1.5f, 1.5f * scale);
                             glm::vec4 frameBorder = hudState.bossWardActive
-                                                        ? glm::vec4(0.32f, 0.88f, 1.0f, 0.96f)
+                                                        ? pal.bossWardBorder
                                                         : glm::vec4(0.88f, 0.24f, 0.24f, 0.94f);
                             fillRect(_services, {boxX - borderPx, boxY - borderPx}, {boxW + 2.0f * borderPx, boxH + 2.0f * borderPx}, frameBorder);
-                            fillRect(_services, {boxX, boxY}, {boxW, boxH}, glm::vec4(0.05f, 0.06f, 0.11f, 0.90f));
+                            fillRect(_services, {boxX, boxY}, {boxW, boxH}, pal.bossBg);
 
                             if (!layout.bossLine.empty()) {
                                 font.render(layout.bossLine, glm::vec3(boxX + pad, boxY + 12.0f * scale, 0.0f),
@@ -741,12 +744,12 @@ void HUD::renderMmoHudOverlays() {
                             if (hudState.bossWardActive) {
                                 float wardY = barY + barH + 5.0f * scale;
                                 float wardH = 8.0f * scale;
-                                fillRect(_services, {boxX + pad, wardY}, {barW, wardH}, glm::vec4(0.06f, 0.14f, 0.24f, 0.95f));
+                                fillRect(_services, {boxX + pad, wardY}, {barW, wardH}, pal.bossWardTrack);
                                 fillRect(_services, {boxX + pad + 1.0f, wardY + 1.0f}, {barW - 2.0f, std::max(2.0f, wardH - 2.0f)},
-                                         glm::vec4(0.28f, 0.86f, 1.0f, 0.96f));
+                                         pal.bossWardFill);
                                 font.render("FORCE WARD (80% DR) - 2P COMBO OR GRENADE!",
                                             glm::vec3(boxX + boxW * 0.5f, wardY + wardH + 9.0f * scale, 0.0f),
-                                            glm::vec4(0.42f, 0.95f, 1.0f, 1.0f), TextGravity::CenterCenter, scale * 0.78f);
+                                            pal.bossWardText, TextGravity::CenterCenter, scale * 0.78f);
                             }
                         }
 
@@ -760,10 +763,10 @@ void HUD::renderMmoHudOverlays() {
                         if (hudState.inSanctuary) {
                             std::string sBadge = "[SANCTUARY - SAFE ZONE]";
                             float sh = 24.0f * scale;
-                            fillRect(_services, {panelX - 1.5f, curY - 1.5f}, {panelW + 3.0f, sh + 3.0f}, glm::vec4(0.22f, 0.86f, 0.48f, 0.95f));
-                            fillRect(_services, {panelX, curY}, {panelW, sh}, glm::vec4(0.04f, 0.16f, 0.10f, 0.88f));
+                            fillRect(_services, {panelX - 1.5f, curY - 1.5f}, {panelW + 3.0f, sh + 3.0f}, pal.sanctuaryBorder);
+                            fillRect(_services, {panelX, curY}, {panelW, sh}, pal.sanctuaryBg);
                             font.render(sBadge, glm::vec3(panelX + panelW * 0.5f, curY + sh * 0.5f, 0.0f),
-                                        glm::vec4(0.42f, 1.0f, 0.62f, 1.0f), TextGravity::CenterCenter, scale * 0.88f);
+                                        pal.sanctuaryText, TextGravity::CenterCenter, scale * 0.88f);
                             curY += sh + 6.0f * scale;
                         }
 
@@ -778,19 +781,19 @@ void HUD::renderMmoHudOverlays() {
                             float oh = 10.0f * scale +
                                        static_cast<float>(titleLines.size()) * titleLineH +
                                        (detailLines.empty() ? 0.0f : (3.0f * scale + static_cast<float>(detailLines.size()) * detailLineH));
-                            fillRect(_services, {panelX - 1.5f, curY - 1.5f}, {panelW + 3.0f, oh + 3.0f}, glm::vec4(0.25f, 0.64f, 0.96f, 0.88f));
-                            fillRect(_services, {panelX, curY}, {panelW, oh}, glm::vec4(0.04f, 0.07f, 0.14f, 0.86f));
+                            fillRect(_services, {panelX - 1.5f, curY - 1.5f}, {panelW + 3.0f, oh + 3.0f}, pal.objectiveBorder);
+                            fillRect(_services, {panelX, curY}, {panelW, oh}, pal.objectiveBg);
                             float lineY = curY + 6.0f * scale + titleLineH * 0.5f;
                             for (const auto &ln : titleLines) {
                                 font.render(ln, glm::vec3(panelX + pad, lineY, 0.0f),
-                                            glm::vec4(1.0f, 0.84f, 0.32f, 1.0f), TextGravity::RightCenter, titleScale);
+                                            pal.objectiveTitle, TextGravity::RightCenter, titleScale);
                                 lineY += titleLineH;
                             }
                             if (!detailLines.empty()) {
                                 lineY += 2.0f * scale;
                                 for (const auto &ln : detailLines) {
                                     font.render(ln, glm::vec3(panelX + pad, lineY, 0.0f),
-                                                glm::vec4(0.90f, 0.95f, 1.0f, 1.0f), TextGravity::RightCenter, detailScale);
+                                                pal.objectiveDetail, TextGravity::RightCenter, detailScale);
                                     lineY += detailLineH;
                                 }
                             }
@@ -826,6 +829,7 @@ void HUD::renderQuickWheel() {
     }
     auto &font = *_guestListFont;
     float scale = std::clamp(std::min(options.width / 800.0f, options.height / 600.0f) * options.guiScale * options.guiTextScale, 0.85f, 3.0f);
+    const auto pal = coopHudPalette(isTSL());
 
     _services.graphics.uniforms.setGlobals([&options](auto &globals) {
         globals.reset();
@@ -857,8 +861,8 @@ void HUD::renderQuickWheel() {
                             float hubX = center.x - hubW * 0.5f;
                             float hubY = center.y - hubH * 0.5f;
                             fillRect(_services, {hubX - 2.0f, hubY - 2.0f}, {hubW + 4.0f, hubH + 4.0f},
-                                     glm::vec4(0.32f, 0.72f, 0.96f, 0.92f));
-                            fillRect(_services, {hubX, hubY}, {hubW, hubH}, glm::vec4(0.04f, 0.06f, 0.11f, 0.92f));
+                                     pal.wheelHubBorder);
+                            fillRect(_services, {hubX, hubY}, {hubW, hubH}, pal.wheelHubBg);
                             std::string hubTitle = "QUICK WHEEL";
                             std::string hubSub = "Hover or Wheel | Esc cancel";
                             if (selected >= 0 && selected < static_cast<int>(kQuickWheelSlots)) {
@@ -878,7 +882,7 @@ void HUD::renderQuickWheel() {
                             font.render(hubTitle, glm::vec3(center.x, center.y - 10.0f * scale, 0.0f),
                                         glm::vec4(0.96f, 0.98f, 1.0f, 1.0f), TextGravity::CenterCenter, scale * 0.80f);
                             font.render(hubSub, glm::vec3(center.x, center.y + 12.0f * scale, 0.0f),
-                                        glm::vec4(0.66f, 0.86f, 1.0f, 1.0f), TextGravity::CenterCenter, scale * 0.70f);
+                                        pal.wheelHubSub, TextGravity::CenterCenter, scale * 0.70f);
 
                             constexpr float kTwoPi = 6.28318530718f;
                             for (size_t i = 0; i < kQuickWheelSlots; ++i) {
@@ -902,16 +906,16 @@ void HUD::renderQuickWheel() {
                                     rim = glm::vec4(0.58f, 0.26f, 0.26f, 0.82f);
                                 }
                                 if (isSel) {
-                                    rim = glm::vec4(1.0f, 0.88f, 0.34f, 1.0f);
+                                    rim = pal.wheelCardRimSelected;
                                 }
                                 float borderW = isSel ? 3.0f : 1.5f;
-                                glm::vec4 bg = isSel ? glm::vec4(0.11f, 0.16f, 0.26f, 0.96f) : glm::vec4(0.05f, 0.07f, 0.12f, 0.90f);
+                                glm::vec4 bg = isSel ? pal.wheelCardBgSelected : pal.wheelCardBg;
                                 fillRect(_services, {cx - borderW, cy - borderW}, {cardW + 2.0f * borderW, cardH + 2.0f * borderW}, rim);
                                 fillRect(_services, {cx, cy}, {cardW, cardH}, bg);
 
                                 std::string numStr = std::to_string(i + 1);
                                 font.render(numStr, glm::vec3(cx + 8.0f * scale, cy + 10.0f * scale, 0.0f),
-                                            glm::vec4(0.75f, 0.82f, 0.92f, 1.0f), TextGravity::CenterCenter, scale * 0.70f);
+                                            pal.wheelCardNum, TextGravity::CenterCenter, scale * 0.70f);
 
                                 if (slot.spell) {
                                     ContextAction iconAction(slot.item, slot.spell);
@@ -964,6 +968,7 @@ void HUD::renderCoopReconnectOverlay() {
     }
     auto &font = *_guestListFont;
     float scale = std::clamp(std::min(options.width / 800.0f, options.height / 600.0f) * options.guiScale * options.guiTextScale, 0.85f, 3.0f);
+    const auto pal = coopHudPalette(isTSL());
 
     bool updating = coop->isServerRestarting();
     std::string title = updating
@@ -995,14 +1000,14 @@ void HUD::renderCoopReconnectOverlay() {
             _services.graphics.context.withDepthMask(false, [&]() {
                 _services.graphics.context.withFaceCullMode(FaceCullMode::None, [&]() {
                     _services.graphics.context.withBlendMode(BlendMode::Normal, [&]() {
-                        glm::vec4 border = updating ? glm::vec4(0.95f, 0.72f, 0.22f, 0.98f) : glm::vec4(0.25f, 0.80f, 1.0f, 0.98f);
+                        glm::vec4 border = updating ? glm::vec4(0.95f, 0.72f, 0.22f, 0.98f) : pal.reconnectBorder;
                         float borderPx = std::max(2.0f, 2.0f * scale);
                         fillRect(_services, {boxX - borderPx, boxY - borderPx}, {boxW + 2.0f * borderPx, boxH + 2.0f * borderPx}, border);
-                        fillRect(_services, {boxX, boxY}, {boxW, boxH}, glm::vec4(0.05f, 0.07f, 0.12f, 0.94f));
+                        fillRect(_services, {boxX, boxY}, {boxW, boxH}, pal.reconnectBg);
                         fillRect(_services, {boxX, boxY}, {boxW, 4.0f * scale}, border);
 
                         font.render(title, glm::vec3(boxX + boxW * 0.5f, boxY + 23.0f * scale, 0.0f),
-                                    updating ? glm::vec4(1.0f, 0.84f, 0.36f, 1.0f) : glm::vec4(0.55f, 0.92f, 1.0f, 1.0f),
+                                    updating ? glm::vec4(1.0f, 0.84f, 0.36f, 1.0f) : pal.reconnectTitle,
                                     TextGravity::CenterCenter, scale * 1.05f);
                         font.render(detail, glm::vec3(boxX + boxW * 0.5f, boxY + 47.0f * scale, 0.0f),
                                     glm::vec4(0.92f, 0.95f, 1.0f, 1.0f),

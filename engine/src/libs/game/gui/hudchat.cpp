@@ -3,6 +3,7 @@
 // AAA-style HoloCom MMO chat box and 3D world ping markers (hudchat.cpp).
 
 #include "reone/game/gui/hud.h"
+#include "reone/game/gui/cooppalette.h"
 
 #include "reone/game/coopsession.h"
 #include "reone/game/game.h"
@@ -546,19 +547,20 @@ void HUD::renderCoopChat() {
                         }
 
                         const auto &log = coop->chatLog();
+                        const auto pal = coopHudPalette(isTSL());
                         if (_chatUi.hidden) {
                             size_t unread = log.unreadWhileHidden();
                             const auto &r = _chatUi.restorePillRect;
                             glm::vec4 border = unread > 0
                                 ? glm::vec4(1.0f, 0.82f, 0.34f, 0.94f)
-                                : glm::vec4(0.24f, 0.72f, 0.92f, 0.65f);
-                            drawRect(_services, {r.x, r.y}, {r.w, r.h}, glm::vec4(0.04f, 0.06f, 0.11f, unread > 0 ? 0.88f : 0.62f));
+                                : glm::vec4(pal.restoreBorderIdle, 0.65f);
+                            drawRect(_services, {r.x, r.y}, {r.w, r.h}, glm::vec4(pal.restoreBg, unread > 0 ? 0.88f : 0.62f));
                             drawBorder(_services, {r.x, r.y}, {r.w, r.h}, std::max(1.2f, 1.2f * scale), border);
                             std::string label = unread > 0
                                 ? ("[HoloChat (" + std::to_string(unread) + ") ^]")
                                 : std::string("[HoloChat ^]");
                             font.render(label, glm::vec3(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 0.0f),
-                                        unread > 0 ? glm::vec4(1.0f, 0.92f, 0.62f, 0.98f) : glm::vec4(0.70f, 0.88f, 0.98f, 0.90f),
+                                        unread > 0 ? glm::vec4(1.0f, 0.92f, 0.62f, 0.98f) : glm::vec4(pal.restoreTextIdle, 0.90f),
                                         TextGravity::CenterCenter, _chatUi.headerScale);
                             return;
                         }
@@ -574,16 +576,16 @@ void HUD::renderCoopChat() {
                         // Outer obsidian HoloCom glass frame
                         const auto &panel = _chatUi.panelRect;
                         float borderPx = std::max(1.2f, 1.2f * scale);
-                        drawRect(_services, {panel.x, panel.y}, {panel.w, panel.h}, glm::vec4(0.035f, 0.055f, 0.105f, 0.84f * chromeAlpha));
+                        drawRect(_services, {panel.x, panel.y}, {panel.w, panel.h}, glm::vec4(pal.panelBg, 0.84f * chromeAlpha));
                         drawBorder(_services, {panel.x, panel.y}, {panel.w, panel.h}, borderPx,
                                    input.isOpen()
-                                       ? glm::vec4(0.32f, 0.88f, 1.0f, 0.95f)
-                                       : glm::vec4(0.20f, 0.66f, 0.88f, 0.72f * chromeAlpha));
+                                       ? glm::vec4(pal.panelBorderActive, 0.95f)
+                                       : glm::vec4(pal.panelBorder, 0.72f * chromeAlpha));
 
                         // Header bar backdrop + divider
                         const auto &hdr = _chatUi.headerRect;
-                        drawRect(_services, {hdr.x, hdr.y}, {hdr.w, hdr.h}, glm::vec4(0.06f, 0.10f, 0.17f, 0.90f * chromeAlpha));
-                        drawRect(_services, {hdr.x, hdr.y + hdr.h - borderPx}, {hdr.w, borderPx}, glm::vec4(0.20f, 0.64f, 0.86f, 0.60f * chromeAlpha));
+                        drawRect(_services, {hdr.x, hdr.y}, {hdr.w, hdr.h}, glm::vec4(pal.headerBg, 0.90f * chromeAlpha));
+                        drawRect(_services, {hdr.x, hdr.y + hdr.h - borderPx}, {hdr.w, borderPx}, glm::vec4(pal.headerDivider, 0.60f * chromeAlpha));
 
                         // 6 channel filter pills
                         for (size_t i = 0; i < _chatUi.filterPills.size(); ++i) {
@@ -593,14 +595,14 @@ void HUD::renderCoopChat() {
                             glm::vec3 rgb = badgeRgb(ch);
                             drawRect(_services, {pr.x, pr.y}, {pr.w, pr.h},
                                      on ? glm::vec4(rgb * 0.24f, 0.92f * chromeAlpha)
-                                        : glm::vec4(0.05f, 0.07f, 0.11f, 0.58f * chromeAlpha));
+                                        : glm::vec4(pal.pillOffBg, 0.58f * chromeAlpha));
                             drawRect(_services, {pr.x, pr.y + pr.h - 2.0f * borderPx}, {pr.w, 2.0f * borderPx},
                                      on ? glm::vec4(rgb, 0.96f * chromeAlpha)
                                         : glm::vec4(rgb * 0.4f, 0.35f * chromeAlpha));
                             std::string pillLbl = clipLeftToWidth(font, mmoChannelShortLabel(ch), _chatUi.headerScale, pr.w - 4.0f);
                             font.render(pillLbl, glm::vec3(pr.x + pr.w * 0.5f, pr.y + pr.h * 0.47f, 0.0f),
                                         on ? glm::vec4(0.95f, 0.98f, 1.0f, chromeAlpha)
-                                           : glm::vec4(0.55f, 0.62f, 0.70f, 0.70f * chromeAlpha),
+                                           : glm::vec4(pal.pillOffText, 0.70f * chromeAlpha),
                                         TextGravity::CenterCenter, _chatUi.headerScale);
                         }
 
@@ -609,17 +611,17 @@ void HUD::renderCoopChat() {
                         auto drawHdrBtn = [&](const ChatUiRect &r, const char *txt, bool highlighted, glm::vec3 accent) {
                             drawRect(_services, {r.x, r.y}, {r.w, r.h},
                                      highlighted ? glm::vec4(accent * 0.28f, 0.92f * chromeAlpha)
-                                                 : glm::vec4(0.07f, 0.10f, 0.16f, 0.75f * chromeAlpha));
+                                                 : glm::vec4(pal.hdrBtnBg, 0.75f * chromeAlpha));
                             drawBorder(_services, {r.x, r.y}, {r.w, r.h}, 1.0f,
                                        highlighted ? glm::vec4(accent, 0.92f * chromeAlpha)
-                                                   : glm::vec4(0.28f, 0.45f, 0.60f, 0.55f * chromeAlpha));
+                                                   : glm::vec4(pal.hdrBtnBorder, 0.55f * chromeAlpha));
                             font.render(txt, glm::vec3(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 0.0f),
                                         highlighted ? glm::vec4(1.0f, 0.97f, 0.85f, chromeAlpha)
-                                                    : glm::vec4(0.75f, 0.84f, 0.92f, 0.85f * chromeAlpha),
+                                                    : glm::vec4(pal.hdrBtnText, 0.85f * chromeAlpha),
                                         TextGravity::CenterCenter, _chatUi.headerScale);
                         };
-                        drawHdrBtn(_chatUi.allPillRect, "All", allOn, glm::vec3(0.35f, 0.86f, 1.0f));
-                        drawHdrBtn(_chatUi.pinBtnRect, "Pin", log.pinned(), glm::vec3(1.0f, 0.82f, 0.34f));
+                        drawHdrBtn(_chatUi.allPillRect, "All", allOn, pal.hdrAllAccent);
+                        drawHdrBtn(_chatUi.pinBtnRect, "Pin", log.pinned(), pal.hdrPinAccent);
                         drawHdrBtn(_chatUi.hideBtnRect, "-", false, glm::vec3(0.85f, 0.45f, 0.45f));
 
                         // Scrollable wrapped message feed
@@ -665,19 +667,19 @@ void HUD::renderCoopChat() {
                         if (totalFiltered > kFeedVisibleRows || log.offset() > 0) {
                             float trackX = feed.x + feed.w - scrollTrackW;
                             drawRect(_services, {trackX, feed.y + 2.0f}, {scrollTrackW, feed.h - 4.0f},
-                                     glm::vec4(0.08f, 0.14f, 0.22f, 0.55f * chromeAlpha));
+                                     glm::vec4(pal.scrollTrack, 0.55f * chromeAlpha));
                             float ratio = std::clamp(static_cast<float>(kFeedVisibleRows) / static_cast<float>(std::max<size_t>(1, totalFiltered)), 0.14f, 1.0f);
                             float thumbH = (feed.h - 4.0f) * ratio;
                             float maxOff = static_cast<float>(std::max<size_t>(1, totalFiltered > kFeedVisibleRows ? totalFiltered - kFeedVisibleRows : 1));
                             float fracFromBottom = std::clamp(static_cast<float>(log.offset()) / maxOff, 0.0f, 1.0f);
                             float thumbY = (feed.y + feed.h - 2.0f - thumbH) - fracFromBottom * ((feed.h - 4.0f) - thumbH);
                             drawRect(_services, {trackX, thumbY}, {scrollTrackW, thumbH},
-                                     glm::vec4(0.32f, 0.84f, 1.0f, 0.85f * chromeAlpha));
+                                     glm::vec4(pal.scrollThumb, 0.85f * chromeAlpha));
                         }
                         if (log.offset() > 0) {
                             const auto &nr = _chatUi.scrollNewRect;
-                            drawRect(_services, {nr.x, nr.y}, {nr.w, nr.h}, glm::vec4(0.10f, 0.28f, 0.42f, 0.92f));
-                            drawBorder(_services, {nr.x, nr.y}, {nr.w, nr.h}, 1.0f, glm::vec4(0.34f, 0.88f, 1.0f, 0.95f));
+                            drawRect(_services, {nr.x, nr.y}, {nr.w, nr.h}, glm::vec4(pal.scrollNewBg, 0.92f));
+                            drawBorder(_services, {nr.x, nr.y}, {nr.w, nr.h}, 1.0f, glm::vec4(pal.scrollNewBorder, 0.95f));
                             font.render("v New", glm::vec3(nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f, 0.0f),
                                         glm::vec4(0.95f, 0.98f, 1.0f, 1.0f), TextGravity::CenterCenter, _chatUi.headerScale);
                         }
@@ -693,11 +695,11 @@ void HUD::renderCoopChat() {
 
                         const auto &box = _chatUi.inputBoxRect;
                         drawRect(_services, {box.x, box.y}, {box.w, box.h},
-                                 glm::vec4(0.02f, 0.035f, 0.07f, input.isOpen() ? 0.94f : 0.72f * chromeAlpha));
+                                 glm::vec4(pal.inputBg, input.isOpen() ? 0.94f : 0.72f * chromeAlpha));
                         drawBorder(_services, {box.x, box.y}, {box.w, box.h}, borderPx,
                                    input.isOpen()
                                        ? glm::vec4(sendRgb, 0.98f)
-                                       : glm::vec4(0.24f, 0.48f, 0.66f, 0.62f * chromeAlpha));
+                                       : glm::vec4(pal.inputBorderIdle, 0.62f * chromeAlpha));
 
                         float textX = box.x + 7.0f * scale;
                         float textBaseY = box.y + box.h * 0.5f;
@@ -706,7 +708,7 @@ void HUD::renderCoopChat() {
                             if (input.text().empty()) {
                                 std::string hint = clipLeftToWidth(font, "Type message or /g /pl /l /p /clear /hide", _chatUi.bodyScale, textAvail);
                                 font.render(hint, glm::vec3(textX, textBaseY, 0.0f),
-                                            glm::vec4(0.55f, 0.65f, 0.76f, 0.72f), TextGravity::RightCenter, _chatUi.bodyScale);
+                                            glm::vec4(pal.inputHintOpen, 0.72f), TextGravity::RightCenter, _chatUi.bodyScale);
                             }
                             size_t curPos = std::min(input.cursor(), input.text().size());
                             std::string before = input.text().substr(0, curPos);
@@ -732,12 +734,12 @@ void HUD::renderCoopChat() {
                                 float caretX = std::min(box.x + box.w - 5.0f * scale, textX + font.measure(visibleBefore, _chatUi.bodyScale));
                                 float caretH = std::max(10.0f, lineHeight * 0.72f);
                                 drawRect(_services, {caretX, textBaseY - caretH * 0.5f}, {std::max(1.5f, 1.6f * scale), caretH},
-                                         glm::vec4(0.45f, 0.94f, 1.0f, 0.96f));
+                                         glm::vec4(pal.caret, 0.96f));
                             }
                         } else {
                             std::string hint = clipLeftToWidth(font, "Enter or / to type  (Tab channel, Ctrl+H hide)", _chatUi.bodyScale, textAvail);
                             font.render(hint, glm::vec3(textX, textBaseY, 0.0f),
-                                        glm::vec4(0.62f, 0.72f, 0.82f, 0.62f * chromeAlpha), TextGravity::RightCenter, _chatUi.bodyScale);
+                                        glm::vec4(pal.inputHintIdle, 0.62f * chromeAlpha), TextGravity::RightCenter, _chatUi.bodyScale);
                         }
                     });
                 });

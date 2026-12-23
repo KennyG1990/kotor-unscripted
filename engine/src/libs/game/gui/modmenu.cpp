@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "reone/game/game.h"
+#include "reone/gui/control.h"
 #include "reone/gui/control/button.h"
 #include "reone/gui/control/label.h"
 #include "reone/gui/control/listbox.h"
@@ -63,6 +64,16 @@ void ModMenuScreen::onGUILoaded() {
         if (auto proto = _controls.LB_DESC->protoItemOrNull()) {
             proto->setTextPaddingLeft(8);
         }
+        if (isTSL()) {
+            _controls.LB_DESC->setTintBorderFill(true);
+        }
+    }
+    if (isTSL()) {
+        fillK2SectionStrip(findControl<Control>("LBL_BAR1"), findControl<Control>("LBL_BAR2"));
+        for (auto &button : _controls.buttons) {
+            enableK2ButtonBodyFill(button);
+        }
+        enableK2ButtonBodyFill(_controls.BTN_BACK);
     }
 }
 

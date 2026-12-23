@@ -180,6 +180,9 @@ void SaveLoad::onGUILoaded() {
     _saveNameGUI = _presentation.guis.get(guiResRef("savename"), [this](IGUI &gui) {
         gui.setResolution(isTSL() ? 800 : 640, isTSL() ? 600 : 480);
         gui.setScaling(GUI::ScalingMode::Center);
+        if (isTSL()) {
+            gui.setTintBorderFills(true);
+        }
     });
     if (_saveNameGUI) {
         _saveNameControls.BTN_CANCEL = std::static_pointer_cast<Button>(_saveNameGUI->findControl("BTN_CANCEL"));
@@ -189,6 +192,10 @@ void SaveLoad::onGUILoaded() {
         _saveNameControls.LBL_TITLE->setTextMessage(_services.resource.strings.getText(kStrRefSaveGame));
         _saveNameControls.BTN_CANCEL->setOnClick([this]() { hideSaveName(); });
         _saveNameControls.BTN_OK->setOnClick([this]() { confirmSaveName(); });
+        if (isTSL()) {
+            enableK2ButtonBodyFill(_saveNameControls.BTN_OK);
+            enableK2ButtonBodyFill(_saveNameControls.BTN_CANCEL);
+        }
     }
     _confirmation = std::make_unique<ConfirmPopup>(_game, _services);
     _confirmation->init();

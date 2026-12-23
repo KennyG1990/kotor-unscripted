@@ -155,7 +155,7 @@ void ComputerGUI::configureReplies() {
 }
 
 void ComputerGUI::hideK1StaticBands() {
-    if (_game.isTSL()) {
+    if (isTSL()) {
         return;
     }
 

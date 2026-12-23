@@ -63,8 +63,10 @@ enum class PresentationFamily {
     Menu,
     /// The HUD and the screens it opens directly: presented per the HUD profile.
     Hud,
-    /// Screens whose layout is bound to the running game's content, such as
-    /// conversations, the galaxy map and Pazaak: always the running game.
+    /** Screens whose controls depend on content tables from the running game
+     * (currently `GalaxyMap` via `planetary.2da`): always use the running
+     * game's GUI set and presentation. Conversations, computer terminals, and
+     * Pazaak follow the HUD/Menu presentation profile. */
     Game
 };
 

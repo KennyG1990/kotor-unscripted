@@ -23,6 +23,14 @@
 #include "../fixtures/engine.h"
 #include "reone/game/game.h"
 #include "reone/game/gui.h"
+#include "reone/game/gui/computer.h"
+#include "reone/game/gui/computercam.h"
+#include "reone/game/gui/coopmenu.h"
+#include "reone/game/gui/cooppalette.h"
+#include "reone/game/gui/dialog.h"
+#include "reone/game/gui/galaxymap.h"
+#include "reone/game/gui/modmenu.h"
+#include "reone/game/gui/pazaak.h"
 #include "reone/game/menutheme.h"
 #include "reone/gui/gui.h"
 
@@ -44,6 +52,14 @@ public:
         GameGUI(game, services, family) {}
     bool presentsTSL() const { return isTSL(); }
     bool k2LayoutInK1() const { return isK2LayoutInK1(); }
+};
+
+template <typename T>
+class GuiPresentationProbe : public T {
+public:
+    using T::T;
+    bool presentsTSL() const { return this->isTSL(); }
+    const std::string &resRef() const { return this->_resRef; }
 };
 
 } // namespace reone::game
@@ -259,4 +275,113 @@ TEST(P1K2MenusLineup, a_show_never_mixes_party_members_and_villains) {
     ASSERT_EQ(2u, parsed.size());
     EXPECT_EQ(MenuLineupGroup::Villain, parsed[0].group);
     EXPECT_EQ(MenuLineupGroup::Party, parsed[1].group);
+}
+
+TEST(P1K2MenusProfile, dialog_computer_pazaak_and_server_menus_follow_k2_presentation) {
+    TestEngine &engine = testEngine();
+    MenuSession session(engine, GameID::KotOR, HudProfile::K2, true);
+    ModMenuModel modMenuModel;
+
+    GuiPresentationProbe<ModMenuScreen> modMenu(session.game, session.services, modMenuModel);
+    GuiPresentationProbe<CoopMenu> coopMenu(session.game, session.services, CoopMenu::Place::InGame);
+    GuiPresentationProbe<DialogGUI> dialog(session.game, session.services);
+    GuiPresentationProbe<ComputerGUI> computer(session.game, session.services);
+    GuiPresentationProbe<ComputerCamGUI> computerCam(session.game, session.services, []() {});
+    GuiPresentationProbe<PazaakWagerGUI> pazaakWager(session.game, session.services);
+    GuiPresentationProbe<PazaakSetupGUI> pazaakSetup(session.game, session.services);
+    GuiPresentationProbe<PazaakBoardGUI> pazaakBoard(session.game, session.services);
+    GuiPresentationProbe<GalaxyMap> galaxyMap(session.game, session.services);
+
+    EXPECT_TRUE(modMenu.presentsTSL());
+    EXPECT_EQ("optionsmain_p", modMenu.resRef());
+    EXPECT_TRUE(coopMenu.presentsTSL());
+    EXPECT_EQ("optionsmain_p", coopMenu.resRef());
+    EXPECT_TRUE(dialog.presentsTSL());
+    EXPECT_EQ("dialog_p", dialog.resRef());
+    EXPECT_TRUE(computer.presentsTSL());
+    EXPECT_EQ("computer_p", computer.resRef());
+    EXPECT_TRUE(computerCam.presentsTSL());
+    EXPECT_EQ("computercam_p", computerCam.resRef());
+    EXPECT_TRUE(pazaakWager.presentsTSL());
+    EXPECT_EQ("pazaakwager_p", pazaakWager.resRef());
+    EXPECT_TRUE(pazaakSetup.presentsTSL());
+    EXPECT_EQ("pazaaksetup_p", pazaakSetup.resRef());
+    EXPECT_TRUE(pazaakBoard.presentsTSL());
+    EXPECT_EQ("pazaakgame_p", pazaakBoard.resRef());
+
+    // GalaxyMap depends on running-game planetary.2da control tags and stays game-bound.
+    EXPECT_FALSE(galaxyMap.presentsTSL());
+    EXPECT_EQ("galaxymap", galaxyMap.resRef());
+    EXPECT_FALSE(session.game.isTSL());
+}
+
+TEST(P1K2MenusProfile, converted_screens_fall_back_to_k1_without_k2_set_or_hud_k2) {
+    TestEngine &engine = testEngine();
+    for (auto [hud, withSet] : {std::pair {HudProfile::K1, true}, {HudProfile::K2, false}}) {
+        MenuSession session(engine, GameID::KotOR, hud, withSet);
+        ModMenuModel modMenuModel;
+
+        GuiPresentationProbe<ModMenuScreen> modMenu(session.game, session.services, modMenuModel);
+        GuiPresentationProbe<CoopMenu> coopMenu(session.game, session.services, CoopMenu::Place::MainMenu);
+        GuiPresentationProbe<DialogGUI> dialog(session.game, session.services);
+        GuiPresentationProbe<ComputerGUI> computer(session.game, session.services);
+        GuiPresentationProbe<ComputerCamGUI> computerCam(session.game, session.services, []() {});
+        GuiPresentationProbe<PazaakWagerGUI> pazaakWager(session.game, session.services);
+        GuiPresentationProbe<PazaakSetupGUI> pazaakSetup(session.game, session.services);
+        GuiPresentationProbe<PazaakBoardGUI> pazaakBoard(session.game, session.services);
+        GuiPresentationProbe<GalaxyMap> galaxyMap(session.game, session.services);
+
+        EXPECT_FALSE(modMenu.presentsTSL());
+        EXPECT_EQ("optionsmain", modMenu.resRef());
+        EXPECT_FALSE(coopMenu.presentsTSL());
+        EXPECT_EQ("optionsmain", coopMenu.resRef());
+        EXPECT_FALSE(dialog.presentsTSL());
+        EXPECT_EQ("dialog", dialog.resRef());
+        EXPECT_FALSE(computer.presentsTSL());
+        EXPECT_EQ("computer", computer.resRef());
+        EXPECT_FALSE(computerCam.presentsTSL());
+        EXPECT_EQ("computercamera", computerCam.resRef());
+        EXPECT_FALSE(pazaakWager.presentsTSL());
+        EXPECT_EQ("pazaakwager", pazaakWager.resRef());
+        EXPECT_FALSE(pazaakSetup.presentsTSL());
+        EXPECT_EQ("pazaaksetup", pazaakSetup.resRef());
+        EXPECT_FALSE(pazaakBoard.presentsTSL());
+        EXPECT_EQ("pazaakgame", pazaakBoard.resRef());
+        EXPECT_FALSE(galaxyMap.presentsTSL());
+        EXPECT_EQ("galaxymap", galaxyMap.resRef());
+    }
+
+    MenuSession tsl(engine, GameID::TSL, HudProfile::Default, false);
+    GuiPresentationProbe<GalaxyMap> tslGalaxy(tsl.game, tsl.services);
+    GuiPresentationProbe<DialogGUI> tslDialog(tsl.game, tsl.services);
+    EXPECT_TRUE(tslGalaxy.presentsTSL());
+    EXPECT_EQ("galaxymap_p", tslGalaxy.resRef());
+    EXPECT_TRUE(tslDialog.presentsTSL());
+    EXPECT_EQ("dialog_p", tslDialog.resRef());
+}
+
+TEST(P1K2MenusProfile, coop_hud_palette_matches_k1_and_k2_themes) {
+    const auto k1 = coopHudPalette(false);
+    const auto k2 = coopHudPalette(true);
+
+    EXPECT_EQ(glm::vec3(0.035f, 0.055f, 0.105f), k1.panelBg);
+    EXPECT_EQ(glm::vec3(0.20f, 0.66f, 0.88f), k1.panelBorder);
+    EXPECT_EQ(glm::vec4(0.25f, 0.64f, 0.96f, 0.88f), k1.objectiveBorder);
+    EXPECT_EQ(glm::vec4(0.32f, 0.72f, 0.96f, 0.92f), k1.wheelHubBorder);
+
+    EXPECT_EQ(kTSLGUIColorBase, k2.panelBorder);
+    EXPECT_EQ(kTSLGUIColorBase, k2.hdrAllAccent);
+    EXPECT_EQ(kTSLGUIColorHilight, k2.hdrPinAccent);
+    EXPECT_GT(k2.panelBorder.g, k2.panelBorder.b);
+    EXPECT_GT(k2.panelBg.g, k2.panelBg.b);
+    EXPECT_GT(k2.objectiveBorder.g, k2.objectiveBorder.b);
+    EXPECT_GT(k2.wheelHubBorder.g, k2.wheelHubBorder.b);
+    EXPECT_GT(k2.reconnectBorder.g, k2.reconnectBorder.b);
+
+    EXPECT_NE(k1.panelBg, k2.panelBg);
+    EXPECT_NE(k1.sanctuaryBorder, k2.sanctuaryBorder);
+    EXPECT_NE(k1.objectiveBg, k2.objectiveBg);
+    EXPECT_NE(k1.bossWardBorder, k2.bossWardBorder);
+    EXPECT_NE(k1.wheelHubBg, k2.wheelHubBg);
+    EXPECT_NE(k1.reconnectBorder, k2.reconnectBorder);
 }

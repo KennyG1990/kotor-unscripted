@@ -899,7 +899,7 @@ void OptionsPanel::installScroll(OptionsScroll scroll) {
         _scrollTrack = upper;
         _scrollThumb = make("SCROLL_THUMB", track);
         _scrollThumb->setSelectable(false);
-        _scrollThumb->setBorderColor(glm::vec3(0.25f, 0.85f, 1.0f));
+        _scrollThumb->setBorderColor(isTSL() ? _baseColor : glm::vec3(0.25f, 0.85f, 1.0f));
     }
     applyScroll();
 }
