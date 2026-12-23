@@ -503,6 +503,24 @@ int techPointPoolMax(int characterLevel, int intModifier, bool isTechSpecialist)
 int gadgetKoltoMaxHeals(int intModifier);
 float gadgetJumpJetDashMeters(int intModifier, int extraPowerLevels);
 
+/**
+ * RACE-5: SW5e Species Gameplay Trait pool IDs and timing/range constants.
+ */
+constexpr char kSpeciesSecondHeartPoolId[] = "species_second_heart";
+constexpr char kSpeciesHitDicePoolId[] = "species_hit_dice";
+constexpr char kSpeciesSavingFacePoolId[] = "species_saving_face";
+constexpr char kSpeciesDefiantPoolId[] = "species_defiant";
+constexpr char kSpeciesInkCloudPoolId[] = "species_ink_cloud";
+constexpr char kSpeciesFearsomeRoarPoolId[] = "species_fearsome_roar";
+
+constexpr float kSpeciesRangeMeters = 9.0f;
+constexpr float kSpeciesInkCloudRangeMeters = 3.0f;
+constexpr float kSpeciesInkCloudDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kSpeciesFearsomeRoarDurationSeconds = kUntilEndOfNextTurnSeconds; // 6.0f
+constexpr float kSpeciesBoostSpeedDurationSeconds = kRoundSeconds;              // 3.0f
+constexpr int kSpeciesMaxHitDice = 20;
+constexpr int kSpeciesSavingFaceCap = 5;
+
 } // namespace sw5e
 
 } // namespace game

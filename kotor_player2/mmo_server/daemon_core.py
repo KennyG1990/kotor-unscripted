@@ -565,6 +565,25 @@ class DaemonCoreMixin:
             self._synced_alignment_boons = want
         return self._synced_alignment_boons
 
+    def _sync_species_traits_config(self):
+        want = bool(getattr(self.config, 'species_traits', False))
+        prev = getattr(self, '_synced_species_traits', None)
+        if prev is None and not want:
+            self._synced_species_traits = False
+            return False
+        if prev is want:
+            return want
+        try:
+            res = self._sandbox_op('species_traits', 1 if want else 0)
+        except RuntimeError as err:
+            msg = str(err).lower()
+            if 'unknown' in msg or 'usage:' in msg or 'unsupported' in msg:
+                self._synced_species_traits = want
+            return getattr(self, '_synced_species_traits', None)
+        if not isinstance(res, dict) or res.get('ok', True):
+            self._synced_species_traits = want
+        return self._synced_species_traits
+
     def _process_tick(self, poll, collisions, *, incomplete):
         now = time.monotonic()
         raw = poll.net
@@ -598,6 +617,7 @@ class DaemonCoreMixin:
             self._last_container_scan_at = now
 
         self._sync_alignment_boons_config()
+        self._sync_species_traits_config()
         self._provision_new_guests(clients_pre)
         has_blocked_gw = bool(
             getattr(self, '_stale_gateway_vault_sessions', None)

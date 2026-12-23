@@ -34,19 +34,23 @@
 #include "reone/game/d20/empower.h"
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/sw5erules.h"
 #include "reone/game/effect/acincrease.h"
 #include "reone/game/effect/attackdecrease.h"
 #include "reone/game/effect/attackincrease.h"
+#include "reone/game/effect/blind.h"
 #include "reone/game/effect/damage.h"
 #include "reone/game/effect/damageforcepoints.h"
 #include "reone/game/effect/damageincrease.h"
 #include "reone/game/effect/frightened.h"
 #include "reone/game/effect/heal.h"
+#include "reone/game/effect/horrified.h"
 #include "reone/game/effect/knockdown.h"
 #include "reone/game/effect/linkeffects.h"
 #include "reone/game/effect/movementspeeddecrease.h"
+#include "reone/game/effect/movementspeedincrease.h"
 #include "reone/game/effect/savingthrowincrease.h"
 #include "reone/game/effect/temporaryhitpoints.h"
 #include "reone/game/effect/visual.h"
@@ -788,6 +792,18 @@ float customAbilityCastRange(int spellId, float spellRange) {
     if (spellId == kGadgetTargetLock) {
         return std::max(0.5f, sw5e::kGadgetTargetLockMaxRangeMeters - 0.5f);
     }
+    if (spellId == kSpeciesLeonineAgility) {
+        return 0.0f;
+    }
+    if (spellId == kSpeciesAggressive) {
+        return sw5e::kGadgetTargetLockMaxRangeMeters;
+    }
+    if (spellId == kSpeciesInkCloud) {
+        return std::max(0.5f, sw5e::kSpeciesInkCloudRangeMeters - 0.5f);
+    }
+    if (spellId == kSpeciesFearsomeRoar) {
+        return std::max(0.5f, sw5e::kSpeciesRangeMeters - 0.5f);
+    }
     return spellRange;
 }
 
@@ -960,6 +976,18 @@ int abilityFromName(const std::string &name) {
     if (key == "352" || key == "target_lock" || key == "gadget_target_lock") {
         return kGadgetTargetLock;
     }
+    if (key == "358" || key == "leonine_agility" || key == "sw_leonine_agility") {
+        return kSpeciesLeonineAgility;
+    }
+    if (key == "359" || key == "aggressive" || key == "sw_aggressive") {
+        return kSpeciesAggressive;
+    }
+    if (key == "360" || key == "ink_cloud" || key == "sw_ink_cloud") {
+        return kSpeciesInkCloud;
+    }
+    if (key == "361" || key == "fearsome_roar" || key == "sw_fearsome_roar") {
+        return kSpeciesFearsomeRoar;
+    }
     return 0;
 }
 
@@ -1055,6 +1083,14 @@ const char *abilityName(int spellId) {
         return "Kolto Dispenser";
     case kGadgetTargetLock:
         return "Target Lock";
+    case kSpeciesLeonineAgility:
+        return "Leonine Agility";
+    case kSpeciesAggressive:
+        return "Aggressive";
+    case kSpeciesInkCloud:
+        return "Ink Cloud";
+    case kSpeciesFearsomeRoar:
+        return "Fearsome Roar";
     default:
         return "Ability";
     }
@@ -1118,6 +1154,12 @@ float cooldownSeconds(int spellId) {
         return 12.0f;
     case kGadgetTargetLock:
         return 6.0f;
+    case kSpeciesAggressive:
+        return sw5e::kRoundSeconds;
+    case kSpeciesLeonineAgility:
+    case kSpeciesInkCloud:
+    case kSpeciesFearsomeRoar:
+        return 0.0f;
     default:
         return 0.0f;
     }
@@ -1284,6 +1326,27 @@ std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil
     return due;
 }
 
+std::vector<int> speciesAbilitiesDue(std::string_view speciesId) {
+    std::vector<int> due;
+    const auto *traits = speciesTraits(speciesId);
+    if (!traits) {
+        return due;
+    }
+    if (traits->hasLeonineAgility) {
+        due.push_back(kSpeciesLeonineAgility);
+    }
+    if (traits->hasAggressive) {
+        due.push_back(kSpeciesAggressive);
+    }
+    if (traits->hasInkCloud) {
+        due.push_back(kSpeciesInkCloud);
+    }
+    if (traits->hasFearsomeRoar) {
+        due.push_back(kSpeciesFearsomeRoar);
+    }
+    return due;
+}
+
 bool isBossLike(const Creature &creature) {
     if (creature.faction() == Faction::Player) {
         return false;
@@ -1324,7 +1387,20 @@ AbilityExecResult executeCustomAbility(
     if (!isCustomAbility(spellId) || caster.isDead()) {
         return {false, "unavailable"};
     }
-    if ((isForce2Spell(spellId) || isGadgetSpell(spellId)) && caster.isDebilitated()) {
+    if ((isForce2Spell(spellId) || isGadgetSpell(spellId) || isSpeciesAbility(spellId)) &&
+        caster.isDebilitated()) {
+        return {false, "unavailable"};
+    }
+    if (isGadgetSpell(spellId) && !cheat && caster.isTechImpairedSpecies()) {
+        game.floatingText().addMessage(caster, "Tech-Impaired");
+        return {false, "tech-impaired"};
+    }
+    if ((isForceAbility(spellId) || isAlignmentBoonAbility(spellId) || spellId == kDestinyChannelForce) &&
+        !cheat && caster.isForceInsensitiveSpecies()) {
+        game.floatingText().addMessage(caster, "Force-Insensitive");
+        return {false, "force-insensitive"};
+    }
+    if (isSpeciesAbility(spellId) && !game.speciesTraitsEnabled()) {
         return {false, "unavailable"};
     }
     if (!cheat && isForce2Spell(spellId) && !caster.attributes().hasSpell(spell.type)) {
@@ -3329,7 +3405,11 @@ AbilityExecResult executeCustomAbility(
                     static_cast<int>(sw5e::SaveKind::Reflex),
                     saveDc,
                     SavingThrowType::None,
-                    &caster);
+                    &caster,
+                    CcCategory::None,
+                    false,
+                    0,
+                    spellId);
                 const bool evasion = k2feats::hasEvasion([&](FeatType f) { return foe->hasEffectiveFeat(f); });
                 const int finalDmg = k2feats::reflexAdjustedDamage(rawDmg, saved, evasion);
                 if (finalDmg > 0) {
@@ -3414,6 +3494,275 @@ AbilityExecResult executeCustomAbility(
             tgtCreature.get(),
             caster.name() + " locks Target Lock on " + tgtCreature->name() +
                 " (+1d6 weapon dmg, -" + std::to_string(tpCost) + " TP)");
+        return {true, "ok"};
+    }
+
+    case kSpeciesLeonineAgility: {
+        const auto *traits = caster.activeSpeciesTraits();
+        if (!traits || !traits->hasLeonineAgility) {
+            return {false, "unavailable"};
+        }
+        if (!cheat && !caster.leonineAgilityReady()) {
+            game.floatingText().addMessage(caster, "Stand Still 3s");
+            return {false, "leonine_not_ready"};
+        }
+        if (!cheat) {
+            caster.consumeLeonineAgility();
+        }
+        removeEffectsBySpellId(caster, kSpeciesLeonineAgility);
+        applyTaggedTempEffect(
+            caster,
+            casterPtr,
+            kSpeciesLeonineAgility,
+            std::make_shared<MovementSpeedIncreaseEffect>(200),
+            sw5e::kSpeciesBoostSpeedDurationSeconds);
+        addCombatFlashRing(
+            game,
+            "race5_leonine_" + std::to_string(caster.id()),
+            caster.position(),
+            1.4f,
+            glm::vec3(1.0f, 0.78f, 0.20f),
+            0.45f);
+        game.floatingText().addMessage(caster, "LEONINE AGILITY!");
+        emitHostLog(
+            game,
+            &caster,
+            nullptr,
+            caster.name() + " surges with Leonine Agility (2x speed 3 s)");
+        return {true, "ok"};
+    }
+
+    case kSpeciesAggressive: {
+        const auto *traits = caster.activeSpeciesTraits();
+        if (!traits || !traits->hasAggressive) {
+            return {false, "unavailable"};
+        }
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        if (!tgtCreature || tgtCreature->isDead() || tgtCreature->plotFlag() ||
+            !isEnemyBetween(game, caster, *tgtCreature)) {
+            tgtCreature.reset();
+            float bestDist = std::numeric_limits<float>::infinity();
+            for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+                auto cand = std::static_pointer_cast<Creature>(obj);
+                if (!cand || cand->isDead() || cand->plotFlag() ||
+                    !isEnemyBetween(game, caster, *cand)) {
+                    continue;
+                }
+                const float d = glm::distance(caster.position(), cand->position());
+                if (d <= sw5e::kGadgetTargetLockMaxRangeMeters && d < bestDist &&
+                    !closedDoorBlocksSegment(*area, caster.position(), cand->position())) {
+                    bestDist = d;
+                    tgtCreature = std::move(cand);
+                }
+            }
+        }
+        if (!tgtCreature) {
+            game.floatingText().addMessage(caster, "No Hostile Target");
+            return {false, "invalid_target"};
+        }
+        if (glm::distance(caster.position(), tgtCreature->position()) > sw5e::kGadgetTargetLockMaxRangeMeters) {
+            return {false, "out_of_range"};
+        }
+        if (closedDoorBlocksSegment(*area, caster.position(), tgtCreature->position())) {
+            return {false, "blocked_by_door"};
+        }
+        caster.face(*tgtCreature);
+        removeEffectsBySpellId(caster, kSpeciesAggressive);
+        applyTaggedTempEffect(
+            caster,
+            casterPtr,
+            kSpeciesAggressive,
+            std::make_shared<MovementSpeedIncreaseEffect>(200),
+            sw5e::kSpeciesBoostSpeedDurationSeconds);
+        caster.startAbilityCooldown(kSpeciesAggressive, cooldownSeconds(kSpeciesAggressive));
+        if (!caster.isSteadyAimRooted()) {
+            caster.addAction(game.newAction<AttackObjectAction>(tgtCreature));
+        }
+        addCombatFlashRing(
+            game,
+            "race5_aggressive_" + std::to_string(caster.id()),
+            caster.position(),
+            1.3f,
+            glm::vec3(0.95f, 0.35f, 0.15f),
+            0.40f);
+        game.floatingText().addMessage(caster, "AGGRESSIVE!");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " charges " + tgtCreature->name() + " aggressively (2x speed 3 s)");
+        return {true, "ok"};
+    }
+
+    case kSpeciesInkCloud: {
+        const auto *traits = caster.activeSpeciesTraits();
+        if (!traits || !traits->hasInkCloud) {
+            return {false, "unavailable"};
+        }
+        caster.syncSpeciesPools();
+        if (!cheat && !caster.spendCharge(sw5e::kSpeciesInkCloudPoolId, 1)) {
+            game.floatingText().addMessage(caster, "Requires Long Rest");
+            return {false, "no_charges"};
+        }
+        const float facing = caster.getFacing();
+        glm::vec2 forwardXY(-std::sin(facing), std::cos(facing));
+        if (target && target.get() != &caster) {
+            glm::vec2 delta(target->position().x - caster.position().x,
+                            target->position().y - caster.position().y);
+            const float len = glm::length(delta);
+            if (len > 0.01f) {
+                forwardXY = delta / len;
+            }
+        }
+        const int dc = sw5e::saveDC(
+            caster.attributes().getAggregateLevel(),
+            caster.getEffectiveAbilityModifier(Ability::Constitution));
+        std::vector<std::shared_ptr<Creature>> victims;
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto foe = std::static_pointer_cast<Creature>(obj);
+            if (!foe || foe->isDead() || foe->plotFlag() ||
+                !isEnemyBetween(game, caster, *foe)) {
+                continue;
+            }
+            const float dist = glm::distance(caster.position(), foe->position());
+            if (dist > sw5e::kSpeciesInkCloudRangeMeters) {
+                continue;
+            }
+            if (closedDoorBlocksSegment(*area, caster.position(), foe->position())) {
+                continue;
+            }
+            if (foe.get() != target.get() && dist > 0.05f) {
+                const glm::vec2 dir = glm::normalize(glm::vec2(
+                    foe->position().x - caster.position().x,
+                    foe->position().y - caster.position().y));
+                if (glm::dot(forwardXY, dir) < 0.5f) {
+                    continue; // outside 120-degree front cone (half-angle 60 deg)
+                }
+            }
+            victims.push_back(std::move(foe));
+        }
+        int blinded = 0;
+        for (const auto &foe : victims) {
+            if (foe->hasEffectImmunity(ImmunityType::Blindness, &caster)) {
+                addEffectImmunityFeedback(game, &caster, *foe, ImmunityType::Blindness);
+                continue;
+            }
+            if (!foe->rollSavingThrowVersus(
+                    static_cast<int>(sw5e::SaveKind::Fortitude),
+                    dc,
+                    SavingThrowType::None,
+                    &caster,
+                    CcCategory::None,
+                    false,
+                    0,
+                    spellId)) {
+                removeEffectsBySpellId(*foe, kSpeciesInkCloud);
+                applyTaggedTempEffect(
+                    *foe,
+                    casterPtr,
+                    kSpeciesInkCloud,
+                    std::make_shared<BlindEffect>(),
+                    sw5e::kSpeciesInkCloudDurationSeconds);
+                game.floatingText().addMessage(*foe, "BLINDED!");
+                ++blinded;
+            }
+        }
+        addCombatFlashRing(
+            game,
+            "race5_inkcloud_" + std::to_string(caster.id()),
+            caster.position() + glm::vec3(forwardXY.x * 1.5f, forwardXY.y * 1.5f, 0.0f),
+            sw5e::kSpeciesInkCloudRangeMeters,
+            glm::vec3(0.20f, 0.25f, 0.55f),
+            0.55f);
+        game.floatingText().addMessage(caster, "INK CLOUD!");
+        emitHostLog(
+            game,
+            &caster,
+            target.get(),
+            caster.name() + " sprays Ink Cloud (3 m cone, DC " + std::to_string(dc) +
+                ": " + std::to_string(blinded) + "/" + std::to_string(victims.size()) + " blinded 6 s)");
+        return {true, "ok"};
+    }
+
+    case kSpeciesFearsomeRoar: {
+        const auto *traits = caster.activeSpeciesTraits();
+        if (!traits || !traits->hasFearsomeRoar) {
+            return {false, "unavailable"};
+        }
+        caster.syncSpeciesPools();
+        if (!cheat && !caster.spendCharge(sw5e::kSpeciesFearsomeRoarPoolId, 1)) {
+            game.floatingText().addMessage(caster, "Requires Long Rest");
+            return {false, "no_charges"};
+        }
+        const int roarStat = std::max(
+            caster.getEffectiveAbilityModifier(Ability::Constitution),
+            caster.getEffectiveAbilityModifier(Ability::Charisma));
+        const int dc = sw5e::saveDC(caster.attributes().getAggregateLevel(), roarStat);
+        auto tgtCreature = target ? std::dynamic_pointer_cast<Creature>(target) : nullptr;
+        std::vector<std::shared_ptr<Creature>> victims;
+        const glm::vec3 center = (tgtCreature && tgtCreature.get() != &caster)
+                                     ? tgtCreature->position()
+                                     : caster.position();
+        const float radius = (tgtCreature && tgtCreature.get() != &caster) ? 3.5f : sw5e::kSpeciesRangeMeters;
+        for (const auto &obj : area->getObjectsByType(ObjectType::Creature)) {
+            auto foe = std::static_pointer_cast<Creature>(obj);
+            if (!foe || foe->isDead() || foe->plotFlag() ||
+                !isEnemyBetween(game, caster, *foe)) {
+                continue;
+            }
+            const bool isPrimary = (tgtCreature && foe.get() == tgtCreature.get());
+            if (!isPrimary && glm::distance(center, foe->position()) > radius) {
+                continue;
+            }
+            if (glm::distance(caster.position(), foe->position()) > sw5e::kSpeciesRangeMeters + 0.5f) {
+                continue;
+            }
+            if (closedDoorBlocksSegment(*area, caster.position(), foe->position())) {
+                continue;
+            }
+            victims.push_back(std::move(foe));
+        }
+        int feared = 0;
+        for (const auto &foe : victims) {
+            if (foe->hasEffectImmunity(ImmunityType::Fear, &caster) ||
+                foe->hasEffectImmunity(ImmunityType::MindSpells, &caster)) {
+                addEffectImmunityFeedback(game, &caster, *foe, ImmunityType::Fear);
+                continue;
+            }
+            if (!foe->rollSavingThrowVersus(
+                    static_cast<int>(sw5e::SaveKind::Will),
+                    dc,
+                    SavingThrowType::Fear,
+                    &caster,
+                    CcCategory::Fear,
+                    false,
+                    0,
+                    spellId)) {
+                removeEffectsBySpellId(*foe, kSpeciesFearsomeRoar);
+                applyTaggedTempEffect(
+                    *foe,
+                    casterPtr,
+                    kSpeciesFearsomeRoar,
+                    std::make_shared<HorrifiedEffect>(),
+                    sw5e::kSpeciesFearsomeRoarDurationSeconds);
+                game.floatingText().addMessage(*foe, "FRIGHTENED!");
+                ++feared;
+            }
+        }
+        addCombatFlashRing(
+            game,
+            "race5_roar_" + std::to_string(caster.id()),
+            center,
+            radius,
+            glm::vec3(0.85f, 0.20f, 0.20f),
+            0.55f);
+        game.floatingText().addMessage(caster, "FEARSOME ROAR!");
+        emitHostLog(
+            game,
+            &caster,
+            tgtCreature.get(),
+            caster.name() + " lets out a Fearsome Roar (DC " + std::to_string(dc) +
+                ": " + std::to_string(feared) + "/" + std::to_string(victims.size()) + " frightened 6 s)");
         return {true, "ok"};
     }
 

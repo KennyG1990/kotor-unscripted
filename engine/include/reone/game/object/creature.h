@@ -45,6 +45,7 @@
 #include "../d20/attributes.h"
 #include "../d20/empower.h"
 #include "../d20/itemattributes.h"
+#include "../d20/speciestraits.h"
 #include "../d20/sw5erules.h"
 #include "../d20/tacticalabilities.h"
 #include "../object.h"
@@ -1197,6 +1198,19 @@ public:
     void clearSpeciesLook();
     void refreshSpeciesAndDarkSideVisuals();
 
+    /** RACE-5: SW5e playable species gameplay traits (active only when `Game::speciesTraitsEnabled()`). */
+    const SpeciesTraitsSpec *activeSpeciesTraits() const;
+    bool isForceInsensitiveSpecies() const;
+    bool isTechImpairedSpecies() const;
+    void syncSpeciesTraitsState();
+    void syncSpeciesPools();
+    uint8_t speciesHumanSkillMask() const { return _speciesHumanSkillMask; }
+    void setSpeciesHumanSkillMask(uint8_t skillMask);
+    bool leonineAgilityReady() const { return _leonineReady; }
+    void consumeLeonineAgility();
+    bool surpriseAttackAvailable() const;
+    bool consumeSurpriseAttack() const;
+
     /** ORIGIN-1 / RACE-5: SW5e background & species skill proficiencies (non-stacking bitmasks over SkillType 0..7). */
     const std::string &originId() const { return _originId; }
     uint8_t originSkillMask() const { return _originSkillMask; }
@@ -1912,6 +1926,14 @@ private:
     KoltoDispenserZone _koltoDispenser;
     uint32_t _targetLockTargetId {0};
     float _targetLockSeconds {0.0f};
+    uint8_t _speciesHumanSkillMask {0};
+    bool _cheatDeathUsedThisLongRest {false};
+    bool _leonineGranted {false};
+    bool _leonineReady {false};
+    bool _leoninePosInit {false};
+    float _leonineStillSeconds {0.0f};
+    glm::vec3 _leonineLastPos {0.0f};
+    mutable bool _surpriseAttackUsedThisCombat {false};
 
     // END Animation
 

@@ -19,6 +19,7 @@
 
 #include "reone/resource/2da.h"
 
+#include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/effect/abilitydecrease.h"
 #include "reone/game/object.h"
@@ -118,7 +119,14 @@ void PoisonEffect::dose(Object &object, const EffectInstance &instance) {
         return;
     }
     if (_profile->hitPointDamage > 0) {
-        creature->damage(_profile->hitPointDamage, instance.boundCreator());
+        int dmg = _profile->hitPointDamage;
+        if (const auto *traits = creature->activeSpeciesTraits();
+            traits && traits->resistPoisonDamage) {
+            dmg /= 2;
+        }
+        if (dmg > 0) {
+            creature->damage(dmg, instance.boundCreator());
+        }
     }
     if (_profile->forceDamage > 0) {
         creature->drainForcePoints(_profile->forceDamage);

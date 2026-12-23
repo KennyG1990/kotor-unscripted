@@ -236,10 +236,28 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
     }
 
     const int spellId = static_cast<int>(_spell->type);
+    const bool isSpecies = tactical_abilities::isSpeciesAbility(spellId);
+    const bool isGadget = tactical_abilities::isGadgetSpell(spellId);
+    if (isSpecies && !_game.speciesTraitsEnabled()) {
+        finish(caster);
+        return;
+    }
+    if (isGadget && !_cheat && caster.isTechImpairedSpecies()) {
+        _game.floatingText().addMessage(caster, "Tech-Impaired");
+        finish(caster);
+        return;
+    }
+    if (!_cheat && caster.isForceInsensitiveSpecies() &&
+        (tactical_abilities::isForcePowerSpell(_game, static_cast<uint32_t>(spellId)) ||
+         tactical_abilities::isAlignmentBoonAbility(spellId) ||
+         spellId == tactical_abilities::kDestinyChannelForce)) {
+        _game.floatingText().addMessage(caster, "Force-Insensitive");
+        finish(caster);
+        return;
+    }
     if (tactical_abilities::isCustomAbility(spellId) &&
         (!tactical_abilities::isNormalSpeedCustomAbility(spellId) || _instant)) {
-        const bool isGadget = tactical_abilities::isGadgetSpell(spellId);
-        if (isGadget && (caster.isDead() || caster.isDebilitated())) {
+        if ((isGadget || isSpecies) && (caster.isDead() || caster.isDebilitated())) {
             finish(caster);
             return;
         }
@@ -251,7 +269,7 @@ void CastSpellAtObjectAction::execute(std::shared_ptr<Action> self, Object &acto
                 spellId == tactical_abilities::kShareLife ||
                 spellId == tactical_abilities::kAlignLayOnHands;
             const bool targetingSelf = _target && _target.get() == &caster && !selfAutoSelectsAlly;
-            _candidateEmpowerMask = (!isGadget && paysForcePoints())
+            _candidateEmpowerMask = (!isGadget && !isSpecies && paysForcePoints())
                                         ? empower::filterQualifyingMask(
                                               caster.armedEmpowerMask(),
                                               *_spell,

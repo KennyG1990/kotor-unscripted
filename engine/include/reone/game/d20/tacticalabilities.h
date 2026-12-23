@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -204,6 +205,14 @@ constexpr int kFirstGadgetSpell = kGadgetJumpJet;
 constexpr int kLastPhase1GadgetSpell = kGadgetTargetLock;
 constexpr int kGadgetRowMax = 357;
 
+// RACE-5: Playable Species Activated Traits (`spells.2da` rows 358..361).
+constexpr int kSpeciesLeonineAgility = 358;
+constexpr int kSpeciesAggressive = 359;
+constexpr int kSpeciesInkCloud = 360;
+constexpr int kSpeciesFearsomeRoar = 361;
+constexpr int kFirstSpeciesAbility = kSpeciesLeonineAgility;
+constexpr int kLastSpeciesAbility = kSpeciesFearsomeRoar;
+
 constexpr int kMaxSunderPenalty = 4;
 constexpr int kMaxForceBlades = 3;
 constexpr float kTutaminisAbsorbFraction = 0.65f;
@@ -231,6 +240,10 @@ inline bool isGadgetSpell(int spellId) {
     return spellId >= kFirstGadgetSpell && spellId <= kLastPhase1GadgetSpell;
 }
 
+inline bool isSpeciesAbility(int spellId) {
+    return spellId >= kFirstSpeciesAbility && spellId <= kLastSpeciesAbility;
+}
+
 inline int gadgetBasePowerLevel(int spellId) {
     switch (spellId) {
     case kGadgetWireTow:
@@ -253,7 +266,8 @@ inline bool isCustomAbility(int spellId) {
            isCombat6Ability(spellId) ||
            isDestinyAbility(spellId) ||
            isAlignmentBoonAbility(spellId) ||
-           isGadgetSpell(spellId);
+           isGadgetSpell(spellId) ||
+           isSpeciesAbility(spellId);
 }
 
 inline bool isForce2Spell(int spellId) {
@@ -480,6 +494,9 @@ bool isSw5eDerivedEffect(const EffectInstance &applied);
 
 /** Wave 2 abilities due to `attributes` based on class, level, and alignment. */
 std::vector<int> abilitiesDue(const CreatureAttributes &attributes, int goodEvil);
+
+/** RACE-5: Activated ability spell rows due to a playable species ID when species traits are enabled. */
+std::vector<int> speciesAbilitiesDue(std::string_view speciesId);
 
 bool isBossLike(const Creature &creature);
 

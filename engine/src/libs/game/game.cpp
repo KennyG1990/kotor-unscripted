@@ -2504,6 +2504,7 @@ void Game::resetGame() {
     _floatingText.reset();
     _cheatUsed = false;
     _alignmentBoonsEnabled = false;
+    _speciesTraitsEnabled = false;
     _playedTimeFraction = 0.0;
     _services.resource.director.onNewGame();
 }

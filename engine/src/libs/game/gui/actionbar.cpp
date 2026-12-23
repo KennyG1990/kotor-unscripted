@@ -258,6 +258,25 @@ static std::string getDescription(const ContextAction &action, const Creature &c
             return action.spell->name + " *";
         }
     }
+    if (action.spell) {
+        const int sid = static_cast<int>(action.spell->type);
+        if (sid == tactical_abilities::kSpeciesLeonineAgility) {
+            return action.spell->name + (creature.leonineAgilityReady() ? " *" : " (Stand still 3s)");
+        }
+        if (sid == tactical_abilities::kSpeciesAggressive) {
+            return action.spell->name + (creature.abilityCooldownRemaining(sid) <= 0.0f ? " *" : "");
+        }
+        if (sid == tactical_abilities::kSpeciesInkCloud) {
+            if (const auto *pool = creature.chargePool(sw5e::kSpeciesInkCloudPoolId)) {
+                return str(boost::format("%s (%d/%d)") % action.spell->name % pool->current % pool->max);
+            }
+        }
+        if (sid == tactical_abilities::kSpeciesFearsomeRoar) {
+            if (const auto *pool = creature.chargePool(sw5e::kSpeciesFearsomeRoarPoolId)) {
+                return str(boost::format("%s (%d/%d)") % action.spell->name % pool->current % pool->max);
+            }
+        }
+    }
     return action.spell->name;
 }
 

@@ -33,6 +33,7 @@
 #include "reone/game/d20/forms.h"
 #include "reone/game/d20/gearcheck.h"
 #include "reone/game/d20/k2feats.h"
+#include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/spells.h"
 #include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
@@ -167,7 +168,8 @@ void writeAttributes(const CreatureAttributes &attributes, GuestCharacter &guest
     guest.spells.clear();
     for (auto spell : attributes.spells()) {
         if (tactical_abilities::isDestinyAbility(static_cast<int>(spell)) ||
-            tactical_abilities::isAlignmentBoonAbility(static_cast<int>(spell))) {
+            tactical_abilities::isAlignmentBoonAbility(static_cast<int>(spell)) ||
+            tactical_abilities::isSpeciesAbility(static_cast<int>(spell))) {
             continue;
         }
         if (static_cast<int>(spell) >= 0 && guest.spells.size() < kMaxSheetEntries) {
@@ -531,13 +533,24 @@ void CoopSession::hostHandleGuest(HostClient &client, const GuestCharacter &gues
     // ORIGIN-1: hosts/servers assign backgrounds; clients cannot self-grant one on join.
     accepted.originId.clear();
     accepted.originSkillMask = 0;
-    // PROG-2 / ALIGN-1: hosts/servers own Destiny & Tier V alignment action-bar rows; strip client-forged rows on join.
+    // PROG-2 / ALIGN-1 / RACE-5: hosts/servers own Destiny, Tier V alignment & species rows and pools; strip client-forged ones on join.
     accepted.spells.erase(
         std::remove_if(accepted.spells.begin(), accepted.spells.end(), [](uint16_t sid) {
             return tactical_abilities::isDestinyAbility(static_cast<int>(sid)) ||
-                   tactical_abilities::isAlignmentBoonAbility(static_cast<int>(sid));
+                   tactical_abilities::isAlignmentBoonAbility(static_cast<int>(sid)) ||
+                   tactical_abilities::isSpeciesAbility(static_cast<int>(sid));
         }),
         accepted.spells.end());
+    accepted.chargePools.erase(
+        std::remove_if(accepted.chargePools.begin(), accepted.chargePools.end(), [](const net::GuestChargePool &p) {
+            return p.id == sw5e::kSpeciesSecondHeartPoolId ||
+                   p.id == sw5e::kSpeciesHitDicePoolId ||
+                   p.id == sw5e::kSpeciesSavingFacePoolId ||
+                   p.id == sw5e::kSpeciesDefiantPoolId ||
+                   p.id == sw5e::kSpeciesInkCloudPoolId ||
+                   p.id == sw5e::kSpeciesFearsomeRoarPoolId;
+        }),
+        accepted.chargePools.end());
     auto why = hostCheckGuest(accepted);
     if (!why.empty()) {
         warn("Co-op: refused " + client.name + "'s character: " + why);
@@ -749,6 +762,7 @@ std::shared_ptr<Creature> CoopSession::hostSpawnGuest(HostClient &client, const 
         creature->syncSuperiorityPool();
         hostApplyDestinyToGuest(client.name, creature.get(), &record->second);
         hostApplyAlignBoonsToGuest(client.name, creature.get(), &record->second);
+        creature->syncSpeciesTraitsState();
         // Keep fallen guest bodies revivable on the walkmesh (never decaying into body bags at 3s).
         creature->setDestroyable(false, true, true);
         // Outside the party table (K2's puppet mechanism): scripts that count
@@ -2180,6 +2194,9 @@ std::string CoopSession::hostAwakenGuest(const std::string &who, int spellId, in
         auto creature = client.guestId ? _game.getObjectById<Creature>(client.guestId) : nullptr;
         if (!creature || !creature->isRuntimeLive() || creature->isDead()) {
             return "that player's character is not here";
+        }
+        if (creature->isForceInsensitiveSpecies()) {
+            return "Rakata are Force-Insensitive";
         }
         creature->attributes().addFeat(FeatType::ForceSensitive);
         creature->attributes().addSpell(static_cast<SpellType>(spellId));
@@ -4170,6 +4187,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
         }
 
+        if (!addedFeats.empty() && creature && creature->isRuntimeLive()) {
+            creature->recalculatePermanentVitality();
+        }
         client->sheetSent.clear();
         client->guestSent.clear();
         hostSyncGuest(*client, true);
@@ -5991,6 +6011,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             out["origin"] = creature->originId();
             out["originSkillMask"] = static_cast<int>(creature->originSkillMask());
         }
+        out["species_traits_enabled"] = _game.speciesTraitsEnabled();
+        out["species_traits_active"] = (creature->activeSpeciesTraits() != nullptr);
+        out["species_skill_mask"] = static_cast<int>(creature->speciesSkillMask());
+        out["leonine_ready"] = creature->leonineAgilityReady();
+        out["force_insensitive"] = creature->isForceInsensitiveSpecies();
+        out["tech_impaired"] = creature->isTechImpairedSpecies();
         out["destiny_configured"] = creature->destinyConfigured();
         out["destiny_point"] = creature->hasDestinyPoint();
         out["destiny_enemy_point"] = creature->hasDestinyEnemyPoint();
@@ -6046,7 +6072,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
 
     if (op == "set_species") {
         if (args.size() < 3) {
-            return "Usage: coopsandbox set_species <who> <speciesId|clear> [skinVariant] [accentVariant] [headResRef|-]";
+            return "Usage: coopsandbox set_species <who> <speciesId|clear> [skinVariant] [accentVariant] [headResRef|-] [human_skill|-]";
         }
         auto *client = findClient(args[1]);
         if (!client) {
@@ -6059,12 +6085,16 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 rec->second.species = net::SpeciesLookData {};
             }
             if (creature) {
+                creature->setSpeciesHumanSkillMask(0);
                 creature->clearSpeciesLook();
             }
             hostSyncGuest(*client, true);
+            client->sheetSent.clear();
+            hostSendSheets();
             out["ok"] = true;
             out["player"] = client->name;
             out["species"] = "";
+            out["species_skill_mask"] = 0;
             return "";
         }
         const SpeciesSpec *spec = findPlayableSpecies(sid);
@@ -6073,7 +6103,43 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         }
         SpeciesLook look;
         look.speciesId = spec->id;
-        if (args.size() >= 4) {
+        auto parseHumanSkillArg = [](const std::string &raw, uint8_t &maskOut) -> bool {
+            int idx = -1;
+            try {
+                size_t pos = 0;
+                int parsed = std::stoi(raw, &pos);
+                if (pos == raw.size()) {
+                    idx = parsed;
+                }
+            } catch (...) {
+                idx = -1;
+            }
+            if (idx >= 0 && idx < 8) {
+                maskOut = static_cast<uint8_t>(1u << idx);
+                return true;
+            }
+            uint8_t parsedMask = 0;
+            if (sw5e::parseOriginSkillMask(raw, parsedMask) &&
+                sw5e::countSkillMaskBits(parsedMask) == 1) {
+                maskOut = parsedMask;
+                return true;
+            }
+            return false;
+        };
+        uint8_t humanSkillMask = 0;
+        bool hasExplicitHumanSkill = false;
+        bool shortHumanSkillForm = false;
+        if (args.size() == 4 && look.speciesId == "human") {
+            int dummy = 0;
+            if (!parseInt(args[3], dummy)) {
+                if (!parseHumanSkillArg(args[3], humanSkillMask)) {
+                    return "coopsandbox set_species: invalid human skill '" + args[3] + "'";
+                }
+                hasExplicitHumanSkill = true;
+                shortHumanSkillForm = true;
+            }
+        }
+        if (!shortHumanSkillForm && args.size() >= 4) {
             int sv = 0;
             if (!parseInt(args[3], sv) || sv < 0 || sv > 255) {
                 return "coopsandbox set_species: skinVariant must be 0..255";
@@ -6090,6 +6156,12 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         if (args.size() >= 6 && args[5] != "-" && args[5].size() <= 32) {
             look.headResRef = boost::to_lower_copy(args[5]);
         }
+        if (args.size() >= 7 && args[6] != "-" && !args[6].empty()) {
+            if (!parseHumanSkillArg(args[6], humanSkillMask)) {
+                return "coopsandbox set_species: invalid human skill '" + args[6] + "'";
+            }
+            hasExplicitHumanSkill = true;
+        }
         if (auto rec = _guests.find(client->name); rec != _guests.end()) {
             rec->second.species.speciesId = look.speciesId;
             rec->second.species.headResRef = look.headResRef;
@@ -6097,13 +6169,19 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             rec->second.species.accentVariant = look.accentVariant;
         }
         if (creature) {
+            if (hasExplicitHumanSkill) {
+                creature->setSpeciesHumanSkillMask(humanSkillMask);
+            }
             creature->setSpeciesLook(look);
         }
         hostSyncGuest(*client, true);
+        client->sheetSent.clear();
+        hostSendSheets();
         out["ok"] = true;
         out["player"] = client->name;
         out["species"] = look.speciesId;
         out["skin_variant"] = static_cast<int>(look.skinVariant);
+        out["species_skill_mask"] = creature ? static_cast<int>(creature->speciesSkillMask()) : 0;
         return "";
     }
 
@@ -8280,6 +8358,15 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             return "target class did not load";
         }
 
+        const bool guestForceInsensitive =
+            _game.speciesTraitsEnabled() &&
+            ((creature && creature->isForceInsensitiveSpecies()) ||
+             (!guest.species.empty() &&
+              speciesTraits(guest.species.speciesId) &&
+              speciesTraits(guest.species.speciesId)->forceInsensitive));
+        if ((targetForce || targetPrestige) && guestForceInsensitive) {
+            return "Rakata are Force-Insensitive";
+        }
         const bool hasForceSpell = std::any_of(attrs.spells().begin(), attrs.spells().end(), [&](SpellType st) {
             return tactical_abilities::isForcePowerSpell(_game, static_cast<uint32_t>(st));
         });
@@ -8384,6 +8471,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             }
             creature->setXP(guest.xp);
             creature->syncSuperiorityPool();
+            creature->syncSpeciesTraitsState();
         } else {
             guest.currentHp = guest.baseHp;
         }
@@ -8538,6 +8626,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->setXP(guest.xp);
             creature->resetProg1State();
             creature->syncSuperiorityPool();
+            creature->syncSpeciesTraitsState();
         }
         writeAttributes(attrs, guest);
         hostApplyDestinyToGuest(client->name, creature.get(), &guest);
@@ -9937,6 +10026,7 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             creature->resetForce2State();
             creature->clearOrigin();
             creature->syncSuperiorityPool();
+            creature->syncSpeciesTraitsState();
         }
         guest.chargePools.erase(
             std::remove_if(guest.chargePools.begin(), guest.chargePools.end(), [](const auto &p) {
@@ -9948,7 +10038,13 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                        p.id == sw5e::kOverwhelmingPresencePoolId ||
                        p.id == sw5e::kChannelForcePoolId ||
                        p.id == sw5e::kSecondWindPoolId ||
-                       p.id == sw5e::kTechPointsPoolId;
+                       p.id == sw5e::kTechPointsPoolId ||
+                       p.id == sw5e::kSpeciesSecondHeartPoolId ||
+                       p.id == sw5e::kSpeciesHitDicePoolId ||
+                       p.id == sw5e::kSpeciesSavingFacePoolId ||
+                       p.id == sw5e::kSpeciesDefiantPoolId ||
+                       p.id == sw5e::kSpeciesInkCloudPoolId ||
+                       p.id == sw5e::kSpeciesFearsomeRoarPoolId;
             }),
             guest.chargePools.end());
         writeAttributes(fresh, guest);
@@ -10375,6 +10471,48 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
                 }
                 member.creature->syncAlignmentBoonAbilities();
                 member.creature->recalculateForcePoints();
+            }
+        }
+        hostSendSheets();
+        out["ok"] = true;
+        out["enabled"] = enabled;
+        return "";
+    }
+
+    if (op == "species_traits") {
+        if (args.size() < 2) {
+            return "Usage: coopsandbox species_traits <0|1|on|off|status>";
+        }
+        const std::string sub = boost::to_lower_copy(boost::trim_copy(args[1]));
+        if (sub == "status") {
+            out["ok"] = true;
+            out["enabled"] = _game.speciesTraitsEnabled();
+            return "";
+        }
+        bool enabled = false;
+        if (sub == "1" || sub == "on" || sub == "true") {
+            enabled = true;
+        } else if (sub == "0" || sub == "off" || sub == "false") {
+            enabled = false;
+        } else {
+            return "Usage: coopsandbox species_traits <0|1|on|off|status>";
+        }
+        _game.setSpeciesTraitsEnabled(enabled);
+        for (auto &[conn, cl] : _clients) {
+            if (cl.guestId) {
+                if (auto cr = _game.getObjectById<Creature>(cl.guestId)) {
+                    cr->syncSpeciesTraitsState();
+                }
+            }
+            hostSyncGuest(cl, true);
+            cl.sheetSent.clear();
+            if (cl.welcomed) {
+                hostNotice(cl, NoticeKind::SessionFlags, hostSessionFlagsPayload());
+            }
+        }
+        for (auto &member : _game.party().members()) {
+            if (member.creature) {
+                member.creature->syncSpeciesTraitsState();
             }
         }
         hostSendSheets();

@@ -3,11 +3,11 @@ id: RACE-5
 title: Gameplay Traits for the 23 Playable Species (SW5e Species Traits, Host Option)
 repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
-status: In Progress
+status: Done
 labels: enhancement, character, combat, d20, co-op, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/species.h,src/libs/game/species.cpp,src/libs/game/attack.cpp,src/libs/game/object/creature.cpp,src/libs/game/d20/attributes.cpp,src/libs/game/d20/tacticalabilities.cpp,src/libs/game/effect/poison.cpp,src/libs/resource/k2merge.cpp}; SW5e (sw5e.com), Species (Player's Handbook and Expanded Content species traits), as inspiration
 commits: -
-validation: Phase 1 host option species_traits + CFG-2 Launcher/CLI/RCON plumbing VERIFIED (validation/2026-12-10-sw5e-host-rules-launcher-rcon-verification.json); Phase 2 C++ speciesTraits & engine hooks pending
+validation: Phase 1 host option + Phase 2 C++ speciesTraits, 4 ownSpells rows (358-361), 4,418 C++ tests (37x3 shuffle), 42 Python tests, live 2-client OpenGL 1080p combat probe, smoke_reone free/story, and friend_seat_bot_check VERIFIED (validation/2026-12-22-race-5-phase2-verification.json)
 ---
 
 # [RACE-5] Gameplay Traits for the 23 Playable Species (SW5e Species Traits, Host Option)
@@ -88,5 +88,4 @@ Co-op: the host decides every proc and holds the pools; guests see results throu
 ## Validation
 
 - **Phase 1 Delivered (Host Option & CFG-2 / CLI / RCON Plumbing, VERIFIED):** Added `SandboxServerConfig.species_traits` (default `False`, untouched by `SERVER_PRESETS`), Launcher Dedicated Server UI toggle `#sbxSrvSpeciesTraits`, CLI `--species-traits`, and RCON `set species_traits` / `config` reporting. Verified via `tests/test_launcher_server.py`, `tests/test_server_rcon_and_security.py`, and headless real-Chrome Playwright UI (`validation/2026-12-10-sw5e-host-rules-launcher-rcon-verification.json`).
-- **Phase 2 Remaining (C++ Engine, Pending):** GTests for `speciesTraits` (every species row, proficiency by level), HP / Defense / save / skill hooks, cheat-death exclusivity, and the registry rows in both modes.
-- After the engine change: `tools/smoke_reone.py` (free mode and story) and `tools/friend_seat_bot_check.py`; one hidden-game fight per activated trait, with frames captured and looked at.
+- **Phase 2 Delivered (C++ Engine, 23 Playable Species Traits, 4 OwnSpells Rows 358–361, & Daemon Sync, VERIFIED):** Implemented `engine/include/reone/game/d20/speciestraits.h` & `engine/src/libs/game/d20/speciestraits.cpp` covering all 23 playable species (`Tier1BodySwap` + `Tier2FixedAttire`), `+2/+1` ASIs (including Human highest-two), Zabrak/Gran `+1 HP/lvl`, Natural Armor `12/13+Dex` floor without stacking, unarmed dice & finesse, proficiency feats, Poison/Disease/Sonic/Tech-gadget save edges, halved Poison HP damage, Weequay `Savage Attacks`, Mirialan/Rattataki `Surprise Attack`, Trandoshan/Gand `Regenerative`, `Saving Face`, `Defiant`, `Second Heart` mutual exclusion with `Dark Regenerate`, Rakata `Force-Insensitive` (including Story Mode level-up guard), Tusken `Tech-Impaired`, Human flexible skill proficiency (`set_species ... [human_skill]`), `CompanionBrain` AI availability/cooldown/charge/range guards for `358..361`, level-change species charge pool rescaling (`syncSpeciesPools` across `applyCoopLevelUp`/`promote_class`/`set_level`), `coopsandbox species_traits` / `SessionFlags` `speciesTraits=1|0` sync, `daemon_core._sync_species_traits_config`, and `coopBuildVersion` bump (`mp14`). Verified via `tests.exe` (`4,418` passed, `13` skipped, `0` failed; `37` targeted tests `3x` shuffled), `42` Python pytest tests (`tests/test_race5_species_traits.py` & regression suites), live 2-client hidden OpenGL combat probe (`7/7` checks + visually inspected 1080p frames), `tools/smoke_reone.py` (`free`: `32/32`, `story`: `24/24`), and `tools/friend_seat_bot_check.py` (`9/9`) in `validation/2026-12-22-race-5-phase2-verification.json`.

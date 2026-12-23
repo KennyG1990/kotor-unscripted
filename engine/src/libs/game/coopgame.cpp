@@ -316,13 +316,20 @@ void Game::endCoopSession() {
     }
     const bool client = _coop->isClient();
     const bool hadAlignBoons = _alignmentBoonsEnabled;
+    const bool hadSpeciesTraits = _speciesTraitsEnabled;
     _coop.reset();
     _alignmentBoonsEnabled = false;
-    if (hadAlignBoons && !client) {
+    _speciesTraitsEnabled = false;
+    if ((hadAlignBoons || hadSpeciesTraits) && !client) {
         for (const auto &member : _party.members()) {
             if (member.creature) {
-                member.creature->syncAlignmentBoonAbilities();
-                member.creature->recalculateForcePoints();
+                if (hadAlignBoons) {
+                    member.creature->syncAlignmentBoonAbilities();
+                    member.creature->recalculateForcePoints();
+                }
+                if (hadSpeciesTraits) {
+                    member.creature->syncSpeciesTraitsState();
+                }
             }
         }
     }
@@ -2518,7 +2525,7 @@ void Game::initCoopConsole() {
 
 std::string coopBuildVersion(const std::filesystem::path &executable) {
     (void)executable;
-    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp13";
+    constexpr const char *kDefaultCoopBuildTag = "kotor-unscripted-2026.12-mp14";
     std::string cleanTag;
     if (const char *envTag = std::getenv("REONE_COOP_BUILD_ID")) {
         for (const unsigned char *p = reinterpret_cast<const unsigned char *>(envTag); *p && cleanTag.size() < 40; ++p) {

@@ -237,6 +237,9 @@ CommandReject validateCoopLevelUp(Game &game, const Creature &companion, int hos
                                     classType == ClassType::JediConsular ||
                                     classType == ClassType::JediSentinel ||
                                     prestige::isPrestigeClass(classType);
+        if (jediOrPrestige && companion.isForceInsensitiveSpecies()) {
+            return CommandReject::ClassLocked;
+        }
         if (restrictJediMulticlass && jediOrPrestige && !before.hasFeat(FeatType::ForceSensitive)) {
             return CommandReject::ClassLocked;
         }
@@ -371,6 +374,7 @@ void applyCoopLevelUp(Game &game, Creature &companion, const CreatureAttributes 
     companion.addBaseForcePoints(clazz->forcePointsPerLevel());
     companion.syncSuperiorityPool();
     companion.syncAlignmentBoonAbilities();
+    companion.syncSpeciesTraitsState();
     companion.recalculateForcePoints();
 }
 

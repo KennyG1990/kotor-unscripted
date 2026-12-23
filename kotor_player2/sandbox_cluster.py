@@ -2433,6 +2433,9 @@ class SandboxClusterCoordinator:
                             d._synced_align_boons.clear()
                         if hasattr(d, '_sync_alignment_boons_config'):
                             d._sync_alignment_boons_config()
+                    elif key == 'species_traits':
+                        if hasattr(d, '_sync_species_traits_config'):
+                            d._sync_species_traits_config()
             output_lines = [f'Updated {key} = {new_val!r} across {len(self.shards)} active shard(s).']
             data = dict(key=key, value=new_val, config=self.safe_config_snapshot(self.config))
         elif verb == 'errors':

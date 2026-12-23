@@ -305,8 +305,8 @@ TEST(K2Merge, script_names_with_the_k2_prefix_never_read_k1_scripts) {
 
 TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without_moving_grey) {
     EXPECT_EQ(kOwnSpellFirstFreeStringIndex, static_cast<int>(k2MergeOwnStrings().size()));
-    EXPECT_EQ(53u, ownSpellRegistry().size());
-    EXPECT_EQ(kOwnSpellGear1StartRow + 5, ownSpellEndRow());
+    EXPECT_EQ(57u, ownSpellRegistry().size());
+    EXPECT_EQ(kOwnSpellRace5StartRow + 4, ownSpellEndRow());
     EXPECT_EQ(50u, ownFeatRegistry().size());
     EXPECT_EQ(kOwnFeatProg1StartRow + 9, ownFeatEndRow());
 
@@ -479,6 +479,40 @@ TEST(K2Merge, own_row_registry_supports_wave2_and_wave3_spells_and_feats_without
     EXPECT_EQ("0", spellRows[kOwnSpellGear1StartRow + 4].values[23]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 188), spellRows[kOwnSpellGear1StartRow + 4].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 189), spellRows[kOwnSpellGear1StartRow + 4].values[2]);
+    // Gap rows 353..357 remain kDeletedCell reserved for GEAR-1.
+    for (int gapRow = kOwnSpellGear1StartRow + 5; gapRow < kOwnSpellRace5StartRow; ++gapRow) {
+        EXPECT_EQ("****", spellRows[gapRow].values[0]);
+    }
+    EXPECT_EQ("SW_LEONINE_AGILITY", spellRows[kOwnSpellRace5StartRow + 0].values[0]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 0].values[4]);
+    EXPECT_EQ("0x1801", spellRows[kOwnSpellRace5StartRow + 0].values[5]);
+    EXPECT_EQ("0", spellRows[kOwnSpellRace5StartRow + 0].values[9]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 190), spellRows[kOwnSpellRace5StartRow + 0].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 191), spellRows[kOwnSpellRace5StartRow + 0].values[2]);
+    EXPECT_EQ("Leonine Agility", k2MergeOwnStrings()[190]);
+
+    EXPECT_EQ("SW_AGGRESSIVE", spellRows[kOwnSpellRace5StartRow + 1].values[0]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 1].values[4]);
+    EXPECT_EQ("0x1102", spellRows[kOwnSpellRace5StartRow + 1].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 1].values[9]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 192), spellRows[kOwnSpellRace5StartRow + 1].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 193), spellRows[kOwnSpellRace5StartRow + 1].values[2]);
+
+    EXPECT_EQ("SW_INK_CLOUD", spellRows[kOwnSpellRace5StartRow + 2].values[0]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 2].values[4]);
+    EXPECT_EQ("0x1102", spellRows[kOwnSpellRace5StartRow + 2].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 2].values[9]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 194), spellRows[kOwnSpellRace5StartRow + 2].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 195), spellRows[kOwnSpellRace5StartRow + 2].values[2]);
+
+    EXPECT_EQ("SW_FEARSOME_ROAR", spellRows[kOwnSpellRace5StartRow + 3].values[0]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 3].values[4]);
+    EXPECT_EQ("0x1102", spellRows[kOwnSpellRace5StartRow + 3].values[5]);
+    EXPECT_EQ("1", spellRows[kOwnSpellRace5StartRow + 3].values[9]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 196), spellRows[kOwnSpellRace5StartRow + 3].values[1]);
+    EXPECT_EQ(std::to_string(kOwnStrRefFlag | 197), spellRows[kOwnSpellRace5StartRow + 3].values[2]);
+    EXPECT_EQ("Fearsome Roar", k2MergeOwnStrings()[196]);
+
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 48), spellRows[312].values[1]);
     EXPECT_EQ(std::to_string(kOwnStrRefFlag | 67), spellRows[321].values[2]);
 

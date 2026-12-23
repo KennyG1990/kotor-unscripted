@@ -302,7 +302,15 @@ const std::vector<std::string> &k2MergeOwnStrings() {
         "Kolto Dispenser",
         "Wrist Gadget (Lv 2, 3 Tech Pts, Concentration 30 s): 1.5 m mist healing non-droid allies for 1d6 (+1d6 per Overcharge level) every 3 s up to 1 + Int mod times (12 s CD).",
         "Target Lock",
-        "Wrist Gadget (Lv 1, 2 Tech Pts, Concentration 30 min): Mark one hostile target within 28 m so your weapon hits deal +1d6 bonus damage (6 s CD)."};
+        "Wrist Gadget (Lv 1, 2 Tech Pts, Concentration 30 min): Mark one hostile target within 28 m so your weapon hits deal +1d6 bonus damage (6 s CD).",
+        "Leonine Agility",
+        "Cathar Species Trait: Double movement speed for 3 s; recharges after standing still for 3 s.",
+        "Aggressive",
+        "Species Trait (Tusken, Aqualish): Surge toward a hostile target at double movement speed for 3 s (3 s CD).",
+        "Ink Cloud",
+        "Quarren Species Trait: Expel a 3 m blinding cone (Fortitude save or Blinded for 6 s; Proficiency bonus uses per long rest).",
+        "Fearsome Roar",
+        "Tusken Species Trait: Unleash a terrifying roar at nearby foes (Will save vs Fear for 6 s; once per long rest)."};
     return kStrings;
 }
 
@@ -660,6 +668,11 @@ const std::vector<OwnSpellRowDef> &ownSpellRegistry() {
         {kOwnSpellGear1StartRow + 2, "GADGET_OVERLOAD", 184, 185, "ip_f_lght_01", "6", "0", "1", "S", "0", "0", "0x8000", "1", "-", nullptr, nullptr, nullptr, "0"},
         {kOwnSpellGear1StartRow + 3, "GADGET_KOLTO_DISPENSER", 186, 187, "ip_f_heal_01", "6", "0", "0", "P", "0", "0", nullptr, "2", "-", nullptr, nullptr, nullptr, "0"},
         {kOwnSpellGear1StartRow + 4, "GADGET_TARGET_LOCK", 188, 189, "ip_f_brst_01", "6", "0", "1", "L", "0", "0", "0x8000", "1", "-", nullptr, nullptr, nullptr, "0"},
+        // RACE-5: Playable Species Activated Traits (`spells.2da` rows 358..361; 353..357 kept reserved for GEAR-1)
+        {kOwnSpellRace5StartRow + 0, "SW_LEONINE_AGILITY", 190, 191, "ip_f_spd_01", "1", "0", "0", "P", "0", "0", "0x1801", "1", "-", nullptr, nullptr, nullptr, "1"},
+        {kOwnSpellRace5StartRow + 1, "SW_AGGRESSIVE", 192, 193, "ip_f_spd_01", "1", "0", "1", "L", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
+        {kOwnSpellRace5StartRow + 2, "SW_INK_CLOUD", 194, 195, "ip_f_aura_01", "1", "0", "1", "S", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
+        {kOwnSpellRace5StartRow + 3, "SW_FEARSOME_ROAR", 196, 197, "ip_f_mnd_01", "1", "0", "1", "S", "0", "0", nullptr, "1", "-", nullptr, nullptr, nullptr, "0"},
     };
     return kSpells;
 }

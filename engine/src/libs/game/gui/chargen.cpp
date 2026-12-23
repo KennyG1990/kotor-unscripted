@@ -20,6 +20,7 @@
 #include "reone/resource/k2merge.h"
 #include "reone/game/d20/prestige.h"
 #include "reone/game/d20/forms.h"
+#include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/tacticalabilities.h"
 
 #include "reone/graphics/di/services.h"
@@ -475,6 +476,7 @@ void CharacterGeneration::finish() {
         partyLeader->addBaseForcePoints(clazz->forcePointsPerLevel());
         partyLeader->syncSuperiorityPool();
         partyLeader->syncAlignmentBoonAbilities();
+        partyLeader->syncSpeciesTraitsState();
         partyLeader->recalculateForcePoints();
         _game.openInGame();
     } else {
@@ -526,6 +528,7 @@ void CharacterGeneration::finish() {
                 }
                 player->initializeGeneratedVitality();
                 player->syncSuperiorityPool();
+                player->syncSpeciesTraitsState();
 
                 player->setOnHeartbeat("k_hen_heartbt01");
                 player->setOnSpawn("k_hen_spawn01");
@@ -650,19 +653,40 @@ void CharacterGeneration::updateAttributes() {
     std::shared_ptr<CreatureClass> clazz(_services.game.classes.get(_character.attributes.getEffectiveClass()));
     _controls.LBL_CLASS->setTextMessage(clazz->name());
 
+    const auto *speciesSpec = _game.speciesTraitsEnabled()
+                                  ? speciesTraits(_character.species.speciesId)
+                                  : nullptr;
+    std::array<int, 6> baseScores {};
+    std::array<int, 6> previewScores {};
+    for (int i = 0; i < 6; ++i) {
+        baseScores[static_cast<size_t>(i)] = _character.attributes.getAbilityScore(static_cast<Ability>(i));
+        const int racial = speciesSpec
+                               ? speciesAbilityBonusFor(*speciesSpec, baseScores, static_cast<Ability>(i))
+                               : 0;
+        previewScores[static_cast<size_t>(i)] = baseScores[static_cast<size_t>(i)] + racial;
+    }
+    const int previewConBonus = previewScores[static_cast<size_t>(Ability::Constitution)] -
+                                baseScores[static_cast<size_t>(Ability::Constitution)];
+    const int previewDexScore = previewScores[static_cast<size_t>(Ability::Dexterity)];
+    const int previewDexMod = previewDexScore >= 10 ? (previewDexScore - 10) / 2 : (previewDexScore - 11) / 2;
+
     int vitality = _character.attributes.getPermanentMaxHitPoints(
-        _character.attributes.getAggregateHitDie());
+        _character.attributes.getAggregateHitDie(),
+        previewConBonus,
+        speciesSpec ? speciesSpec->bonusHpPerLevel : 0);
     _controls.LBL_VIT->setTextMessage(std::to_string(vitality));
 
-    int defense = _character.attributes.getDefense();
+    const int baseOtherDefense = _character.attributes.getDefense() - 10 - _character.attributes.getAbilityModifier(Ability::Dexterity);
+    const int baseArmorVal = std::max(10, speciesSpec ? speciesSpec->naturalArmorBase : 0);
+    int defense = baseArmorVal + previewDexMod + baseOtherDefense;
     _controls.LBL_DEF->setTextMessage(std::to_string(defense));
 
-    _controls.STR_AB_LBL->setTextMessage(std::to_string(_character.attributes.strength()));
-    _controls.DEX_AB_LBL->setTextMessage(std::to_string(_character.attributes.dexterity()));
-    _controls.CON_AB_LBL->setTextMessage(std::to_string(_character.attributes.constitution()));
-    _controls.INT_AB_LBL->setTextMessage(std::to_string(_character.attributes.intelligence()));
-    _controls.WIS_AB_LBL->setTextMessage(std::to_string(_character.attributes.wisdom()));
-    _controls.CHA_AB_LBL->setTextMessage(std::to_string(_character.attributes.charisma()));
+    _controls.STR_AB_LBL->setTextMessage(std::to_string(previewScores[0]));
+    _controls.DEX_AB_LBL->setTextMessage(std::to_string(previewScores[1]));
+    _controls.CON_AB_LBL->setTextMessage(std::to_string(previewScores[2]));
+    _controls.INT_AB_LBL->setTextMessage(std::to_string(previewScores[3]));
+    _controls.WIS_AB_LBL->setTextMessage(std::to_string(previewScores[4]));
+    _controls.CHA_AB_LBL->setTextMessage(std::to_string(previewScores[5]));
 
     const SavingThrows &throws = clazz->getSavingThrows(1);
 

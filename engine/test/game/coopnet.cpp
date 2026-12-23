@@ -683,7 +683,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_matches_across_different_binary_bytes) 
     std::filesystem::remove(pathA, ec);
     std::filesystem::remove(pathB, ec);
 
-    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp13";
+    std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp14";
     EXPECT_EQ(expected, verA);
     EXPECT_EQ(verA, verB);
 }
@@ -717,7 +717,7 @@ TEST_F(CoopSessionTest, coopBuildVersion_env_override_sanitizes_and_differs) {
 
     std::string expected = "reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/stagingalpha01";
     EXPECT_EQ(expected, coopBuildVersion({}));
-    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp13",
+    EXPECT_NE("reone-coop/p" + std::to_string(static_cast<unsigned>(net::kProtocolVersion)) + "/kotor-unscripted-2026.12-mp14",
               coopBuildVersion({}));
 }
 
@@ -11544,6 +11544,9 @@ Combat3Env installCombat3Environment(
     for (int sid = tactical_abilities::kFirstGadgetSpell; sid <= tactical_abilities::kLastPhase1GadgetSpell; ++sid) {
         registerCustomSpell(sid);
     }
+    for (int sid = tactical_abilities::kFirstSpeciesAbility; sid <= tactical_abilities::kLastSpeciesAbility; ++sid) {
+        registerCustomSpell(sid);
+    }
 
     auto isHostileFaction = [](Faction f) {
         return f == Faction::Hostile1 || f == Faction::Hostile2;
@@ -18934,6 +18937,234 @@ TEST_F(CoopDedicatedSessionTest, gear1_high_tp_join_preserves_spent_pool_and_ful
 
     restored->onRested(sw5e::RestKind::Short);
     EXPECT_EQ(102, restored->techPointsCurrent()) << "Short Rest must refill full 102, not stop at 99";
+}
+
+TEST_F(CoopDedicatedSessionTest, race5_species_traits_toggle_sync_set_species_anti_spoof_and_gates) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    ON_CALL(_engine.gameModule().feats(), get(_)).WillByDefault(Invoke([&env](FeatType ft) {
+        return env.feats->get(ft);
+    }));
+    _password = "tableword";
+
+    // Register a Force spell (Cure, id 20) to verify Rakata Force-Insensitive gate.
+    auto forceCure = std::make_shared<Spell>();
+    forceCure->type = static_cast<SpellType>(20);
+    forceCure->name = "Cure";
+    forceCure->userType = 1;
+    forceCure->forcePoints = 15;
+    forceCure->hostile = false;
+    forceCure->range = 10.0f;
+    ON_CALL(_engine.gameModule().spells(), get(static_cast<SpellType>(20))).WillByDefault(Return(forceCure));
+
+    // 1. Forged species ability row & pools in inbound guest join packet must be stripped cleanly.
+    net::GuestCharacter forged = sampleGuest();
+    forged.species.speciesId = "cathar";
+    forged.spells.push_back(static_cast<uint16_t>(tactical_abilities::kSpeciesLeonineAgility));
+    forged.spells.push_back(static_cast<uint16_t>(tactical_abilities::kSpeciesFearsomeRoar));
+    forged.chargePools.push_back(net::GuestChargePool {sw5e::kSpeciesInkCloudPoolId, 6, 6, 1, 6});
+    forged.chargePools.push_back(net::GuestChargePool {sw5e::kSpeciesSecondHeartPoolId, 1, 1, 1, 1});
+
+    join(forged);
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+    EXPECT_FALSE(_game->speciesTraitsEnabled()) << "species_traits defaults off";
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesLeonineAgility)));
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesFearsomeRoar)));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kSpeciesInkCloudPoolId));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kSpeciesSecondHeartPoolId));
+    EXPECT_EQ(0u, alice->speciesSkillMask());
+    const int hpBeforePerk = alice->maxHitPoints();
+    boost::json::object perkOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"perk", "Alice", "84", "-", "-"}, perkOut));
+    EXPECT_EQ(hpBeforePerk + alice->attributes().getAggregateLevel(), alice->maxHitPoints());
+    boost::json::object cosOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "twilek"}, cosOut));
+    EXPECT_EQ(hpBeforePerk + alice->attributes().getAggregateLevel(), alice->maxHitPoints())
+        << "Cosmetic set_species with species_traits=False must leave HP unchanged";
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "cathar"}, cosOut));
+    const int baseVitOff = alice->maxHitPoints();
+    const int baseStrOff = alice->getEffectiveAbilityScore(Ability::Strength);
+
+    // 2. Enable species_traits: SessionFlags carries speciesTraits=1 and Cathar traits/spells activate.
+    _client.take<net::Notice>(net::MessageType::Notice);
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"species_traits", "1"}, out));
+    exchange();
+    EXPECT_TRUE(_game->speciesTraitsEnabled());
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesLeonineAgility)));
+    EXPECT_EQ(static_cast<uint8_t>(1u << static_cast<int>(SkillType::Stealth)), alice->speciesSkillMask());
+    EXPECT_EQ(baseStrOff, alice->getEffectiveAbilityScore(Ability::Strength));
+    EXPECT_GT(alice->getEffectiveAbilityScore(Ability::Dexterity), forged.abilities[static_cast<int>(Ability::Dexterity)]);
+
+    {
+        auto notices = _client.take<net::Notice>(net::MessageType::Notice);
+        auto it = std::find_if(notices.rbegin(), notices.rend(), [](const auto &n) {
+            return n.kind == net::NoticeKind::SessionFlags &&
+                   n.text.find("speciesTraits=1") != std::string::npos;
+        });
+        EXPECT_NE(notices.rend(), it) << "Host must broadcast speciesTraits=1 SessionFlags";
+    }
+
+    // 3. set_species switches Cathar -> Zabrak -> Wookiee without stacking +1 HP/lvl or ASIs.
+    boost::json::object spOut;
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "zabrak"}, spOut));
+    const int zabrakVit = alice->maxHitPoints();
+    EXPECT_GT(zabrakVit, baseVitOff);
+    EXPECT_NE(nullptr, alice->chargePool(sw5e::kSpeciesSecondHeartPoolId));
+    EXPECT_FALSE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesLeonineAgility)));
+
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "wookiee"}, spOut));
+    EXPECT_EQ(nullptr, alice->chargePool(sw5e::kSpeciesSecondHeartPoolId));
+    EXPECT_GT(alice->getEffectiveAbilityScore(Ability::Strength), baseStrOff);
+    // Re-applying same species does not stack HP.
+    const int wookieeVit = alice->maxHitPoints();
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "wookiee"}, spOut));
+    EXPECT_EQ(wookieeVit, alice->maxHitPoints());
+
+    // 4. Human accepts flexible human_skill and provisions Defiant pool.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "human", "awareness"}, spOut));
+    EXPECT_EQ(static_cast<uint8_t>(1u << static_cast<int>(SkillType::Awareness)), alice->speciesSkillMask());
+    EXPECT_NE(nullptr, alice->chargePool(sw5e::kSpeciesDefiantPoolId));
+
+    // 5. Rakata refuses Jedi awakening and Force-class promotion while species_traits is enabled.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "rakata"}, spOut));
+    boost::json::object awakenOut;
+    EXPECT_EQ("Rakata are Force-Insensitive", _session->hostAwakenGuest("Alice", 20, 40, awakenOut));
+    boost::json::object promoOut;
+    EXPECT_EQ(
+        "Rakata are Force-Insensitive",
+        _session->hostSandboxOp({"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))}, promoOut));
+    EXPECT_EQ(0, alice->maxForcePoints());
+
+    // 6. Tusken blocks GEAR-1 gadget activation via Tech-Impaired but grants Aggressive & Fearsome Roar.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "tusken"}, spOut));
+    EXPECT_TRUE(alice->isTechImpairedSpecies());
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesAggressive)));
+    EXPECT_TRUE(alice->attributes().hasSpell(static_cast<SpellType>(tactical_abilities::kSpeciesFearsomeRoar)));
+    auto gadgetSp = _engine.gameModule().spells().get(static_cast<SpellType>(tactical_abilities::kGadgetJumpJet));
+    ASSERT_TRUE(gadgetSp);
+    auto gadgetRes = tactical_abilities::executeCustomAbility(*_game, *alice, alice, *gadgetSp, false);
+    EXPECT_FALSE(gadgetRes.ok);
+    EXPECT_EQ("tech-impaired", gadgetRes.reason);
+
+    // 7. Disable species_traits returns everything to baseline and broadcasts speciesTraits=0.
+    _client.take<net::Notice>(net::MessageType::Notice);
+    ASSERT_EQ("", _session->hostSandboxOp({"species_traits", "0"}, out));
+    exchange();
+    {
+        auto notices = _client.take<net::Notice>(net::MessageType::Notice);
+        auto it = std::find_if(notices.rbegin(), notices.rend(), [](const auto &n) {
+            return n.kind == net::NoticeKind::SessionFlags &&
+                   n.text.find("speciesTraits=0") != std::string::npos;
+        });
+        EXPECT_NE(notices.rend(), it) << "Host must broadcast speciesTraits=0 SessionFlags";
+    }
+    EXPECT_FALSE(_game->speciesTraitsEnabled());
+    EXPECT_EQ(baseVitOff, alice->maxHitPoints());
+    EXPECT_EQ(baseStrOff, alice->getEffectiveAbilityScore(Ability::Strength));
+    EXPECT_EQ(0u, alice->speciesSkillMask());
+    EXPECT_FALSE(alice->isTechImpairedSpecies());
+
+    // 8. Co-Op client SessionFlags toggle sync and client-replica HP preservation across setSpeciesLook.
+    {
+        auto clientTrans = std::make_unique<MultiHubHostTransport>();
+        auto *ctptr = clientTrans.get();
+        CoopConfig ccfg;
+        ccfg.role = CoopRole::Client;
+        ccfg.mode = "free";
+        ccfg.build = "build-race5";
+        ccfg.k1 = {true, 1, 2, 3};
+        auto cli = std::make_shared<CoopSession>(*_game, ccfg, std::move(clientTrans));
+        _game->setCoopSession(cli);
+        ctptr->connect(1);
+        ctptr->push(1, net::encode(net::Notice {net::NoticeKind::SessionFlags, "noPause=1|noStory=1|dedicated=1|speciesTraits=1"}));
+        cli->pollNetwork();
+        EXPECT_TRUE(_game->speciesTraitsEnabled());
+
+        auto rep = _game->newCreature();
+        rep->attributes() = alice->attributes();
+        net::EntityState vitState;
+        vitState.hp = 42;
+        vitState.maxHp = 42;
+        CoopReplication::apply(*_game, *rep, vitState, net::kFieldVitals);
+        ASSERT_EQ(42, rep->maxHitPoints());
+
+        SpeciesLook catharLook;
+        catharLook.speciesId = "cathar";
+        rep->setSpeciesLook(catharLook);
+        EXPECT_EQ(42, rep->maxHitPoints()) << "setSpeciesLook on client replica must not clobber host-replicated maxHp";
+        EXPECT_EQ(42, rep->currentHitPoints());
+
+        ctptr->push(1, net::encode(net::Notice {net::NoticeKind::SessionFlags, "noPause=1|noStory=1|dedicated=1|speciesTraits=0"}));
+        cli->pollNetwork();
+        EXPECT_FALSE(_game->speciesTraitsEnabled());
+        EXPECT_EQ(42, rep->maxHitPoints());
+
+        ctptr->push(1, net::encode(net::Notice {net::NoticeKind::SessionFlags, "noPause=1|noStory=1|dedicated=1|speciesTraits=1"}));
+        cli->pollNetwork();
+        EXPECT_TRUE(_game->speciesTraitsEnabled());
+        _game->endCoopSession();
+        EXPECT_FALSE(_game->speciesTraitsEnabled());
+    }
+}
+
+TEST_F(CoopDedicatedSessionTest, race5_level_changes_rescale_species_pools) {
+    NiceMock<MockStrings> mStrings;
+    NiceMock<MockTwoDAs> mTwoDas;
+    NiceMock<MockResources> mResources;
+    auto env = installCombat3Environment(_engine, mStrings, mTwoDas, mResources);
+    ON_CALL(_engine.gameModule().feats(), get(_)).WillByDefault(Invoke([&env](FeatType ft) {
+        return env.feats->get(ft);
+    }));
+    _password = "tableword";
+
+    net::GuestCharacter guest = sampleGuest();
+    guest.species.speciesId = "trandoshan";
+    join(guest);
+    tick();
+
+    auto alice = _game->getObjectById<Creature>(guestId());
+    ASSERT_TRUE(alice);
+
+    // sampleGuest() starts at Lv 2 -> Trandoshan has 2/2 Hit Dice.
+    boost::json::object out;
+    ASSERT_EQ("", _session->hostSandboxOp({"species_traits", "1"}, out));
+    ASSERT_TRUE(alice->chargePool(sw5e::kSpeciesHitDicePoolId));
+    EXPECT_EQ(2, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->max);
+    EXPECT_EQ(2, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->current);
+
+    // Spend 1 Hit Die (1/2), then set_level 2 -> 6: max 2->6, refill 3, spent 1 preserved (current 5).
+    ASSERT_TRUE(alice->spendCharge(sw5e::kSpeciesHitDicePoolId, 1));
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->current);
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "6"}, out));
+    ASSERT_TRUE(alice->chargePool(sw5e::kSpeciesHitDicePoolId));
+    EXPECT_EQ(6, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->max);
+    EXPECT_EQ(5, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->current);
+    EXPECT_EQ(3, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->refillAmount);
+
+    // set_level 6 -> 2 clamps max=2, current=2, refill=1.
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "2"}, out));
+    ASSERT_TRUE(alice->chargePool(sw5e::kSpeciesHitDicePoolId));
+    EXPECT_EQ(2, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->max);
+    EXPECT_EQ(2, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->current);
+    EXPECT_EQ(1, alice->chargePool(sw5e::kSpeciesHitDicePoolId)->refillAmount);
+
+    // Switch to Quarren at Lv 8 (prof +3 -> Ink Cloud 3/3), then promote_class Lv 8 -> 9 (prof +4 -> 4/4).
+    ASSERT_EQ("", _session->hostSandboxOp({"set_species", "Alice", "quarren"}, out));
+    ASSERT_EQ("", _session->hostSandboxOp({"set_level", "Alice", "8"}, out));
+    ASSERT_TRUE(alice->chargePool(sw5e::kSpeciesInkCloudPoolId));
+    EXPECT_EQ(3, alice->chargePool(sw5e::kSpeciesInkCloudPoolId)->max);
+    EXPECT_EQ(3, alice->chargePool(sw5e::kSpeciesInkCloudPoolId)->current);
+
+    ASSERT_EQ("", _session->hostSandboxOp({"promote_class", "Alice", std::to_string(static_cast<int>(ClassType::JediGuardian))}, out));
+    ASSERT_TRUE(alice->chargePool(sw5e::kSpeciesInkCloudPoolId));
+    EXPECT_EQ(4, alice->chargePool(sw5e::kSpeciesInkCloudPoolId)->max);
+    EXPECT_EQ(4, alice->chargePool(sw5e::kSpeciesInkCloudPoolId)->current);
 }
 
 

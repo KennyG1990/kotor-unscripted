@@ -30,8 +30,10 @@
 #include "reone/game/d20/empower.h"
 #include "reone/game/d20/feat.h"
 #include "reone/game/d20/feats.h"
+#include "reone/game/d20/speciestraits.h"
 #include "reone/game/d20/spell.h"
 #include "reone/game/d20/spells.h"
+#include "reone/game/d20/sw5erules.h"
 #include "reone/game/d20/tacticalabilities.h"
 #include "reone/game/di/services.h"
 #include "reone/game/effect.h"
@@ -155,6 +157,7 @@ void classifyCaster(Actor &actor, const Creature &creature, ISpells &spells) {
             sid == tactical_abilities::kGuardianGuard ||
             tactical_abilities::isCombat6Ability(sid) ||
             tactical_abilities::isDestinyAbility(sid) ||
+            tactical_abilities::isSpeciesAbility(sid) ||
             empower::isEmpowerSpell(sid)) {
             continue;
         }
@@ -296,6 +299,59 @@ void collectTalents(CompanionView &view, Game &game, const Creature &creature, S
             if (!creature.hasActiveDarkTier5Boon(sw5e::DarkTier5Boon::Recovery) ||
                 !pool || pool->current < 1 || !injuredSelf) {
                 continue;
+            }
+        }
+        if (tactical_abilities::isSpeciesAbility(sid)) {
+            const auto *traits = creature.activeSpeciesTraits();
+            if (!traits || creature.isDebilitated() || view.enemies.empty()) {
+                continue;
+            }
+            const auto hasSelfSpell = std::binary_search(view.self.activeSpells.begin(), view.self.activeSpells.end(), sid);
+            const glm::vec2 selfXY(creature.position().x, creature.position().y);
+            const float reach = view.attackRange + 0.5f;
+            if (sid == tactical_abilities::kSpeciesLeonineAgility) {
+                const bool foeBeyondReach = std::any_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    return enemy.hitPoints > 0 &&
+                           glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY) > reach;
+                });
+                if (!traits->hasLeonineAgility || !creature.leonineAgilityReady() ||
+                    creature.isSteadyAimRooted() || hasSelfSpell || !foeBeyondReach) {
+                    continue;
+                }
+            } else if (sid == tactical_abilities::kSpeciesAggressive) {
+                const bool foeChargeable = std::any_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    if (enemy.hitPoints <= 0) {
+                        return false;
+                    }
+                    const float dist = glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY);
+                    return dist > reach && dist <= sw5e::kGadgetTargetLockMaxRangeMeters;
+                });
+                if (!traits->hasAggressive || creature.abilityCooldownRemaining(sid) > 0.0f ||
+                    creature.isSteadyAimRooted() || hasSelfSpell || !foeChargeable) {
+                    continue;
+                }
+            } else if (sid == tactical_abilities::kSpeciesInkCloud) {
+                const auto *pool = creature.chargePool(sw5e::kSpeciesInkCloudPoolId);
+                const bool foeInConeReach = std::any_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    return enemy.hitPoints > 0 &&
+                           !enemy.hasSpellEffect(sid) &&
+                           glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY) <= sw5e::kSpeciesInkCloudRangeMeters;
+                });
+                if (!traits->hasInkCloud || !pool || pool->current < 1 || !foeInConeReach) {
+                    continue;
+                }
+            } else if (sid == tactical_abilities::kSpeciesFearsomeRoar) {
+                const auto *pool = creature.chargePool(sw5e::kSpeciesFearsomeRoarPoolId);
+                const bool foeFearable = std::any_of(view.enemies.begin(), view.enemies.end(), [&](const Actor &enemy) {
+                    return enemy.hitPoints > 0 &&
+                           !enemy.disabled &&
+                           !enemy.immuneStun &&
+                           !enemy.hasSpellEffect(sid) &&
+                           glm::distance(glm::vec2(enemy.position.x, enemy.position.y), selfXY) <= sw5e::kSpeciesRangeMeters;
+                });
+                if (!traits->hasFearsomeRoar || !pool || pool->current < 1 || !foeFearable) {
+                    continue;
+                }
             }
         }
         auto spell = spells.get(type);
