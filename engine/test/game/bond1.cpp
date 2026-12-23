@@ -382,10 +382,38 @@ TEST_F(Bond1TestFixture, unbonded_baseline_pool_sync_distance_gating_and_partner
     EXPECT_EQ(5, poolA->current);
     EXPECT_EQ(5, poolB->current);
 
-    // Idempotent sync preserves spent charges (no refill exploit)
+    // Idempotent sync preserves spent charges AND preserves full refillAmount=maxUses
     ASSERT_TRUE(a->spendCharge(sw5e::kForceBondSharePoolId, 2));
+    ASSERT_TRUE(b->spendCharge(sw5e::kForceBondSharePoolId, 2));
     a->syncForceBondSharePool(b.get());
+    ASSERT_NE(nullptr, a->chargePool(sw5e::kForceBondSharePoolId));
     EXPECT_EQ(3, a->chargePool(sw5e::kForceBondSharePoolId)->current);
+    EXPECT_EQ(5, a->chargePool(sw5e::kForceBondSharePoolId)->refillAmount);
+
+    // (a) Initializing a missing pool from a spent partner inherits current (0 < current < maxUses and current == 0)
+    a->removeChargePool(sw5e::kForceBondSharePoolId);
+    ASSERT_EQ(nullptr, a->chargePool(sw5e::kForceBondSharePoolId));
+    a->syncForceBondSharePool(b.get());
+    ASSERT_NE(nullptr, a->chargePool(sw5e::kForceBondSharePoolId));
+    EXPECT_EQ(3, a->chargePool(sw5e::kForceBondSharePoolId)->current);
+    EXPECT_EQ(5, a->chargePool(sw5e::kForceBondSharePoolId)->max);
+    EXPECT_EQ(5, a->chargePool(sw5e::kForceBondSharePoolId)->refillAmount);
+
+    ASSERT_TRUE(b->spendCharge(sw5e::kForceBondSharePoolId, 3));
+    EXPECT_EQ(0, b->chargePool(sw5e::kForceBondSharePoolId)->current);
+    a->removeChargePool(sw5e::kForceBondSharePoolId);
+    a->syncForceBondSharePool(b.get());
+    ASSERT_NE(nullptr, a->chargePool(sw5e::kForceBondSharePoolId));
+    EXPECT_EQ(0, a->chargePool(sw5e::kForceBondSharePoolId)->current);
+    EXPECT_EQ(5, a->chargePool(sw5e::kForceBondSharePoolId)->max);
+    EXPECT_EQ(5, a->chargePool(sw5e::kForceBondSharePoolId)->refillAmount);
+
+    // (b) Re-syncing while spent and taking Long Rest recovers full maxUses (5/5) on both mates
+    b->syncForceBondSharePool(a.get());
+    a->onRested(sw5e::RestKind::Long);
+    b->onRested(sw5e::RestKind::Long);
+    EXPECT_EQ(5, a->chargePool(sw5e::kForceBondSharePoolId)->current);
+    EXPECT_EQ(5, b->chargePool(sw5e::kForceBondSharePoolId)->current);
 
     // Switching partner resets existing pool before computing new pair's cap; negative mods clamp to min 1
     auto d = makeUnit("BondD", glm::vec3(1.0f, 0.0f, 0.0f), Faction::Player, ClassType::Soldier, 5, 100, 6, 6);

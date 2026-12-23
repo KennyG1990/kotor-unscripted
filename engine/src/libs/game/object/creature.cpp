@@ -11099,7 +11099,7 @@ void Creature::syncForceBondSharePool(const Creature *partner) {
     const int current = existing
                             ? std::min(existing->current, maxUses)
                             : (partnerExisting ? std::min(partnerExisting->current, maxUses) : maxUses);
-    setChargePool(sw5e::kForceBondSharePoolId, maxUses, sw5e::RestKind::Long, current);
+    setChargePoolSynced(sw5e::kForceBondSharePoolId, current, maxUses, sw5e::RestKind::Long, maxUses);
 }
 
 std::shared_ptr<Creature> Creature::activeForceBondPartner(int minTier) const {

@@ -302,9 +302,13 @@ class HiredCompanionForceBondTests(unittest.TestCase):
                 daemon.merc_mgr.step(daemon, host.clients, by_id, now=t + 300.0)
                 self.assertNotIn('Aria', daemon._dirty_players)
 
-                # Reconnect swaps owner gid 501 -> 901 -> step re-emits coopsandbox bond 901
+                # Reconnect swaps owner gid 501 -> 901; transient failure leaves old gid & retries on next step
                 g_aria['guest']['id'] = 901
+                host.fail_next_bond = True
                 daemon.merc_mgr.step(daemon, host.clients, by_id, now=t + 360.0)
+                self.assertEqual(rec['force_bond_owner_gid'], 501)
+
+                daemon.merc_mgr.step(daemon, host.clients, by_id, now=t + 362.0)
                 self.assertEqual(rec['force_bond_owner_gid'], 901)
                 self.assertIn(f'coopsandbox bond 901 {mid} 10', host.commands)
 

@@ -1497,9 +1497,9 @@ class MercenaryManager:
                 if cur_gid > 0 and cur_gid != prev_gid:
                     try:
                         daemon._sandbox_op('bond', cur_gid, int(mid), btier)
+                        m['force_bond_owner_gid'] = cur_gid
                     except RuntimeError:
                         pass
-                    m['force_bond_owner_gid'] = cur_gid
                 last_at = float(m.get('last_bond_tick_at') or now)
                 elapsed_sec = max(0.0, float(now) - last_at)
                 m['last_bond_tick_at'] = float(now)

@@ -5,7 +5,7 @@
   "date": "2026-12-23",
   "status": "VERIFIED",
   "ruling": "Single-player Player2 companion remains capped at Phase 1 (MAX_CLEARED_TIER=3, combat_boons=(), zero coopbond calls); Phase 2 combat tiers (5, 7, 8, 10) apply strictly to Persistent Galaxy hired Force companions and lieutenants via mmo_mercenaries.py + coopbond / coopsandbox bond.",
-  "engine_sha256": "3efdbe08d41787fbaee7c6a0fbf757e751db389c60cc67cf2df8202ba1adb95f",
+  "engine_sha256": "8ad484caf48f8937bb85bd954e587ad5e6e1940a53531b40983b9e5564f9f79e",
   "protocol_unchanged": true,
   "vault_isolation_verified": true,
   "suites": {
