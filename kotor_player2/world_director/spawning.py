@@ -80,7 +80,8 @@ class SpawningMixin:
             args = [int(cid), hp_spec, fp_pool, ai_profile, spells_csv, feats_csv]
             if eff_level is not None:
                 args.append(int(eff_level))
-            dmg_mult = self._compute_npc_damage_multiplier(tier)
+            dmg_fn = getattr(self, '_compute_npc_damage_multiplier', None)
+            dmg_mult = dmg_fn(tier) if callable(dmg_fn) else SpawningMixin._compute_npc_damage_multiplier(self, tier)
             if abs(dmg_mult - 1.0) >= 1e-4:
                 if eff_level is None:
                     args.append('-')

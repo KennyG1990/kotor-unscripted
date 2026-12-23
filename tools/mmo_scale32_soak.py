@@ -59,6 +59,12 @@ class _HeadroomStop(Exception):
     pass
 
 
+def _engine_pids() -> tuple[list[int], int]:
+    """Compatibility helper returning sorted live engine PIDs and count."""
+    pids = sorted({pid for pid, _ in evidence.engine_ids()})
+    return pids, len(pids)
+
+
 def _guard_memory(stage, minimum):
     free = psutil.virtual_memory().available / (1024 * 1024)
     if free < minimum:

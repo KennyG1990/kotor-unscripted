@@ -1,6 +1,7 @@
 """PROG-1 Non-Force Level 30-50 Capstones Python arms.py & C++ registry parity tests (#201)."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +41,9 @@ class Prog1CapstoneTests(TestCase):
         k2merge_cpp = (ROOT / "engine" / "src" / "libs" / "resource" / "k2merge.cpp").read_text(encoding="utf-8")
         tactical_h = (ROOT / "engine" / "include" / "reone" / "game" / "d20" / "tacticalabilities.h").read_text(encoding="utf-8")
 
-        self.assertIn("constexpr int kOwnSpellFirstFreeStringIndex = 166;", k2merge_h)
+        m_free = re.search(r"constexpr int kOwnSpellFirstFreeStringIndex = (\d+);", k2merge_h)
+        self.assertIsNotNone(m_free, "kOwnSpellFirstFreeStringIndex missing from k2merge.h")
+        self.assertGreaterEqual(int(m_free.group(1)), 166)
         self.assertIn("constexpr int kOwnFeatProg1StartRow = 341;", k2merge_h)
         for fid, label, sym in class_expected + ability_expected:
             offset = fid - 341

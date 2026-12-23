@@ -373,7 +373,8 @@ class ArrivalsMixin:
         g = (guest_entry or {}).get('guest') or {}
         gpos_vec = _valid_pos(g.get('position') or g.get('pos') or guest_entry.get('pos'))
         if prec is None:
-            prec = self.players.get(gname)
+            players = getattr(self, 'players', None)
+            prec = players.get(gname) if isinstance(players, dict) else None
         moved_entry = False
         pending_cleared = False
         pending_z = str((prec or {}).get('pending_entry_zone') or '').strip().lower()
