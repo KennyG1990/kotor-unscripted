@@ -833,10 +833,17 @@ std::string crossEpochCraftChassisResRef(std::string_view resref) {
         {"g_w_vbroswrd01", "w_melee_10"},
         {"g_a_class6001", "a_heavy_06"},
         {"g_a_jedirobe01", "a_robe_05"},
+        {"g_a_jedirobe02", "a_robe_02"},
+        {"g_a_jedirobe03", "a_robe_03"},
         {"g_w_blstrrfl001", "w_blaste_10"},
         {"g_w_blstrpstl001", "w_blaste_05"},
         {"g_i_implant101", "e_imp1_01"},
+        {"g_i_implant201", "e_imp2_01"},
+        {"g_i_implant301", "e_imp3_01"},
         {"g_i_frarmbnds10", "a_band_c01"},
+    };
+    static constexpr std::pair<const char *, const char *> kOneWay[] {
+        {"g_a_jedirobe04", "a_robe_03"},
     };
     const std::string lower = boost::to_lower_copy(boost::trim_copy(std::string(resref)));
     for (const auto &[k1, k2] : kPairs) {
@@ -845,6 +852,11 @@ std::string crossEpochCraftChassisResRef(std::string_view resref) {
         }
         if (lower == k2) {
             return k1;
+        }
+    }
+    for (const auto &[src, dst] : kOneWay) {
+        if (lower == src) {
+            return dst;
         }
     }
     return std::string();

@@ -2241,15 +2241,25 @@ TEST_F(CraftForgeTest, cross_epoch_craft_chassis_resref_lookup_is_bidirectional_
     EXPECT_EQ("g_a_class6001", crossEpochCraftChassisResRef("a_heavy_06"));
     EXPECT_EQ("a_robe_05", crossEpochCraftChassisResRef("g_a_jedirobe01"));
     EXPECT_EQ("g_a_jedirobe01", crossEpochCraftChassisResRef("a_robe_05"));
+    EXPECT_EQ("a_robe_02", crossEpochCraftChassisResRef("g_a_jedirobe02"));
+    EXPECT_EQ("g_a_jedirobe02", crossEpochCraftChassisResRef("a_robe_02"));
+    EXPECT_EQ("a_robe_03", crossEpochCraftChassisResRef("g_a_jedirobe03"));
+    EXPECT_EQ("g_a_jedirobe03", crossEpochCraftChassisResRef("a_robe_03"));
+    EXPECT_EQ("a_robe_03", crossEpochCraftChassisResRef("g_a_jedirobe04"));
     EXPECT_EQ("w_blaste_10", crossEpochCraftChassisResRef("g_w_blstrrfl001"));
     EXPECT_EQ("g_w_blstrrfl001", crossEpochCraftChassisResRef("w_blaste_10"));
     EXPECT_EQ("w_blaste_05", crossEpochCraftChassisResRef("g_w_blstrpstl001"));
     EXPECT_EQ("g_w_blstrpstl001", crossEpochCraftChassisResRef("w_blaste_05"));
     EXPECT_EQ("e_imp1_01", crossEpochCraftChassisResRef("g_i_implant101"));
     EXPECT_EQ("g_i_implant101", crossEpochCraftChassisResRef("e_imp1_01"));
+    EXPECT_EQ("e_imp2_01", crossEpochCraftChassisResRef("g_i_implant201"));
+    EXPECT_EQ("g_i_implant201", crossEpochCraftChassisResRef("e_imp2_01"));
+    EXPECT_EQ("e_imp3_01", crossEpochCraftChassisResRef("g_i_implant301"));
+    EXPECT_EQ("g_i_implant301", crossEpochCraftChassisResRef("e_imp3_01"));
     EXPECT_EQ("a_band_c01", crossEpochCraftChassisResRef("g_i_frarmbnds10"));
     EXPECT_EQ("g_i_frarmbnds10", crossEpochCraftChassisResRef("a_band_c01"));
     EXPECT_EQ("", crossEpochCraftChassisResRef("g_w_lghtsbr01"));
     EXPECT_EQ("", crossEpochCraftChassisResRef("g_w_lghtsbr04"));
+    EXPECT_EQ("", crossEpochCraftChassisResRef("g_a_clothes01"));
     EXPECT_EQ("", crossEpochCraftChassisResRef("n_unknown_item"));
 }

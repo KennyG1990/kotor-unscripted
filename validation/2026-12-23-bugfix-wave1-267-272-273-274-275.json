@@ -10,24 +10,24 @@
       "landed_commit": "38d2f16",
       "verification": [
         "C++ GTest: K2Forms.kotor2_table_gets_wave2_rows_and_keeps_its_own_forms passed (0 ms)",
-        "Python pytest: tests/test_vault_import_refusal.py passed inside full pytest suite (4595 passed, 13 skipped, 0 failed)"
+        "Python pytest: tests/test_vault_import_refusal.py passed inside full pytest suite (4596 passed, 13 skipped, 0 failed)"
       ]
     },
     "274": {
       "title": "Forged K1 gadgets carry -2 to all saves from the band template",
       "summary": "Replaced _basePropertyCount with saved _baseProperties snapshot on Item and stripped base properties matching isNegativeCraftProperty() when rebuilding crafted item properties, while preserving positive template bonuses, all custom properties, and full base restoration if craft metadata is cleared.",
       "verification": [
-        "C++ GTest: CraftForgeTest.forged_item_strips_base_negative_properties_and_keeps_custom_and_positive passed (1 ms)",
+        "C++ GTest: CraftForgeTest.forged_item_strips_base_negative_properties_and_keeps_custom_and_positive passed (0 ms)",
         "Live K1 hidden-game verification (tar_m02aa): forged K1 gadget g_i_frarmbnds10 with +4 all saves on WardBot; observed exact +4/+4/+4 net delta on both saves ({4,2,1} -> {8,6,5}) and check_saves"
       ]
     },
     "272": {
       "title": "Crafted gear on a K1 chassis can't be worn in K2 areas, so its wards stop protecting there",
-      "summary": "Added bidirectional crossEpochCraftChassisResRef() mapping across all 7 differing K1<->K2 CHASSIS_FRAMES pairs in coopprogress.cpp and wired hostSpawnGuest() to remap missing-template crafted items onto the target epoch's equivalent chassis (preserving wards, customProps, craftId, durability, setId, flags, name, makerMark; clearing incompatible model/texture overrides) while leaving uncrafted items unloaded and intact.",
+      "summary": "Added bidirectional crossEpochCraftChassisResRef() mapping across CHASSIS_FRAMES, IMPLANT_TIER_BASES Lv1-3 (g_i_implant101..301 <-> e_imp1_01..3_01), and COSMETIC_VARIANTS Force robes (g_a_jedirobe01 <-> a_robe_05, g_a_jedirobe02 <-> a_robe_02, g_a_jedirobe03 <-> a_robe_03, and directional g_a_jedirobe04 -> a_robe_03) in coopprogress.cpp; wired hostSpawnGuest() to remap missing-template crafted items onto the target epoch's equivalent chassis (preserving wards, customProps, craftId, durability, setId, flags, name, makerMark; clearing incompatible model/texture overrides) while leaving uncrafted items unloaded and intact.",
       "verification": [
         "C++ GTest: CraftForgeTest.cross_epoch_craft_chassis_resref_lookup_is_bidirectional_and_selective passed (0 ms)",
-        "C++ GTest: CoopDedicatedSessionTest.cross_epoch_crafted_armor_remaps_with_wards_intact_on_spawn_and_return passed (26 ms)",
-        "Python pytest: tests/test_cross_epoch_crafted_gear.py passed (1:1 parity with CHASSIS_FRAMES)",
+        "C++ GTest: CoopDedicatedSessionTest.cross_epoch_crafted_armor_remaps_with_wards_intact_on_spawn_and_return passed (19 ms)",
+        "Python pytest: tests/test_cross_epoch_crafted_gear.py passed (100% coverage across CHASSIS_FRAMES, IMPLANT_TIER_BASES, and COSMETIC_VARIANTS)",
         "Live Combined cluster ferry: forged K1 Mind Ward armor g_a_class6001 (cr_live_272) equipped on tar_m02aa (check_passes=['mind']), transferred to K2 901mal where host remapped and equipped it as a_heavy_06 in slot 1 with check_passes=['mind'], and returned to tar_m02aa with a_heavy_06 equipped in slot 1 via k2Merge and check_passes=['mind'] preserved"
       ]
     },
@@ -41,9 +41,9 @@
     },
     "267": {
       "title": "Job board offers out-of-reach contracts to new players and shows zone ids in its rows",
-      "summary": "Gated StoryDirector.compose_offers_for_player() on zone_reachable(..., galaxy_mode) passing explicit zone_id rather than falling back to unreachable global PLANET_HUNTING_ZONE, filtered out-of-reach offers in _open_job_board_menu() when reachable offers exist (regenerating player-level offers if shared pool only held high-level targets, falling back to ', dangerous' warnings only if all zone offers exceed reach, with zero raw zone IDs).",
+      "summary": "Gated StoryDirector.compose_offers_for_player() on zone_reachable(..., eff_gm) passing explicit zone_id rather than falling back to unreachable global PLANET_HUNTING_ZONE, defaulted omitted galaxy_mode from zone_spec.game_id and passed explicit galaxy_mode from WorldDirectorLeadsMixin._notice_lead() and build_npc_ground_truth_dossier(), and filtered out-of-reach offers in _open_job_board_menu() when reachable offers exist (regenerating player-level offers if shared pool only held high-level targets, falling back to ', dangerous' warnings only if all zone offers exceed reach, with zero raw zone IDs).",
       "verification": [
-        "Python pytest: tests/test_job_board_reachability.py and tests/test_leads.py passed",
+        "Python pytest: tests/test_job_board_reachability.py (including K2 402dxn combined-mode compose_offers_for_player, _notice_lead, and build_npc_ground_truth_dossier regression tests) and tests/test_leads.py passed",
         "Live K1 hidden-game verification (tat_m17aa Lv3 Tessa): Job Board ModMenuScreen rendered 5 clean rows (Trial of Iron: Apex Pack on Tatooine, Slice Tatooine Relay Nodes, Repair: GNK Moisture Relay, New Murder Investigation, Refresh) with zero Dune Sea rows and zero raw zone IDs; 1920x1080 PNG verified visually"
       ]
     }
@@ -66,10 +66,10 @@
       "failed": 0
     },
     "python_pytest_full": {
-      "passed": 4595,
+      "passed": 4596,
       "skipped": 13,
       "failed": 0,
-      "duration_sec": 732.6
+      "duration_sec": 715.31
     },
     "ruff_check": {
       "select": "F821,F823,F811,F704,F706",
@@ -99,8 +99,8 @@
       "bug_273_dxun_arena_live": {
         "width": 1920,
         "height": 1080,
-        "bytes": 3392084,
-        "mean_rgb": [19.6, 27.6, 18.9],
+        "bytes": 3340031,
+        "mean_rgb": [19.2, 27.1, 18.7],
         "visual_audit": "Live 401dxn jungle/outpost render beside terminal & Battle Circle showing Server chat notice '[ARENA] DxunBot sounded the Battle Circle - Mandalorian Arena Champion steps out to fight!' and hostile minimap pip."
       }
     }

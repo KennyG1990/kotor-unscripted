@@ -190,15 +190,16 @@ class LeadsMixin:
                                    target=target, reason='a newcomer with no work yet', level=level)
 
     def _notice_lead(self, pname, guest, broker, level, now, key):
+        gm = str(getattr(getattr(self, 'config', None), 'galaxy_mode', 'k1') or 'k1')
         offers = []
         try:
             offers = story_mod.StoryDirector.compose_offers_for_player(
                 self._ensure_player(pname), self.zone, player_name=pname, player_level=level,
-                planet_hunting_zone=sandbox_mod.PLANET_HUNTING_ZONE.get(self.zone.planet), rng=self.rng,
+                planet_hunting_zone=sandbox_mod.PLANET_HUNTING_ZONE.get(self.zone.planet),
+                rng=self.rng, galaxy_mode=gm,
             )
         except (RuntimeError, KeyError, TypeError, ValueError):
             offers = []
-        gm = str(getattr(self.config, 'galaxy_mode', 'k1') or 'k1')
         pick = None
         for off in offers:
             tz = str(off.get('target_zone') or '').strip().lower()

@@ -569,7 +569,7 @@ class StoryDirector:
     @staticmethod
     def compose_offers_for_player(prec: dict, zone_spec, *, player_name: str = 'Traveller',
                                   player_level: int = 1, planet_hunting_zone=None, rng=None,
-                                  zone_owner: str = '', galaxy_mode: str = 'k1') -> list[dict]:
+                                  zone_owner: str = '', galaxy_mode: str = '') -> list[dict]:
         r = rng or random.Random()
         ch = ensure_chronicle(prec)
         affs = [str(f).strip().lower() for f in (prec.get('affiliations') or ()) if str(f).strip().lower() in factions_mod.FACTION_BY_ID]
@@ -608,7 +608,10 @@ class StoryDirector:
             hz_id = eff_hunt.strip().lower()
             if hz_id in sandbox_mod.ZONE_BY_ID:
                 from . import leads as leads_mod
-                if not leads_mod.zone_reachable(hz_id, player_level, galaxy_mode):
+                eff_gm = str(galaxy_mode or '').strip().lower() or (
+                    'k2' if str(getattr(zone_spec, 'game_id', 'k1') or 'k1').lower() == 'k2' else 'k1'
+                )
+                if not leads_mod.zone_reachable(hz_id, player_level, eff_gm):
                     eff_hunt = getattr(zone_spec, 'zone_id', hz_id)
 
         lead_q = dq_mod.build_deterministic_quest(
@@ -788,11 +791,13 @@ def build_npc_ground_truth_dossier(daemon, npc_rec: dict, pname: str, guest_entr
     if not offers and getattr(daemon.zone, 'zone_id', '') != sandbox_mod.EBON_HAWK_ZONE_ID:
         cmgr = getattr(daemon, 'conquest_mgr', None)
         t_snap = cmgr.get_territory(daemon.zone.zone_id) if cmgr is not None else None
+        gm = str(getattr(getattr(daemon, 'config', None), 'galaxy_mode', '') or '').strip().lower()
         offers = StoryDirector.compose_offers_for_player(
             prec, daemon.zone, player_name=pname, player_level=lvl,
             planet_hunting_zone=sandbox_mod.PLANET_HUNTING_ZONE.get(daemon.zone.planet),
             rng=daemon.rng,
             zone_owner=str((t_snap or {}).get('owner') or ''),
+            galaxy_mode=gm,
         )
         daemon.board_offers = offers
 
