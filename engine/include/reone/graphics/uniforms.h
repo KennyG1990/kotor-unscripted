@@ -61,9 +61,18 @@ struct UniformsFeatureFlags {
     static constexpr int forceglow = 1 << 20;     /**< under Force Sight the surface glows (forceSightColor) */
     static constexpr int background = 1 << 21;    /**< unlit skybox/backdrop geometry */
     static constexpr int lightprobes = 1 << 22;   /**< 6-directional room lightmap irradiance probe (uLightProbe) */
+    static constexpr int bodymarks = 1 << 23;     /**< creature body hit scorch marks (uBodyMarks) */
 };
 
 static constexpr int kMaxContactShadowCapsules = 24;
+static constexpr int kMaxBodyMarks = 4;
+
+struct alignas(16) LocalUniformsBodyMark {
+    glm::vec4 posRadius {0.0f};     /**< xyz = world pos, w = halfWidth (m) */
+    glm::vec4 normalLen {0.0f};     /**< xyz = world normal, w = halfLength (m) */
+    glm::vec4 tangentGlow {0.0f};   /**< xyz = world tangent, w = glowAlpha */
+    glm::vec4 glowColorChar {0.0f}; /**< rgb = molten glow HDR colour, w = charAlpha */
+};
 
 struct alignas(16) ContactShadowCapsule {
     glm::vec4 baseRadius {0.0f};  /**< xyz = world base, w = radius (m) */
@@ -174,6 +183,9 @@ struct LocalUniforms {
     glm::vec4 forceSightColor; /**< under Force Sight: a glowing surface's glow colour, or the alpha of a grey one */
     glm::vec4 surfaceParams; /**< x: surface-detail strength (0-1), or a cut-out particle's alpha test; yzw: body overlay (FEATURE_SHELL, Material::shell) */
     glm::vec4 lightProbe[6]; /**< 6-axis (+X,-X,+Y,-Y,+Z,-Z) irradiance; lightProbe[0].w = blend weight (0..1) */
+    LocalUniformsBodyMark bodyMarks[kMaxBodyMarks]; /**< active body scorch marks in world space (KJK-T2-3B) */
+    int numBodyMarks;
+    int padding2[3];
 
     LocalUniforms() {
         reset();
@@ -205,6 +217,11 @@ struct LocalUniforms {
         for (auto &face : lightProbe) {
             face = glm::vec4(0.0f);
         }
+        for (auto &mark : bodyMarks) {
+            mark = LocalUniformsBodyMark();
+        }
+        numBodyMarks = 0;
+        padding2[0] = padding2[1] = padding2[2] = 0;
     }
 };
 
@@ -215,6 +232,9 @@ static_assert(offsetof(LocalUniforms, numObjectLights) == 416, "Locals layout");
 static_assert(offsetof(LocalUniforms, forceSightColor) == 432, "Locals layout");
 static_assert(offsetof(LocalUniforms, surfaceParams) == 448, "Locals layout");
 static_assert(offsetof(LocalUniforms, lightProbe) == 464, "Locals layout");
+static_assert(sizeof(LocalUniformsBodyMark) == 64, "BodyMark std140 size");
+static_assert(offsetof(LocalUniforms, bodyMarks) == 560, "Locals layout");
+static_assert(offsetof(LocalUniforms, numBodyMarks) == 816, "Locals layout");
 
 struct BoneUniforms {
     glm::mat4 bones[kMaxBones] {glm::mat4(1.0f)};

@@ -441,6 +441,27 @@ void MeshSceneNode::render(IRenderPass &pass) {
         material.lightProbeWeight = lightingRoot.lightProbeWeight();
         material.lightProbeFaces = lightingRoot.lightProbeFaces();
     }
+    if (!_static &&
+        material.type == MaterialType::OpaqueModel &&
+        !_modelNode.isSaberMesh() &&
+        !skybox &&
+        !eyeMesh &&
+        !_sceneGraph.isForceSightEnabled() &&
+        !lightingRoot.hasBumpedOutShell() &&
+        effectiveAlpha() >= 0.99f &&
+        lightingRoot.bodyOpacity() >= 0.99f &&
+        lightingRoot.fadeAlpha() >= 0.99f &&
+        !lightingRoot.bodyHitMarks().empty()) {
+        auto evaluated = lightingRoot.evaluateBodyHitMarks();
+        material.numBodyMarks = std::min(static_cast<int>(evaluated.size()), Material::kMaxBodyMarks);
+        for (int i = 0; i < material.numBodyMarks; ++i) {
+            const auto &m = evaluated[i];
+            material.bodyMarks[i].posRadius = glm::vec4(m.worldPos, m.halfWidth);
+            material.bodyMarks[i].normalLen = glm::vec4(m.worldNormal, m.halfLength);
+            material.bodyMarks[i].tangentGlow = glm::vec4(m.worldTangent, m.glowAlpha);
+            material.bodyMarks[i].glowColorChar = glm::vec4(m.glowColor, m.charAlpha);
+        }
+    }
     if (mesh->uvAnimation.jitter > 0.0f && mesh->uvAnimation.jitterSpeed > 0.0f) {
         material.uvJitterAmplitude = 0.5f * mesh->uvAnimation.jitter;
         material.uvJitterSpeed = mesh->uvAnimation.jitterSpeed;

@@ -13,6 +13,7 @@
 #include "i_shadowmap.glsl"
 #include "i_water.glsl"
 #include "i_sky.glsl"
+#include "i_bodymarks.glsl"
 
 uniform sampler2D sMainTex;
 uniform sampler2D sNormalMap;
@@ -787,6 +788,13 @@ void main() {
         vec3 envChroma = mix(envmapSample.rgb, vec3(envLuma) * mix(vec3(1.0), max(mainTexSample.rgb * 1.35, vec3(0.25)), 0.65), envTintMix);
         color += envChroma * (1.0 - mainTexSample.a) * envScale;
     }
+    vec3 bodyMarkGlow = vec3(0.0);
+    if (isFeatureEnabled(FEATURE_BODYMARKS) && uNumBodyMarks > 0 && uForceSight.x <= 0.5 && !atmosWater && !isFeatureEnabled(FEATURE_BACKGROUND)) {
+        float bodyMarkChar = 0.0;
+        evalBodyMarks(fragPosWorld.xyz, geomNormal, bodyMarkChar, bodyMarkGlow);
+        color = mix(color, color * vec3(0.08, 0.06, 0.055) + vec3(0.020, 0.017, 0.015), bodyMarkChar);
+        color += bodyMarkGlow;
+    }
     vec3 skyFogCol = uFogColor.rgb;
     bool hasSkyFog = false;
     if (uAtmosParams.x > 0.5 && !isFeatureEnabled(FEATURE_BACKGROUND) && !atmosWater && uForceSight.x <= 0.5) {
@@ -812,7 +820,7 @@ void main() {
         color = mix(color, targetFog, hasSkyFog ? (fog * 0.55) : fog);
     }
     color = sanitizeHDR(color);
-    vec3 hilights = sanitizeHDR(step(1e-4, uSelfIllumColor.rgb) * step(0.95, color) * color);
+    vec3 hilights = sanitizeHDR(max(step(1e-4, uSelfIllumColor.rgb) * step(0.95, color) * color, step(0.65, bodyMarkGlow) * bodyMarkGlow * 0.85));
     // With reflections on, the alpha carries metallic/puddle reflectivity up
     // to 0.89 (leaving > 0.90 reserved for opaque water / GTAO skip sentinel).
     float envMask = isFeatureEnabled(FEATURE_ENVMAP) ? clamp(1.0 - mainTexSample.a, 0.0, 1.0) : 0.0;

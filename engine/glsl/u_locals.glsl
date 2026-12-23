@@ -21,8 +21,17 @@ const int FEATURE_CUTOUT = 1 << 19;
 const int FEATURE_FORCEGLOW = 1 << 20;
 const int FEATURE_BACKGROUND = 1 << 21;
 const int FEATURE_LIGHTPROBES = 1 << 22;
+const int FEATURE_BODYMARKS = 1 << 23;
 
 const int MAX_OBJECT_LIGHTS = 3;
+const int MAX_BODY_MARKS = 4;
+
+struct BodyMark {
+    vec4 posRadius;
+    vec4 normalLen;
+    vec4 tangentGlow;
+    vec4 glowColorChar;
+};
 
 struct ObjectLight {
     vec4 position;
@@ -54,6 +63,8 @@ layout(std140) uniform Locals {
     vec4 uForceSightColor;
     vec4 uSurfaceParams;
     vec4 uLightProbe[6];
+    BodyMark uBodyMarks[MAX_BODY_MARKS];
+    int uNumBodyMarks;
 };
 
 uniform int uEnvMapDerivedLayer;

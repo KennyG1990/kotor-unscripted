@@ -146,6 +146,9 @@ int PBRRenderPass::materialFeatureMask(const Material &material) const {
     if (material.affectedByFog) {
         mask |= UniformsFeatureFlags::fog;
     }
+    if (material.type == MaterialType::OpaqueModel && !material.shell && material.numBodyMarks > 0) {
+        mask |= UniformsFeatureFlags::bodymarks;
+    }
     return mask;
 }
 
@@ -345,6 +348,16 @@ void PBRRenderPass::applyMaterialToLocals(const Material &material,
         const auto &bumpmap = material.textures.at(TextureUnits::bumpMapArray).get();
         locals.bumpMapFrame = material.bumpMapFrame;
         locals.bumpMapScale = bumpmap.features().bumpMapScaling;
+    }
+    if (material.type == MaterialType::OpaqueModel && !material.shell && material.numBodyMarks > 0) {
+        const int numMarks = std::min(material.numBodyMarks, graphics::kMaxBodyMarks);
+        locals.numBodyMarks = numMarks;
+        for (int i = 0; i < numMarks; ++i) {
+            locals.bodyMarks[i].posRadius = material.bodyMarks[i].posRadius;
+            locals.bodyMarks[i].normalLen = material.bodyMarks[i].normalLen;
+            locals.bodyMarks[i].tangentGlow = material.bodyMarks[i].tangentGlow;
+            locals.bodyMarks[i].glowColorChar = material.bodyMarks[i].glowColorChar;
+        }
     }
 }
 

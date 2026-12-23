@@ -1,0 +1,141 @@
+{
+  "spec": "KJK-T2-3B",
+  "issue": "#19",
+  "date": "2026-12-22",
+  "branch": "gemini/kjk-t2-3b",
+  "base_commit": "1cb13931eecda04794615f009244ac90699dc7f6",
+  "changed_files": [
+    "docs/specs/kjk-t2-3b-creature-body-hit-marks.md",
+    "engine/glsl/f_pbr_opaqmodel.glsl",
+    "engine/glsl/f_rtr_opaqmodel.glsl",
+    "engine/glsl/i_bodymarks.glsl",
+    "engine/glsl/u_locals.glsl",
+    "engine/include/reone/game/hitvisuals.h",
+    "engine/include/reone/graphics/material.h",
+    "engine/include/reone/graphics/uniforms.h",
+    "engine/include/reone/scene/bodymarks.h",
+    "engine/include/reone/scene/node/model.h",
+    "engine/src/libs/game/hitvisuals.cpp",
+    "engine/src/libs/game/visualeffectpresenter.cpp",
+    "engine/src/libs/scene/CMakeLists.txt",
+    "engine/src/libs/scene/bodymarks.cpp",
+    "engine/src/libs/scene/node/mesh.cpp",
+    "engine/src/libs/scene/node/model.cpp",
+    "engine/src/libs/scene/render/pass/pbr.cpp",
+    "engine/src/libs/scene/render/pass/retro.cpp",
+    "engine/test/CMakeLists.txt",
+    "engine/test/graphics/shadersemantics.cpp",
+    "engine/test/scene/bodymarks.cpp",
+    "validation/2026-12-22-kjk-t2-3b-verification.json"
+  ],
+  "cpp_gtest": {
+    "focused_filter": "*BodyMarks*:*KjkT23B*",
+    "focused_ran": 7,
+    "focused_passed": 7,
+    "focused_failed": 0,
+    "focused_skipped": 0,
+    "focused_duration_ms": 56,
+    "full_suites_ran": 634,
+    "full_ran": 4277,
+    "full_passed": 4264,
+    "full_failed": 0,
+    "full_skipped_preexisting": 13,
+    "full_duration_ms": 159431
+  },
+  "live_opengl_verification": {
+    "zone": "danm13 (Enhanced K1+K2, 1280x720, deterministic tickgate)",
+    "orphans": 0,
+    "checks": [
+      {
+        "name": "blaster impact creates visible molten orange glow",
+        "passed": true,
+        "capture": "kjk_t2_3b_blaster_molten.png",
+        "metrics": {
+          "baseline_incan_px": 27,
+          "roi_incan_px": 599,
+          "roi_hot_orange_px": 1252,
+          "roi_deep_char_px": 2738,
+          "delta_orange_vs_ref": 1374
+        }
+      },
+      {
+        "name": "molten glow cools off while dark char remains",
+        "passed": true,
+        "capture": "kjk_t2_3b_cooled_char.png",
+        "metrics": {
+          "sim_step_ticks": 96,
+          "roi_incan_px": 20,
+          "roi_deep_char_px": 4903,
+          "delta_char_dark_vs_ref": 1755
+        }
+      },
+      {
+        "name": "expired body marks fade cleanly back to baseline",
+        "passed": true,
+        "capture": "kjk_t2_3b_faded_clean.png",
+        "metrics": {
+          "sim_step_ticks_additional": 90,
+          "roi_incan_px": 26,
+          "roi_deep_char_px": 3076,
+          "mean_abs_luma_diff": 6.43
+        }
+      },
+      {
+        "name": "stealth/cloak field suppresses body hit scorch marks (zero opaque orange blob leak)",
+        "passed": true,
+        "capture": "kjk_t2_3b_stealth_negative.png",
+        "metrics": {
+          "vfx_row": 8002,
+          "base_incan_px": 27,
+          "roi_incan_px": 14,
+          "roi_deep_char_px": 533
+        }
+      },
+      {
+        "name": "real melee lightsaber strike stamps glowing molten scorch mark onto creature",
+        "passed": true,
+        "capture": "kjk_t2_3b_saber_molten.png",
+        "baseline_capture": "kjk_t2_3b_saber_baseline.png",
+        "metrics": {
+          "hp_before": 986,
+          "hp_after": 961,
+          "baseline_incan_px": 34,
+          "roi_incan_px": 994,
+          "roi_hot_orange_px": 1983,
+          "delta_orange_vs_ref": 2555
+        }
+      },
+      {
+        "name": "zero orphan engine processes",
+        "passed": true,
+        "orphans": 0
+      }
+    ],
+    "captures": [
+      "kjk_t2_3b_baseline.png",
+      "kjk_t2_3b_blaster_molten.png",
+      "kjk_t2_3b_cooled_char.png",
+      "kjk_t2_3b_faded_clean.png",
+      "kjk_t2_3b_stealth_negative.png",
+      "kjk_t2_3b_saber_baseline.png",
+      "kjk_t2_3b_saber_molten.png"
+    ]
+  },
+  "coop_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "orphans": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "orphans": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "orphans": 0
+    }
+  }
+}
