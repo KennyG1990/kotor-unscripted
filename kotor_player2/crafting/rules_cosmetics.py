@@ -59,9 +59,10 @@ def validate_cosmetic_pair(
     resref: str,
     model_var: int,
     *,
+    texture_var: int | None = None,
     game_id: str = 'k1',
 ) -> tuple[bool, str]:
-    """Verify `(resref, model_var)` matches a curated retail pair for `frame_key` (`CRAFT-6` negative gate)."""
+    """Verify `(resref, model_var[, texture_var])` matches a curated retail tuple for `frame_key` (`CRAFT-6` negative gate)."""
     fkey = str(frame_key or '').strip().lower()
     frame = CHASSIS_FRAMES.get(fkey)
     if frame is None:
@@ -73,12 +74,24 @@ def validate_cosmetic_pair(
         mv = int(model_var)
     except (TypeError, ValueError):
         return False, f"Invalid model_var '{model_var}'."
-    allowed: set[tuple[str, int]] = {(str(frame[rkey]).lower(), int(frame.get('model_var', -1)))}
+    allowed_triples: set[tuple[str, int, int]] = {
+        (str(frame[rkey]).lower(), int(frame.get('model_var', -1)), int(frame.get('texture_var', -1))),
+    }
     for entry in (COSMETIC_VARIANTS.get(fkey) or {}).values():
-        allowed.add((str(entry[rkey]).lower(), int(entry.get('model_var', -1))))
-    if (rr, mv) in allowed:
+        allowed_triples.add(
+            (str(entry[rkey]).lower(), int(entry.get('model_var', -1)), int(entry.get('texture_var', -1))),
+        )
+    if texture_var is None:
+        if any((r, m) == (rr, mv) for r, m, _ in allowed_triples):
+            return True, ''
+        return False, f"Unverified cosmetic pair ({rr}, model_var={mv}) for '{fkey}' ({gid})."
+    try:
+        tv = int(texture_var)
+    except (TypeError, ValueError):
+        return False, f"Invalid texture_var '{texture_var}'."
+    if (rr, mv, tv) in allowed_triples:
         return True, ''
-    return False, f"Unverified cosmetic pair ({rr}, model_var={mv}) for '{fkey}' ({gid})."
+    return False, f"Unverified cosmetic pair ({rr}, model_var={mv}, texture_var={tv}) for '{fkey}' ({gid})."
 
 
 def reforge_cost_for(price_multiplier: float = 1.0, *, mode: str = 'essence') -> int:
@@ -143,7 +156,9 @@ def evaluate_crafted_set_bonuses(
             continue
         seen_cids.add(cid)
 
-        planet = _canonical_set_planet(str(it.get('set_planet') or led.get('set_planet') or ''))
+        planet = _canonical_set_planet(
+            str(it.get('set_planet') or it.get('setPlanet') or led.get('set_planet') or '')
+        )
         if not planet:
             continue
 

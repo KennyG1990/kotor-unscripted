@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-22",
+  "spec": "CRAFT-6 (#56) Phase 2",
+  "status": "VERIFIED",
+  "engine_sha256": "c7d5fc35201106b75e02caa049b97b4cbcc7d112daf30298da41e91112e18687",
+  "phase_2_scope": [
+    "engine/include/reone/net/protocol.h & engine/src/libs/net/protocol.cpp: ItemCraftMeta extended with optional trailing TLV fields (modelVar, textureVar, setId) in SharedInventory tag 2, CharacterSheet tag 5, and GuestCharacter tag 7 preserving legacy byte identity; EntityLook extended with rightWeaponVar/leftWeaponVar under count flag 0x40",
+    "engine/include/reone/game/object/item.h & engine/src/libs/game/object/item.cpp: kMaxCraftedSetId=9 and planetary set mapping helpers (Korriban, Onderon, Manaan, Tatooine, Kashyyyk, Nar Shaddaa, Dantooine, Taris, Telos), Item::setTextureVariation + refreshIcon() across model/texture updates, craftModelVar/craftTextureVar/craftSetId accessors and Item::clone propagation",
+    "engine/include/reone/game/object/creature.h & engine/src/libs/game/object/creature.cpp: Creature::recomputeCraftedSetBonuses wired across equip/replaceEquipment/takeEquippedItem/swapWeaponSets/refreshEquippedItems with active-slot checks, craftId deduplication, durability>=20 and GEAR-3 attunement filtering, non-stacking +1 All Saves (2pc) and +2 Defense / +1 HP Regeneration (4pc) applied to getDefense, savingThrowTotal, and getItemRegeneration(false), plus dedicatedNoGpu IResources::find fallback in getBodyTextureName()",
+    "engine/src/libs/game/coopprogress.cpp, coopsession.cpp, coopreplication.cpp, itemdescription.cpp, & coopfree.cpp: CharacterSheet/SharedInventory/EntityLook cosmetic & set replication, Crafted Set tooltip lines, forge_item retail model/texture/set validation against mounted archives (with dedicatedNoGpu resource lookup fallback), extended wantEquip slots, attachCraftFieldsToInventoryJson & npc_status set/visual telemetry",
+    "kotor_player2/crafting/{rules_cosmetics.py,mgr_synthesis.py,mgr_reforge.py}, tests/test_craft6_cosmetics_reforge_sets.py, engine/test/net/roundtrip.cpp, & engine/test/game/craftforge.cpp: Python texture_var & set_planet forge_spec propagation/reforge preservation, camelCase setPlanet support, and C++/Python unit and wire round-trip coverage"
+  ],
+  "automated_tests": {
+    "cmake_release_targets_built": 244,
+    "gtest_shuffle_command": "tests.exe --gtest_filter=\"*CraftForge*:*Craft6*:*NetRoundTrip*:*GearCheck*\" --gtest_shuffle --gtest_repeat=3",
+    "gtest_shuffle_cases_per_repeat": 57,
+    "gtest_shuffle_total_passed": 171,
+    "gtest_shuffle_failed": 0,
+    "gtest_full_command": "tests.exe",
+    "gtest_full_ran": 4419,
+    "gtest_full_passed": 4406,
+    "gtest_full_skipped": 13,
+    "gtest_full_failed": 0,
+    "pytest_command": "pytest tests/test_craft6_cosmetics_reforge_sets.py tests/test_craft8_crystal_grades.py tests/test_gear_attunement.py tests/test_mmo_crafting.py tests/test_bank_state.py tests/test_mmo_economy_and_comlink.py",
+    "pytest_passed": 65,
+    "pytest_failed": 0,
+    "pytest_skipped": 0,
+    "balance_audit_command": "python tools/crafting_balance_audit.py",
+    "balance_audit_exit_code": 0,
+    "balance_audit_findings": 0
+  },
+  "friend_regressions": {
+    "smoke_reone_free": {
+      "passed": 32,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "smoke_reone_story": {
+      "passed": 24,
+      "failed": 0,
+      "exit_code": 0
+    },
+    "friend_seat_bot_check": {
+      "passed": 9,
+      "failed": 0,
+      "exit_code": 0
+    }
+  },
+  "live_hidden_game_verification": {
+    "module": "tar_m02aa",
+    "summary": "7/7 passed",
+    "orphan_engines": 0,
+    "checks": [
+      "1. coopsandbox forge_item rejects unverified model_var 99, body model_var 1, unverified texture_var 99, weapon texture_var 2, and unknown set_planet 'hoth': PASS",
+      "2. Korriban 2pc activates +1 All Saves (Fort 14->15, Ref 8->9, Will 7->8) and renders before cosmetics on remote ViewerC6 (pmbe01 + violet lightsaber w_lghtsbr_005): PASS",
+      "3. Unequipping 2pc clears set save bonus cleanly back to 0 (Fort 15->14): PASS",
+      "4. Swapping to texture_var=4 + crimson lightsaber model_var=2 visibly changes remote ViewerC6 render (pmbe04 + w_lghtsbr_002, full_rgb_diff=2.608, roi_rgb_diff=6.224): PASS",
+      "5. 4pc Korriban activates +2 Defense (18->20), drops Defense bonus on durability 15 (keeping 2pc save bonus), and restores Defense 20 on repair 80: PASS",
+      "6. GEAR-3 unkeyed set piece remains excluded from 4pc Defense bonus (Def=18) until item_attune on (Def=20): PASS",
+      "7. 4pc Manaan activates +1 All Saves +1 Regeneration (item_regen_hp=1, body_texture=pmbe02, right_weapon_model=w_lghtsbr_003): PASS"
+    ],
+    "render_captures": [
+      {
+        "screen": "Taris Upper City South remote ViewerC6 view — Before (Heavy Armor pmbe01 + powered violet saber w_lghtsbr_005)",
+        "resolution": [1920, 1080],
+        "bytes": 2564246,
+        "mean_rgb": [60.0, 76.5, 72.6],
+        "non_black": true,
+        "visual_inspection": "PASS"
+      },
+      {
+        "screen": "Taris Upper City South remote ViewerC6 view — After (Heavy Armor pmbe04 bronze/violet trim + powered crimson saber w_lghtsbr_002)",
+        "resolution": [1920, 1080],
+        "bytes": 2568053,
+        "mean_rgb": [60.2, 76.8, 69.5],
+        "non_black": true,
+        "visual_inspection": "PASS"
+      }
+    ]
+  },
+  "challenger_review": {
+    "status": "approved",
+    "verdict": "APPROVE",
+    "blocking_findings": 0,
+    "non_blocking_notes": [
+      "In-place swap back to Default Style (-1) on the exact same blueprintResRef leaves the previous local variation until reload when Sheet arrives before State.",
+      "EntityLook weapon variation wire flags cover rightWeaponVar and leftWeaponVar (none of the 9 crafted chassis use head slots).",
+      "Python _canonical_set_planet expects canonical spacing (e.g. 'Nar Shaddaa') and lowercase craftId keys matching generated IDs."
+    ]
+  }
+}

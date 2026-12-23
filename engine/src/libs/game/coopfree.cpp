@@ -19,6 +19,7 @@
 #include <stdexcept>
 
 #include <boost/algorithm/string.hpp>
+#include <boost/format.hpp>
 
 #include "reone/game/character.h"
 #include "reone/game/action/attackobject.h"
@@ -80,8 +81,11 @@
 #include "reone/resource/provider/2das.h"
 #include "reone/resource/provider/audioclips.h"
 #include "reone/resource/provider/dialogs.h"
+#include "reone/resource/resources.h"
 #include "reone/resource/provider/gffs.h"
+#include "reone/resource/provider/models.h"
 #include "reone/resource/provider/scripts.h"
+#include "reone/resource/provider/textures.h"
 #include "reone/script/program.h"
 #include "reone/script/routines.h"
 #include "reone/system/logutil.h"
@@ -3170,6 +3174,17 @@ void attachCraftFieldsToInventoryJson(boost::json::object &entry, const net::Ite
     entry["requiresAttunement"] = (craft.flags & Item::kCraftFlagRequiresAttunement) != 0;
     entry["attuned"] = (craft.flags & Item::kCraftFlagAttuned) != 0;
     entry["attenuated"] = attenuated;
+    if (craft.modelVar >= 0) {
+        entry["modelVar"] = static_cast<int>(craft.modelVar);
+    }
+    if (craft.textureVar >= 0) {
+        entry["textureVar"] = static_cast<int>(craft.textureVar);
+    }
+    if (craft.setId != 0) {
+        entry["setId"] = static_cast<int>(craft.setId);
+        entry["setPlanet"] = Item::craftedSetPlanetName(craft.setId);
+        entry["setName"] = Item::craftedSetDisplayName(craft.setId);
+    }
     boost::json::array parr;
     for (const auto &p : craft.customProps) {
         boost::json::object po;
@@ -6094,6 +6109,20 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["target_lock_target"] = creature->targetLockTargetId();
         out["target_lock_seconds"] = creature->targetLockSeconds();
         out["concentration_spell"] = creature->concentrationSpellId();
+        out["crafted_set_save_bonus"] = creature->craftedSetSaveBonus();
+        out["crafted_set_defense_bonus"] = creature->craftedSetDefenseBonus();
+        out["crafted_set_regen_bonus"] = creature->craftedSetRegenBonus();
+        out["crafted_set_2pc"] =
+            creature->craftedSet2pcId() != 0 ? Item::craftedSetPlanetName(creature->craftedSet2pcId()) : "";
+        out["crafted_set_4pc"] =
+            creature->craftedSet4pcId() != 0 ? Item::craftedSetPlanetName(creature->craftedSet4pcId()) : "";
+        out["save_fortitude"] = creature->getSavingThrow(1);
+        out["save_reflex"] = creature->getSavingThrow(2);
+        out["save_will"] = creature->getSavingThrow(3);
+        out["item_regen_hp"] = creature->getItemRegeneration(false);
+        out["body_texture"] = _game.services().resource.twoDas.get("appearance") ? creature->bodyTextureName() : std::string();
+        out["right_weapon_model"] = creature->weaponModelName(InventorySlots::rightWeapon);
+        out["left_weapon_model"] = creature->weaponModelName(InventorySlots::leftWeapon);
         {
             boost::json::object skillsObj;
             for (int i = 0; i < 8; ++i) {
@@ -9578,9 +9607,15 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             (1 << InventorySlots::cWeaponB) |
             (1 << InventorySlots::cArmour);
         const int baseItem = utiGff->getInt("BaseItem", -1);
+        int equipSlots = 0;
+        std::string itemClass;
+        std::string bodyVar;
         if (baseItem >= 0) {
             if (auto baseItems = _game.services().resource.twoDas.get("baseitems")) {
-                if ((baseItems->getInt(baseItem, "equipableslots", 0) & kCreatureNaturalSlotMask) != 0) {
+                equipSlots = baseItems->getInt(baseItem, "equipableslots", 0);
+                itemClass = boost::to_lower_copy(boost::trim_copy(baseItems->getString(baseItem, "itemclass")));
+                bodyVar = boost::to_lower_copy(boost::trim_copy(baseItems->getString(baseItem, "bodyvar")));
+                if ((equipSlots & kCreatureNaturalSlotMask) != 0) {
                     return "coopsandbox forge_item: creature natural item blueprint '" + resref + "' is forbidden";
                 }
             }
@@ -9624,10 +9659,119 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
             flags &= ~static_cast<int>(Item::kCraftFlagAttuned);
         }
         int modelVar = -1;
-        if (spec.contains("model_var") && (spec.at("model_var").is_int64() || spec.at("model_var").is_uint64())) {
+        if (spec.contains("model_var") && !spec.at("model_var").is_null()) {
+            if (!(spec.at("model_var").is_int64() || spec.at("model_var").is_uint64())) {
+                return "coopsandbox forge_item: model_var must be an integer";
+            }
             modelVar = static_cast<int>(spec.at("model_var").to_number<int64_t>());
             if (modelVar < -1 || modelVar > 1000) {
                 return "coopsandbox forge_item: model_var out of range";
+            }
+        }
+        auto hasTextureAsset = [&](const std::string &texRef, graphics::TextureUsage usage) -> bool {
+            if (texRef.empty()) {
+                return false;
+            }
+            if (_game.services().resource.textures.get(texRef, usage) != nullptr) {
+                return true;
+            }
+            auto &res = _game.services().resource.resources;
+            return res.find(resource::ResourceId(texRef, resource::ResType::Tpc)).has_value() ||
+                   res.find(resource::ResourceId(texRef, resource::ResType::Tga)).has_value();
+        };
+        const bool isBodySlot = (equipSlots & (1 << InventorySlots::body)) != 0;
+        if (modelVar >= 0) {
+            if (modelVar > 255) {
+                return "coopsandbox forge_item: model_var out of range";
+            }
+            if (isBodySlot) {
+                return "coopsandbox forge_item: model_var override not valid for body armor; use texture_var";
+            }
+            if (!itemClass.empty()) {
+                const bool uses3dModel = (equipSlots & ((1 << InventorySlots::rightWeapon) |
+                                                        (1 << InventorySlots::leftWeapon) |
+                                                        (1 << InventorySlots::head))) != 0;
+                bool assetOk = false;
+                if (uses3dModel) {
+                    std::string mdl = str(boost::format("%s_%03d") % itemClass % modelVar);
+                    assetOk = (_game.services().resource.models.get(mdl) != nullptr);
+                } else {
+                    std::string ico = str(boost::format("i%s_%03d") % itemClass % modelVar);
+                    assetOk = hasTextureAsset(ico, graphics::TextureUsage::GUI);
+                }
+                if (!assetOk) {
+                    return "coopsandbox forge_item: unverified model_var " + std::to_string(modelVar) + " for '" + resref + "'";
+                }
+            }
+        }
+
+        int textureVar = -1;
+        if (spec.contains("texture_var") && !spec.at("texture_var").is_null()) {
+            if (!(spec.at("texture_var").is_int64() || spec.at("texture_var").is_uint64())) {
+                return "coopsandbox forge_item: texture_var must be an integer";
+            }
+            textureVar = static_cast<int>(spec.at("texture_var").to_number<int64_t>());
+            if (textureVar != -1 && (textureVar < 1 || textureVar > 99)) {
+                return "coopsandbox forge_item: texture_var out of range";
+            }
+        }
+        if (textureVar >= 0) {
+            if (!isBodySlot) {
+                return "coopsandbox forge_item: texture_var only valid for body armor";
+            }
+            bool texOk = false;
+            if (!bodyVar.empty()) {
+                for (const char *prefix : {"pmb", "pfb"}) {
+                    std::string tex = str(boost::format("%s%s%02d") % prefix % bodyVar % textureVar);
+                    if (hasTextureAsset(tex, graphics::TextureUsage::MainTex)) {
+                        texOk = true;
+                        break;
+                    }
+                }
+                if (!texOk) {
+                    if (auto live = client->guestId ? _game.getObjectById<Creature>(client->guestId) : nullptr) {
+                        if (auto app2da = _game.services().resource.twoDas.get("appearance")) {
+                            int effApp = live->appearance();
+                            if (effApp >= 0 && effApp < app2da->getRowCount()) {
+                                std::string baseTex = boost::to_lower_copy(app2da->getString(effApp, "tex" + bodyVar));
+                                if (!baseTex.empty()) {
+                                    std::string tex = str(boost::format("%s%02d") % baseTex % textureVar);
+                                    texOk = hasTextureAsset(tex, graphics::TextureUsage::MainTex);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (!itemClass.empty()) {
+                std::string ico = str(boost::format("i%s_%03d") % itemClass % textureVar);
+                texOk = hasTextureAsset(ico, graphics::TextureUsage::GUI);
+            }
+            if (!texOk) {
+                return "coopsandbox forge_item: unverified texture_var " + std::to_string(textureVar) + " for '" + resref + "'";
+            }
+        }
+
+        std::string setPlanetRaw = boost::trim_copy(reqStr("set_planet"));
+        uint8_t setId = 0;
+        if (!setPlanetRaw.empty()) {
+            setId = Item::craftedSetIdFromPlanet(setPlanetRaw);
+            if (setId == 0) {
+                return "coopsandbox forge_item: unknown set_planet '" + setPlanetRaw + "'";
+            }
+        }
+        if (spec.contains("set_id") && !spec.at("set_id").is_null()) {
+            if (!(spec.at("set_id").is_int64() || spec.at("set_id").is_uint64())) {
+                return "coopsandbox forge_item: set_id must be an integer";
+            }
+            int rawSetId = static_cast<int>(spec.at("set_id").to_number<int64_t>());
+            if (rawSetId < 0 || rawSetId > Item::kMaxCraftedSetId) {
+                return "coopsandbox forge_item: set_id out of range";
+            }
+            if (setId != 0 && rawSetId != 0 && static_cast<uint8_t>(rawSetId) != setId) {
+                return "coopsandbox forge_item: conflicting set_planet and set_id";
+            }
+            if (rawSetId > 0) {
+                setId = static_cast<uint8_t>(rawSetId);
             }
         }
         bool wantEquip = spec.contains("equip") && spec.at("equip").is_bool() && spec.at("equip").as_bool();
@@ -9675,6 +9819,9 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         meta.makerMark = makerMark;
         meta.flags = static_cast<uint8_t>(flags);
         meta.durability = static_cast<uint8_t>(durability);
+        meta.modelVar = (modelVar >= 0) ? static_cast<int16_t>(modelVar) : -1;
+        meta.textureVar = (textureVar >= 0) ? static_cast<int16_t>(textureVar) : -1;
+        meta.setId = setId;
         for (const auto &p : customProps) {
             meta.customProps.push_back(net::ItemCustomProp {
                 p.propertyName,
@@ -9803,6 +9950,17 @@ std::string CoopSession::hostSandboxOp(const std::vector<std::string> &args, boo
         out["attuned"] = (finalFlags & Item::kCraftFlagAttuned) != 0;
         out["durability"] = durability;
         out["attenuated"] = attenuatedNow;
+        if (meta.modelVar >= 0) {
+            out["modelVar"] = static_cast<int>(meta.modelVar);
+        }
+        if (meta.textureVar >= 0) {
+            out["textureVar"] = static_cast<int>(meta.textureVar);
+        }
+        if (meta.setId != 0) {
+            out["setId"] = static_cast<int>(meta.setId);
+            out["setPlanet"] = Item::craftedSetPlanetName(meta.setId);
+            out["setName"] = Item::craftedSetDisplayName(meta.setId);
+        }
         return "";
     }
 

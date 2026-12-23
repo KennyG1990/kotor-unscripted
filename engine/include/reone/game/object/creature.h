@@ -713,6 +713,14 @@ public:
     void setMmoAttackBonus(int bonus) { _mmoAttackBonus = std::clamp(bonus, 0, 20); }
     int mmoDefenseBonus() const { return _mmoDefenseBonus; }
     void setMmoDefenseBonus(int bonus) { _mmoDefenseBonus = std::clamp(bonus, 0, 20); }
+    // CRAFT-6: passive 2-piece / 4-piece planetary crafted set synergies.
+    void recomputeCraftedSetBonuses();
+    int craftedSetSaveBonus() const { return _craftedSetSaveBonus; }
+    int craftedSetDefenseBonus() const { return _craftedSetDefenseBonus; }
+    int craftedSetRegenBonus() const { return _craftedSetRegenBonus; }
+    uint8_t craftedSet2pcId() const { return _craftedSet2pcId; }
+    uint8_t craftedSet4pcId() const { return _craftedSet4pcId; }
+    std::string bodyTextureName() const { return getBodyTextureName(); }
     // RAID-3 Legendary Resistance: a tuned boss turns a failed save against an
     // enemy's effect into a success, spending one charge (coopsandbox
     // tune_npc legendary_resist, 0..5). Zero, the default, never applies.
@@ -1541,6 +1549,11 @@ private:
     uint8_t _speciesSkillMask {0};
     uint8_t _destinySkillMask {0};
     int _destinyAllSavesBonus {0};
+    int _craftedSetSaveBonus {0};
+    int _craftedSetDefenseBonus {0};
+    int _craftedSetRegenBonus {0};
+    uint8_t _craftedSet2pcId {0};
+    uint8_t _craftedSet4pcId {0};
     bool _destinyConfigured {false};
     bool _destinyPoint {false};
     mutable bool _destinyEnemyPoint {false};

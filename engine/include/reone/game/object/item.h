@@ -69,6 +69,13 @@ public:
     static constexpr uint8_t kNoDurability = 255;
     static constexpr uint8_t kDirectOnHitDCCostTable = 254;
     static constexpr uint8_t kDirectOnHitChanceParamTable = 254;
+    static constexpr uint8_t kMaxCraftedSetId = 9;
+
+    static uint8_t craftedSetIdFromPlanet(const std::string &planet);
+    static const char *craftedSetPlanetName(uint8_t setId);
+    static const char *craftedSetDisplayName(uint8_t setId);
+    static bool craftedSetGrantsDefense4pc(uint8_t setId);
+    static bool craftedSetGrantsRegen4pc(uint8_t setId);
 
     struct PropertyEntry {
         uint8_t chanceAppear {0};
@@ -200,7 +207,8 @@ public:
     uint32_t addCost() const { return _addCost; }
     /** The template's computed cost (base, properties and AddCost). */
     uint32_t cost() const { return _cost; }
-    void setModelVariation(int variation) { _modelVariation = static_cast<uint8_t>(variation); }
+    void setModelVariation(int variation);
+    void setTextureVariation(int variation);
 
     bool hasDisguise() const { return _disguiseAppearance >= 0; }
     int disguiseAppearance() const { return _disguiseAppearance; }
@@ -221,13 +229,17 @@ public:
     bool hasCraftMetadata() const {
         return !_craftId.empty() || !_customName.empty() || !_makerMark.empty() ||
                !_customProperties.empty() || _durability != kNoDurability ||
-               (_craftFlags & kCraftFlagKnownMask) != 0;
+               (_craftFlags & kCraftFlagKnownMask) != 0 ||
+               _craftModelVar >= 0 || _craftTextureVar >= 0 || _craftSetId != 0;
     }
     const std::string &craftId() const { return _craftId; }
     const std::string &customName() const { return _customName; }
     const std::string &makerMark() const { return _makerMark; }
     uint8_t craftFlags() const { return _craftFlags; }
     uint8_t durability() const { return _durability; }
+    int craftModelVar() const { return _craftModelVar; }
+    int craftTextureVar() const { return _craftTextureVar; }
+    uint8_t craftSetId() const { return _craftSetId; }
     bool requiresAttunement() const { return (_craftFlags & kCraftFlagRequiresAttunement) != 0; }
     bool isAttuned() const { return (_craftFlags & kCraftFlagAttuned) != 0; }
     bool isUnattuned() const { return requiresAttunement() && !isAttuned(); }
@@ -248,9 +260,15 @@ public:
         std::string makerMark,
         uint8_t craftFlags,
         uint8_t durability,
-        std::vector<PropertyEntry> customProps);
+        std::vector<PropertyEntry> customProps,
+        int16_t craftModelVar = -1,
+        int16_t craftTextureVar = -1,
+        uint8_t craftSetId = 0);
     void setCraftDurability(uint8_t durability);
     void setCraftAttuned(bool attuned);
+    void setCraftModelVar(int modelVar);
+    void setCraftTextureVar(int textureVar);
+    void setCraftSetId(uint8_t setId);
 
 private:
     friend class ModuleSnapshotBuilder;
@@ -332,6 +350,9 @@ private:
     uint8_t _durability {kNoDurability};
     bool _unarmouredSuppressed {false};
     std::vector<PropertyEntry> _customProperties;
+    int16_t _craftModelVar {-1};
+    int16_t _craftTextureVar {-1};
+    uint8_t _craftSetId {0};
     std::shared_ptr<audio::AudioSource> _audioSource;
 
     // Blueprint
@@ -341,6 +362,7 @@ private:
     void deserializeProperties(const resource::Gff &gff);
     void deserializeBase(const resource::Gff &gff);
     void loadAmmunitionType();
+    void refreshIcon();
     void rebuildActiveProperties();
     // END Blueprint
 };

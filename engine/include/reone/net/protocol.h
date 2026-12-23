@@ -329,12 +329,14 @@ struct EntityLook {
     uint8_t skinVariant {0};
     uint8_t accentVariant {0};
     uint8_t goodEvil {50};
+    int16_t rightWeaponVar {-1}; // CRAFT-6: crafted main-hand model variation override, or -1
+    int16_t leftWeaponVar {-1};  // CRAFT-6: crafted off-hand model variation override, or -1
 
     bool operator==(const EntityLook &o) const {
         return playerName == o.playerName && colour == o.colour && headRow == o.headRow && bodyVariation == o.bodyVariation &&
                textureVariation == o.textureVariation && slots == o.slots && speciesId == o.speciesId &&
                headResRef == o.headResRef && skinVariant == o.skinVariant && accentVariant == o.accentVariant &&
-               goodEvil == o.goodEvil;
+               goodEvil == o.goodEvil && rightWeaponVar == o.rightWeaponVar && leftWeaponVar == o.leftWeaponVar;
     }
     bool operator!=(const EntityLook &o) const { return !(*this == o); }
 };
@@ -717,10 +719,21 @@ struct ItemCraftMeta {
     uint8_t flags {0};
     uint8_t durability {255};
     std::vector<ItemCustomProp> customProps;
+    int16_t modelVar {-1};   // CRAFT-6: weapon/accessory model variation override, or -1
+    int16_t textureVar {-1}; // CRAFT-6: body armor texture variation override, or -1
+    uint8_t setId {0};       // CRAFT-6: planetary crafted set id (1..9), or 0
+
+    bool hasBaseMeta() const {
+        return !craftId.empty() || !customName.empty() || !makerMark.empty() ||
+               flags != 0 || durability != 255 || !customProps.empty();
+    }
+
+    bool hasPhase2Meta() const {
+        return modelVar >= 0 || textureVar >= 0 || setId != 0;
+    }
 
     bool empty() const {
-        return craftId.empty() && customName.empty() && makerMark.empty() &&
-               flags == 0 && durability == 255 && customProps.empty();
+        return !hasBaseMeta() && !hasPhase2Meta();
     }
 
     bool operator==(const ItemCraftMeta &other) const {
@@ -729,7 +742,10 @@ struct ItemCraftMeta {
                makerMark == other.makerMark &&
                flags == other.flags &&
                durability == other.durability &&
-               customProps == other.customProps;
+               customProps == other.customProps &&
+               modelVar == other.modelVar &&
+               textureVar == other.textureVar &&
+               setId == other.setId;
     }
 
     bool operator!=(const ItemCraftMeta &other) const { return !(*this == other); }

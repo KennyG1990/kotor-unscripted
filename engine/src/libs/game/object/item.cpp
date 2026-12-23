@@ -35,6 +35,8 @@
 #include "reone/resource/strings.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 
 using namespace reone::audio;
 using namespace reone::graphics;
@@ -238,6 +240,16 @@ void Item::deserializeBase(const resource::Gff &gff) {
     std::string iconResRef;
     if (isEquippable(InventorySlots::body)) {
         _baseBodyVariation = boost::to_lower_copy(baseItems->getString(_baseItem, "bodyvar"));
+    }
+    refreshIcon();
+}
+
+void Item::refreshIcon() {
+    if (_itemClass.empty()) {
+        return;
+    }
+    std::string iconResRef;
+    if (isEquippable(InventorySlots::body)) {
         iconResRef = str(boost::format("i%s_%03d") % _itemClass % (int)_textureVariation);
     } else if (isEquippable(InventorySlots::rightWeapon)) {
         iconResRef = str(boost::format("i%s_%03d") % _itemClass % (int)_modelVariation);
@@ -251,6 +263,24 @@ void Item::deserializeBase(const resource::Gff &gff) {
         iconResRef = str(boost::format("i%s_%03d") % _itemClass % (int)_modelVariation);
         _icon = _services.resource.textures.get(iconResRef, TextureUsage::GUI);
     }
+}
+
+void Item::setModelVariation(int variation) {
+    uint8_t next = static_cast<uint8_t>(std::clamp(variation, 0, 255));
+    if (_modelVariation == next) {
+        return;
+    }
+    _modelVariation = next;
+    refreshIcon();
+}
+
+void Item::setTextureVariation(int variation) {
+    uint8_t next = static_cast<uint8_t>(std::clamp(variation, 0, 255));
+    if (_textureVariation == next) {
+        return;
+    }
+    _textureVariation = next;
+    refreshIcon();
 }
 
 void Item::loadAmmunitionType() {
@@ -350,6 +380,9 @@ void Item::clone(const Item &from) {
     _craftFlags = from._craftFlags;
     _durability = from._durability;
     _customProperties = from._customProperties;
+    _craftModelVar = from._craftModelVar;
+    _craftTextureVar = from._craftTextureVar;
+    _craftSetId = from._craftSetId;
     _unarmouredSuppressed = false;
     if (!_customProperties.empty()) {
         rebuildActiveProperties();
@@ -577,13 +610,95 @@ void Item::setUnarmouredSuppressed(bool suppressed) {
     rebuildActiveProperties();
 }
 
+namespace {
+
+struct CraftedSetSpec {
+    uint8_t id;
+    const char *planet;
+    const char *normalized;
+    const char *displayName;
+    bool defense4pc;
+    bool regen4pc;
+};
+
+constexpr std::array<CraftedSetSpec, 9> kCraftedSetSpecs {{
+    {1, "Korriban", "korriban", "Sith Warplate Mastery", true, false},
+    {2, "Onderon", "onderon", "Dxun Beskar Vanguard", true, false},
+    {3, "Manaan", "manaan", "Kolto Resonance Suit", false, true},
+    {4, "Tatooine", "tatooine", "Dune Stalker Rig", true, false},
+    {5, "Kashyyyk", "kashyyyk", "Wroshyr Vitalist Harness", false, true},
+    {6, "Nar Shaddaa", "narshaddaa", "Shadow Syndicate Kit", true, false},
+    {7, "Dantooine", "dantooine", "Enclave Guardian Vestments", false, true},
+    {8, "Taris", "taris", "Undercity Survivor Gear", true, false},
+    {9, "Telos", "telos", "Restoration Bastion Kit", false, true},
+}};
+
+const CraftedSetSpec *findCraftedSetSpec(uint8_t setId) {
+    if (setId == 0 || setId > kCraftedSetSpecs.size()) {
+        return nullptr;
+    }
+    return &kCraftedSetSpecs[setId - 1];
+}
+
+} // namespace
+
+uint8_t Item::craftedSetIdFromPlanet(const std::string &planet) {
+    std::string norm;
+    norm.reserve(planet.size());
+    for (unsigned char ch : planet) {
+        if (std::isalnum(ch)) {
+            norm.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    if (norm.empty()) {
+        return 0;
+    }
+    for (const auto &spec : kCraftedSetSpecs) {
+        if (norm == spec.normalized) {
+            return spec.id;
+        }
+    }
+    return 0;
+}
+
+const char *Item::craftedSetPlanetName(uint8_t setId) {
+    if (const auto *spec = findCraftedSetSpec(setId)) {
+        return spec->planet;
+    }
+    return "";
+}
+
+const char *Item::craftedSetDisplayName(uint8_t setId) {
+    if (const auto *spec = findCraftedSetSpec(setId)) {
+        return spec->displayName;
+    }
+    return "";
+}
+
+bool Item::craftedSetGrantsDefense4pc(uint8_t setId) {
+    if (const auto *spec = findCraftedSetSpec(setId)) {
+        return spec->defense4pc;
+    }
+    return false;
+}
+
+bool Item::craftedSetGrantsRegen4pc(uint8_t setId) {
+    if (const auto *spec = findCraftedSetSpec(setId)) {
+        return spec->regen4pc;
+    }
+    return false;
+}
+
 void Item::setCraftMetadata(
     std::string craftId,
     std::string customName,
     std::string makerMark,
     uint8_t craftFlags,
     uint8_t durability,
-    std::vector<PropertyEntry> customProps) {
+    std::vector<PropertyEntry> customProps,
+    int16_t craftModelVar,
+    int16_t craftTextureVar,
+    uint8_t craftSetId) {
 
     _craftId = std::move(craftId);
     _customName = std::move(customName);
@@ -610,7 +725,32 @@ void Item::setCraftMetadata(
             _craftFlags &= static_cast<uint8_t>(~kCraftFlagAttenuated);
         }
     }
+    setCraftModelVar(craftModelVar);
+    setCraftTextureVar(craftTextureVar);
+    setCraftSetId(craftSetId);
     rebuildActiveProperties();
+}
+
+void Item::setCraftModelVar(int modelVar) {
+    if (modelVar < 0) {
+        _craftModelVar = -1;
+        return;
+    }
+    _craftModelVar = static_cast<int16_t>(std::clamp(modelVar, 0, 255));
+    setModelVariation(_craftModelVar);
+}
+
+void Item::setCraftTextureVar(int textureVar) {
+    if (textureVar < 1) {
+        _craftTextureVar = -1;
+        return;
+    }
+    _craftTextureVar = static_cast<int16_t>(std::clamp(textureVar, 1, 99));
+    setTextureVariation(_craftTextureVar);
+}
+
+void Item::setCraftSetId(uint8_t setId) {
+    _craftSetId = (setId <= kMaxCraftedSetId) ? setId : 0;
 }
 
 void Item::setCraftDurability(uint8_t durability) {

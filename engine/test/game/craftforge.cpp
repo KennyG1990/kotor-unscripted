@@ -75,6 +75,11 @@ constexpr int kImplant = 2;
 constexpr int kRobes = 3;
 constexpr int kImplantNoAcEnchant = 4;
 constexpr int kLightsaber = 8;
+constexpr int kHead = 9;
+constexpr int kHands = 10;
+constexpr int kLeftArm = 11;
+constexpr int kRightArm = 12;
+constexpr int kBelt = 13;
 
 std::shared_ptr<TwoDA> makeCraftTable(
     const std::vector<std::string> &columns,
@@ -109,7 +114,12 @@ protected:
                  {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
                  {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
                  {"0", "", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
-                 {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "-1", "2", "8", "128", "2", "2", ""}})));
+                 {"0x00030", "w_lghtsbr", "1", "1", "0", "0", "", "", "-1", "2", "8", "128", "2", "2", ""},
+                 {"0x00001", "a_head", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0x00008", "a_gloves", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0x00080", "i_larm", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0x00100", "i_rarm", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""},
+                 {"0x00400", "i_belt", "1", "", "", "0", "", "", "-1", "", "", "", "", "", ""}})));
 
         std::vector<std::vector<std::string>> costTables(26, {"", "", "0"});
         costTables[1] = {"iprp_bonuscost", "Bonus", "0"};
@@ -1919,4 +1929,223 @@ TEST_F(Craft8Phase2Test, craft8_sandbox_forge_item_allowlist_and_telemetry) {
     EXPECT_EQ(2, npcOut.at("equipped_reactive_armor_bonus").as_int64());
     EXPECT_EQ(2, npcOut.at("reactive_armor_bonus").as_int64());
     EXPECT_EQ(alice->getDefense(foe.get(), 0), npcOut.at("defense_versus").as_int64());
+}
+
+TEST_F(CraftForgeTest, craft6_set_planet_mapping_icon_refresh_and_clone) {
+    EXPECT_EQ(1, Item::craftedSetIdFromPlanet("Korriban"));
+    EXPECT_EQ(1, Item::craftedSetIdFromPlanet("  korriban  "));
+    EXPECT_EQ(2, Item::craftedSetIdFromPlanet("Onderon"));
+    EXPECT_EQ(3, Item::craftedSetIdFromPlanet("Manaan"));
+    EXPECT_EQ(4, Item::craftedSetIdFromPlanet("Tatooine"));
+    EXPECT_EQ(5, Item::craftedSetIdFromPlanet("Kashyyyk"));
+    EXPECT_EQ(6, Item::craftedSetIdFromPlanet("Nar Shaddaa"));
+    EXPECT_EQ(6, Item::craftedSetIdFromPlanet("nar_shaddaa"));
+    EXPECT_EQ(7, Item::craftedSetIdFromPlanet("Dantooine"));
+    EXPECT_EQ(8, Item::craftedSetIdFromPlanet("Taris"));
+    EXPECT_EQ(9, Item::craftedSetIdFromPlanet("Telos"));
+    EXPECT_EQ(0, Item::craftedSetIdFromPlanet("Hoth"));
+    EXPECT_EQ(0, Item::craftedSetIdFromPlanet(""));
+
+    EXPECT_STREQ("Korriban", Item::craftedSetPlanetName(1));
+    EXPECT_STREQ("Sith Warplate Mastery", Item::craftedSetDisplayName(1));
+    EXPECT_TRUE(Item::craftedSetGrantsDefense4pc(1));
+    EXPECT_FALSE(Item::craftedSetGrantsRegen4pc(1));
+
+    EXPECT_STREQ("Manaan", Item::craftedSetPlanetName(3));
+    EXPECT_STREQ("Kolto Resonance Suit", Item::craftedSetDisplayName(3));
+    EXPECT_FALSE(Item::craftedSetGrantsDefense4pc(3));
+    EXPECT_TRUE(Item::craftedSetGrantsRegen4pc(3));
+
+    EXPECT_STREQ("", Item::craftedSetPlanetName(0));
+    EXPECT_STREQ("", Item::craftedSetDisplayName(10));
+    EXPECT_FALSE(Item::craftedSetGrantsDefense4pc(0));
+    EXPECT_FALSE(Item::craftedSetGrantsRegen4pc(10));
+
+    EXPECT_CALL(_engine.resourceModule().textures(), get(_, _)).Times(AnyNumber());
+    EXPECT_CALL(_engine.resourceModule().textures(), get("iw_lghtsbr_005", graphics::TextureUsage::GUI)).Times(AtLeast(1));
+    EXPECT_CALL(_engine.resourceModule().textures(), get("ia_class6_003", graphics::TextureUsage::GUI)).Times(AtLeast(1));
+
+    auto saber = makeBaseItem(kLightsaber, "craft6_saber");
+    auto armor = makeBaseItem(kArmour, "craft6_armor");
+    saber->setCraftMetadata("cr_c6_s", "Violet Saber", "Vex", Item::kCraftFlagMasterwork, 100, {}, 5, -1, 1);
+    armor->setCraftMetadata("cr_c6_a", "Sith Armor", "Vex", Item::kCraftFlagMasterwork, 100, {}, -1, 3, 1);
+
+    EXPECT_EQ(5, saber->modelVariation());
+    EXPECT_EQ(5, saber->craftModelVar());
+    EXPECT_EQ(-1, saber->craftTextureVar());
+    EXPECT_EQ(1, saber->craftSetId());
+
+    EXPECT_EQ(3, armor->textureVariation());
+    EXPECT_EQ(3, armor->craftTextureVar());
+    EXPECT_EQ(-1, armor->craftModelVar());
+    EXPECT_EQ(1, armor->craftSetId());
+
+    auto armorClone = _game->newItem();
+    armorClone->clone(*armor);
+    EXPECT_EQ(3, armorClone->textureVariation());
+    EXPECT_EQ(3, armorClone->craftTextureVar());
+    EXPECT_EQ(1, armorClone->craftSetId());
+    EXPECT_TRUE(armorClone->hasCraftMetadata());
+
+    Mock::VerifyAndClearExpectations(&_engine.resourceModule().textures());
+}
+
+TEST_F(CraftForgeTest, craft6_planetary_set_bonuses_save_defense_regen_caps_dedup_attenuation_and_tooltips) {
+    auto wearer = addCreature();
+    wearer->attributes().addFeat(FeatType::WeaponProficiencyLightsaber);
+    wearer->attributes().addFeat(FeatType::ArmourProfHeavy);
+    wearer->attributes().addFeat(FeatType::ImplantLevel3);
+
+    const int baseDef = wearer->getDefense();
+    const int baseFort = wearer->getSavingThrow(1);
+    const int baseRef = wearer->getSavingThrow(2);
+    const int baseWill = wearer->getSavingThrow(3);
+    const int baseGearFort = wearer->gearCheckSavingThrow(1);
+    const int baseRegenHp = wearer->getItemRegeneration(false);
+    const int baseRegenFp = wearer->getItemRegeneration(true);
+
+    auto makeSetPiece = [&](int baseIdx, const std::string &cid, const std::string &name, uint8_t setId, uint8_t flags = 0, uint8_t dur = 100) {
+        auto it = makeBaseItem(baseIdx, cid);
+        it->setCraftMetadata(cid, name, "Forged by Vex", flags, dur, {}, -1, -1, setId);
+        return it;
+    };
+
+    auto k1 = makeSetPiece(kLightsaber, "cr_k1", "Korriban Saber I", 1);
+    auto k2 = makeSetPiece(kLightsaber, "cr_k2", "Korriban Saber II", 1);
+    auto k3 = makeSetPiece(kArmour, "cr_k3", "Korriban Armor", 1);
+    auto k4 = makeSetPiece(kImplant, "cr_k4", "Korriban Implant", 1, Item::kCraftFlagRequiresAttunement | Item::kCraftFlagAttuned, 100);
+
+    // 1 piece: no 2pc bonus yet
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightWeapon, k1));
+    EXPECT_EQ(0, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(0, wearer->craftedSet2pcId());
+    EXPECT_EQ(0, wearer->craftedSet4pcId());
+    EXPECT_EQ(baseFort, wearer->getSavingThrow(1));
+
+    // 2 pieces: +1 All Saves (also visible to GEARCHECK Resolve check!) and tooltip description
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftWeapon, k2));
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(1, wearer->craftedSet2pcId());
+    EXPECT_EQ(0, wearer->craftedSet4pcId());
+    EXPECT_EQ(baseFort + 1, wearer->getSavingThrow(1));
+    EXPECT_EQ(baseRef + 1, wearer->getSavingThrow(2));
+    EXPECT_EQ(baseWill + 1, wearer->getSavingThrow(3));
+    EXPECT_EQ(baseGearFort + 1, wearer->gearCheckSavingThrow(1));
+
+    const std::string k3Desc = joinItemDescriptionLines(buildItemDescriptionLines(*k3, _engine.services()));
+    EXPECT_NE(std::string::npos, k3Desc.find("Crafted Set: Sith Warplate Mastery (Korriban)"));
+    EXPECT_NE(std::string::npos, k3Desc.find("Set Bonus (2pc): +1 All Saves"));
+    EXPECT_NE(std::string::npos, k3Desc.find("Set Bonus (4pc): +2 Defense"));
+
+    // Duplicate craftId across slots deduplicates cleanly
+    k2->setCraftMetadata("CR_K1", "Korriban Saber Dup", "Forged by Vex", 0, 100, {}, -1, -1, 1);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(0, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(0, wearer->craftedSet2pcId());
+    k2->setCraftMetadata("cr_k2", "Korriban Saber II", "Forged by Vex", 0, 100, {}, -1, -1, 1);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+
+    // Stowed weapon set slot (rightWeapon2) does NOT count until swapWeaponSets() makes it active
+    ASSERT_TRUE(wearer->takeEquippedItem(k2));
+    auto offNonSet = makeBaseItem(kLightsaber, "nonset_main");
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightWeapon2, k2));
+    ASSERT_TRUE(wearer->equip(InventorySlots::body, k3));
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus()); // k1 + k3 = 2 active; stowed k2 excluded -> count is 2, not 3
+    EXPECT_TRUE(wearer->replaceEquipment(InventorySlots::rightWeapon, offNonSet, *wearer));
+    // Now active Korriban pieces = k3 only; stowed = k2 (leftover non-set in rightWeapon, Korriban k2 in rightWeapon2)
+    EXPECT_EQ(0, wearer->craftedSetSaveBonus());
+    ASSERT_TRUE(wearer->swapWeaponSets());
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus()); // k2 + k3 = 2 active!
+    ASSERT_TRUE(wearer->takeEquippedItem(k2));
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftWeapon, k2));
+    bool removedK1 = false;
+    ASSERT_TRUE(wearer->removeItem(k1, removedK1));
+    ASSERT_TRUE(removedK1);
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightWeapon, k1));
+    if (auto stowed = wearer->getEquippedItem(InventorySlots::rightWeapon2)) {
+        ASSERT_TRUE(wearer->takeEquippedItem(stowed));
+    }
+
+    // 4 pieces Korriban: +1 All Saves and +2 Defense
+    ASSERT_TRUE(wearer->equip(InventorySlots::implant, k4));
+    EXPECT_EQ(1, wearer->craftedSet2pcId());
+    EXPECT_EQ(1, wearer->craftedSet4pcId());
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(2, wearer->craftedSetDefenseBonus());
+    EXPECT_EQ(0, wearer->craftedSetRegenBonus());
+    EXPECT_EQ(baseDef + k3->baseDefense() + 2, wearer->getDefense());
+
+    // Durability < 20 excludes piece -> 4pc drops, 2pc remains
+    k4->setCraftDurability(19);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(0, wearer->craftedSetDefenseBonus());
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(baseDef + k3->baseDefense(), wearer->getDefense());
+    k4->setCraftDurability(80);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(2, wearer->craftedSetDefenseBonus());
+
+    // GEAR-3 unattuned piece does NOT count until attuned
+    k4->setCraftAttuned(false);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(0, wearer->craftedSetDefenseBonus());
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    k4->setCraftAttuned(true);
+    wearer->refreshEquippedItems();
+    EXPECT_EQ(2, wearer->craftedSetDefenseBonus());
+
+    // Non-stacking Defense 4pc + 4pc cap (Korriban 4pc + Onderon 4pc across 8 slots -> max +1 saves, +2 defense)
+    auto o1 = makeSetPiece(kHead, "cr_o1", "Onderon Helm", 2);
+    auto o2 = makeSetPiece(kHands, "cr_o2", "Onderon Gloves", 2);
+    auto o3 = makeSetPiece(kLeftArm, "cr_o3", "Onderon Left", 2);
+    auto o4 = makeSetPiece(kRightArm, "cr_o4", "Onderon Right", 2);
+    ASSERT_TRUE(wearer->equip(InventorySlots::head, o1));
+    ASSERT_TRUE(wearer->equip(InventorySlots::hands, o2));
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftArm, o3));
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightArm, o4));
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(2, wearer->craftedSetDefenseBonus());
+
+    // Clear and verify 4pc Regen sets (Manaan + Kashyyyk capped at +1 HP regen, FP regen unaffected)
+    for (int slot : {InventorySlots::head, InventorySlots::hands, InventorySlots::leftArm, InventorySlots::rightArm,
+                     InventorySlots::body, InventorySlots::implant, InventorySlots::rightWeapon, InventorySlots::leftWeapon}) {
+        if (auto eq = wearer->getEquippedItem(slot)) {
+            ASSERT_TRUE(wearer->takeEquippedItem(eq));
+        }
+    }
+    EXPECT_EQ(0, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(0, wearer->craftedSetDefenseBonus());
+    EXPECT_EQ(0, wearer->craftedSetRegenBonus());
+
+    auto m1 = makeSetPiece(kLightsaber, "cr_m1", "Manaan 1", 3);
+    auto m2 = makeSetPiece(kLightsaber, "cr_m2", "Manaan 2", 3);
+    auto m3 = makeSetPiece(kRobes, "cr_m3", "Manaan 3", 3);
+    auto m4 = makeSetPiece(kBelt, "cr_m4", "Manaan 4", 3);
+    const std::string m3Desc = joinItemDescriptionLines(buildItemDescriptionLines(*m3, _engine.services()));
+    EXPECT_NE(std::string::npos, m3Desc.find("Crafted Set: Kolto Resonance Suit (Manaan)"));
+    EXPECT_NE(std::string::npos, m3Desc.find("Set Bonus (4pc): +1 Regeneration"));
+
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightWeapon, m1));
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftWeapon, m2));
+    ASSERT_TRUE(wearer->equip(InventorySlots::body, m3));
+    ASSERT_TRUE(wearer->equip(InventorySlots::belt, m4));
+    EXPECT_EQ(3, wearer->craftedSet4pcId());
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(0, wearer->craftedSetDefenseBonus());
+    EXPECT_EQ(1, wearer->craftedSetRegenBonus());
+    EXPECT_EQ(baseRegenHp + 1, wearer->getItemRegeneration(false));
+    EXPECT_EQ(baseRegenFp, wearer->getItemRegeneration(true));
+
+    auto ks1 = makeSetPiece(kHead, "cr_ks1", "Kashyyyk 1", 5);
+    auto ks2 = makeSetPiece(kHands, "cr_ks2", "Kashyyyk 2", 5);
+    auto ks3 = makeSetPiece(kLeftArm, "cr_ks3", "Kashyyyk 3", 5);
+    auto ks4 = makeSetPiece(kRightArm, "cr_ks4", "Kashyyyk 4", 5);
+    ASSERT_TRUE(wearer->equip(InventorySlots::head, ks1));
+    ASSERT_TRUE(wearer->equip(InventorySlots::hands, ks2));
+    ASSERT_TRUE(wearer->equip(InventorySlots::leftArm, ks3));
+    ASSERT_TRUE(wearer->equip(InventorySlots::rightArm, ks4));
+    EXPECT_EQ(1, wearer->craftedSetSaveBonus());
+    EXPECT_EQ(1, wearer->craftedSetRegenBonus());
+    EXPECT_EQ(baseRegenHp + 1, wearer->getItemRegeneration(false));
 }

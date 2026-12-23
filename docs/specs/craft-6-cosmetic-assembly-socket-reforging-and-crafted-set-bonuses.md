@@ -3,11 +3,11 @@ id: CRAFT-6
 title: Cosmetic Model Selection, Socket Reforging, and 2-Piece/4-Piece Crafted Set Synergies
 repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
-status: In Progress
+status: Done
 labels: enhancement, crafting, ux, graphics
-source_ref: kotor_player2/mmo_crafting.py, engine/src/libs/game/coopfree.cpp
+source_ref: kotor_player2/mmo_crafting.py, kotor_player2/crafting/rules_cosmetics.py, kotor_player2/crafting/mgr_synthesis.py, kotor_player2/crafting/mgr_reforge.py, engine/src/libs/game/coopfree.cpp, engine/src/libs/game/object/creature.cpp, engine/src/libs/game/object/item.cpp
 commits: -
-validation: Phase 1 (pure-Python COSMETIC_VARIANTS verified against K1+K2 chitin.key, reforge_crafted_item essence swap & Corruption purifier with CRAFT-8/GEAR-2/GEAR-3 invariants, planetary 2pc/4pc set evaluation, Workbench ModMenus & !craft commands) VERIFIED (validation/2026-12-10-craft6-phase1-verification.json); Phase 2 C++ (texture_var body override & equip/unequip passive set-bonus recompute) awaits #155
+validation: Phase 1 VERIFIED (validation/2026-12-10-craft6-phase1-verification.json); Phase 2 C++ (ItemCraftMeta/EntityLook cosmetic wire sync, forge_item model_var/texture_var asset gates, passive 2pc/4pc planetary set recompute with durability & GEAR-3 keying gates, NetRoundTrip/CraftForgeTest, 7/7 live tar_m02aa 2-client OpenGL verification) VERIFIED (validation/2026-12-22-craft-6-phase2-verification.json)
 ---
 
 # [CRAFT-6] Cosmetic Model Selection, Socket Reforging, and 2-Piece/4-Piece Crafted Set Synergies
@@ -51,4 +51,4 @@ validation: Phase 1 (pure-Python COSMETIC_VARIANTS verified against K1+K2 chitin
 ## Validation
 
 - Phase 1 VERIFIED (`validation/2026-12-10-craft6-phase1-verification.json`): `tools/crafting_balance_audit.py` (`FINDINGS: []`), `tests/test_craft6_cosmetics_reforge_sets.py` (`chitin.key` UTI checks across K1+K2, zero stat variance, `reforge_crafted_item` essence/purify/rollback, `CRAFT-8` crystal-grade preservation, `GEAR-2` ion side-effect preservation, `GEAR-3` keying reset & set exclusion, `ModMenuScreen` & `!craft` coverage), and full crafting regression suites (`test_craft8_crystal_grades`, `test_gear_attunement`, `test_mmo_crafting`, `test_mmo_economy_and_comlink`, `test_sandbox_server`, `test_spec_sheets`).
-- Phase 2 (Pending C++ `coopfree.cpp` / `object/creature.cpp` on `#155` lane): `texture_var` body override support, passive crafted set-bonus equip/unequip recompute in C++, `CraftForgeTest`, and live 2-client visual screenshot verification.
+- Phase 2 VERIFIED (`validation/2026-12-22-craft-6-phase2-verification.json`): `ItemCraftMeta` optional TLV tags (`SharedInventory` tag 2, `CharacterSheet` tag 5, `GuestCharacter` tag 7) + `EntityLook` weapon variation sync across stand-ins; `Item::refreshIcon` & `setTextureVariation` icon refresh + `getBodyTextureName` resource lookup fallback on `dedicatedNoGpu`; `forge_item` `model_var`/`texture_var`/`set_planet` validation against mounted game archives; `Creature::recomputeCraftedSetBonuses` passive 2pc (`+1` All Saves including `GEARCHECK-1`) and capped 4pc (`+2` Defense or `+1` Regeneration) across equip/unequip/swap/durability/GEAR-3 cycles; `65/65` crafting/bank pytest, `0` balance audit findings, `57/57` x3 (`171/171`) GTest shuffle, `4406/4406` full GTest (`13` baseline skips), `32/32` free smoke, `24/24` story smoke, `9/9` friend seat, and `7/7` live 2-client `tar_m02aa` OpenGL capture verification (`pmbe01` + `w_lghtsbr_005` violet -> `pmbe04` + `w_lghtsbr_002` crimson).
