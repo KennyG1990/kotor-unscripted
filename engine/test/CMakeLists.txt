@@ -263,6 +263,7 @@ set(TESTS_SOURCES
     ${TESTS_SOURCE_DIR}/scene/childorder.cpp
     ${TESTS_SOURCE_DIR}/scene/emitter.cpp
     ${TESTS_SOURCE_DIR}/scene/emitterbehaviour.cpp
+    ${TESTS_SOURCE_DIR}/scene/footplant.cpp
     ${TESTS_SOURCE_DIR}/scene/hiltstow.cpp
     ${TESTS_SOURCE_DIR}/scene/interp.cpp
     ${TESTS_SOURCE_DIR}/scene/lightfittings.cpp

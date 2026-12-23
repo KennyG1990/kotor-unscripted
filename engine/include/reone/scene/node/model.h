@@ -29,6 +29,7 @@
 #include "../animeventlistener.h"
 #include "../animproperties.h"
 #include "../bodymarks.h"
+#include "../footplant.h"
 #include "../node.h"
 #include "../objectlights.h"
 #include "../types.h"
@@ -276,6 +277,17 @@ public:
     void triggerHitRecoil(const glm::vec3 &incomingDirWorld, float strength = 1.0f);
     bool isHitstopActive() const { return _hitstopTimer > 0.0f; }
 
+    /** Post-animation procedural bipedal slope/stair foot-planting IK (KJK-T2-2A). */
+    const FootPlantState &footPlantState() const { return _footPlant; }
+    bool isFootPlantingEnabled() const { return _footPlantEnabled; }
+    void setFootPlantingEnabled(bool enabled) {
+        _footPlantEnabled = enabled;
+        if (!enabled) {
+            restoreFootPlantBasePose(_footPlant);
+            _footPlant.reset();
+        }
+    }
+
     /**
      * Move the model attached at a reference node onto another node, as an
      * effect does with the end point of a beam. Only a reference flagged
@@ -457,6 +469,8 @@ private:
     float _torsoRecoilTimer {0.0f};
     float _torsoRecoilDuration {0.16f};
     glm::vec2 _torsoRecoilAnglesRad {0.0f};
+    FootPlantState _footPlant;
+    bool _footPlantEnabled {true};
 
     // END Animation
 
