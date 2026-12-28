@@ -1,6 +1,5 @@
 """What the player says to the companion counts for the player, as a choice counts in any of the game's own
-conversations (the owner's rule: "if the player tells the NPC they will murder them, the player must gain dark
-side points"). The reader's first reading of the line is the trigger: only a line read as pressure or as an offer
+conversations (the owner's rule: threats of murder incur dark-side points). The reader's first reading of the line is the trigger: only a line read as pressure or as an offer
 is weighed. A small call of its own weighs it. For a threat or a kindness, code runs the game's own script for
 such a choice on the host: no more than once in five minutes for each side, never the game's largest step, never
 for anything but the player's own words, and not for a threat they laughed at."""

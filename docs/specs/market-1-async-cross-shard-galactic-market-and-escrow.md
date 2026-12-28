@@ -14,7 +14,7 @@ validation: validation/2026-12-06-market-1-2-vendor-trade-and-bazaar-stalls.json
 
 ## Problem
 
-`TradeManager` in [mmo_economy.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/mmo_economy.py#L522) requires both players to stand online inside the same shard simultaneously (`_find_guest_by_name`). At the same time, a disembodied global chat auction house breaks KotOR immersion and drains foot traffic from city hubs. Players want diegetic merchant trade: paying vanilla equipment vendors to rent consignment shelf space, maintaining a persistent ledger of consigned items, letting both real players and simulated NPC travelers buy from that vendor, and returning to talk to that vendor in person to collect earned credits.
+`TradeManager` in [mmo_economy.py](./kotor_player2/mmo_economy.py#L522) requires both players to stand online inside the same shard simultaneously (`_find_guest_by_name`). At the same time, a disembodied global chat auction house breaks KotOR immersion and drains foot traffic from city hubs. Players want diegetic merchant trade: paying vanilla equipment vendors to rent consignment shelf space, maintaining a persistent ledger of consigned items, letting both real players and simulated NPC travelers buy from that vendor, and returning to talk to that vendor in person to collect earned credits.
 
 ## Scope & Target Functions
 

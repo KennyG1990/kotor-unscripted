@@ -15,8 +15,7 @@ libraries under the LGPL (OpenAL Soft, the game's sound; FFmpeg, its films) have
 dist/<package>-sources/, to be attached to the same GitHub release (Ken, 2026-11-22). They come from vcpkg's own
 download cache, the archives the engine was built from; the build stops if one is missing.
 
-The game's Player2 Game Client ID goes in, as player2-game.json (Ken, 2026-11-22: "publish a player 2 game record.
-Allow it to use this"). An explicit ID overrides the local registration, then the lab profile.
+The game's Player2 Game Client ID goes in, as player2-game.json (Design, 2026-11-22: ship a registered Player2 game record). An explicit ID overrides the local registration, then the lab profile.
 The registration file stays outside source control.
 
 What never goes in: game files (the player's own KotOR is copied on first run), saves, logs, tests, the lab's private

@@ -14,7 +14,7 @@ validation: validation/2026-12-11-guide3-hidden-game-leads.json, validation/2026
 
 ## Problem
 
-Ken (2026-12-10): "things in the galaxy should hint you toward your journey." Today the next step of a player's journey mostly lives in menus: the Comlink's 28 screens and its faction-leads list. The galaxy itself rarely reaches out to the player.
+Today the next step of a player's journey mostly lives in menus: the Comlink's 28 screens and its faction-leads list. The galaxy itself rarely reaches out to the player.
 
 ## Scope & Target Functions
 
