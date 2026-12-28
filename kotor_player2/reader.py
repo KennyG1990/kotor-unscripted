@@ -2,7 +2,7 @@
 
 Nothing here matches words or phrases to guess a meaning. The model is asked for its own reading of
 the line; code only checks the shape of the answer and turns it into a plan for the memory search.
-Design source: the owner's AiLive INTENT-1 ("the listener reads what you are attempting").
+Design source: the owner's AiLive INTENT-1 (interpret the intent behind player actions).
 
 ACTIVE MODULE: `HOT_GATE_FIELDS`, `READING_SCHEMA`, `post_turn_schema`, and helpers are used by `player2.py`
 (`read_line`, `read_and_answer`, `post_turn`) as well as `tools/reader_test_bed.py`.

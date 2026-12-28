@@ -1,9 +1,7 @@
 """Live run, Player2 answering, hidden game: a level-20 companion with every Force power, feat and skill fights wave
 after wave, and what they use is held against their discipline.
 
-The owner, 2026-11-15: "the test character should show up at level 20 with every fucking force power in the game,
-right? And every skill and talent, and just have them fight a bunch of dudes and see what skills they use. To make
-sure that they follow their design."
+Design, 2026-11-15: test a level-20 character with all Force powers against multiple opponents and compare skill choices with design
 
   1. their discipline is stated by them from their life, or picked (--arms)
   2. they take nineteen levels themselves; the engine fork's grantall then gives them every Force power and feat the

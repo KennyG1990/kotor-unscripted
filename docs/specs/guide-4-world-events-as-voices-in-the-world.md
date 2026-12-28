@@ -14,7 +14,7 @@ validation: validation/2026-12-11-guide4-hidden-game-world-cues.json, validation
 
 ## Problem
 
-Ken (2026-12-10): "There should be world cues that tell you about the bosses, not use commands." Events still reach players as bracketed chat banners: `[WORLD EVENT]`, `[WORLD BOSS]`, `[KRAYT HUNT]`, `[WORLD TIME]`. A banner is the game talking to the player, not the world.
+Events still reach players as bracketed chat banners: `[WORLD EVENT]`, `[WORLD BOSS]`, `[KRAYT HUNT]`, `[WORLD TIME]`. A banner is the game talking to the player, not the world.
 
 ## Scope & Target Functions
 
