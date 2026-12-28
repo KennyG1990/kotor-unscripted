@@ -336,7 +336,7 @@ def desktop_size():
 
 def window_arguments(setting=None, desktop=None, *, refresh_rate=None, display_mode=None):
     """How the game you watch is shown. The whole screen, as a borderless window over the desktop (the owner,
-    2026-11-13: a fixed 1024 by 768 window read as "the game doesn't support full screen"). KOTOR_PLAYER2_WINDOW set
+    2026-11-13: a fixed 1024 by 768 window read as handle display mode limitations). KOTOR_PLAYER2_WINDOW set
     to a size such as 1280x720 gives a window of that size instead. Supports 4K (3840x2160), 2K (2560x1440), ultrawide
     (3440x1440), and --refresh-rate (0 = max supported by the display)."""
     setting = os.environ.get(WINDOW, '') if setting is None else setting
@@ -1016,8 +1016,7 @@ class GameBridge:
         return None,''
 
     def _unstick(self,context,own,leader):
-        """Following and getting nowhere (the owner, 2026-11-14: "stuck inside a door and she never is able to get
-        out of it"). Standing in the same spot for STUCK_SECONDS while their partner is further off than they
+        """Following and getting nowhere (Design, 2026-11-14: recover companions blocked by doors). Standing in the same spot for STUCK_SECONDS while their partner is further off than they
         follow at, they first open a shut door beside them; still there as long again, they are set down beside
         their partner, as the game does with one of the party who is left behind. Returns what was done, or ''."""
         now=time.monotonic()

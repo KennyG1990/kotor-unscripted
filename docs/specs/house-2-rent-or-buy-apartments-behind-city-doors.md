@@ -12,7 +12,7 @@ validation: Pending
 
 # [HOUSE-2] Rent or Buy Your Own Apartment Behind the City's Locked Doors, Then Furnish It
 
-> Ken's ask (2026-12-11): "spec out how people can rent or buy their own apartment, so when they enter one of those doors it loads them into their own apartment where they can buy furniture and things to use or display".
+Housing requirement — apartments behind locked city doors can be rented or purchased and furnished.
 
 ## Problem
 

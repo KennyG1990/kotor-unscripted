@@ -1,5 +1,5 @@
 """A limit on Player2 calls shared by every companion in the game, so that two of them cost no more than the player
-allows (the owner, 2026-11-16: two companions, "with an LLM call limit so we don't blow through joules").
+allows (the owner, 2026-11-16: two companions, limit model requests for multiple companions).
 
 Calls are of two kinds:
 
@@ -13,8 +13,7 @@ Calls are of two kinds:
 
 Below the joule floor nothing is called at all. The counts are kept per companion for the panel and the logs.
 
-A day's allowance (the owner, 2026-11-16: "reduce joules consumption to less than 200j / real time day, so I can
-recover them"): every companion in the game, and every test run, share DAILY_JOULES a calendar day. What a day has
+A day's allowance (Design, 2026-11-16: target less than 200 joules per real day): every companion in the game, and every test run, share DAILY_JOULES a calendar day. What a day has
 spent is the larger of how far the balance has fallen since the day began and CALL_JOULES for every call made (the
 balance can be read late). Background calls stop once DAY_BACKGROUND_SHARE of the day is spent; every call stops when
 all of it is. The companions still follow and fight then (the engine does that); they only go quiet until tomorrow.
@@ -37,7 +36,7 @@ from .player2 import Player2Error
 PER_MINUTE = 6           # calls a minute for each companion in play (20 before the day's allowance, 2026-11-16)
 # With two, 6 a minute between them crowded out what the player was waiting on (seen 2026-11-17 on GPT-6 Luna: a talk
 # aboard never began, 16 and 12 calls refused in one run, and a reply waited 30 s for room and was dropped). The owner,
-# 2026-11-17: "Raise it for two". The day's allowance is the same for any number of them.
+# 2026-11-17: increase the allowance for two companions. The day's allowance is the same for any number of them.
 ACTIVE_SECONDS = 300     # a companion who has asked for a call within this long counts as in play
 DAILY_JOULES = 200       # joules a calendar day for every companion together; KOTOR_PLAYER2_JOULES_PER_DAY overrides it
 CALL_JOULES = 0.5        # what a call is counted as at least: measured over 1,380 calls on 2026-11-16, 0.49 on average
@@ -300,8 +299,7 @@ class CallBudget:
 
     def give_back(self, stamp, who=''):
         """A call that was let through got no answer at all (Player2 turned it away, or it never reached a model): it
-        cost nothing, so it no longer counts against the minute or the day (the owner, 2026-11-17: "you can only eat
-        3 meals a day. But if you go and you try to get food and they don't give you any, then you didn't eat")."""
+        cost nothing, so it no longer counts against the minute or the day (Design, 2026-11-17: limit meals to three a day)."""
         with self.lock:
             try:
                 self.calls.remove(stamp)

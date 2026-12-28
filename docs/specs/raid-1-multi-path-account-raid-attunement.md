@@ -14,7 +14,7 @@ validation: validation/2026-12-06-faction-raid-group-progression-wave.json (test
 
 ## Problem
 
-Players can currently walk straight into endgame raids (`raid_leviathan`, `raid_star_forge`, `raid_ravager`, `raid_trayus`, `raid_revan`) based solely on optional level checks (`enforce_raid_level_gate`), bypassing faction progression and crafting loops while [sandbox_server.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/sandbox_server.py#L5595) only tracks passive `revan_echoes` toggles.
+Players can currently walk straight into endgame raids (`raid_leviathan`, `raid_star_forge`, `raid_ravager`, `raid_trayus`, `raid_revan`) based solely on optional level checks (`enforce_raid_level_gate`), bypassing faction progression and crafting loops while [sandbox_server.py](./kotor_player2/sandbox_server.py#L5595) only tracks passive `revan_echoes` toggles.
 
 ## Scope & Target Functions
 

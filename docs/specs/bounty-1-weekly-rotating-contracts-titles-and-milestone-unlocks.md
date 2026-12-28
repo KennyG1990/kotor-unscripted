@@ -14,7 +14,7 @@ validation: validation/2026-12-08-arch2-net5-merc1-event1-bounty1-e2e.json (all_
 
 ## Problem
 
-[dynamic_quests.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/dynamic_quests.py) tracks `quests_completed` and `dynamic_quests_completed` as raw integers in `players.json`, offering neither a shared weekly objective across the server nor visible prestige titles and cosmetic unlocks tied to Dark/Light alignment milestones (`RACE-1`/`RACE-2`) and faction mastery.
+[dynamic_quests.py](./kotor_player2/dynamic_quests.py) tracks `quests_completed` and `dynamic_quests_completed` as raw integers in `players.json`, offering neither a shared weekly objective across the server nor visible prestige titles and cosmetic unlocks tied to Dark/Light alignment milestones (`RACE-1`/`RACE-2`) and faction mastery.
 
 ## Scope & Target Functions
 

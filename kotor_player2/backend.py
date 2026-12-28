@@ -1,5 +1,5 @@
 """Which model service answers the companion: the Player2 app (the default) or OpenRouter (the owner, 2026-11-19:
-"build an open router gate for this ... use AI live open router implementation as a reference example").
+support OpenRouter as a provider).
 
 Modelled on the owner's AiLive mod (x4_AiLive, ui/addons/ai_influence_chat/aic_uix.lua: BACKENDS, ActiveBackend,
 sendNow). Both services serve the same OpenAI-shaped POST /v1/chat/completions; only the address, how a call says who

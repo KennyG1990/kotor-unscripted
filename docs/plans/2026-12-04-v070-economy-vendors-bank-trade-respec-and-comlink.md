@@ -6,7 +6,7 @@ Lane: FULL | Status: VERIFIED
 ## BASELINE
 - `kotor-coop-player2` (`self-directed-levelup`): `925b016b83129c177fd75f4661c7ff605cd6d7fd` (clean; `tests.exe --gmock_verbose=error` `4082 passed, 13 skipped, 0 failed`).
 - `kotor-coop` (`self-directed-build`): `2bd1d8f1cd5940a5e731f4661c7ff605cd6d7fd` (`2bd1d8f1cd5940a5e731f4661c7ff605cd6d7fd`, pre-existing dirty `validation/2026-12-03-dedicated-host-stealth-cross-epoch-mux-and-packaging.json` preserved untouched). Note: `tests/test_launcher_preflight.py::MultiGameProfileTests.test_k1_active_and_k2_coming_soon_profiles` fails against `games.py` where `k2` is intentionally active (`enabled=True, status='active'`).
-- Running `engine.exe`: `0`. Live user dirs (`H:\Games\KoToR Unscripted\`, `play/host/`, `play/join/`, `kotor-coop/local/`): untouched.
+- Running `engine.exe`: `0`. Live user dirs (`%GAMES%\KoToR Unscripted\`, `play/host/`, `play/join/`, `kotor-coop/local/`): untouched.
 
 ## RECONCILE
 - C++ `coopsandbox` (`kotor-coop-player2/src/libs/game/coopfree.cpp`): `grant`, `tune_npc`, `vault_export`, `vault_import`, `promote_class`, `set_level`, `spawn_placeable`, `send_remote_menu` exist; missing `inventory`, `take_item`, `respec`, `taunt`.
