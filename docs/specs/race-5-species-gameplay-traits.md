@@ -62,7 +62,7 @@ Conversions are COMBAT-2's: advantage and disadvantage are SW5e's two-dice rule;
 
 Dropped, with reason: darkvision, climb, swim, amphibious, breath, terrain (KotOR has no such rules); languages, tools, Lore, Insight, Piloting, Survival, Performance (no KotOR skill); Echani Art and other information-only traits; Powerful Build (no encumbrance); Rakata Cannibalize; Miraluka Force-Sensitive and Force Sight (the Force comes through play: North Star; `jedi.py`); conditional senses KotOR cannot tell apart (hearing or smell only).
 
-Co-op: the host decides every proc and holds the pools; guests see results through existing replication. Companions: traits are game rules and apply to any creature with a species, including a companion that has one ("Companions are mostly human", Ken 2026-12-10). The engine's own combat AI decides whether a companion uses an activated row, as it does for COMBAT-1 rows; `kotor_player2/` never steers it.
+Co-op: the host decides every proc and holds the pools; guests see results through existing replication. Companions: traits are game rules and apply to any creature with a species, including a companion that has one (most companions are human, Ken 2026-12-10). The engine's own combat AI decides whether a companion uses an activated row, as it does for COMBAT-1 rows; `kotor_player2/` never steers it.
 
 ## Open Decisions (Ken)
 

@@ -17,7 +17,7 @@
 > more, the same galaxy can be shared by a whole server of players. It is still KotOR throughout: its d20 rules,
 > its worlds, its look.
 
-In Ken's words: the companion should feel like a real Star Wars NPC, with an entire personality that can be changed
+The companion should feel like a real Star Wars NPC, with an entire personality that can be changed
 with enough persuasion, that follows the same rules as the vanilla NPCs, and adds to the game in a way that feels
 dramatic and engaging.
 

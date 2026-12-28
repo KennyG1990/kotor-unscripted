@@ -10,7 +10,7 @@
 - `kotor-coop` (`self-directed-build` @ `d752591`) and `kotor-coop-player2` (`self-directed-levelup` @ `7e6f6ca`), preserving all prior wave work and pre-existing uncommitted files (`launcher_app.py`, `launcher_ui.html`, `tests/test_launcher_server.py`).
 - Running engine processes at baseline: `ENGINE_PROCS = 0`, `OVERRIDE_FILES = 0`.
 - **Safety & Isolation:**
-  - Preserve `Play-KotOR-Coop.cmd` (`play/host`, `play/join`), `H:\Games\KoToR Unscripted\`, and `test-install/` untouched.
+  - Preserve `Play-KotOR-Coop.cmd` (`play/host`, `play/join`), `%GAMES%\KoToR Unscripted\`, and `test-install/` untouched.
   - All headless tests use isolated temporary run directories (`visible=False`, ephemeral UDP ports `!= 27015`, `REONE_COOP_LOOPBACK='1'`).
   - Zero unauthorized `git commit` or `git push`.
 

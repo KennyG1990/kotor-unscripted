@@ -14,7 +14,7 @@ validation: validation/2026-12-06-faction-raid-group-progression-wave.json (4/4 
 
 ## Problem
 
-[factions.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/factions.py) already defines `FactionSpec.rivals` across its 11 factions (`jedi_order`, `sith_academy`, `hidden_beks`, `black_vulkars`, `the_exchange`, `bounty_guild`, `czerka`, `sand_people`, `wookiee_resistance`, `genoharadan`, `republic_fleet`), but reputation mutations in `sandbox_server.py` currently only increment the target faction—allowing one character to reach Grandmaster standing in mutually hostile orders simultaneously (`jedi_order` + `sith_academy`).
+[factions.py](./kotor_player2/factions.py) already defines `FactionSpec.rivals` across its 11 factions (`jedi_order`, `sith_academy`, `hidden_beks`, `black_vulkars`, `the_exchange`, `bounty_guild`, `czerka`, `sand_people`, `wookiee_resistance`, `genoharadan`, `republic_fleet`), but reputation mutations in `sandbox_server.py` currently only increment the target faction—allowing one character to reach Grandmaster standing in mutually hostile orders simultaneously (`jedi_order` + `sith_academy`).
 
 ## Scope & Target Functions
 

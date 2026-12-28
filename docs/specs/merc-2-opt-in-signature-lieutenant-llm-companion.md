@@ -14,7 +14,7 @@ validation: pytest tests/test_signature_lieutenant.py tests/test_mercenary_squad
 
 ## Problem
 
-Players love talking and bonding with Player2-driven LLM companions, yet binding an LLM brain to every hired combat follower across multiple players would blow through [budget.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/budget.py) quotas (`PER_MINUTE = 6`, `DAILY_JOULES = 200`), introduce multi-second stalls inside combat loops, and trigger HTTP 429/500 outages under multiplayer load.
+Players love talking and bonding with Player2-driven LLM companions, yet binding an LLM brain to every hired combat follower across multiple players would blow through [budget.py](./kotor_player2/budget.py) quotas (`PER_MINUTE = 6`, `DAILY_JOULES = 200`), introduce multi-second stalls inside combat loops, and trigger HTTP 429/500 outages under multiplayer load.
 
 ## Scope & Target Functions
 
