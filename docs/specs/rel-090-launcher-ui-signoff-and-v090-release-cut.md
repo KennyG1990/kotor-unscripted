@@ -30,7 +30,7 @@ Multiple `v0.9.0` Launcher features (`KJK-T2-6` join codes, `BRAND-1` Persistent
   1. **UI Signoff:** Inspect every interactive Launcher view in a live Chromium session (`browser` subagent, `Model="flash"`, verified against `BROWSER_HOST_FACTS`) covering `KJK-T2-6` join codes, `BRAND-1` Persistent Galaxy copy (zero stale MMO or outdoor swoop mount copy), `START-1` 16-world selector, `SCALE-1` player cap controls, and `LOAD-2` Live Boot Stream under both healthy boot and injected fatal error.
   2. **Engine Convergence:** Wait for Claude's `MOUNT-2`, `FORMS-2..4`, and `HOTBAR-2` merges onto `main`, confirm one consistent `coopBuildVersion` + `FORMS-4` wire byte layout, and confirm `CHAOS-1` Phase B, `tools/smoke_reone.py` (`free` & `story`), and `tools/friend_seat_bot_check.py` all pass on that exact commit.
   3. **Packaging & Isolated SFX Verification:** Build SFX installer via `tools/package.py` and verify silent unpacking into an isolated temp directory using PowerShell `Start-Process -FilePath ... -ArgumentList ... -Wait -PassThru` (never detached `& .\dist\...exe`) and validate SHA-256 parity on unpacked binaries/scripts.
-- **Safety Boundaries:** Never modify `H:\Games\KoToR Unscripted\`, `Play-KotOR-Coop.cmd`, or `play/host` / `play/join` (pinned upstream v0.5.2 friend co-op stays intact). Never push secrets, binaries, saves, or raw machine paths into Git commits.
+- **Safety Boundaries:** Never modify `%GAMES%\KoToR Unscripted\`, `Play-KotOR-Coop.cmd`, or `play/host` / `play/join` (pinned upstream v0.5.2 friend co-op stays intact). Never push secrets, binaries, saves, or raw machine paths into Git commits.
 
 ## Acceptance Criteria
 

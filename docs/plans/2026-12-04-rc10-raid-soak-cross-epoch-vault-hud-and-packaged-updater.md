@@ -13,7 +13,7 @@
 - **Live Launcher Web UI (`final_step_4.png`):** Verified `Release v0.6.0-rc10 Ready!`, `Install v0.6.0-rc10` button layout, and `GET /api/heartbeat` `200 OK`.
 - **Validation Report:** [2026-12-04-rc10-stability-and-packaged-updater.json](../../validation/2026-12-04-rc10-stability-and-packaged-updater.json)
 - **Safety Boundaries:**
-  - Never touch `H:\Games\KoToR Unscripted\`, `Play-KotOR-Coop.cmd`, `play/host/`, `play/join/`, or `kotor-coop/local/`.
+  - Never touch `%GAMES%\KoToR Unscripted\`, `Play-KotOR-Coop.cmd`, `play/host/`, `play/join/`, or `kotor-coop/local/`.
   - Stage commits with explicit file allowlists (`git add <files>`).
   - Headless game runs require `visible=False`, ephemeral UDP port (`!= 27015`), `REONE_COOP_LOOPBACK=1`, and isolated temp state dir.
 

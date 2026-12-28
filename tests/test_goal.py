@@ -3,8 +3,7 @@
 The companion is random every time, so no quest is written in advance. A want is made only of facts the game already
 reports. Code chooses it and counts it; the model gives the reason once and afterwards only voices it.
 
-The owner, of the first two kinds: "I don't exactly want every NPC to want to visit a planet, it'll feel like a
-repeated quest every single playthrough ... it should feel like truly random." So there are ten kinds; a want is born
+The owner, of the first two kinds: vary companion goals across playthroughs So there are ten kinds; a want is born
 from what happens in play and filled in from it; what was lately given is passed over; and when one is done, after a
 rest, another may come."""
 import json

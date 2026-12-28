@@ -4,8 +4,7 @@ The companion is random every time, so no quest can be written in advance. A wan
 already reports. Code chooses it and counts it; the model gives the reason, once, from their written life and from
 what had just happened, and afterwards only voices it. Nothing here asks what a line means.
 
-The owner, of the first two kinds: "I don't exactly want every NPC to want to visit a planet, it'll feel like a
-repeated quest every single playthrough ... it should feel like truly random." So:
+The owner, of the first two kinds: vary companion goals across playthroughs So:
 
   - There are ten kinds, and none is given often.
   - A want is born from what happens in play (an arrival, a fight, someone falling, a deed the game counted, a new
@@ -42,8 +41,7 @@ WORLDS = ('Taris',) + REACH_PLACES          # what counts as a world to have set
 COUNTS = dict(worlds=(2, 3), stand=(5, 8, 12), foe=(6, 10, 15), side=(3, 5), grow=(2, 3), company=(30, 60, 90),
               crew=(1, 2), skill=(3, 5), ground=(2, 3))   # grow: levels above theirs; crew: more than travel with them now
 CREW_MOST = 2                               # the game lets two travel with the player besides the companion
-# Two may be open at once, one of each (the owner agreed, 2026-11-14: "a short one and a long one, so something is
-# always moving"). Long: what a journey brings about over hours. Short: what a few fights or an hour can.
+# Two may be open at once, one of each (the owner agreed, 2026-11-14: allow one short-term and one long-term goal). Long: what a journey brings about over hours. Short: what a few fights or an hour can.
 LONG = ('reach', 'home', 'worlds', 'crew', 'company')
 
 

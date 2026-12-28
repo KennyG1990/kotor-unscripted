@@ -14,7 +14,7 @@ validation: Partial (pytest 2,303 passed, 3 known CRLF failures; hidden-game typ
 
 ## Problem
 
-Ken (2026-12-10): "There are too many player commands… commands that give hints should be in the form of gameplay mechanics. Things in the galaxy should hint you toward your journey, not commands." Then: "delete the commands."
+Retire player chat commands, the host switch and command hints.
 
 Since DIEGETIC-1 (2026-12-07), players already get only the chat channels. About 85 other `!` commands still exist:
 - as typed duplicates of things players do at terminals, NPCs and objects (for example `!craft`, though clicking a workbench opens the crafting screen);
