@@ -29,8 +29,7 @@ BACK = 'Back to talking.'
 # A debt must show, or it is a number nobody feels: when they owe their partner enough to matter, the partner is
 # offered a row to call it in. What is asked next is then asked on that debt.
 CALL_IT_IN = '[Call in what they owe you]'
-# Handing them something (the owner, 2026-11-14, from a played game: "I don't have a way to actually give her anything
-# to equip"). It was only on a web page no player sees. A row opens what the player carries, as the game lists it;
+# Handing them something (the owner, 2026-11-14, from a played game: provide an item transfer action). It was only on a web page no player sees. A row opens what the player carries, as the game lists it;
 # a thing chosen there is handed over by the game. No model is asked for any of it.
 GIVE = '[Give them something]'
 GIVE_SAID = 'I have something for you.'
@@ -241,7 +240,7 @@ def fit_options(value, *, recent_labels=(), gender=''):
 # the speed of its generic talking loop. Both are asked for here instead; an engine that does not know them ignores them.
 READ_PACE = 11       # characters a second their line is given to be read
 READ_LEAST, READ_MOST = 4, 45
-MOUTH_SPEED = 0.35   # of the game's own talking loop (0.5 was still "a little too fast", the owner, 2026-11-14)
+MOUTH_SPEED = 0.35   # of the game's own talking loop (0.5 was still slow the pacing slightly, the owner, 2026-11-14)
 
 
 def reading_seconds(text):
@@ -367,8 +366,7 @@ def journal_exchange(name, entries, page=0, player_tag='', hold=120):
     return dict(line=line, playerTag=player_tag or '', hold=int(hold), read=2, mouth=0.1, options=wire), rows
 
 
-# Making the companion, in the game (the owner's ruling, 2026-11-14: "a UI element where I get to pick how the
-# player2 NPC is generated", inside the game). A few questions on the game's own conversation screen before they
+# Making the companion, in the game (the owner's ruling, 2026-11-14: offer character generation controls, inside the game). A few questions on the game's own conversation screen before they
 # exist; any of them, and all that follow, may be left to chance. Their name and the rest of who they are is written
 # for them, as it always was.
 SURPRISE = 'Surprise me, on this and the rest.'

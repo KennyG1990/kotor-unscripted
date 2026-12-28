@@ -16,9 +16,9 @@ validation: validation/2026-12-06-race-2-multiplayer-species-sync-and-chargen.js
 
 `RACE-1` proved all 23 Tier 1 & Tier 2 playable species and Dark Side corruption locally via `setspecies` and `setalign`, leaving three gaps identified during live visual inspection (`AAR-2026-12-06-01`, `AAR-2026-12-06-02`):
 
-1. `SpeciesLook` (`speciesId`, `skinVariant`, `accentVariant`, `headResRef`) is not serialized in `kFieldLook` or `GuestCharacter` inside [protocol.h](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop-player2/include/reone/net/protocol.h), so connected peers render vanilla default appearances instead of each player's chosen species.
+1. `SpeciesLook` (`speciesId`, `skinVariant`, `accentVariant`, `headResRef`) is not serialized in `kFieldLook` or `GuestCharacter` inside [protocol.h](./include/reone/net/protocol.h), so connected peers render vanilla default appearances instead of each player's chosen species.
 2. Players lack an interactive in-game CharGen GUI selector for species, skin/accent palette, and live Neutral-to-Dark-Side alignment preview.
-3. Visual inspection of [race1-darkside-showcase.png](file:///C:/Users/Moshi/.gemini/antigravity/brain/c1eab47f-b606-4466-bfe0-00e2542f8193/race1-darkside-showcase.png) and [race1-remaining-16-species-darkside.png](file:///C:/Users/Moshi/.gemini/antigravity/brain/c1eab47f-b606-4466-bfe0-00e2542f8193/race1-remaining-16-species-darkside.png) showed `Zabrak` `skin=1` (`P_Bao_DurH`) reading warm tan due to low base chroma (`s ~ 0.06..0.10`) damped by `organicMaskWeight`, and `Devaronian` (`N_DevH01`, orange `s ~ 0.90`) keeping excessive copper saturation at Stage 4.
+3. Visual inspection of `race1-darkside-showcase.png` and `race1-remaining-16-species-darkside.png` showed `Zabrak` `skin=1` (`P_Bao_DurH`) reading warm tan due to low base chroma (`s ~ 0.06..0.10`) damped by `organicMaskWeight`, and `Devaronian` (`N_DevH01`, orange `s ~ 0.90`) keeping excessive copper saturation at Stage 4.
 
 ## Scope & Target Functions
 

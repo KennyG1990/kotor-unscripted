@@ -14,7 +14,7 @@ validation: pytest (55 passed: tests/test_ship_hulls.py + tests/test_all_39_zone
 
 ## Problem
 
-Players want multiple unlockable starships (`"fly different ships"`), yet attempting full 6-DoF 3D space dogfighting inside `reone` (an indoor RPG walkmesh engine without space physics, octree asteroid collision, or starfighter netcode) is a multi-month trap. Meanwhile, [mmo_instanced_ebon_hawk_harness.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/tools/mmo_instanced_ebon_hawk_harness.py) already proves `phaseId >= 1_000_000` instancing, collision passthrough, and dynamic guest separation on `ebo_m12aa`.
+Players want multiple unlockable starships (`"fly different ships"`), yet attempting full 6-DoF 3D space dogfighting inside `reone` (an indoor RPG walkmesh engine without space physics, octree asteroid collision, or starfighter netcode) is a multi-month trap. Meanwhile, [mmo_instanced_ebon_hawk_harness.py](./tools/mmo_instanced_ebon_hawk_harness.py) already proves `phaseId >= 1_000_000` instancing, collision passthrough, and dynamic guest separation on `ebo_m12aa`.
 
 ## Scope & Target Functions
 
