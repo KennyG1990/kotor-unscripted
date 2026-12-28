@@ -14,7 +14,7 @@ validation: validation/2026-12-06-faction-raid-group-progression-wave.json (test
 
 ## Problem
 
-[flashpoint.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/flashpoint.py) (`g_w_lghtsbr06`, `g_w_sbrcrstl18`) and [sandbox_server.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/sandbox_server.py#L97) (`WORLD_BOSS_UNIQUE_LOOT`) drop finished top-end weapons/robes directly on boss death, letting raid groups cap out gear from a single boss lock while bypassing crafting, planetary harvesting, and player trade (`STRESS-1` economy sink goals).
+[flashpoint.py](./kotor_player2/flashpoint.py) (`g_w_lghtsbr06`, `g_w_sbrcrstl18`) and [sandbox_server.py](./kotor_player2/sandbox_server.py#L97) (`WORLD_BOSS_UNIQUE_LOOT`) drop finished top-end weapons/robes directly on boss death, letting raid groups cap out gear from a single boss lock while bypassing crafting, planetary harvesting, and player trade (`STRESS-1` economy sink goals).
 
 ## Scope & Target Functions
 

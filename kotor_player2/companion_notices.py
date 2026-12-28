@@ -30,8 +30,7 @@ def _tell(self,text):
 
 
 def _maybe_hint(self,context,now):
-    """Show the player once, as the game's own notice, how to talk to them (the owner, 2026-11-14: "I don't
-        actually know how to open a conversation with this npc"). The game says it, not the companion."""
+    """Show the player once, as the game's own notice, how to talk to them (Design, 2026-11-14: make conversation controls discoverable). The game says it, not the companion."""
     if self.hinted or self.state['mode']=='off' or not context.get('connected') or not context.get('actions_allowed'):
         return
     name=self.profile.snapshot().get('name')
