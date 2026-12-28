@@ -10,7 +10,7 @@
 - **Problems Reported (`media_1796364772561_00caa5e9.png`, `media_1796365271166_ec9ebf83.png`):**
   1. Updating overwrote the destination input back to `%LOCALAPPDATA%\Programs\KotOR Unscripted` instead of remembering or finding the player's existing install folder.
   2. Native Win32 Setup UI had black checkbox text on dark navy, a clipped install button (`_npack Open KotOR: Unscripted Setup`), and an unescaped `&` rendering as `_16-slide launcher`.
-  3. Clicking `Browse...` on an already-named folder like `H:\Games\KoToR Unscripted` nested another `\KotOR Unscripted` subfolder inside it.
+  3. Clicking `Browse...` on an already-named folder like `%GAMES%\KoToR Unscripted` nested another `\KotOR Unscripted` subfolder inside it.
   4. In-place updates over `E:\KotOR Unscripted` failed on `E:\KotOR Unscripted\python\libcrypto-3.dll` because Edge `--app` handoff left `python.exe` running invisibly in the background (`tools/launcher.py:56-59`) and `inflate_zip.hpp` truncated even unchanged memory-mapped DLLs.
 
 ## 2. Changes Implemented

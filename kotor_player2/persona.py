@@ -58,7 +58,7 @@ DRIVES = ('find someone they lost', 'pay back a debt of honour', 'earn a place t
           'build something that outlasts them', 'win back someone who left them', 'clear their family\'s name',
           'find a place where nobody knows them', 'become someone their younger self would admire')
 
-# More raw material, rolled the same way (Ken, 2026-11-22: "vary them"): with five short lists, the same model wrote
+# More raw material, rolled the same way (Design, 2026-11-22: vary the available traits): with five short lists, the same model wrote
 # two refugee-convoy pasts and a run of the same dry, guarded voice in one night.
 AGES = ((19, 24), (25, 34), (25, 34), (35, 44), (35, 44), (45, 54), (55, 66))   # a range is rolled, then an age in it
 SPEECH = ('talks in short, flat sentences', 'never stops talking once started', 'asks questions instead of answering',
@@ -499,7 +499,7 @@ def sheet_schema():
 
 
 # The frame a character is written in, rolled for each one so that no two are written from the same prompt (Ken,
-# 2026-11-22: "each character should have it's own prompt"). Each asks for the same sheet; each comes at the person
+# 2026-11-22: use separate prompts to prevent recycled character ideas). Each asks for the same sheet; each comes at the person
 # from somewhere else.
 BRIEFS = (
     'You are a novelist casting one person who will travel beside the main character for the whole book and keep '
@@ -777,7 +777,7 @@ ASK_COSTS = dict(trifle='next to nothing', effort='some of your time, some work 
                  sacrifice='a great deal: something of yours given up, real danger, or going against what you hold to')
 
 
-# Need and time, the fourth and fifth forces (the owner, 2026-11-14: "desperation is not even a value that we roll").
+# Need and time, the fourth and fifth forces (Design, 2026-11-14: include desperation among generated traits).
 # Both are read from the game, never guessed: how hurt they are, how hurt their partner is, whether a fight is on.
 HURT_BADLY, HURT_SOME = 0.34, 0.67    # of their full health, at or below
 

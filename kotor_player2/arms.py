@@ -1,7 +1,6 @@
 """What they fight with, and whether a thing they might learn or hold fits it.
 
-The owner, 2026-11-15: "I don't want to have my companion making dumb choices that don't make sense, speccing into
-swords and guns and using neither." A run from level 1 to 20 had shown it: a weapon feat for a pistol and another
+Design, 2026-11-15: keep weapon specialization and equipment consistent A run from level 1 to 20 had shown it: a weapon feat for a pistol and another
 for a rifle, and the attacks they actually use never improved. They were choosing blind: nothing told them which
 feat goes with which weapon, or what is in their hand.
 
