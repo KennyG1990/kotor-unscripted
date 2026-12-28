@@ -1,6 +1,4 @@
-"""Setting up OpenRouter, step by step, for a player (Ken, 2026-11-22: "Open router should absolutely ship as a player
-option. It should be in there from the start. It just needs to be explained and the player needs to be guided through
-how to set it up").
+"""Setting up OpenRouter, step by step, for a player (Design, 2026-11-22: ship a player-facing OpenRouter setup).
 
 Run from "Set up OpenRouter.cmd" in the package (tools/setup_openrouter.py). It explains what OpenRouter is and what it
 costs, opens OpenRouter's key page in the player's browser when they ask, takes the key as they paste it (never shown,

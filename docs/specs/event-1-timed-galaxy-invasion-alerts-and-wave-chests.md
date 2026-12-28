@@ -14,7 +14,7 @@ validation: validation/2026-12-08-arch2-net5-merc1-event1-bounty1-e2e.json (all_
 
 ## Problem
 
-Wilds and frontier camps (`CAMP_BLUEPRINTS_BY_ZONE` in [sandbox_server.py](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop/kotor_player2/sandbox_server.py#L211)) sit passively until players walk into tether radius. Without scheduled realm-wide public events, casual solo grinders rarely cross paths or experience spontaneous co-op group defense moments outside scheduled raids.
+Wilds and frontier camps (`CAMP_BLUEPRINTS_BY_ZONE` in [sandbox_server.py](./kotor_player2/sandbox_server.py#L211)) sit passively until players walk into tether radius. Without scheduled realm-wide public events, casual solo grinders rarely cross paths or experience spontaneous co-op group defense moments outside scheduled raids.
 
 ## Scope & Target Functions
 
