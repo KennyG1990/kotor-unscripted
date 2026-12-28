@@ -14,7 +14,7 @@ validation: validation/2026-12-06-faction-raid-group-progression-wave.json (test
 
 ## Problem
 
-Raising per-zone `kDedicatedMaxPlayers` (`16` in [dedicated.h](file:///g:/DEV_ENV/projects/SwToR_Co-Op_Player2/kotor-coop-player2/include/reone/game/dedicated.h#L28)) to 40+ inside narrow 2003 KotOR modules (`manm26aa`, `tar_m08aa`, `danm13`) causes walkmesh body-blocking jams, quadratic UDP snapshot fan-out (`kMaxHostMessageBytes`), and combat log saturation, yet 4-player `!party` limits block larger guild raid nights.
+Raising per-zone `kDedicatedMaxPlayers` (`16` in [dedicated.h](./include/reone/game/dedicated.h#L28)) to 40+ inside narrow 2003 KotOR modules (`manm26aa`, `tar_m08aa`, `danm13`) causes walkmesh body-blocking jams, quadratic UDP snapshot fan-out (`kMaxHostMessageBytes`), and combat log saturation, yet 4-player `!party` limits block larger guild raid nights.
 
 ## Scope & Target Functions
 

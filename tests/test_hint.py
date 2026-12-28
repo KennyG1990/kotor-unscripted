@@ -1,5 +1,4 @@
-"""How to talk to them, shown once on the game's own screen (the owner, 2026-11-14: "I don't actually know how to open
-a conversation with this npc"). The game says it, not the companion: nothing of it is in their voice or their record."""
+"""How to talk to them, shown once on the game's own screen (Design, 2026-11-14: make conversation controls discoverable). The game says it, not the companion: nothing of it is in their voice or their record."""
 from pathlib import Path
 import sys
 import unittest

@@ -564,7 +564,7 @@ def _talk_turn(self,context):
         return
     if self.talk['phase']=='typing' and not self.talk.get('box') and context.get('actions_allowed'):
         # They chose to say something of their own. The game's chat box is opened for them as soon as the
-        # conversation screen has gone (the owner, 2026-11-13: "it didn't bring up a text box for me to type").
+        # conversation screen has gone (Design, 2026-11-13: open a text input for a response).
         self.talk['box']=True
         if hasattr(self.bridge,'open_chat'):
             self.bridge.open_chat()

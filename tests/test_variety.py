@@ -1,4 +1,4 @@
-"""Companions vary (Ken, 2026-11-22: "Yes, vary them"): more sparks, a rolled place to begin, and the last few
+"""Companions vary (Design, 2026-11-22: increase variety): more sparks, a rolled place to begin, and the last few
 companions written on this PC handed to the model to be unlike."""
 import json
 from pathlib import Path
@@ -79,8 +79,7 @@ class EarlierCompanions(unittest.TestCase):
 
 
 class APromptOfTheirOwn(unittest.TestCase):
-    """Ken, 2026-11-22: "each character should have it's own prompt to avoid the model re using ideas inside the same
-    prompt"."""
+    """Use a distinct prompt for each companion to reduce overlap.."""
 
     def test_two_characters_are_written_from_different_prompts(self):
         prompts = {creation_messages(resolve_creation({}, random.Random(n)))[0]['content'] for n in range(30)}
