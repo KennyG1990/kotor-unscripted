@@ -14,9 +14,8 @@ validation: Pending
 
 ## Problem
 
-Ken's ruling (2026-12-11, in chat, recorded on #207):
+Boss tiers require specific crafted defenses. See #207.
 
-> Players with starter gear should not be winning any boss fights, they should be tiered as in intended for certain gear levels, but more specifically very specific crafted items. Our crafting system is very comprehensive and we can implement specific mechanics that will kill players if they don't have specific gear stats such as mind immunity etc. see how this is designed already and focus on how to implement this across all bossses in the game and perhaps implement new crafting from sw5e
 
 Today every boss is beaten by numbers alone. Bosses scale their HP by group size, and only two things are gated:
 - level, for some raids;
@@ -60,7 +59,7 @@ Gaps this spec fills:
 
 ## Decisions (Ken, 2026-12-11)
 
-Ken took all five recommended picks: *"I'll take your recommendations"*.
+All five recommended options were accepted.
 
 1. **A failed check kills.** The check's attack kills an unprotected player outright. It is always telegraphed about 3 s ahead (a world cue, then a marking). Protected players take a small hit or none.
 2. **Only crafted gear passes.** Only properties forged from an essence, catalyst or core count. Retail, vendor and dropped items never pass a check, even with the same property. Starter kits can never pass.
@@ -114,7 +113,7 @@ Each check is one boss ability with a telegraph. It reads one gear stat per play
 
 ### Two crafted immunities at most (Ken's ruling, 2026-12-11)
 
-> Make it so you can only have a maximum of two immunities from crafted items
+A character may carry at most two crafted immunities.
 
 - **The cap is per character:** a character benefits from at most **two kinds of immunity from crafted items**, counted across everything they wear.
 - **Duplicates don't count twice:** two items that both give Mind immunity still count as one kind.

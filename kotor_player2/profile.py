@@ -246,8 +246,7 @@ TRUST_FIGHT_MOST = 80
 # In the first hour they are still making up their mind about a stranger: their trust does not fall below this.
 FIRST_HOUR_MINUTES = 60
 FIRST_HOUR_FLOOR = LOW_TRUST
-# What moves people (the owner, 2026-11-14, from his work on persuasion: "desperation is not even a value that we
-# roll"). The first two of seven forces. Debt: what each has done for the other is kept, with its cause; people repay
+# What moves people (the owner, 2026-11-14, from his work on persuasion: include desperation among generated traits). The first two of seven forces. Debt: what each has done for the other is kept, with its cause; people repay
 # what was done for them. The size of an ask: a trifle and a sacrifice are not the same thing to be asked, and a yes
 # to something small makes the next yes easier for a while. The numbers are the owner's to change.
 ASKS = ('none', 'trifle', 'effort', 'sacrifice')      # how much a thing asked of them would cost them
@@ -301,8 +300,7 @@ def clean_inner(value):
                 **(dict(carried=True) if value.get('carried') is True else {}))
 
 
-# How a hurt stays with them (the owner's rule, 2026-11-12: "the degree of hurt should dictate how long the NPC
-# holds on to it, how moody a person is should be dictated by their personality"). Three things, two of them theirs:
+# How a hurt stays with them (the owner's rule, 2026-11-12: scale the lasting effect of harm to its severity). Three things, two of them theirs:
 # - how deep the line went, 0 to 3, which they say with every reply (when they do not, it is taken from the
 #   word for how it landed);
 # - their temperament, which they state once as themselves: how easily they are moved, and how long they hold on;

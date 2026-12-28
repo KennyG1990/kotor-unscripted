@@ -2,7 +2,7 @@
 
 Nothing here matches words or phrases to guess a meaning. The model is asked for its own reading of
 the line; code only checks the shape of the answer and turns it into a plan for the memory search.
-Design source: the owner's AiLive INTENT-1 ("the listener reads what you are attempting").
+Design source: the owner's AiLive INTENT-1 (interpret the intent behind player actions).
 
 TEST BED: this module is not yet used by the running companion. tools/reader_test_bed.py runs it
 beside the word rules in recall.plan_from_words on the same lines.
