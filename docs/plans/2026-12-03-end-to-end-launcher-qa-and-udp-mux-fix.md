@@ -30,7 +30,7 @@
 
 ## 3. Scope, Risks & Rollback
 - **In-scope:** `kotor_player2/sandbox_cluster.py`, `kotor_player2/launcher_app.py`, `kotor_player2/launcher_ui.html`, `tools/sandbox_client.py`, `tests/test_qa_launcher_and_udp_mux.py`, `tools/mmo_full_qa_harness.py`, `validation/2026-12-03-end-to-end-launcher-qa-and-udp-mux-fix.json`, plan/packaging.
-- **Out-of-scope:** `Play-KotOR-Coop.cmd` (`play/host`, `play/join`), `H:\Games\KoToR Unscripted\`, C++ engine source unless a real engine defect reproduces.
+- **Out-of-scope:** `Play-KotOR-Coop.cmd` (`play/host`, `play/join`), `%GAMES%\KoToR Unscripted\`, C++ engine source unless a real engine defect reproduces.
 - **Rollback:** `git checkout` affected files or reset to `v0.6.0-rc4` (`711e8c3`).
 
 ## 4. Acceptance Criteria & Validation Ledger

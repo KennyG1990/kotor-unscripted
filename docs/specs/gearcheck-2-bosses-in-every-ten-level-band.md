@@ -14,11 +14,10 @@ validation: Pending
 
 ## Problem
 
-Ken (2026-12-11, in chat), verbatim:
+Bosses in each ten-level band teach the gear checks needed for progression.
 
-> Okay, well, so I don't know how far back the context goes here, but you said next for gear checks. You said the boss tier table, you said the new word essences, and you said the crate is the first boss for checks. Now, the thing about it is I want there to be other bosses that aren't like high, like max level bosses, right? Like throughout the level range, like per like every one. Okay, so like there should be some bosses for every 10 levels, right? For like levels 1 to 10, there should be some kind of a boss that you can fight, and for like 10 to 20 or 11 to 20, right? There should be some other boss. There could be bosses, right? These bosses should have checks, but they're supposed to get you into the gameplay, right? Just like in World of Warcraft, it's not like the very first time you ever do a dungeon or a raid is like when you're max level. There are dungeons throughout the entire leveling process, and this gets you exposed to like gameplay mechanics and exposure to like how the game is even played, right? So because of the yeah, I kind of want like dynamic, like low level bosses that sort of just show up, or they can just show up like in a spot maybe you're not exactly expecting it, or some way to like summon it, to like initiate the boss fight. I don't know. I'm not sure how I want this to work out.
 
-("word essences" is "ward essences"; "the crate" is the krayt.)
+Terminology — ward essences and the Krayt encounter.
 
 GEARCHECK-1 puts every check on bosses from about level 20 up. A player's first lethal check would come late, with nothing before it to teach them how checks work.
 
