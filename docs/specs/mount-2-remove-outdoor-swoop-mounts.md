@@ -14,7 +14,7 @@ validation: validation/2026-12-10-mount2-remove-swoop-mounts.json
 
 ## Problem
 
-Ken wants the outdoor swoop mounts (MOUNT-1) taken out. They arrived in the same commit as the ARENA-1 Combat Holodeck (`153b75c`), so reverting that commit would also delete the holodeck. The mount code has to be removed by hand.
+The outdoor swoop mounts (MOUNT-1) are to be taken out. They arrived in the same commit as the ARENA-1 Combat Holodeck (`153b75c`), so reverting that commit would also delete the holodeck. The mount code has to be removed by hand.
 
 ## Scope & Target Functions
 

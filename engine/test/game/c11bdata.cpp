@@ -471,7 +471,7 @@ TEST_F(C11bTraps, disarming_out_of_combat_takes_twenty_and_awards_xp) {
 
 TEST_F(C11bTraps, disarm_dc_is_the_triggers_own_not_the_2da_mod) {
     // traps.2da row 3 says disarmdcmod 20; the UTT's DisarmDC 31 is the DC
-    // (owner decision, design note k2_mismatches). 20 + 10 fails but does not set it off.
+    // (design decision, design note k2_mismatches). 20 + 10 fails but does not set it off.
     auto trap = addTrap({Gff::Field::newByte("DisarmDC", 31)});
     auto player = addPlayer(glm::vec3(0.0f));
     player->attributes().setSkillRank(SkillType::Demolitions, 10);

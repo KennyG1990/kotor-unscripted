@@ -2,7 +2,7 @@
 
 ```text
 Task: K2 Volumetric Skyboxes + Hub Spawn/Auto-Equip/Terminal Polish + Push & Publish v0.6.0-rc2
-Lane: FULL | Status: PARTIAL (local build/verification complete; GitHub push & release blocked by sandbox TLS proxy; physical Mini PC run pending user)
+Lane: FULL | Status: PARTIAL (local build/verification complete; GitHub push & release blocked by sandbox TLS proxy; physical Mini PC run pending)
 
 BASELINE:
 - kotor-coop rev: 2349b7e (dirty with Combined K1+K2 PoC + Mini PC Crash Diagnostics fixes)
@@ -46,7 +46,7 @@ IMPLEMENT:
   - `tests/test_hub_polish_and_auto_equip.py`: unit tests covering per-epoch kits, non-overlapping hub spots, predator/snapback relocation, and wild spawn arrival exclusion.
 - Workstream 3:
   - Committed engine repo (`kotor-coop-player2` branch `self-directed-levelup`) at `2ae9ec373e375e823b061d65e02e6263d9371bde` (`sha256: 07d263789e665d26d78863bca91909dfc7f971a360a3ac25bcf6923df8e06a23`).
-  - Pushes to GitHub (`git push` Schannel `SEC_E_UNTRUSTED_ROOT` / `gh` `x509` TLS proxy) left for user's host shell; local RC2 installer packaging and unpacked boot/join smoke test queued on host-local artifacts.
+  - Pushes to GitHub (`git push` Schannel `SEC_E_UNTRUSTED_ROOT` / `gh` `x509` TLS proxy) left for the host shell; local RC2 installer packaging and unpacked boot/join smoke test queued on host-local artifacts.
 
 VALIDATE:
 - `tests.exe --gtest_filter="Coop*:Dedicated*:MeshSceneNode*:ShaderSemantics*"` -> exit 0, `329/329` passed (`5634 ms`).

@@ -12,7 +12,7 @@ validation: Passed (4331/4331 non-skipped full GTest, 13 skipped; 98/98 focused 
 
 # [FORCE-3] SW5e Guardian Auras for the Jedi Guardian Line
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -37,9 +37,9 @@ SW5E-8 verdict: **NEW**, built on existing parts:
 
 ## Design & Contracts
 
-**Who and when (SW5e Guardian table).** Jedi Guardian levels: 1 aura known at level 3, 2 at level 10, 3 at level 18. All known auras are always active (passive). SW5e sets no one-at-a-time limit; the survey's "one active aura" does not match the data. Auras are inactive while the guardian is dead or REVIVE-1-downed (SW5e: the guardian must be conscious, so a stunned guardian still projects them). **Flag for Ken:** do Weapon Master / Sith Marauder levels (the K2 Guardian prestige lines) count? Picks are feat rows in the vanilla level-up feat screen. The bonus-pick mechanism is shared with COMBAT-3's open question 4.
+**Who and when (SW5e Guardian table).** Jedi Guardian levels: 1 aura known at level 3, 2 at level 10, 3 at level 18. All known auras are always active (passive). SW5e sets no one-at-a-time limit; the survey's "one active aura" does not match the data. Auras are inactive while the guardian is dead or REVIVE-1-downed (SW5e: the guardian must be conscious, so a stunned guardian still projects them). **Open question:** do Weapon Master / Sith Marauder levels (the K2 Guardian prestige lines) count? Picks are feat rows in the vanilla level-up feat screen. The bonus-pick mechanism is shared with COMBAT-3's open question 4.
 
-**Radius (SW5e: 5 ft at 3-8, 15 ft at 9-16, 30 ft at 17+).** 15 ft = 4.5 m and 30 ft = 9 m, as is. SW5e's 5 ft means "adjacent", but KotOR allies beside each other usually stand 2-3 m apart. The conversion is 5 ft → 3 m, KotOR melee adjacency. **Flag for Ken.**
+**Radius (SW5e: 5 ft at 3-8, 15 ft at 9-16, 30 ft at 17+).** 15 ft = 4.5 m and 30 ft = 9 m, as is. SW5e's 5 ft means "adjacent", but KotOR allies beside each other usually stand 2-3 m apart. The conversion is 5 ft → 3 m, KotOR melee adjacency. **Open question.**
 
 **The auras (SW5e mechanics, paraphrased; "allies" includes the guardian unless stated):**
 
@@ -47,7 +47,7 @@ SW5E-8 verdict: **NEW**, built on existing parts:
 - **Conviction.** Allies have advantage on saves against Frightened, Horrified and Confused (COND-1's "charmed or frightened" mapping).
 - **Hatred.** Each ally's first melee weapon damage roll each round gets + the guardian's Cha modifier (minimum +1).
 - **Presence.** Allies add the guardian's Wis modifier to every save.
-- **Protection.** When an ally in the aura takes damage, the guardian's reaction makes the guardian take that damage instead, unreduced. KotOR is real time, so the guardian picks one ally with an instant **Guard** row. The first damage to that ally each round transfers automatically while the guardian has a reaction. **Flag for Ken:** confirm auto-transfer.
+- **Protection.** When an ally in the aura takes damage, the guardian's reaction makes the guardian take that damage instead, unreduced. KotOR is real time, so the guardian picks one ally with an instant **Guard** row. The first damage to that ally each round transfers automatically while the guardian has a reaction. **Open question:** confirm auto-transfer.
 - **Vigor.** Each ally starting a round in the aura gains temp HP equal to the guardian's Wis or Cha modifier, whichever is higher (minimum 1).
 - **Warding.** Allies take half damage from Force powers.
 

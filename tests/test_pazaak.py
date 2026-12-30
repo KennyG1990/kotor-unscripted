@@ -1,5 +1,5 @@
 """Pazaak with their partner (pazaak.py): the model picks each move, the table decides if it is legal, and stakes are
-the companion's own credits or nothing (the owner, 2026-11-16)."""
+the companion's own credits or nothing (2026-11-16)."""
 from pathlib import Path
 import sys
 import unittest

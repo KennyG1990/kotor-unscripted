@@ -5,7 +5,7 @@
   - `KennyG1990/kotor-unscripted` (branch `main`): companion, launcher, MMO cluster (`kotor_player2/`, `tools/`), and integrated GPL-3.0 C++ engine (`engine/`, staged in `play/fork/`). Legacy standalone `KennyG1990/kotor-coop-player2` is archived and superseded by `engine/`.
 - **Vision:** [`docs/NORTH-STAR.md`](NORTH-STAR.md), the only long-lived document.
 - **Project records:** every spec, task, bug, after-action review (Kind AAR), thread, agreement and lock is its own issue on [Project #9](https://github.com/users/KennyG1990/projects/9), kept with `ghboard`. Status, backlog, handoffs, history and AARs live there, never in this file or any other growing document.
-- **GitHub-First Spec & Validation Storage (Owner Rule, 2026-11-29):** Store atomic specs in `docs/specs/*.md` and sanitized validation/telemetry data in `validation/YYYY-MM-DD-*.json`, committed and pushed to `KennyG1990/kotor-unscripted` (with zero machine paths, binaries, or secrets per `AGENTS.md`) so specs and data are never trapped inside a single local agent session.
+- **GitHub-First Spec & Validation Storage (rule of 2026-11-29):** Store atomic specs in `docs/specs/*.md` and sanitized validation/telemetry data in `validation/YYYY-MM-DD-*.json`, committed and pushed to `KennyG1990/kotor-unscripted` (with zero machine paths, binaries, or secrets per `AGENTS.md`) so specs and data are never trapped inside a single local agent session.
 
 ## 2. Validation & Packaging Gates
 - **Unit & Integration Suite:** `python -m pytest -q` (must pass 100% with 0 failures).

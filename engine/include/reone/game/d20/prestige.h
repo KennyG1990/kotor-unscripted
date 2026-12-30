@@ -52,7 +52,7 @@ int alignmentConstant(AlignmentBand band);
 bool isPrestigeClass(ClassType type);
 
 /// Light: Weapon Master, Jedi Master, Watchman. Dark: Marauder, Sith Lord,
-/// Assassin. Neutral: all six (owner decision).
+/// Assassin. Neutral: all six (design decision).
 std::vector<ClassType> classesForBand(AlignmentBand band);
 
 /// K1's own "the PC knows it is Revan" plot flag. The Leviathan reveal

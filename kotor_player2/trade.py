@@ -1,6 +1,6 @@
 """Personal-purse merchant selling and buying (F3, 2026-11-24).
 
-Owner ruling (2026-11-23): the companion browses a merchant, sells spare gear, or buys supplies ONLY when
+Decided 2026-11-23: the companion browses a merchant, sells spare gear, or buys supplies ONLY when
 asked by the player (via the 'shop' intent targeting a merchant, or the conversation row when beside one),
 never silently when the player opens a store.
 

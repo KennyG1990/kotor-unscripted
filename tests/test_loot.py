@@ -134,7 +134,7 @@ class LockerBridge(DoorBridge):
 
 
 class WhatTheyOpenGoesToTheirPartner(unittest.TestCase):
-    """Seen in the owner's game, 2026-11-14: they opened a lockbox and nothing reached him; asked what was in a
+    """Seen in play, 2026-11-14: they opened a lockbox and nothing reached him; asked what was in a
     footlocker they said "a medpack and some power cells", which they had made up."""
     setUp = lambda self: (test_build.Mind.calls.clear(), self.make())[1]  # noqa: E731
     tearDown = __import__('test_doing').WhatTheyAreToldHappened.tearDown
@@ -312,7 +312,7 @@ class Dresser(test_talk.Mind):
 
 
 class HandingThemSomethingInTheGame(unittest.TestCase):
-    """The owner, 2026-11-14, from a played game: "I don't have a way to actually give her anything to equip"."""
+    """Seen in play, 2026-11-14: there was no way to give a companion something to equip."""
     Screen = test_talk.AConversationOnTheGamesScreen
     tearDown, look, open, remembered = Screen.tearDown, Screen.look, Screen.open, Screen.remembered
 

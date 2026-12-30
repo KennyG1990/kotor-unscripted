@@ -1,9 +1,8 @@
 """Their discipline: how they fight, as much a part of them as their temper.
 
-The owner, 2026-11-15: what they fight with "is part of its personality ... supposed to be generated when it gets
-generated. If I pick, surprise me. Otherwise, if I do it myself, I'm supposed to be able to pick what it has." And
-it "should basically dictate their combat style": the weapons they use and, if they have the Force, the powers they
-use, by the side they are on ("if they're light side, they're not using force lightning").
+What they fight with is part of their personality (2026-11-15): generated with them, left to chance or picked by the
+player, and it dictates their combat style, meaning the weapons they use and, if they have the Force, the powers they
+use by the side they are on (a light-side companion does not use Force lightning).
 
 What they fight with is chosen once, at creation: by the player on the game's own conversation screen, or, left to
 chance, by them, from their own life. It is kept beside their sheet. What they hold, what they learn at a level and

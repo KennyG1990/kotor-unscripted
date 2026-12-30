@@ -18,7 +18,7 @@ The source server could send the placeholder ID even when the lab profile held t
 
 ## Scope & Target Functions
 
-Full v1 under #279. Ken supplied the KotOR registration. Cover registration, companion, server, preflight and packaging. See #324 for balance and optional solo dialogue. Keep the registration outside source control.
+Full v1 under #279. The KotOR registration exists. Cover registration, companion, server, preflight and packaging. See #324 for balance and optional solo dialogue. Keep the registration outside source control.
 
 ## Design & Contracts
 

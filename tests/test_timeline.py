@@ -1,5 +1,5 @@
-"""Their memory is tied to the save file (the owner, 2026-11-14). Different saves must not bleed into each other; the
-companion stays with the player through the whole of a save file; it survives crashes and reloads. His case: ten hours
+"""Their memory is tied to the save file (2026-11-14). Different saves must not bleed into each other; the
+companion stays with the player through the whole of a save file; it survives crashes and reloads. The case to cover: ten hours
 played with no save, then a crash: the game comes back ten hours earlier, and a companion kept outside the game would
 believe they were ten hours further on.
 
@@ -303,7 +303,7 @@ class InAGame(unittest.TestCase):
         self.assertEqual((self.controller.record.player(), self.noted()), ('Jorran', []))
 
     def test_loaded_from_before_they_existed_the_same_person_walks_in_again(self):
-        """The owner's ruling, 2026-11-14: "same person, since the player expects Dessa to walk in"."""
+        """Decided 2026-11-14: the same person walks in again, since the player expects them."""
         store = self.controller._memory()
         self.controller.timeline.db.execute('DELETE FROM states WHERE played < 300')   # nobody was with the player until 300
         self.controller.timeline.db.commit()

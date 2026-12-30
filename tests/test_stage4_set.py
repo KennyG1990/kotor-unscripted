@@ -1,4 +1,4 @@
-"""The stage-4 retrieval set (compiler.py; the owner's SPEC-912 12.2): its journey's traps are where they should be, and
+"""The stage-4 retrieval set (compiler.py; SPEC-912 12.2): its journey's traps are where they should be, and
 the test bed scores strangers, false premises and leaks."""
 from pathlib import Path
 import sys

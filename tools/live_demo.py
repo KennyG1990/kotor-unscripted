@@ -101,7 +101,7 @@ def main():
         moved = wait_for(avatar, lambda o: o is not None and distance(o['pos'], start) > 0.3,
                          timeout=25, pump=lambda: advance_dialogue(host))
         gameplay(host)
-        # Handoff: do not auto-answer any of the user's later conversations.
+        # Handoff: do not auto-answer any of the host player's later conversations.
         host.cmd('autoskipenable 0')
         guest.cmd('coopsay SimulatedFriend connected. I will stay nearby.')
         host.cmd('capture live-host.tga')

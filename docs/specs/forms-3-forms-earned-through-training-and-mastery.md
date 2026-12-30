@@ -12,11 +12,11 @@ validation: Pending
 
 # [FORMS-3] Lightsaber and Force Forms Earned Through Training, With Initiate/Adept/Master Mastery
 
-> **SW5e additions approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): Rank perks, party teachers and Open Decisions 5-7 are settled as listed in #182's ruling comment. Open Decisions 1-4 predate the survey and stay open.
+> **SW5e additions decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): Rank perks, party teachers and Open Decisions 5-7 are settled as listed in #182's ruling comment. Open Decisions 1-4 predate the survey and stay open.
 
 ## Problem
 
-Forms are far too easy to get. `forms::formsDue` (`forms.cpp`) grants them automatically by Force-class level: Shii-Cho and Force Channel at level 1, Soresu at 2, a line form at 4, Makashi at 6, a line form at 8, Niman at 10 and a line form at 12. It is called on level-up from `chargen.cpp:349` and in co-op progression from `coopprogress.cpp:119`. Each form gives its full FORMS-1 effect the moment it is granted. Unmodded KotOR II was already stricter: the first form came at level 11, and the rest came from prestige classes and the Lost Jedi. Ken wants forms to take extensive training to learn and real mastery to use well.
+Forms are far too easy to get. `forms::formsDue` (`forms.cpp`) grants them automatically by Force-class level: Shii-Cho and Force Channel at level 1, Soresu at 2, a line form at 4, Makashi at 6, a line form at 8, Niman at 10 and a line form at 12. It is called on level-up from `chargen.cpp:349` and in co-op progression from `coopprogress.cpp:119`. Each form gives its full FORMS-1 effect the moment it is granted. Unmodded KotOR II was already stricter: the first form came at level 11, and the rest came from prestige classes and the Lost Jedi. Goal: forms take extensive training to learn and real mastery to use well.
 
 ## Scope & Target Functions
 
@@ -34,7 +34,7 @@ Forms are far too easy to get. `forms::formsDue` (`forms.cpp`) grants them autom
   - The player teaching the companion: one more row in the companion's menu, beside `jedi.py`'s lesson row. The companion may decline: the model decides `willing` from the conversation, as `jedi.resolve_lesson` does. No keyword rules.
   - The companion teaching the player: the player asks in the same menu; the companion may decline the same way. Its form rank comes from its own fights and trials.
   - Friend seat: offered and accepted through the existing remote menu; the host validates. A guest cannot teach itself.
-  - Code lives where issue #155 puts it: engine rank data in the Claude-lane files above; companion teaching hooks in `kotor_player2/` ("FORMS-3 companion-training hooks", claimed once Ken's decisions land).
+  - Code lives where issue #155 puts it: engine rank data in the Claude-lane files above; companion teaching hooks in `kotor_player2/` ("FORMS-3 companion-training hooks", claimed once the open decisions are settled).
 - **Ranks.**
   - Initiate: about half the bonuses (rounded down) and the full penalties.
   - Adept: the full KotOR II bonuses, plus the form's Adept perk where **Rank perks** lists one.
@@ -60,7 +60,7 @@ Forms are far too easy to get. `forms::formsDue` (`forms.cpp`) grants them autom
 - **Enemies.** `chooseEnemyForm` keeps working. Enemies are treated as having a rank set by their level and are not tracked.
 - **Co-op.** The host is the authority over ranks and points. Guests receive them in the character sheet; a guest cannot raise its own rank.
 
-## Open Decisions (Ken)
+## Open Decisions
 
 1. Pace: roughly how many real fights from unlock to Adept, and from Adept to Master.
 2. Teachers: named NPCs on specific worlds, holocrons, the holodeck, or a mix.

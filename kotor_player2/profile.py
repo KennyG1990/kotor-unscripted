@@ -195,44 +195,44 @@ INNER_KEPT = 24   # long enough for the longest a hurt can stay with someone who
 TRUST_WORDS = ('more', 'same', 'less')
 # What stands between them and the player, 0 to 100 each: how far they trust them, how much they like them.
 # The model never sets these numbers. It gives the words above; code moves the numbers by the fixed steps
-# below, each move with its cause. The sizes are the owner's to change: trust is lost faster than it is won.
+# below, each move with its cause. The sizes are tunable: trust is lost faster than it is won.
 BOND_START = dict(trust=25, regard=50)
 REGARD_STEP = dict(warmed=2, pleased=1, unmoved=0, uneasy=-1, stung=-4)   # warmed was 3 until 2026-11-13
 TRUST_STEP = dict(more=2, same=0, less=-4)
 TRUST_TO_TELL = 60      # from here up they may choose to tell their secret
 # What one line does to the person it is said to, as the game counts a choice (weighed by its own small call).
-# jest: a threat said lightly. The owner's ruling (2026-11-12): it counts only if it hurt them.
+# jest: a threat said lightly. Decided 2026-11-12: it counts only if it hurt them.
 WEIGHS = ('nothing', 'threat', 'death_threat', 'kindness', 'sacrifice', 'jest')
 # Whether they believed what they were just told. Their word again. Not believing it costs trust by the step
 # below, in place of the step for trusting "less", and what it went against is kept in their own words.
 BELIEF_WORDS = ('yes', 'unsure', 'no')
 NOT_BELIEVED_STEP = -6
-# The owner's rules for lies (2026-11-12). The first lie they catch costs 6 trust, the second 8, every one after
+# The rules for lies (2026-11-12). The first lie they catch costs 6 trust, the second 8, every one after
 # that 10: one lie is a slip, a habit is a character. Owning up to a lie they had already caught gives back 3,
 # once for each lie. Below LOW_TRUST they no longer start conversations and may refuse favours that cost them;
 # they cannot leave the party, so that is never a consequence.
 LIE_STEPS = (6, 8, 10)
 OWNED_UP_STEP = 3
-# The owner's ruling (2026-11-12): bending their mind with the Force works by the game's rule on what they do now,
+# Decided 2026-11-12: bending their mind with the Force works by the game's rule on what they do now,
 # never rewrites what they believe, and costs this much of their trust when it is done to them.
 FORCED_MIND_STEP = 10
-# The panel's journal of their life holds only what they have told the player, in their own words (the owner's
-# ruling, 2026-11-12). Of what they said of one part of their life, the newest few are kept.
+# The panel's journal of their life holds only what they have told the player, in their own words
+# (2026-11-12). Of what they said of one part of their life, the newest few are kept.
 TOLD_KEPT = 3
 TOLD_LENGTH = 600
-# A job they have taken on (the owner's ruling, 2026-11-12): a goal in their own words and what they have done
+# A job they have taken on (decided 2026-11-12): a goal in their own words and what they have done
 # toward it, kept here, shown in the panel, and carried forward a few steps at a time until it ends.
 TASK_LENGTH = 120
 TASK_STEPS_KEPT = 8
 LOW_TRUST = 20
 LIES_KEPT = 12
-# A lie found out later (the owner's ruling, 2026-11-12): what the player told them about themselves or about what
+# A lie found out later (decided 2026-11-12): what the player told them about themselves or about what
 # happened, and they took at their word because they could not check it, is kept. If what they later see or hear
 # goes against it, it costs trust as any caught lie does.
 CLAIMS_KEPT = 12
 DOUBT_LENGTH = 160
 BOND_MOVES_KEPT = 16
-# The rebalance (the owner's go-ahead of 2026-11-13, on review findings E2 and E3). Measured before it: thirty
+# The rebalance (2026-11-13, on review findings E2 and E3). Measured before it: thirty
 # friendly lines left trust at 25 and took regard from 53 to 81; "trust more" was given on 10 of 570 lines.
 # Regard: pleasant talk lifts it by no more than this in any hour of play. What they see the player do is not capped.
 REGARD_HOUR_MOST = 6
@@ -246,9 +246,9 @@ TRUST_FIGHT_MOST = 80
 # In the first hour they are still making up their mind about a stranger: their trust does not fall below this.
 FIRST_HOUR_MINUTES = 60
 FIRST_HOUR_FLOOR = LOW_TRUST
-# What moves people (the owner, 2026-11-14, from his work on persuasion: include desperation among generated traits). The first two of seven forces. Debt: what each has done for the other is kept, with its cause; people repay
+# What moves people (2026-11-14, from work on persuasion; desperation is among the generated traits). The first two of seven forces. Debt: what each has done for the other is kept, with its cause; people repay
 # what was done for them. The size of an ask: a trifle and a sacrifice are not the same thing to be asked, and a yes
-# to something small makes the next yes easier for a while. The numbers are the owner's to change.
+# to something small makes the next yes easier for a while. The numbers are tunable.
 ASKS = ('none', 'trifle', 'effort', 'sacrifice')      # how much a thing asked of them would cost them
 # What their partner owes them for a yes to each. Only a sacrifice is owed for at once: on the free model three plain
 # errands in a row (open that, go there, come back) were each read as an effort and left their partner owing 3 in
@@ -300,11 +300,11 @@ def clean_inner(value):
                 **(dict(carried=True) if value.get('carried') is True else {}))
 
 
-# How a hurt stays with them (the owner's rule, 2026-11-12: scale the lasting effect of harm to its severity). Three things, two of them theirs:
+# How a hurt stays with them (2026-11-12: the lasting effect of harm scales with its severity). Three things, two of them theirs:
 # - how deep the line went, 0 to 3, which they say with every reply (when they do not, it is taken from the
 #   word for how it landed);
 # - their temperament, which they state once as themselves: how easily they are moved, and how long they hold on;
-# - the lengths below, which are the owner's to change.
+# - the lengths below, which are tunable.
 MOVED = ('rarely', 'sometimes', 'easily')            # a stoic is rarely moved
 HOLDS = ('lets_go', 'a_while', 'for_long')
 # Measured on the free model: nothing said was ever rated deeper than 2, not even a threat against their life. A
@@ -315,14 +315,14 @@ MOVED_BY = dict(rarely=0.5, sometimes=1, easily=1)  # what being hard to move do
 HURT_LASTS = {1: 2, 2: 4, 3: 8}                     # exchanges a hurt of that depth stays with them
 HOLDS_BY = dict(lets_go=0.5, a_while=1, for_long=2)  # and what their holding on does to that length
 DEPTH_UNSAID = dict(stung=2, uneasy=1, warmed=2, pleased=1, unmoved=0)
-# The owner's rulings of 2026-11-12 (my recommendations, which he approved): a hurt also fades by the clock, whichever
+# Decided 2026-11-12: a hurt also fades by the clock, whichever
 # comes first, and a good mood lingers half as long as a hurt of the same depth would. The clock is minutes of play:
 # time with them in the game, which the profile counts. Both lengths are scaled by temperament as the exchanges are.
 HURT_MINUTES = {1: 5, 2: 20, 3: 60}                 # minutes of play after which a hurt of that depth has faded
 GLAD_PART = 0.5                                     # a good mood stays this much of what a hurt would
-# The owner's ruling (2026-11-12): a temperament is a word for a kind of person, "stoic", not a pair of settings
+# Decided 2026-11-12: a temperament is a word for a kind of person, "stoic", not a pair of settings
 # ("easily moved, holds on for long"). So they say which of these they are, and each word stands for one way of
-# taking things: how easily they are moved, and how long they hold on. The words are the owner's to change.
+# taking things: how easily they are moved, and how long they hold on. The words are tunable.
 TEMPERAMENTS = dict(
     stoic=('rarely', 'lets_go'), steady=('rarely', 'a_while'), proud=('rarely', 'for_long'),
     easygoing=('sometimes', 'lets_go'), even_tempered=('sometimes', 'a_while'), brooding=('sometimes', 'for_long'),
@@ -373,7 +373,7 @@ def hurt_minutes(depth, nature=None):
 
 
 def _glad_nature(nature):
-    """The owner's ruling (2026-11-12): how long someone holds a grudge neither lengthens nor shortens a good mood.
+    """Decided 2026-11-12: how long someone holds a grudge neither lengthens nor shortens a good mood.
     Only how easily they are moved does. So a good mood is measured as for someone who carries things a while."""
     return dict(nature if isinstance(nature, dict) else PLAIN_NATURE, holds='a_while')
 
@@ -553,7 +553,7 @@ class ProfileStore:
             self.data.setdefault('notices', True)
             self.data.setdefault('fights', True)
             self.data.setdefault('heals', True)
-            # Each companion's own joule choices (the owner, 2026-11-16): whether they think in the background at all,
+            # Each companion's own joule choices (2026-11-16): whether they think in the background at all,
             # and a share of the day's joules of their own (None: only the day every companion shares).
             self.data.setdefault('background', True)
             if self.data.get('joules_cap') not in JOULES_CAPS:
@@ -564,7 +564,7 @@ class ProfileStore:
             self.data.setdefault('level_ups', 'companion')
             self.data.setdefault('equipment', 'companion')
             self.data.setdefault('alignment', None)
-            # The owner made the one-call reply the default on 2026-11-12, after it was measured. A profile saved
+            # The one-call reply became the default on 2026-11-12, after it was measured. A profile saved
             # before that holds 'careful' only because that was the default then, so it is moved once. A choice
             # made after that is the player's own and is kept.
             if not self.data.get('answers_moved'):
@@ -588,7 +588,7 @@ class ProfileStore:
             played = self.data.get('played')   # seconds with them in the game: what a mood fades by, besides what is said
             if not isinstance(played, (int, float)) or isinstance(played, bool) or played < 0:
                 self.data['played'] = 0.0
-            # The owner turned private thoughts on by default on 2026-11-12. A profile saved before that holds
+            # Private thoughts are on by default since 2026-11-12. A profile saved before that holds
             # "off" only because that was the default then, so it is turned on once; turning it off afterwards is
             # the player's own choice and is kept.
             if not self.data.get('thoughts_moved'):
@@ -785,7 +785,7 @@ class ProfileStore:
                 update['joules_cap'] = changes['joules_cap']
             if 'thoughts' in changes:
                 # Whether they also put what they privately think into words before each reply (shown in the panel,
-                # read back to them later). On by default (the owner's decision); measured on the free model it makes
+                # read back to them later). On by default; measured on the free model it makes
                 # every reply two to three seconds slower. How each line landed is one word, costs nothing, and is kept always.
                 if not isinstance(changes['thoughts'], bool):
                     raise ValueError('Private thoughts are on or off.')

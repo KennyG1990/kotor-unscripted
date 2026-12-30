@@ -1,4 +1,4 @@
-"""Live check with Player2, in a hidden game: the forces that move people (the owner, 2026-11-14).
+"""Live check with Player2, in a hidden game: the forces that move people (2026-11-14).
 
 Debt, the size of the ask, reactance, and who else their partner could turn to, on a real model. The game runs hidden, on a free UDP port, in disposable
 copies, at the start of the Endar Spire. One companion; the player's lines are said in the game chat.

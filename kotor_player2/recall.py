@@ -2,7 +2,7 @@
 
 One search over the companion's own record, two ways at once: by exact words (always) and by
 meaning (when vectors are available). Place, time and people are worked out from the question
-by code first. Design source: the owner's AiLive retrieval work; translated for one companion.
+by code first. Design source: the AiLive retrieval work; translated for one companion.
 """
 import array
 import math

@@ -12,7 +12,7 @@ validation: Passed (2026-12-19): build_force2.bat exit 0; focused GTests 155/155
 
 # [COMBAT-6] SW5e Weapon-Focus Critical Riders and Three Class Improvements
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -46,9 +46,9 @@ SW5E-27 verdict: **PARTIAL**. Existing and reused:
 - **Melee Weapons focus → SW5e Blade:** the target's next attack within 6 s has disadvantage.
 - **Simple Weapons focus → SW5e Crushing:** add the Strength modifier one more time.
 - **Grenades:** no rider, because grenades do not crit.
-- **Lightsaber focus:** no rider. Lightsabers already get FORMS-1/3/4 riders, and the SW5e group for lightsabers is unverified. **Flag for Ken.**
+- **Lightsaber focus:** no rider. Lightsabers already get FORMS-1/3/4 riders, and the SW5e group for lightsabers is unverified. **Open question.**
 
-The group mapping is a proposal: the SW5e data does not list group members. **Flag for Ken:** should CRAFT-2-imprinted focus feats also carry riders?
+The group mapping is a proposal: the SW5e data does not list group members. **Open question:** should CRAFT-2-imprinted focus feats also carry riders?
 
 **Class improvements (SW5e values; KotOR class = closest SW5e class):**
 
@@ -85,4 +85,4 @@ These overlap the character-progression group's class capstones and class featur
 - **2026-12-19 (`codex/galaxy-stability`, pre-review candidate):**
   - Implemented all 5 SW5e Weapon-Focus Critical Riders (`Sidearm`, `Rifle`, `Heavy`, `Blade`, `Crushing`, excluding `WeaponFocusLightsaber`, any `isLightsaber()` weapon, `WeaponFocusGrenade`, and `ItemProperty::NoDamage`) plus the three class improvements (`SW_STEADY_AIM` row `341`, `SW_CHANNEL_FORCE_POINTS` row `342`, `SW_SECOND_WIND` row `343`), CompanionBrain category/guard integration, `coopfree` respec/promote/down-level reconciliation, and `autoLevelCreature` spell grants.
   - **Verification:** `tests.exe --gtest_filter="Combat6Test.*:K2Merge.*:K2Forms.*:CoopSessionTest.coopBuildVersion*:CoopDedicatedSessionTest.combat6_*:C08Test.*:AutoLevel.*:CompanionBrain*"` `155/155` passed (`8` suites); full `tests.exe` `4380` passed, `13` skipped, `0` failed (`639` suites); live hidden-game `verify_combat6_live.py` `4/4` passed (`SUMMARY: 4/4 passed`, `CLEANUP_DONE`) with all 3 `1280x720` PNG captures visually inspected (`01_combat6_rifle_crit_valen.png` / `02_combat6_rifle_crit_lyra.png` confirming synced `[Combat] Critical (Rifle focus): +1d8 (+7)`, `03_combat6_second_wind_valen.png` confirming `Exhausted 4 -> 3` + `[Combat] Valen uses Second Wind (+16 Temp HP, -1 Exhaustion)`); `run_friend_checks.py` passed (`SMOKE_FREE 32/32`, `SMOKE_STORY 24/24`, `FRIEND_SEAT 9/9`, `CLEANUP_JUNC_EXISTS=False`, `STRAY_ENGINE=0`); Independent Challenger R2 reported `VERDICT: CLEAN`.
-  - Ready on `codex/galaxy-stability` awaiting Ken's review before closing `COMBAT-6` -> `Done` and merging to `main`.
+  - Ready on `codex/galaxy-stability` review open before closing `COMBAT-6` -> `Done` and merging to `main`.

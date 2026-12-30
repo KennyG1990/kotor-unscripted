@@ -1,4 +1,4 @@
-"""A day's allowance of joules for every companion together (the owner, 2026-11-16: under 200 joules a real day)."""
+"""A day's allowance of joules for every companion together (2026-11-16: under 200 joules a real day)."""
 from datetime import date
 import json
 from pathlib import Path

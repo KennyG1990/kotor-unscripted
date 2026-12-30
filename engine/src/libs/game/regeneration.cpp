@@ -56,7 +56,7 @@ RegenerationRules RegenerationRules::k1Defaults() {
     // K1 regeneration.2da: forceregen InCombat 0.0, OutOfCombat 1.0.
     rules.outOfCombatForceBase = 1.0f;
     rules.inCombatForceBase = 0.0f;
-    // Everything else is K2 behaviour (owner decision, 2026-09-24).
+    // Everything else is K2 behaviour (design decision, 2026-09-24).
     return rules;
 }
 

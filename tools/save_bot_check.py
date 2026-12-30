@@ -1,6 +1,6 @@
 """Bot check, in a hidden game, with no Player2 call: the companion is tied to the save file (timeline.py).
 
-The owner's case: the companion goes on for hours, the player never saves, the game crashes. The game comes back at
+The case: the companion goes on for hours, the player never saves, the game crashes. The game comes back at
 its last save, and a companion kept outside the game would believe they were hours further on.
 
 A hidden game, on a free UDP port, in disposable copies (its saves are its own, beside its own engine copy; no other
@@ -325,7 +325,7 @@ def main():
             run_until(lambda: bool(profile.snapshot().get('sheet')), 60)
             as_they_were(back_then, 'back from the new game to the first journey')
 
-            # 7. The save from before they existed (the owner's ruling: the same person walks in again).
+            # 7. The save from before they existed (decided: the same person walks in again).
             shown.clear()
             load_it(EARLY_SLOT)
             gameplay(host)

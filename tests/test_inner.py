@@ -176,7 +176,7 @@ class KeptBesideTheConversation(unittest.TestCase):
         self.assertEqual((data['inner'], data['thoughts']), ([], True))
 
     def test_putting_thoughts_into_words_is_a_switch_that_is_on_until_turned_off(self):
-        self.assertTrue(self.profile.snapshot()['thoughts'])           # the owner's decision of 2026-11-12
+        self.assertTrue(self.profile.snapshot()['thoughts'])           # decided 2026-11-12
         self.assertFalse(self.profile.configure({'thoughts': False})['thoughts'])
         self.assertFalse(ProfileStore(self.profile.path).snapshot()['thoughts'])    # turned off, it stays off
         with self.assertRaises(ValueError):

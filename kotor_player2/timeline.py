@@ -1,8 +1,8 @@
 """Who they were at every point of the journey, so that a save loaded finds them as they were when it was made.
 
-The owner, 2026-11-14: the companion's memory must be tied to the save file. Different saves must not bleed into
+The companion's memory is tied to the save file (2026-11-14). Different saves must not bleed into
 each other; the companion must stay with the player through the whole of a save file; it must survive crashes and
-reloads. His case: ten hours played with no save, then a crash. The game comes back ten hours earlier, and a
+reloads. The case to cover: ten hours played with no save, then a crash. The game comes back ten hours earlier, and a
 companion kept outside the game would believe they were ten hours further on.
 
 So nothing about them is kept only "as of now". Each time their state changes it is kept again, stamped with the

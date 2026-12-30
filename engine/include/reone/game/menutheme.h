@@ -101,7 +101,7 @@ private:
 };
 
 /**
- * One character in the owner's main-menu lineup: a creature appearance row,
+ * One character in the main-menu lineup: a creature appearance row,
  * named by its appearance.2da label, read from one game's data.
  */
 /** Which lineup a character stands in: one group is shown at a time. */

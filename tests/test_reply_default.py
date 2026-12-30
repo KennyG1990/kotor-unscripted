@@ -1,5 +1,5 @@
 """How a reply is made unless the player chooses otherwise: one call that reads the line and answers it when it
-can (the owner's decision of 2026-11-12, after it was measured). A profile saved while "read first, then answer"
+can (decided 2026-11-12, after it was measured). A profile saved while "read first, then answer"
 was the default is moved to the new default once; a choice the player makes after that is theirs and is kept."""
 import json
 from pathlib import Path

@@ -105,7 +105,7 @@ Inside, the flat's own exit door (`tar02_aptdoor`) takes the player back out to 
 
 ### Rent or buy
 
-Starting prices (tunable constants, **flag for Ken**):
+Starting prices (tunable constants, **open question**):
 
 | Block | Weekly rent | Buy |
 |---|---|---|
@@ -126,7 +126,7 @@ Starting prices (tunable constants, **flag for Ken**):
 
 - **Furniture visibility.** A home's furniture is spawned when the first person enters its phase and removed when the last one leaves. Each piece is tagged with the home's phase (`object_phase`), so only people in that home see it or can click it.
 - **Collision.** Home furniture is spawned with collision off (`placeable_collision 0`), so a piece in one home can never block a player in another. Hooks sit against walls, so nobody needs to walk through their own furniture.
-  - **Flag for Ken:** the other choice is collision that counts only within the same phase. That is a deeper engine change to the collision path; it can follow if walk-through furniture feels wrong.
+  - **Open question:** the other choice is collision that counts only within the same phase. That is a deeper engine change to the collision path; it can follow if walk-through furniture feels wrong.
 - **The Home Terminal** (`InfoTerminal`, placeables.2da row 53) stands by the entrance with no phase. It acts for the home of whoever uses it.
 
 ### Furnishing
@@ -138,7 +138,7 @@ Starting prices (tunable constants, **flag for Ken**):
   - Furnish → pick a piece you own → pick a free hook that fits its size → it appears. Pieces can be rotated in 90° steps or put back in storage.
   - At most 12 pieces are placed, one per hook, plus the terminal, with one placement every 2 seconds.
 
-Catalogue v1, all rows checked in K1's `placeables.2da` (prices tunable, **flag for Ken**):
+Catalogue v1, all rows checked in K1's `placeables.2da` (prices tunable, **open question**):
 
 | Use | Piece (row) | Price | What it does |
 |---|---|---|---|
@@ -247,7 +247,7 @@ The area card lists the room's pieces by name ("double bed, workbench, Malak Mas
    - K2's Citadel Station Residential 082 East (`203tel`, doors `Apartment`, `d_apartmentc1`) and Nar Shaddaa, when the K2 port resumes.
    - SHIP-3 (#211) reuses the same hook table and catalogue code for ship decks.
 
-## Decisions for Ken
+## Open decisions
 
 1. **Prices:** rent 400 cr a week or buy for 10,000 cr in the Upper City; furniture 50–4,000 cr.
 2. **Collision:** walk-through furniture (proposed) or collision within your own home only (a larger engine change).

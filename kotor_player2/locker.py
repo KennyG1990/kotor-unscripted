@@ -1,6 +1,6 @@
 """The key locker: the player's service keys kept encrypted on this PC, and used for a call without being handed to
-whoever makes it (the owner, 2026-11-19: "like a credit card transaction, when I [tap] my card I never see the auth
-key but the money moves").
+whoever makes it (2026-11-19), the way tapping a payment card moves money without showing the authorisation
+key.
 
   Kept       local/player2/locker.json, encrypted with Windows Data Protection (DPAPI) for this Windows account on
              this PC, so the file is useless anywhere else. An optional passphrase is mixed in (scrypt, then DPAPI's

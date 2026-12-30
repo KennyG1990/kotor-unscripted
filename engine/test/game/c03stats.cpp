@@ -532,7 +532,7 @@ TEST_F(C03Test, surrender_by_faction_also_clears_actions_and_combat) {
 }
 
 TEST_F(C03Test, surrender_stops_hostiles_within_250_m_not_just_10_m) {
-    // K2 behaviour, owner decision: every creature the caller is hostile to
+    // K2 behaviour, design decision: every creature the caller is hostile to
     // within 250 m stops fighting and loses its effects.
     auto &reputes = static_cast<MockReputes &>(_engine.services().game.reputes);
     ON_CALL(reputes, getIsEnemy(An<const Creature &>(), An<const Creature &>()))

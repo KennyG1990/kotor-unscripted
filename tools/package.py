@@ -10,9 +10,9 @@ beside it, so players need not install it), the companion program, the first-run
 and its key locker, launchers, the player's readme, the Python it runs on, and every licence and notice (LICENSES/,
 indexed in LICENSES/THIRD-PARTY.txt). The build stops if a library ships without a licence it knows.
 
-The companion program is GPL-3.0 (Ken, 2026-11-22), as the engine is; its source is the Python in the package. The
+The companion program is GPL-3.0 (decided 2026-11-22), as the engine is; its source is the Python in the package. The
 libraries under the LGPL (OpenAL Soft, the game's sound; FFmpeg, its films) have their exact source archives put in
-dist/<package>-sources/, to be attached to the same GitHub release (Ken, 2026-11-22). They come from vcpkg's own
+dist/<package>-sources/, to be attached to the same GitHub release (2026-11-22). They come from vcpkg's own
 download cache, the archives the engine was built from; the build stops if one is missing.
 
 The game's Player2 Game Client ID goes in, as player2-game.json (Design, 2026-11-22: ship a registered Player2 game record). An explicit ID overrides the local registration, then the lab profile.
@@ -41,7 +41,7 @@ from kotor_player2.registration import project_game_id, valid_game_id  # noqa: E
 NAME = 'KotOR-Unscripted'
 ENGINE_SOURCE = ROOT / 'engine'                      # integrated GPL-3.0 engine source tree: licences and notices
 # The Python bundled with the package: python.org's official embeddable build of the version the mod is tested on,
-# downloaded 2026-11-22 with Ken's approval; python.exe and python312.dll checked as signed by the Python Software
+# downloaded 2026-11-22; python.exe and python312.dll checked as signed by the Python Software
 # Foundation. Kept in the ignored packages/ folder; a file that does not match this hash is refused.
 PYTHON_EMBED = ROOT / 'packages' / 'python-embed' / 'python-3.12.10-embed-amd64.zip'
 PYTHON_EMBED_SHA256 = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'

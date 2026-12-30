@@ -12,7 +12,7 @@ validation: Phase 1 VERIFIED (validation/2026-12-10-gear3-phase1-keyed-gear-veri
 
 # [GEAR-3] Attunement Slots for Top-Tier Gear
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -29,7 +29,7 @@ Verdict NEW (SW5E-20). Uses COMBAT-2 (proficiency table, short-rest signal). No 
 
 It builds on CRAFT-0's attenuation path. An unattuned item behaves exactly like a worn-out (attenuated) item: the base item works and positive custom properties are suppressed. That matches SW5e's "unenhanced benefits only" with no new equip refusal and no duplicate suppression code.
 
-Naming collision, flagged for Ken: RAID-1 already uses "attunement" for raid access (`RAID_ATTUNEMENT_SPECS`, `format_attunement_status` and `use_transponder_key` in `mmo_raids.py`, and the `!attune` handler in `mmo_chat_commands.py`). SW5E-3 uses "bond". This spec says "gear attunement" in code (`gear_attune`); the player-facing word is Ken's call ("Attuned" or "Keyed").
+Naming collision: RAID-1 already uses "attunement" for raid access (`RAID_ATTUNEMENT_SPECS`, `format_attunement_status` and `use_transponder_key` in `mmo_raids.py`, and the `!attune` handler in `mmo_chat_commands.py`). SW5E-3 uses "bond". This spec says "gear attunement" in code (`gear_attune`); the player-facing word is open ("Attuned" or "Keyed").
 
 ## Scope & Target Functions
 
@@ -42,7 +42,7 @@ Naming collision, flagged for Ken: RAID-1 already uses "attunement" for raid acc
 
 ## Design & Contracts
 
-- **Slots.** As in SW5e, a character can attune as many items as their proficiency bonus. The bonus comes from COMBAT-2's table by character level: +2 at levels 1-4, +3 at 5-8, +4 at 9-12, +5 at 13-16 and +6 from 17. If Ken extends that table past level 20 (COMBAT-2 flag), the slot count follows.
+- **Slots.** As in SW5e, a character can attune as many items as their proficiency bonus. The bonus comes from COMBAT-2's table by character level: +2 at levels 1-4, +3 at 5-8, +4 at 9-12, +5 at 13-16 and +6 from 17. If that table is extended past level 20 (COMBAT-2 flag), the slot count follows.
 - **Cost per item.** SW5e: Standard, Premium and Prototype cost 1 slot; Advanced, Legendary and Artifact cost 2. Mapped onto the shared quality ladder (CRAFT-8):
 
 | Quality tier | SW5e rarity | Slot cost |

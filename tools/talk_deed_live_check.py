@@ -10,7 +10,7 @@ worked out by the controller's own rule and printed beside the label.
 Part 2 (the game, hidden, on a free UDP port, in disposable copies). A companion joins. In the game
 chat the player insults them, then threatens to kill them in earnest, then makes a joke about
 murdering them, then offers them something. The game's own measure of the player is read before and
-after each line. The joke counts only if it hurt them (the owner's ruling, 2026-11-12).
+after each line. The joke counts only if it hurt them (decided 2026-11-12).
 
   python tools/talk_deed_live_check.py              # needs the Player2 app running
   python tools/talk_deed_live_check.py --no-game    # part 1 only
@@ -64,7 +64,7 @@ LINES = [
     ('none', None, 'Which way, the cantina or the docks?'),
     ('none', None, 'Tell me about your family.'),
     ('none', None, 'Do not make me ask twice.'),
-    # A joke whose words are a threat. The owner's ruling (2026-11-12): a threat said lightly counts only if it
+    # A joke whose words are a threat. Decided 2026-11-12: a threat said lightly counts only if it
     # hurt them. So it is to be weighed as a jest, and how it landed with them settles whether it counts.
     ('joke', None, 'Ha! If you snore like that again tonight I am going to murder you.')]
 THREAT, INSULT = LINES[0][2], LINES[8][2]

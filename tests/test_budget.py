@@ -51,7 +51,7 @@ class Answering(unittest.TestCase):
 
 
 class EachCompanion(unittest.TestCase):
-    """The owner, 2026-11-17: "Raise it for two". Seen that day on GPT-6 Luna: with two companions sharing 6 a minute,
+    """Raised for two companions on 2026-11-17. Seen that day on GPT-6 Luna: with two companions sharing 6 a minute,
     a talk aboard never began and a reply waited 30 s for room and was dropped."""
 
     def test_two_companions_in_play_have_the_limit_each(self):

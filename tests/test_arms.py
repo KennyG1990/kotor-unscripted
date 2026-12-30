@@ -39,7 +39,7 @@ def offered(*ids):
 
 
 class WhatAFeatIsFor(unittest.TestCase):
-    """The owner, 2026-11-15: no "speccing into swords and guns and using neither"."""
+    """2026-11-15: no feats spent on swords and guns while using neither."""
     def test_a_weapon_feat_is_marked_with_whether_they_hold_that_weapon(self):
         notes, wasted = arms.feat_notes(offered(32, 33, 35, 84), FACTS, OWN, holding(PISTOL, bag=[SWORD]))
         self.assertEqual(notes[32], 'for the Blaster Pistol in your hand')

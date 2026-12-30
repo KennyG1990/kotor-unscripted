@@ -1,4 +1,4 @@
-"""Live check with Player2: a lie found out later (the owner's ruling, 2026-11-12).
+"""Live check with Player2: a lie found out later (decided 2026-11-12).
 
 No game is needed: this is the companion program and the Player2 app only. A person written by an earlier live
 check (written afresh if there is none), who trusts the player a little, is told two things they cannot check,

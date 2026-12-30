@@ -1,6 +1,6 @@
 """Arguing a conviction with `[Persuade]` (F10 — Roadmap approved rule, 2026-11-12).
 
-Owner ruling (Roadmap, line 146):
+Rule (Roadmap, line 146):
 - "A successful Persuade moves a conviction one step at most."
 - Only when the player chooses a `[Persuade]` option on the game's conversation screen AND passes the
   engine's real `k_con_perseasy / k_con_persmed / k_con_pershigh` Persuade check (`passed is True`).

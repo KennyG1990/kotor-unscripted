@@ -12,7 +12,7 @@ validation: Phase 1 VERIFIED (see validation/2026-12-10-raid3-phase1-cadence-ver
 
 # [RAID-3] Legendary-Action Cadence for Raid and World Bosses
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 

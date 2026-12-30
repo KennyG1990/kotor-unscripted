@@ -150,7 +150,7 @@ TEST_F(ConversationLeaderTest, a_companion_talking_to_a_party_member_is_not_hand
 
 // --- Leader switch and action queues ------------------------------------------
 
-// The owner's Taris back room (playtest 2, item 33): Carth leads and is sent to
+// The Taris back room (playtest 2, item 33): Carth leads and is sent to
 // pick the lab door; the player switches back to the PC before he gets there.
 // His order must survive the switch, or the door never opens and the scene
 // behind it is lost.

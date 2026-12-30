@@ -1,4 +1,4 @@
-"""The owner's rulings on their autobiography (2026-11-12). Asked about a part of their life that is not written
+"""Decisions on their autobiography (2026-11-12). Asked about a part of their life that is not written
 yet, they put it off in character and that part is written next: nothing is improvised on the spot. The panel
 keeps a journal of their life that holds only what they have told the player, in their own words. And their own
 lies: the only untrue account they give is the cover story a guarded chapter already holds; when they come to

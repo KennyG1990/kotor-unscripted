@@ -1,7 +1,7 @@
 """What a reply is told: only what bears on the line, found by meaning.
 
-The owner, 2026-11-15: retrieval was meant "so that when we were prompting the model, we weren't giving it everything
-all at the same time ... only relevant information". Measured on his own companion that day: of about 13,200
+Retrieval is meant to give the model only what is relevant, not everything at once (2026-11-15).
+Measured on one companion that day: of about 13,200
 characters a reply was sent, the memories found by meaning were 407; the rules (7,714) and the rest went in whole,
 every time, whatever had been said.
 

@@ -46,4 +46,4 @@
 ## 4. AAR Summary
 - **Triggers:** First C++ compile missed public `lastNotice()` accessor on `CoopSession`; `flashpoint.py` had an initial multi-match edit on `_finish_flashpoint` that was caught and cleaned up immediately; first run of `test_hardening_rc7.py` exposed empty `by_id` + missing runtime DLL fixtures in the synthetic test stubs.
 - **Sustain:** Visually inspecting `qa-raid-starforge.png`, `qa-raid-ravager.png`, `qa-raid-trayus.png`, and `final_step_10.png` confirmed real rendered HUD cards, Stasis Tanks, bosses, zero phantom dummy avatars, and crisp Launcher Web UI geometry.
-- **Highest-Risk Evidenced Weakness:** Outbound GitHub HTTPS/TLS remains blocked in the agent sandbox (`SEC_E_UNTRUSTED_ROOT`), so Mini PC WAN testing and `git push` / `gh release create` run from the user's host shell after packaging.
+- **Highest-Risk Evidenced Weakness:** Outbound GitHub HTTPS/TLS remains blocked in the agent sandbox (`SEC_E_UNTRUSTED_ROOT`), so Mini PC WAN testing and `git push` / `gh release create` run from the host shell after packaging.

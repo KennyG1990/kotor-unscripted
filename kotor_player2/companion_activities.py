@@ -143,7 +143,7 @@ def _watch_pazaak(self,context,now):
         except Player2Error as error:
             # Player2 could not answer (seen 2026-11-17: every call turned away upstream). Not a move the table
             # refused. The game plays this turn and they are asked again on the next: a request that got no answer
-            # cost nothing, so they keep trying (the owner, 2026-11-17). Three answers in a row that could not be
+            # cost nothing, so they keep trying (2026-11-17). Three answers in a row that could not be
             # used (each one cost joules) hand the rest of the match to the game.
             game['failed']=game.get('failed',0)+1
             if getattr(error,'answered',False):

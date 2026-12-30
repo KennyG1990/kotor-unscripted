@@ -25,7 +25,7 @@ Multiple `v0.9.0` Launcher features (`KJK-T2-6` join codes, `BRAND-1` Persistent
 
 ## Design & Contracts
 
-- **Owner:** Antigravity (coordinates via the protocol contract, issue #156 on the agent board, with Claude on final `coopBuildVersion` and `MOUNT-2` player-facing text removal before packaging).
+- **Lane:** Antigravity (coordinates via the protocol contract, issue #156 on the agent board, with Claude on final `coopBuildVersion` and `MOUNT-2` player-facing text removal before packaging).
 - **Strict Release Gate Sequence:**
   1. **UI Signoff:** Inspect every interactive Launcher view in a live Chromium session (`browser` subagent, `Model="flash"`, verified against `BROWSER_HOST_FACTS`) covering `KJK-T2-6` join codes, `BRAND-1` Persistent Galaxy copy (zero stale MMO or outdoor swoop mount copy), `START-1` 16-world selector, `SCALE-1` player cap controls, and `LOAD-2` Live Boot Stream under both healthy boot and injected fatal error.
   2. **Engine Convergence:** Wait for Claude's `MOUNT-2`, `FORMS-2..4`, and `HOTBAR-2` merges onto `main`, confirm one consistent `coopBuildVersion` + `FORMS-4` wire byte layout, and confirm `CHAOS-1` Phase B, `tools/smoke_reone.py` (`free` & `story`), and `tools/friend_seat_bot_check.py` all pass on that exact commit.

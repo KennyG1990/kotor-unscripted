@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, ux, immersion, npc, ailive, multiplayer, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/world_director/hubs.py, kotor-coop/kotor_player2/world_director/respawns.py, kotor-coop/kotor_player2/mmo_server/ai_router.py, kotor-coop/kotor_player2/ailive_compiler.py; Ken's requests, 2026-12-10 (#246)
+source_ref: kotor-coop/kotor_player2/world_director/hubs.py, kotor-coop/kotor_player2/world_director/respawns.py, kotor-coop/kotor_player2/mmo_server/ai_router.py, kotor-coop/kotor_player2/ailive_compiler.py; #246
 commits: (this branch, see #264)
 validation: validation/2026-12-11-guide2-hidden-game-greeter.json, validation/2026-12-11-guide2-blind-player2-testers.json
 ---
@@ -14,7 +14,7 @@ validation: validation/2026-12-11-guide2-hidden-game-greeter.json, validation/20
 
 ## Problem
 
-Ken (2026-12-10) wants the galaxy, not commands, to guide players. Today a new arrival gets an `[ARRIVAL]` chat banner and nothing else. Nobody meets them, and nothing in the world tells them where the workbench, quartermaster, faction recruiters or holodeck are. The server knows where it placed each of them (`_spawn_hub_terminals`), but no NPC can tell the player.
+Goal (2026-12-10): the galaxy, not commands, guides players. Today a new arrival gets an `[ARRIVAL]` chat banner and nothing else. Nobody meets them, and nothing in the world tells them where the workbench, quartermaster, faction recruiters or holodeck are. The server knows where it placed each of them (`_spawn_hub_terminals`), but no NPC can tell the player.
 
 ## Scope & Target Functions
 

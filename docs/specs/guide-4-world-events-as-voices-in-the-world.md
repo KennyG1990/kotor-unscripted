@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, ux, immersion, world, multiplayer, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/world_director/clock.py, kotor-coop/kotor_player2/world_director/world_events.py, kotor-coop/kotor_player2/mmo_events.py, kotor-coop/kotor_player2/mmo_krayt.py, kotor-coop/kotor_player2/mmo_server/daemon_messages.py; Ken's requests, 2026-12-10 (#207, #246)
+source_ref: kotor-coop/kotor_player2/world_director/clock.py, kotor-coop/kotor_player2/world_director/world_events.py, kotor-coop/kotor_player2/mmo_events.py, kotor-coop/kotor_player2/mmo_krayt.py, kotor-coop/kotor_player2/mmo_server/daemon_messages.py; #207, #246
 commits: (this branch, see #266)
 validation: validation/2026-12-11-guide4-hidden-game-world-cues.json, validation/2026-12-11-guide4-player2-news-wording.json, validation/2026-12-11-guide4-blind-boss-finders.json
 ---

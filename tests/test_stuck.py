@@ -1,5 +1,5 @@
-"""Following and getting nowhere (the owner, 2026-11-14: "my player2 npc is stuck inside a door and she never is able
-to get out of it"). Standing in one spot while their partner is further off than they follow at, they first open a
+"""Following and getting nowhere (seen in play 2026-11-14: a companion stuck inside a door who could never
+get out of it). Standing in one spot while their partner is further off than they follow at, they first open a
 shut door beside them; still there, they are set down beside their partner, as the game does with one of the party."""
 from pathlib import Path
 import sys

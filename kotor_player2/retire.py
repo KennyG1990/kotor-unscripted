@@ -1,6 +1,6 @@
 """Safe-hub player-initiated parting ways and Past Companions Gallery (F8).
 
-Owner ruling (2026-11-23):
+Decided 2026-11-23:
 - Companions never leave the party on their own.
 - Inside safe hubs only (the Ebon Hawk `ebo_m12aa` or cantina modules, out of combat while connected),
   the player may choose `[Part ways here]` on the conversation screen, confirm via a second step,

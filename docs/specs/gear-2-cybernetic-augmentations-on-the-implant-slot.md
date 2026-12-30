@@ -12,7 +12,7 @@ validation: Phase 1 (pure-Python implant chassis/tiers mk1..mk3 verified in K1+K
 
 # [GEAR-2] Cybernetic Augmentations on the Implant Slot
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 

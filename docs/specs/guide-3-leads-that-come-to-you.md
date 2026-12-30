@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, ux, immersion, quests, multiplayer, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/factions.py, kotor-coop/kotor_player2/dynamic_quests.py, kotor-coop/kotor_player2/story_director.py, kotor-coop/kotor_player2/mmo_comlink.py, kotor-coop/kotor_player2/mmo_progression.py; Ken's requests, 2026-12-10 (#246)
+source_ref: kotor-coop/kotor_player2/factions.py, kotor-coop/kotor_player2/dynamic_quests.py, kotor-coop/kotor_player2/story_director.py, kotor-coop/kotor_player2/mmo_comlink.py, kotor-coop/kotor_player2/mmo_progression.py; #246
 commits: (this branch, see #265)
 validation: validation/2026-12-11-guide3-hidden-game-leads.json, validation/2026-12-11-guide3-player2-lead-wording.json, validation/2026-12-11-guide3-blind-player2-testers.json
 ---

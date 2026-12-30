@@ -1,5 +1,5 @@
 """The player package (tools/package.py): the game's Player2 Game Client ID ships and a new player's profile takes it
-(Ken, 2026-11-22), every library ships with its licence, and the launcher warns when the model service can't be
+(2026-11-22), every library ships with its licence, and the launcher warns when the model service can't be
 reached."""
 import importlib.util
 import json

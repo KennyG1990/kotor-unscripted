@@ -1,5 +1,5 @@
 """The OpenRouter gate (backend.py): the companion's calls can go to OpenRouter with the player's own key instead of
-the Player2 app, the way the owner's AiLive mod routes them (aic_uix.lua BACKENDS / ActiveBackend / sendNow, and its
+the Player2 app, the way the AiLive mod routes them (aic_uix.lua BACKENDS / ActiveBackend / sendNow, and its
 tools/backendgate_test.py). Pinned here: Player2 stays the default and its calls are unchanged; an OpenRouter call
 is the same OpenAI-shaped request with the key as a bearer and the player's model or none; JSON mode refused and
 provider faults are retried a bounded number of times; anything else is reported; the key is never shown."""

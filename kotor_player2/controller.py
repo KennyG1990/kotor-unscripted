@@ -157,7 +157,7 @@ class Controller:
             made=client_factory
             client_factory=lambda game_id:self._own_limits(company.budget).guard(made(game_id),self.profile.snapshot()['name'])  # noqa: E731
         else:
-            # On their own too, every real call draws on the day's allowance (the owner, 2026-11-16: under 200 joules a
+            # On their own too, every real call draws on the day's allowance (2026-11-16: under 200 joules a
             # day). A stand-in for Player2 in a test does not.
             made=client_factory
 
@@ -461,7 +461,7 @@ class Controller:
                   ('Their character and their memory are kept for when you turn Player2 back on.' if left else ''))
 
     def _seat_must_be_free(self):
-        """The owner's ruling (2026-11-12): while a friend holds the seat, the companion is not brought in beside
+        """Decided 2026-11-12: while a friend holds the seat, the companion is not brought in beside
         them. Turning Player2 on, or connecting, is refused and says why."""
         held=getattr(self.bridge,'seat_held_by_other',None)
         who=held() if held and self.bridge.host and not self.bridge.guest else ''

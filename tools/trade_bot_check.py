@@ -215,7 +215,7 @@ def main():
         controller._memory().note_played(5000)
         profile.add_played(5000)
 
-        # Verify Owner Ruling #3: ticking beside the merchant WITHOUT a player request NEVER opens a store!
+        # Verify decision #3: ticking beside the merchant WITHOUT a player request NEVER opens a store!
         for _ in range(5):
             tick()
             time.sleep(0.15)

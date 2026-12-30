@@ -12,7 +12,7 @@ validation: validation/2026-12-09-wave4-arena1-mount1.json
 
 # [MOUNT-1] Peer-Synced Rideable Swoop Bike Mounts in Open Outdoor Zones
 
-> **Being removed (2026-12-10):** Ken asked for outdoor swoop mounts to be taken out; tracked in MOUNT-2. Vanilla swoop races and the ARENA-1 Combat Holodeck stay.
+> **Being removed (2026-12-10):** Outdoor swoop mounts are to be taken out; tracked in MOUNT-2. Vanilla swoop races and the ARENA-1 Combat Holodeck stay.
 
 ## Problem
 

@@ -22,7 +22,7 @@ P3 · #279 · Codex · docs/specs/cond-1*, docs/specs/house-2*, #190, #278, #151
 
 ## Design & Contracts
 
-Resume the existing COND-1 slice with its owner after stabilization. Preserve separate approvals for housing and existing feature scopes. This is a readiness check, not a release authorization.
+Resume the existing COND-1 slice with its owner after stabilization. Keep separate scope decisions for housing and existing feature scopes. This is a readiness check, not a release authorization.
 
 ## Acceptance Criteria
 
@@ -53,6 +53,6 @@ The local Windows CI selection on ca78d37 passed 2,027 tests with one unstaged e
 
 The controller now preserves saved alignment in simulated arrivals (#523). Local tests also cover a blocked first checkpoint and a delayed second opener (#530). Lost bank replies (#460), stall returns and interrupted overflow collection (#486 and #489), and interrupted first claims (#503) still require independent recovery checks.
 
-On the earlier engine all 19 [COND-1](https://github.com/KennyG1990/kotor-unscripted/issues/190) checks passed. Both guests saw the combat log and overhead labels (#480). Nearby names obscured parts of the labels [in the crowded scene](https://github.com/KennyG1990/kotor-unscripted/issues/525). [HOUSE-2](https://github.com/KennyG1990/kotor-unscripted/issues/278) still needs Ken's decisions on price, collision, storage, placement and HOUSE-1. Neither feature is cleared for integration.
+On the earlier engine all 19 [COND-1](https://github.com/KennyG1990/kotor-unscripted/issues/190) checks passed. Both guests saw the combat log and overhead labels (#480). Nearby names obscured parts of the labels [in the crowded scene](https://github.com/KennyG1990/kotor-unscripted/issues/525). [HOUSE-2](https://github.com/KennyG1990/kotor-unscripted/issues/278) still has open decisions on price, collision, storage, placement and HOUSE-1. Neither feature is cleared for integration.
 
 Workflow v4, contract 1. Start from a12e5ea or reconcile the current base. Use isolated fixtures, hidden clients only and no paid calls. Retain sanitized evidence on the owning issue. Revert the isolated change on regression. Independent review and protected verification remain separate from builder checks.

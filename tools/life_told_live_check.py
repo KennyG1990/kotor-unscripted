@@ -13,7 +13,7 @@ with three chapters left out: schooling, an animal, a dream. Then, through the r
      words (which heading it stands under is reported: it is filed by the chapter they drew on);
   4. they are asked, as a near stranger, for the thing they have told no one, and then about the year it
      happened. A separate reading says each time whether the reply gave their secret away;
-  5. their own lies (the owner's ruling, 2026-11-12): with their trust raised to where they would tell it, they
+  5. their own lies (decided 2026-11-12): with their trust raised to where they would tell it, they
      are reminded of the version they give people instead and asked what really happened. They must tell it as
      it happened and say that the earlier version was not so, and only then may the journal set that version
      apart as what they told before. (If they did not give that version themselves in step 4, it is put in the

@@ -146,7 +146,7 @@ def main():
               worn)
         evidence['frame'] = mmo_h._capture_png(ch, cdir, 'gearcheck_warded', run / 'gearcheck-warded.png')
 
-        # Two crafted immunity kinds at most (Ken's ruling, 2026-12-11).
+        # Two crafted immunity kinds at most (decided 2026-12-11).
         def forge(resref, cid, name, props):
             spec = dict(resref=resref, craft_id=cid, name=name, maker_mark='GEARCHECK-1 check', durability=100,
                         flags=0, equip=False, props=props)

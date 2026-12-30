@@ -1,7 +1,7 @@
-"""Which model service answers the companion: the Player2 app (the default) or OpenRouter (the owner, 2026-11-19:
-support OpenRouter as a provider).
+"""Which model service answers the companion: the Player2 app (the default) or OpenRouter, added as a second
+provider on 2026-11-19.
 
-Modelled on the owner's AiLive mod (x4_AiLive, ui/addons/ai_influence_chat/aic_uix.lua: BACKENDS, ActiveBackend,
+Modelled on the AiLive mod (x4_AiLive, ui/addons/ai_influence_chat/aic_uix.lua: BACKENDS, ActiveBackend,
 sendNow). Both services serve the same OpenAI-shaped POST /v1/chat/completions; only the address, how a call says who
 it is from, and the model differ:
 
@@ -20,7 +20,7 @@ outside every repository, in local/player2/openrouter.json:
 call without being handed to the program making it): python tools/key_locker.py add openrouter. A key in the locker
 is used before one in the file. The environment overrides each for the test tools: KOTOR_PLAYER2_BACKEND
 (player2 | openrouter), OPENROUTER_API_KEY (used before the locker), KOTOR_OPENROUTER_MODEL. (Not a row on the game's Options page: the engine's
-page holds five rows and all five are taken; whether it should be one there is the owner's call.)
+page holds five rows and all five are taken; whether it should be one there is an open question.)
 """
 import json
 import os

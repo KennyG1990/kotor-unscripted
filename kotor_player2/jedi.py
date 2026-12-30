@@ -1,6 +1,6 @@
 """KotOR II-style hidden Force-sensitivity discovery, 3-tier autobiography awakening, practical trials & Jedi class choice (F7 / F14).
 
-Rules (Owner Ruling #8, 2026-11-24):
+Rules (Decision #8, 2026-11-24):
   - ~28% hidden roll at character creation (`life.SENSITIVE_ODDS = 0.28`), persisted privately and NEVER exposed in
     `controller.snapshot()` or any model prompt.
   - Asking cold never yields "yes": the companion does not know whether they are Force-sensitive.

@@ -164,7 +164,7 @@ def main():
         check('asked what a shut container holds, nothing is taken out of it', (next((x.get('itemCount') for x in things() if box and x['id'] == box['id']), None) or 0) > 0,
               dict(said=case['said'], held=[x.get('itemCount') for x in things() if box and x['id'] == box['id']]))
 
-        # What the game says it handed the player from a container, each time (the owner, 2026-11-15: what the
+        # What the game says it handed the player from a container, each time (2026-11-15: what the
         # companion finds goes to the player only, and nothing is doubled).
         handed = []
         _take = bridge.take_for_player

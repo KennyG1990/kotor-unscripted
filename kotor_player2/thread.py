@@ -1,5 +1,5 @@
 """The hidden answer: what really happened in the one matter of their life they most want to know, found out in
-pieces as the journey goes (the design the owner agreed to, 2026-11-14, its second mechanism).
+pieces as the journey goes (design of 2026-11-14, its second mechanism).
 
 The companion is random every time. For a personal want (a lost brother, a debt, a name to clear) nobody in the game
 can ever be that person, so no quest can be built for it. Instead what really happened is written once, soon after

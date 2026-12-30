@@ -1,9 +1,9 @@
-"""Pazaak with their partner (idea 4; the owner's go-ahead, 2026-11-16). A companion may sit down to a game of pazaak
+"""Pazaak with their partner (idea 4, 2026-11-16). A companion may sit down to a game of pazaak
 with the player. The game deals, shows the player's side on the player's own screen, and keeps the score; the
 companion plays its own cards, one small Player2 call a turn, and may talk while it plays.
 
-Stakes, the owner's ruling (2026-11-16): "Play for fun unless credits are negotiated, credits my companion owns should
-not be my credits, the companion cannot invent credits either." A game is for nothing unless the two agreed on credits
+Stakes (2026-11-16): play for fun unless credits are negotiated; the companion's credits are not the player's, and it
+cannot invent credits. A game is for nothing unless the two agreed on credits
 (the intent's stake). What the companion stakes is its own purse, which the engine keeps apart from the player's, and
 never more than it holds; the engine settles it, so a game moves credits between the two and makes none.
 

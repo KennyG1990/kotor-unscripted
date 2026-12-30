@@ -63,7 +63,7 @@ class HowLongAHurtStays(unittest.TestCase):
         self.assertGreaterEqual(INNER_KEPT, max(HURT_LASTS.values()) * max(HOLDS_BY.values()))   # enough is kept to know
 
     def test_every_temperament_is_a_word_for_a_kind_of_person_and_each_takes_things_its_own_way(self):
-        # The owner: "Stoic is good. The other ones need to be renamed to actual temperaments and personalities."
+        # Stoic keeps its name; the others are named as temperaments and personalities.
         self.assertEqual(list(TEMPERAMENTS), ['stoic', 'steady', 'proud', 'easygoing', 'even_tempered', 'brooding',
                                               'hot_tempered', 'sensitive', 'resentful'])
         self.assertEqual(len(set(TEMPERAMENTS.values())), 9)                             # no two are the same underneath

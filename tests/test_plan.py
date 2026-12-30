@@ -1,4 +1,4 @@
-"""Several actions in one reply (the owner's ruling, 2026-11-12). Up to three, carried out one at a time in the
+"""Several actions in one reply (decided 2026-11-12). Up to three, carried out one at a time in the
 order they gave; only safe ones (an attack is always a single action); if one fails the rest are dropped and
 they are told what happened. They may refuse or reorder: the list is theirs. And what they can see: people within
 a few paces, doors and things that can be used somewhat further, so that "go and open that door" has a door."""

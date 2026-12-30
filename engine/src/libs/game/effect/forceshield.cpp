@@ -100,7 +100,7 @@ ForceShieldEffect::Absorption ForceShieldEffect::absorb(const Object &object, in
     if (!vulnerable && (damageFlags & _damageFlags) == 0) {
         return {};
     }
-    // K2 behaviour, owner decision (design note c08_effects): `resistance`
+    // K2 behaviour, design decision (design note c08_effects): `resistance`
     // caps what the shield stops from one hit; the pool pays for what is stopped, twice over
     // for a vulnerable type, and the shield goes once less than 1 is left.
     int prevented = _hitCap > 0 ? std::min(damage, _hitCap) : damage;

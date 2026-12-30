@@ -2,7 +2,7 @@
 
 ## Goal and agreed scope
 
-Add an optional Player2-driven independent co-op character. The owner chose text only. Conversation should retain personality and build preferences, and cause real guest intents. The existing retail game, original saves and current visible host must be preserved.
+Add an optional Player2-driven independent co-op character. Text only. Conversation should retain personality and build preferences, and cause real guest intents. The existing retail game, original saves and current visible host must be preserved.
 
 ## Architecture and distribution
 
@@ -14,7 +14,7 @@ The pinned engine's COPYING is GPLv3. Its source exposes independent guest movem
 
 ## Components and data flow
 
-- `kotor_player2/player2.py`: discover the local Player2 port, verify the configured KotOR Game Client ID, send attributed text completions with a constrained JSON output contract. Use the actual app OpenAPI and the user-supplied MCP documentation as references. No unrelated game's ID, cloud API key or fake backend fallback.
+- `kotor_player2/player2.py`: discover the local Player2 port, verify the configured KotOR Game Client ID, send attributed text completions with a constrained JSON output contract. Use the actual app OpenAPI and the MCP documentation as references. No unrelated game's ID, cloud API key or fake backend fallback.
 - `kotor_player2/profile.py`: private persistent personality, class/skill priorities, bounded conversation and remembered facts. Keep actual applied character state distinct from requested future choices.
 - `kotor_player2/engine.py`: own a guest control connection and, when needed, an attached/owned host connection. Translate only validated intents to known commands. Drive initial class/custom skills and legal level-ups through existing UI controls; never grant XP or alter character files in ordinary operation.
 - `kotor_player2/controller.py`: serialize game access, keep LLM calls off the game-control loop, execute persistent follow/wait intents, reject stale decisions after mode changes, and surface failures. Player2 chooses intent; deterministic code handles repeated path movement.
@@ -34,7 +34,7 @@ Initial class choices are Scout, Soldier or Scoundrel; gender maps to the pinned
 1. Implement profile and Player2 request/schema validation; test persistent memory, exact attribution headers, malformed outputs and backend errors.
 2. Implement the bounded engine adapter; use disposable host/guest runtime copies and a distinct localhost UDP port. Verify requested class and custom skills through rendered UI/state, movement and a legal pending level-up. Only the disposable test fixture may grant XP.
 3. Implement controller switching and the text panel; test a mode change during an in-flight completion, no action while paused/in dialogue, and no arbitrary command execution.
-4. With the user's dedicated KotOR ID, perform a small live Player2 conversation and intent test. Separate real backend proof from fixtures and game-action proof.
+4. With the dedicated KotOR ID, perform a small live Player2 conversation and intent test. Separate real backend proof from fixtures and game-action proof.
 5. Update the linked private GitHub/Notion records with actual outcomes and remaining gaps. Package only audited original controller files and required notices; do not upload a Player2 listing without a separate instruction.
 
-Player2 registration is being created by the owner. Its local MCP server was connected read-only at port 9847; its chat documentation was read. Installed Developer API v0.10.93 responded healthy. No game registration, listing, credential or unrelated mod was changed.
+Player2 registration is pending. Its local MCP server was connected read-only at port 9847; its chat documentation was read. Installed Developer API v0.10.93 responded healthy. No game registration, listing, credential or unrelated mod was changed.

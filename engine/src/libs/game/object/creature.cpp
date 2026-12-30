@@ -1163,7 +1163,7 @@ bool Creature::consumeAttackRoundForfeit() const {
 }
 
 void Creature::surrender(bool retainOwnEffects) {
-    // K2 behaviour, owner decision (design note c08_effects): the caller and
+    // K2 behaviour, design decision (design note c08_effects): the caller and
     // every creature it is hostile to within 250 m stop fighting.
     static constexpr float kSurrenderRadius = 250.0f;
     if (_isPC || _dead) {

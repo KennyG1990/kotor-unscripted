@@ -53,7 +53,7 @@ struct RegenerationRules {
     static RegenerationRules k2Defaults();
 
     /**
-     * K1 follows K2 behaviour (owner decision): the FP combat bases come from
+     * K1 follows K2 behaviour (design decision): the FP combat bases come from
      * K1's regeneration.2da, everything else from K2's.
      */
     static RegenerationRules k1Defaults();

@@ -14,9 +14,9 @@ validation: Pending
 
 ## Problem
 
-The HOTBAR-1 quick wheel (hold `` ` ``) looks dated. It draws eight hard-edged rectangular cards (84x72 px at 1x) on a 140 px circle, with 28 px icons, a rectangular "QUICK WHEEL" hub, and a label, count and slot number on every card. Everything is drawn with `fillRect` (`hudcoop.cpp`), so the HUD has no way to draw rounded or soft shapes. Ken wants it more modern, with softer edges, small icons, and the icon under the cursor growing about 50%.
+The HOTBAR-1 quick wheel (hold `` ` ``) looks dated. It draws eight hard-edged rectangular cards (84x72 px at 1x) on a 140 px circle, with 28 px icons, a rectangular "QUICK WHEEL" hub, and a label, count and slot number on every card. Everything is drawn with `fillRect` (`hudcoop.cpp`), so the HUD has no way to draw rounded or soft shapes. Planned: a more modern wheel, with softer edges, small icons, and the icon under the cursor growing about 50%.
 
-Ken will provide a visual reference; the final look follows it. This spec is blocked on that reference.
+The final look follows a visual reference that is still to come. This spec is blocked on that reference.
 
 ## Scope & Target Functions
 
@@ -35,7 +35,7 @@ Ken will provide a visual reference; the final look follows it. This spec is blo
 
 ## Acceptance Criteria
 
-- At 1280x720 and 1920x1080, the wheel matches Ken's reference: rounded or soft edges, small resting icons, and a clearly visible 1.5x growth on the hovered slot.
+- At 1280x720 and 1920x1080, the wheel matches the visual reference: rounded or soft edges, small resting icons, and a clearly visible 1.5x growth on the hovered slot.
 - All HOTBAR-1 behaviour (pin, use, deplete, persistence) still works.
 
 ## Negative & Edge-Case Checks
@@ -47,5 +47,5 @@ Ken will provide a visual reference; the final look follows it. This spec is blo
 ## Validation
 
 - GTests for the hover-scale animation (eases in and out, clamps at 1.5x, only one slot enlarged).
-- Hidden-game frame captures: wheel at rest, a hovered slot, a depleted slot, an empty slot, at 1280x720 and 1920x1080. Look at the frames and compare them with Ken's reference before reporting.
+- Hidden-game frame captures: wheel at rest, a hovered slot, a depleted slot, an empty slot, at 1280x720 and 1920x1080. Look at the frames and compare them with the visual reference before reporting.
 - Friend checks after the engine change: `tools/smoke_reone.py` (free and story) and `tools/friend_seat_bot_check.py`.

@@ -40,7 +40,7 @@ class WhatItIs(unittest.TestCase):
         self.assertTrue(discipline.fits('lightsaber', {'wield': 2, 'label': 'Lightsaber'}))
 
     def test_the_side_they_are_on_holds_back_the_other_sides_powers(self):
-        """The owner, 2026-11-15: "If they're light side, they're not using force lightning.\""""
+        """2026-11-15: a light-side companion does not use Force lightning."""
         self.assertEqual(discipline.holds(90), discipline.HOLD_DARK)
         self.assertEqual(discipline.holds(10), discipline.HOLD_LIGHT)
         self.assertEqual(discipline.holds(50), 0)                   # neither: nothing held back

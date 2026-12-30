@@ -12,7 +12,7 @@ validation: Slice 1 verified (885d70f); Slice 2 see #286; Slices 3-4 (Exhaustion
 
 # [COND-1] SW5e Conditions on KotOR Effects and General Crowd-Control Diminishing Returns
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -40,7 +40,7 @@ Missing: slowed levels, Shocked, Exhaustion, the SW5e-to-effect translation tabl
 
 **Translation table (SW5e → KotOR carrier).** Blinded → `BlindEffect`. Frightened → `FrightenedEffect`. Paralyzed → `ParalyzeEffect`. Stunned → `StunnedEffect`. Prone → `KnockdownEffect`. Poisoned → `PoisonEffect`. Unconscious → `SleepEffect`. Restrained → `EntangleEffect` plus 4 slowed levels. Charmed has no KotOR carrier. SW5e features that resist or end "charmed or frightened" apply to Frightened, Horrified and Confused (KotOR's Will-save mind effects). This is a conversion. SW5e's advantage and disadvantage riders (Frightened: disadvantage on attacks while the source is in sight; Restrained and Prone: advantage for attackers; Blinded: disadvantage) attach **only** to conditions from SW5e-derived sources, meaning rows in COMBAT-2's registry. Vanilla effects keep vanilla behaviour.
 
-**Slowed (SW5e's levels).** Level 1: speed -15 ft. Level 2: -25 ft. Level 3: -30 ft. Level 4: speed 0 and no speed bonuses. Levels from different sources add, up to 4. KotOR speeds are rates, not feet, so the reduction is taken as a share of SW5e's 30 ft base: 0.5, 0.833 and 1.0 of base speed, subtracted after speed bonuses. Level 4 roots, ignoring bonuses. Example: a creature at +50% (45 ft equivalent) at level 1 moves at 30/45 of its boosted speed. Each source keeps its own duration. When one ends, the level drops by that source's amount. Suppressing Fire and on-hit Slow both become 1 slowed level, which is the same -50% at base speed. **Flag for Ken:** they now add together as levels instead of applying separately.
+**Slowed (SW5e's levels).** Level 1: speed -15 ft. Level 2: -25 ft. Level 3: -30 ft. Level 4: speed 0 and no speed bonuses. Levels from different sources add, up to 4. KotOR speeds are rates, not feet, so the reduction is taken as a share of SW5e's 30 ft base: 0.5, 0.833 and 1.0 of base speed, subtracted after speed bonuses. Level 4 roots, ignoring bonuses. Example: a creature at +50% (45 ft equivalent) at level 1 moves at 30/45 of its boosted speed. Each source keeps its own duration. When one ends, the level drops by that source's amount. Suppressing Fire and on-hit Slow both become 1 slowed level, which is the same -50% at base speed. **Open question:** they now add together as levels instead of applying separately.
 
 **Shocked (current SW5e Player's Handbook).** The creature cannot take reactions (`tryConsumeReaction` returns false). It can take an action or a bonus action in a turn, but not both. KotOR has no bonus actions, so in the conversion the instant rows (COMBAT-1/FORCE-1 style, which fill that role) cost a Shocked creature its next attack round. The older SW5e condition list instead halves speed and blocks reactions. This spec follows the current Player's Handbook. No vanilla power applies Shocked. Sources come from the specs that name it.
 
@@ -53,11 +53,11 @@ Missing: slowed levels, Shocked, Exhaustion, the SW5e-to-effect translation tabl
 5. 4 slowed levels.
 6. Death.
 
-A long rest (COMBAT-2) removes 1 level, as in SW5e. **Flag for Ken:** level 6 could be death, or a drop to 0 HP into REVIVE-1's downed state in co-op and the Persistent Galaxy. Exhaustion sources come from other groups: enemy diseases and hazards, and COMBAT-6's Scout improvement, which removes a level.
+A long rest (COMBAT-2) removes 1 level, as in SW5e. **Open question:** level 6 could be death, or a drop to 0 HP into REVIVE-1's downed state in co-op and the Persistent Galaxy. Exhaustion sources come from other groups: enemy diseases and hazards, and COMBAT-6's Scout improvement, which removes a level.
 
 **Repeat saves.** SW5e-derived conditions whose source says "repeat the save at the end of each turn" get that save every 3 s round, at the source's DC (COMBAT-2 formula).
 
-**Crowd-control diminishing returns.** Categories: Stun (Stunned, Paralyzed, Sleep), Knockdown, Fear (Frightened, Horrified, Confused), Root (slowed level 4, Entangle) and Taunt (existing). The curve is COMBAT-1's taunt curve, generalised: full duration, then half, then immune for the rest of an 18 s window per category per target. This is not an SW5e rule. It replaces SW5e's repeat save where KotOR durations are fixed. It applies to player-versus-player (CONQUEST-3) everywhere, and to `isBossLike` targets in the Persistent Galaxy. Story-mode bosses keep vanilla behaviour unless Ken says otherwise. Vanilla powers count toward it too. The floating text "Diminished" or "Immune" and the host combat log show it.
+**Crowd-control diminishing returns.** Categories: Stun (Stunned, Paralyzed, Sleep), Knockdown, Fear (Frightened, Horrified, Confused), Root (slowed level 4, Entangle) and Taunt (existing). The curve is COMBAT-1's taunt curve, generalised: full duration, then half, then immune for the rest of an 18 s window per category per target. This is not an SW5e rule. It replaces SW5e's repeat save where KotOR durations are fixed. It applies to player-versus-player (CONQUEST-3) everywhere, and to `isBossLike` targets in the Persistent Galaxy. Story-mode bosses keep vanilla behaviour. Vanilla powers count toward it too. The floating text "Diminished" or "Immune" and the host combat log show it.
 
 **Network and UI.** The host decides every condition. Guests see the existing effects, plus floating text such as "Slowed 2", "Shocked" or "Exhausted 3". There are no new HUD widgets or hotkeys. The companion is not steered: the game AI handles its conditions.
 

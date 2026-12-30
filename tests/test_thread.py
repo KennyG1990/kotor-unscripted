@@ -1,4 +1,4 @@
-"""The hidden answer (the design the owner agreed to, 2026-11-14): what really happened in the one matter of their
+"""The hidden answer (design of 2026-11-14): what really happened in the one matter of their
 life they most want to know is written once and kept from the player and from them. It is found out in pieces, each
 released only at a real moment of the game, never two close together. They word each discovery themselves; they
 cannot invent the answer, because it exists, nor give away what is not released, because it is not in front of them.

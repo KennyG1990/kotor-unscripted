@@ -102,7 +102,7 @@ OLDEST = 95                 # nobody in a life is alive past this
 PARENT_GAP = 16             # a parent is at least this much older than their child
 NAME = r"[A-Za-z][A-Za-z' -]{0,29}"
 
-# Owner ruling #8 (2026-11-24): ~28% hidden Force-sensitivity roll, never shown in snapshots or prompts.
+# Decision #8 (2026-11-24): ~28% hidden Force-sensitivity roll, never shown in snapshots or prompts.
 SENSITIVE_ODDS = 0.28
 # In a sensitive life one of these comes back, in three chapters, each time put down to its ordinary cause.
 SIGNS = dict(
@@ -134,7 +134,7 @@ TOLD_SCHEMA = dict(type='object', additionalProperties=False, required=['told', 
     told=dict(type='array', maxItems=6, items=dict(type='string', maxLength=20)),
     other_version=dict(type='array', maxItems=6, items=dict(type='string', maxLength=20)),
     true_version=dict(type='array', maxItems=6, items=dict(type='string', maxLength=20))))
-# Their own lies (the owner's ruling, 2026-11-12). The only untrue account they give is one their life already
+# Their own lies (decided 2026-11-12). The only untrue account they give is one their life already
 # holds: the "what you tell people instead" of a chapter they do not yet trust the player with.
 
 SKELETON_SCHEMA = dict(type='object', additionalProperties=False, required=['family', 'timeline'], properties=dict(
@@ -546,7 +546,7 @@ def life_brief(profile):
         lines.append(note)
     left = unwritten(profile)
     if left:
-        # The owner's ruling (2026-11-12): asked about a part that is not written yet they put it off, in
+        # Decided 2026-11-12: asked about a part that is not written yet they put it off, in
         # character, and that part is written next. Nothing is improvised on the spot.
         lines += ['You have not yet gone back over these parts of your life: ' +
                   '; '.join(title for key, title, _, _ in CHAPTERS if key in left) + '. Asked about one of them, you '

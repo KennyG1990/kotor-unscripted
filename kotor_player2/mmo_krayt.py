@@ -1,6 +1,6 @@
 """The recurring Krayt Dragon raid in the Dune Sea (`EVENT-2`, Phase 1).
 
-Ken's picks (2026-12-10): a level-50 raid built for 8 players, tuned for 4-12 and open to 32, with
+Picks (2026-12-10): a level-50 raid built for 8 players, tuned for 4-12 and open to 32, with
 gear materials only at level 45+, fought as "Sand Swimmer" in three phases. This module runs the hunt
 on the Dune Sea shard (`tat_m18aa`):
 

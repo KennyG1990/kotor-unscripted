@@ -7,12 +7,12 @@ status: In Progress
 labels: enhancement, combat, d20, co-op, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/tacticalabilities.h,object/creature.h},src/libs/{game/{attack.cpp,effect/damage.cpp,d20/tacticalabilities.cpp,action/castspellatobject.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/{mmo_director.py,build.py}; SW5e (sw5e.com), Player's Handbook: Fighter class (Combat Superiority) and Maneuvers, as inspiration
 commits: -
-validation: Local verified (4306 GTests passed / 13 skipped, 0 failed; 72 focused; 60 10x-repeat; 83 pytest passed / 1 skipped; 2-client live 8/8; smoke free 32/32 & story 24/24; friend_seat 9/9); awaiting Ken review on #186
+validation: Local verified (4306 GTests passed / 13 skipped, 0 failed; 72 focused; 60 10x-repeat; 83 pytest passed / 1 skipped; 2-client live 8/8; smoke free 32/32 & story 24/24; friend_seat 9/9); review open on #186
 ---
 
 # [COMBAT-3] Superiority Dice and an SW5e Maneuver Pack
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -41,7 +41,7 @@ New: the superiority-dice pool, an "armed rider" consumed by the next landed hit
 
 ## Design & Contracts
 
-**Superiority dice (SW5e Fighter table, as is).** Count by Soldier level: 2 dice at levels 2-4, 3 at 5-8, 4 at 9-12, 5 at 13-16 and 6 at 17-20. The die is d4 at 2-4, d6 at 5-8, d8 at 9-12, d10 at 13-16 and d12 at 17-20. Maneuvers known: 1 at level 2, 2 at 3-4, 4 at 5-6, 5 at 7-8, 6 at 9-10, 7 at 11-12, 9 at 13-14, 10 at 15-16, 11 at 17-18 and 12 at 19-20. All dice refill on a short or long rest (COMBAT-2). Above level 20 the values stay at the level-20 row. **Flag for Ken:** does Commando (ClassType 17) count with Soldier?
+**Superiority dice (SW5e Fighter table, as is).** Count by Soldier level: 2 dice at levels 2-4, 3 at 5-8, 4 at 9-12, 5 at 13-16 and 6 at 17-20. The die is d4 at 2-4, d6 at 5-8, d8 at 9-12, d10 at 13-16 and d12 at 17-20. Maneuvers known: 1 at level 2, 2 at 3-4, 4 at 5-6, 5 at 7-8, 6 at 9-10, 7 at 11-12, 9 at 13-14, 10 at 15-16, 11 at 17-18 and 12 at 19-20. All dice refill on a short or long rest (COMBAT-2). Above level 20 the values stay at the level-20 row. **Open question:** does Commando (ClassType 17) count with Soldier?
 
 **Save DC.** SW5e uses 8 + proficiency + maneuver ability. Converted by COMBAT-2 to 10 + level/2 + the best of Str/Dex/Con for physical maneuvers, or of Int/Wis/Cha for mental ones. A Strength save becomes Fortitude, and a Wisdom save becomes Will.
 
@@ -63,9 +63,9 @@ New: the superiority-dice pool, an "armed rider" consumed by the next landed hit
 - **Return Fire** (reaction, ranged weapon equipped): the same for a ranged miss.
 - **Parry** (reaction): when a melee hit damages the user, the damage drops by the die plus the maneuver ability modifier.
 
-**Co-op cash-in.** **Flag for Ken:** should Distracting Blow and Trip Attack also count as Tech primers in the Persistent Galaxy (`TECH_PRIMER_SPELLS`)? Then a same-alignment partner's detonator can cash them in under the existing rules: 8 s, no self-detonation, no Light/Dark pairs. That reuses the combo instead of adding a new mark. It is off unless Ken agrees, because detonations deal 260 or 350 damage.
+**Co-op cash-in.** **Open question:** should Distracting Blow and Trip Attack also count as Tech primers in the Persistent Galaxy (`TECH_PRIMER_SPELLS`)? Then a same-alignment partner's detonator can cash them in under the existing rules: 8 s, no self-detonation, no Light/Dark pairs. That reuses the combo instead of adding a new mark. It stays off unless decided otherwise, because detonations deal 260 or 350 damage.
 
-**Learning (survey open question 4).** The recommendation is to make each maneuver a feat row picked in the vanilla level-up feat screen, capped at SW5e's Maneuvers Known. Owning the feat grants its spell row through `abilitiesDue`. The companion picks through `build.py` (`legal_level_choice`), with no new UI. The alternative is a FORMS-3 trainer. **Flag for Ken.**
+**Learning (survey open question 4).** The recommendation is to make each maneuver a feat row picked in the vanilla level-up feat screen, capped at SW5e's Maneuvers Known. Owning the feat grants its spell row through `abilitiesDue`. The companion picks through `build.py` (`legal_level_choice`), with no new UI. The alternative is a FORMS-3 trainer. **Open question.**
 
 **Companion.** The game AI uses the rows by spells.2da category, as it does COMBAT-1's. The mod does not steer the companion's combat.
 

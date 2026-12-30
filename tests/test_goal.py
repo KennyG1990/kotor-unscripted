@@ -1,9 +1,9 @@
-"""What they have set their heart on: wants the game can prove (the owner's rulings, 2026-11-14).
+"""What they have set their heart on: wants the game can prove (decided 2026-11-14).
 
 The companion is random every time, so no quest is written in advance. A want is made only of facts the game already
 reports. Code chooses it and counts it; the model gives the reason once and afterwards only voices it.
 
-The owner, of the first two kinds: vary companion goals across playthroughs So there are ten kinds; a want is born
+Companion goals vary across playthroughs. So there are ten kinds; a want is born
 from what happens in play and filled in from it; what was lately given is passed over; and when one is done, after a
 rest, another may come."""
 import json
@@ -425,7 +425,7 @@ class Kept(unittest.TestCase):
         self.temp.cleanup()
 
     def test_two_at_once_a_short_one_and_a_long_one_and_the_next_only_when_one_is_done(self):
-        """The owner agreed, 2026-11-14: "two at once, a short one and a long one, so something is always moving"."""
+        """2026-11-14: two at once, a short one and a long one, so something is always moving."""
         self.assertIsNone(self.profile.snapshot()['goal'])
         self.assertEqual(self.profile.set_goal(a(REACH))['detail'], 'Tatooine')
         self.assertIsNone(self.profile.set_goal(a(EVERY[2])))              # another long one: no
@@ -810,7 +810,7 @@ class BornInPlay(InTheGame):
 
 
 class LearnedByTalking(InTheGame):
-    """The owner agreed, 2026-11-14: the first notice says only that something is on their mind, and the player finds
+    """2026-11-14: the first notice says only that something is on their mind, and the player finds
     out what by talking to them. Whether something they said told it is read by the model, not matched by words."""
     def born(self):
         self.rng.picks = ['skill', 'security', 3]

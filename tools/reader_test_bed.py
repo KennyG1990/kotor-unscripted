@@ -1,6 +1,6 @@
 """Reader test bed: the word rules against the model's reading, on the same lines, with the same search.
 
-Stage A of the owner's INTENT-1 method, for the companion. Nothing in play changes.
+Stage A of the INTENT-1 method, for the companion. Nothing in play changes.
 
 For every line in tests/reader_lines.py, asked against the invented journey in tests/journey.py:
   THE RULES    recall.plan_from_words: place from typed lists, time from phrase patterns, search words by stop list

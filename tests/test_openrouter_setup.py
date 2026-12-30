@@ -1,4 +1,4 @@
-"""The guided OpenRouter setup a player runs from "Set up OpenRouter.cmd" (Ken, 2026-11-22: OpenRouter ships from the
+"""The guided OpenRouter setup a player runs from "Set up OpenRouter.cmd" (2026-11-22: OpenRouter ships from the
 start, explained, with the player guided through setting it up)."""
 import json
 from pathlib import Path

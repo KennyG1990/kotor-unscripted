@@ -50,12 +50,12 @@
 
 ### Hosting rule checkpoint — 2026-11-11
 
-The owner separately approved the exact Windows Firewall rule. It was applied through an administrator prompt and independently verified in active policy: enabled inbound Allow, UDP 27015, exact isolated host program, Private/Public profiles, status OK. Router/tunnel changes and genuinely outside connectivity are still pending; no such change or internet test is claimed.
+The exact Windows Firewall rule was applied through an administrator prompt and independently verified in active policy: enabled inbound Allow, UDP 27015, exact isolated host program, Private/Public profiles, status OK. Router/tunnel changes and genuinely outside connectivity are still pending; no such change or internet test is claimed.
 
-### Requested connection simulation — 2026-11-11
+### Connection simulation — 2026-11-11
 
 Use the exact prepared host and join executable paths, with host UDP 27015 and explicit host approval enabled, against disposable runtime state under `local/connection-simulations/`. A second real game client connects to this PC's LAN address, creates its own character, waits for host admission, moves, exchanges local test chat, disconnects, restarts and rejoins without character recreation. Record whether the rejoin needs renewed approval. Capture both rendered views and shut down only the owned test processes. Do not touch router configuration or label this same-PC test as outside reachability evidence.
 
-### Requested visible live demo — 2026-11-11
+### Visible live demo — 2026-11-11
 
 Launch the prepared host visibly and the guest as a hidden real client. Extend the existing driver only with explicit visibility/audio options. A separate hidden Python helper owns the guest and keeps it connected while the user controls the visible host. Bootstrap a fresh isolated demo through the opening tutorial, admit an independently generated SimulatedFriend, verify movement in the host view, then disable all tutorial auto-answering before handoff. Use ordinary network movement intents for nearby pacing/following; do not move the user's character or answer their dialogue after handoff. Capture the actual host window and leave it open. Stop the guest/helper when the user closes the host; preserve the isolated demo saves since the user may continue playing. Do not alter the installed retail game, router, or approved firewall scope.

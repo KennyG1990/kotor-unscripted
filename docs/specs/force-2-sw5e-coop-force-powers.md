@@ -12,7 +12,7 @@ validation: "PASS - GTest focused 99/99, 10x FORCE-2 repeat 50/50, full tests.ex
 
 # [FORCE-2] SW5e Co-op Force Powers on the FORCE-1 Framework
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -44,13 +44,13 @@ New: five power rows and their effects.
 
 **Powers (SW5e mechanics, paraphrased; 30 ft = 9 m, 60 ft = 18 m, 1 minute = 30 s):**
 
-- **Rescue.** Pull one ally within 9 m to a free spot within 1.5 m of the caster. The ally must spend its reaction (COMBAT-2) to accept. Party members and co-op players accept automatically if they have a reaction, so there is no prompt. With no reaction available, or a closed door in the way, the cast fails and FP is refunded. **Flag for Ken:** may Rescue pull a REVIVE-1 downed ally, who cannot react under SW5e's rule, into revive range?
-- **Share Life.** The caster takes 4d8 damage that nothing reduces, and one ally within 9 m heals twice the damage taken. No effect on droids. SW5e's higher-slot bonus (+1d8 per slot level) has no KotOR equivalent and is dropped. **Flag for Ken:** may the cost drop the caster to 0 HP as in SW5e, or stop at 1?
+- **Rescue.** Pull one ally within 9 m to a free spot within 1.5 m of the caster. The ally must spend its reaction (COMBAT-2) to accept. Party members and co-op players accept automatically if they have a reaction, so there is no prompt. With no reaction available, or a closed door in the way, the cast fails and FP is refunded. **Open question:** may Rescue pull a REVIVE-1 downed ally, who cannot react under SW5e's rule, into revive range?
+- **Share Life.** The caster takes 4d8 damage that nothing reduces, and one ally within 9 m heals twice the damage taken. No effect on droids. SW5e's higher-slot bonus (+1d8 per slot level) has no KotOR equivalent and is dropped. **Open question:** may the cost drop the caster to 0 HP as in SW5e, or stop at 1?
 - **Sense Shatterpoint** (concentration, up to 6 s). The caster's next two attacks on one target within 9 m have advantage.
 - **Reveal Shatterpoint** (concentration, up to 30 s, target within 18 m). The target makes a Will save (SW5e Charisma) against the COMBAT-2 DC. On a failure, the caster has advantage on attacks against it and it has disadvantage on attacks against the caster for the duration. On a success, the caster has advantage on its next attack only. The rest of SW5e's success clause was truncated in the data and is unverified.
 - **Beacon of Hope** (light, concentration, up to 30 s). Any number of allies within 9 m get advantage on Will saves (SW5e Wisdom), and every healing they receive heals its maximum. SW5e's death-save clause has no KotOR equivalent and is dropped.
 
-**Co-op cash-in.** **Flag for Ken:** recommend that Sense and Reveal Shatterpoint count as Force primers in the Persistent Galaxy (`FORCE_PRIMER_SPELLS`). A same-alignment partner's saber detonator then triggers the existing "SHATTERPOINT!" combo under the existing rules (8 s, no self-detonation, no Light/Dark pairs). The power names match the combo's call-out. They must not be confused with the raid's 33% Shatterpoint phase, which they do not trigger.
+**Co-op cash-in.** **Open question:** recommend that Sense and Reveal Shatterpoint count as Force primers in the Persistent Galaxy (`FORCE_PRIMER_SPELLS`). A same-alignment partner's saber detonator then triggers the existing "SHATTERPOINT!" combo under the existing rules (8 s, no self-detonation, no Light/Dark pairs). The power names match the combo's call-out. They must not be confused with the raid's 33% Shatterpoint phase, which they do not trigger.
 
 **Network and companion.** Host-authoritative. Guests see effects, floating text and the host combat log. The companion's game AI uses the rows by spells.2da category. The mod does not steer its combat.
 

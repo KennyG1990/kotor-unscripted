@@ -1,4 +1,4 @@
-"""Live check with Player2, in a hidden game: several actions in one reply (the owner's ruling, 2026-11-12).
+"""Live check with Player2, in a hidden game: several actions in one reply (decided 2026-11-12).
 
 The game runs hidden, on a free UDP port, in disposable copies, at the start of the Endar Spire: a room with a
 footlocker, Trask, and a door the story keeps locked. A companion joins. In the game chat the player gives three

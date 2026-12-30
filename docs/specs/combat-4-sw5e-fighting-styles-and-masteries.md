@@ -7,16 +7,16 @@ status: In Progress
 labels: enhancement, combat, d20, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/k2feats.h,object/creature.h},src/libs/{game/{attack.cpp,effect/damage.cpp,d20/k2feats.cpp,d20/tacticalabilities.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/{discipline.py,build.py,mmo_crafting.py}; SW5e (sw5e.com), Player's Handbook: Customization Options (Fighting Styles, Fighting Masteries) and Using Ability Scores (Minimum Roll Threshold), as inspiration
 commits: -
-validation: Local verified (4320 GTests passed / 13 skipped, 0 failed; 61 focused; 10x7 repeated; 112 pytest passed / 1 skipped; 2-client live 4/4 + 3 1280x720 PNG frames; smoke free 32/32 & story 24/24; friend_seat 9/9; Challenger R2 VERDICT: CLEAN); awaiting Ken review on #187
+validation: Local verified (4320 GTests passed / 13 skipped, 0 failed; 61 focused; 10x7 repeated; 112 pytest passed / 1 skipped; 2-client live 4/4 + 3 1280x720 PNG frames; smoke free 32/32 & story 24/24; friend_seat 9/9; Challenger R2 VERDICT: CLEAN); review open on #187
 ---
 
 # [COMBAT-4] SW5e Fighting Styles and Masteries
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
-SW5e gives the fighter (level 1), guardian (2) and scout (2) a fighting style, and lets characters from level 4 take matching masteries. KotOR already has weapon-path feats (Dueling, Two-Weapon Fighting, K2 Close Combat). The SW5e styles add effects KotOR lacks: a damage floor for big weapons, full off-hand damage, a feint, and armour-based marks. Ken wants only the genuinely new parts, built into the existing attack and damage code.
+SW5e gives the fighter (level 1), guardian (2) and scout (2) a fighting style, and lets characters from level 4 take matching masteries. KotOR already has weapon-path feats (Dueling, Two-Weapon Fighting, K2 Close Combat). The SW5e styles add effects KotOR lacks: a damage floor for big weapons, full off-hand damage, a feint, and armour-based marks. Only the genuinely new parts are added, built into the existing attack and damage code.
 
 ## Reconciliation
 
@@ -71,7 +71,7 @@ Only one mark is held at a time, and a new mark replaces the old one. The armour
 - **Defense Mastery** (medium or heavy armour). Weapon damage taken drops by PB, never below 1. A reaction shoves a melee attacker 3 m (10 ft) away on a failed Fortitude save (`startKnockback`).
 - **Equilibrium Mastery** (light or no armour). When a weapon attack would hit by less than PB, the defender's reaction turns it into a miss (SW5e: a PB penalty to the roll).
 
-**Conversions stated:** 5e's bonus actions become instant rows or "once per round". PB never touches attack rolls. Shove contests become a Fortitude save at the COMBAT-2 DC. Styles and masteries are not added to CRAFT-2's `IMPRINTABLE_FEATS` unless Ken says so.
+**Conversions stated:** 5e's bonus actions become instant rows or "once per round". PB never touches attack rolls. Shove contests become a Fortitude save at the COMBAT-2 DC. Styles and masteries are not added to CRAFT-2's `IMPRINTABLE_FEATS` for now.
 
 ## Acceptance Criteria
 

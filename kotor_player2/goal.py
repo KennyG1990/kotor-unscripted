@@ -1,10 +1,10 @@
-"""What they have set their heart on: wants the game can prove (the owner's rulings, 2026-11-14).
+"""What they have set their heart on: wants the game can prove (decided 2026-11-14).
 
 The companion is random every time, so no quest can be written in advance. A want is made only of facts the game
 already reports. Code chooses it and counts it; the model gives the reason, once, from their written life and from
 what had just happened, and afterwards only voices it. Nothing here asks what a line means.
 
-The owner, of the first two kinds: vary companion goals across playthroughs So:
+Companion goals vary across playthroughs, so:
 
   - There are ten kinds, and none is given often.
   - A want is born from what happens in play (an arrival, a fight, someone falling, a deed the game counted, a new
@@ -28,7 +28,7 @@ The owner, of the first two kinds: vary companion goals across playthroughs So:
   skill     to put a skill of theirs to use, and have it work     each use the game shows to have worked
   ground    to say no to their partner a number of times          each costly thing asked, or threat, they did not give way to
 
-Not every want is one their partner helps with (the owner agreed, 2026-11-14): "ground" is met only by refusing
+Not every want is one their partner helps with (2026-11-14): "ground" is met only by refusing
 them, and "side" is their own side, which may not be their partner's.
 """
 from .record import PLANETS
@@ -41,7 +41,7 @@ WORLDS = ('Taris',) + REACH_PLACES          # what counts as a world to have set
 COUNTS = dict(worlds=(2, 3), stand=(5, 8, 12), foe=(6, 10, 15), side=(3, 5), grow=(2, 3), company=(30, 60, 90),
               crew=(1, 2), skill=(3, 5), ground=(2, 3))   # grow: levels above theirs; crew: more than travel with them now
 CREW_MOST = 2                               # the game lets two travel with the player besides the companion
-# Two may be open at once, one of each (the owner agreed, 2026-11-14: allow one short-term and one long-term goal). Long: what a journey brings about over hours. Short: what a few fights or an hour can.
+# Two may be open at once, one short-term and one long-term (2026-11-14). Long: what a journey brings about over hours. Short: what a few fights or an hour can.
 LONG = ('reach', 'home', 'worlds', 'crew', 'company')
 
 
@@ -432,7 +432,7 @@ def want_occasion(goal, partner):
 
 def mind_notice(name):
     """When a want has come to them and they have not told it: the player learns what it is by talking to them
-    (the owner agreed, 2026-11-14)."""
+    (2026-11-14)."""
     return f"Something is on {name}'s mind."
 
 

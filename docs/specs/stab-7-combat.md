@@ -30,7 +30,7 @@ Measure position and duration in real combat with alternating attackers. Full, h
 
 ## Negative & Edge-Case Checks
 
-Repeat roots before expiry, use mixed links and resisted hits, verify ordinary enemies, story, free and friend play. Record any gameplay rule conflict for Ken.
+Repeat roots before expiry, use mixed links and resisted hits, verify ordinary enemies, story, free and friend play. Record any gameplay rule conflict as an open question.
 
 ## Validation
 

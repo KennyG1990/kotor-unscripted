@@ -4,7 +4,7 @@ import re
 
 # How far one witnessed event can move the companion's stand between light and dark, on the game's
 # scale of 100. The model says how deep an event went; these numbers are the rule it is held to.
-# They are first settings, to be confirmed by the owner.
+# They are first settings, still to be confirmed.
 LEVEL_RETRY_SECONDS=2  # how often a level already decided on is tried again while the game is not allowing it
 # The host's answers that mean "not at this moment", not "not these picks". Seen with Player2 answering, 2026-11-15:
 # with their body out of the world for a scene the host said no_slot; that was taken for a refusal, their decision
@@ -12,10 +12,10 @@ LEVEL_RETRY_SECONDS=2  # how often a level already decided on is tried again whi
 LEVEL_NOT_NOW=('no_slot','actor_unavailable','busy','the_host_did_not_answer','the_request_was_not_sent')
 FIGHT_VIEW_SECONDS=60  # they form a view of at most one fight in this long; fights that end sooner pass without one
 # Speaking first. Something gives them an opening; whether they take it is chance, then theirs to decide (they may
-# still say nothing). The owner's numbers to change: how likely each opening is to be taken up, how long after
+# still say nothing). Tunable numbers: how likely each opening is to be taken up, how long after
 # anything was last said between them before they may speak unasked, how long a silence is an opening, and how
 # long after the player stops talking to someone else before it counts as over.
-OPENING_CHANCE=dict(overheard=0.6,arrival=0.5,silence=0.2)   # silence lowered from 0.35 by the owner, 2026-11-12
+OPENING_CHANCE=dict(overheard=0.6,arrival=0.5,silence=0.2)   # silence lowered from 0.35 on 2026-11-12
 # Time with them in the game is counted in their profile (a mood fades by it). A gap longer than this between two
 # looks is not play (the program slept, or was stopped in a debugger), and the count is saved this often.
 PLAY_TICK_MOST=5
@@ -28,12 +28,12 @@ SHIP_KINDS=('fight','fell','conversation','opinion','noted','party','arrival')
 SHIP_CHANCE=0.8                     # a boarding with something behind it is not always talked over
 LOYALTY_RETRY=120                   # seconds before how far they would go is asked again, after a failure
 SHIP_SETTLE=8                      # seconds aboard before one of them turns to the other
-# The owner's rule (2026-11-12): they start talking, unasked, no more than once in this long, unless something
+# Rule of 2026-11-12: they start talking, unasked, no more than once in this long, unless something
 # has just happened that changed their view of the player substantially. "Substantially" is read from their own
 # judgement of it: it mattered to them as much as anything can (3 of 3), or it shook where they stand.
 UNPROMPTED_SECONDS=3600
 # What the player says to the companion counts for the player, as a choice counts in any of the game's own
-# conversations (the owner's rule, 2026-11-12). Three things, each already measured on the free model:
+# conversations (rule of 2026-11-12). Three things, each already measured on the free model:
 # - the reader's first reading of the line is the trigger: only a line read as pressure (a threat, an insult,
 #   intimidation) or as an offer is weighed at all. It read eight threats of eight as pressure, and ordinary
 #   orders and reported speech as something else;
@@ -50,7 +50,7 @@ TALK_DEED_HURT=('stung','uneasy')                        # a jest counts only wh
 TALK_DEED_TRIGGER=dict(pressure='dark',offer='light')   # the reader's reading of the attempt -> the side it may count for
 TALK_DEED_LAUGHED=('pleased','warmed')                   # a "threat" that landed like this was a joke between them
 TALK_DEED_SECONDS=300
-# Several actions in one reply (the owner's ruling, 2026-11-12): the first is sent to the game at once, the next
+# Several actions in one reply (decided 2026-11-12): the first is sent to the game at once, the next
 # when the one before is done. If one fails, the rest are dropped and they are told what happened.
 NOTICE_SECONDS=6       # how long one notice stays on the game's screen before the next may follow
 # What a goal met moves between the two (goal.py). Brought to the place they had set their heart on, they owe their

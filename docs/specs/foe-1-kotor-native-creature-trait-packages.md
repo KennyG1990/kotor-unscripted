@@ -12,7 +12,7 @@ validation: Passed (2026-12-19): build_force2.bat exit 0; focused GTests 41/41 (
 
 # [FOE-1] KotOR-Native Creature Trait Packages
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -72,7 +72,7 @@ Survey corrections:
 | Gizka Swarm, Mynock Swarm | One entity per swarm. Hide: `immunity` mind_affecting, fear, paralysis, stun. Flags `no_heal` and `half_damage_when_bloodied`. Mynock also gets `damage_immunity_pct` 50 vs energy and the three kinetic types, plus `pack_tactics`. | SW5e swarm condition immunities, no healing, damage halves at half HP. A swarm is one entity, which suits NET-5 budgets. Spawned only if a retail gizka or mynock template exists (unverified). |
 
 - **Dropped:**
-  - Orbalisk: KotOR has no orbalisk model, and Ken's rule bars new models without a plan.
+  - Orbalisk: KotOR has no orbalisk model, and new models are not added without a plan.
   - Mynock attach and Energy Drain: they need a second creature per attach.
   - Detect Dark Side: there is no stealth-detection gameplay hook for it.
 - **Boss fix.** `tar_m05aa` and `kas_m24aa` get either a real terentatek template or a rancor name; the trait package follows the template. Checked 2026-12-10: `chitin.key` has no terentatek template. K1's is `kor34_terenwyrm`, stored only in the `korr_m34aa` module archive, so it can be used outside Korriban only once the engine can load a template from another module's archive (from the player's own install). Ruling (#182, #206): rename both bosses to rancors now, and switch to `kor34_terenwyrm` when that loading exists.
@@ -103,4 +103,4 @@ Survey corrections:
   - Updated `onhit.cpp`, `attack.cpp`, `creature.cpp`, and `regeneration.cpp` so custom-only on-hit properties trigger on natural claws (both `cWeapon*` and `0x1C030` hand claws) while vanilla claws remain ignored, Con ability drain refreshes non-stackingly (`kOnHitAbilityDrainSpellId`, Fortitude save facing creator), `ItemPoison` honors direct DC override and row-0 fallback, `ForcePower` `save_edge` applies when `isForcePowerSpell` matches, Pack Tactics checks same-faction non-incapacitated allies within 2.5 m of target, `no_heal` permanently blocks healing across `Creature::damage(<0)`, `tune_npc`, and `Regeneration::updateCreature` (while preserving Force regen), and non-party creature natural slots/items exempt from player GEARCHECK-1's 2-ward cap.
   - Added `kotor_player2/world_director/creature_traits.py` (`CREATURE_TRAITS`, `compute_trait_dc`, `build_creature_trait_payload`) and wired `_apply_creature_traits` + `_tick_bloodied_traits` (`spawning.py`, `combat_loop.py`, re-exported via `catalog.py` & `mmo_director.py`), preserving out-of-range bloodied tracking (`missing_polls` + 30-tick `npc_status` probe).
   - **Verification:** `build_force2.bat` exit `0`; focused GTests (`Foe1Test.*:C11bOnHit.*:CraftForgeTest.*:CoopDedicatedSessionTest.foe1_*:RegenerationTest.*`) `41/41` passed; full `tests.exe` `4,389` passed, `13` skipped, `0` failed (`640` suites); Python `pytest` (`test_foe1_creature_traits.py`, `test_gearcheck_immunity_cap.py`, `test_raid3_world_boss_legendary.py`, `test_spec_sheets.py`) `24/24` passed; live hidden-game `verify_foe1_live.py` `4/4` passed (`CLEANUP_JUNC_EXISTS: False`) with all 4 `1280x720` PNG screenshots visually inspected; `run_friend_checks.py` passed (`SMOKE_FREE 32/32`, `SMOKE_STORY 24/24`, `FRIEND_SEAT 9/9`, `CLEANUP_JUNC_EXISTS=False`, `STRAY_ENGINE=0`); Independent Challenger R1 -> R2 -> R3 concluded `VERDICT: PASS`.
-  - Ready on `codex/galaxy-stability` awaiting Ken's review before closing `FOE-1` -> `Done` and merging to `main`.
+  - Ready on `codex/galaxy-stability` review open before closing `FOE-1` -> `Done` and merging to `main`.

@@ -148,7 +148,7 @@ class InPlay(unittest.TestCase):
             self.assertEqual(self.fights()[-1][1][-1], said)
 
     def test_an_older_memory_that_bears_on_the_fight_is_set_before_them(self):
-        # The owner's SPEC-912 for the companion (compiler.py, stage 2b): a life call's memory is searched from its own
+        # SPEC-912 for the companion (compiler.py, stage 2b): a life call's memory is searched from its own
         # situation, not only the last few lines.
         record = self.controller._memory()
         record.append('fell', 'Dessa went down in the fight on Taris and Kaela ran on without her.', how='saw')
@@ -193,7 +193,7 @@ class InPlay(unittest.TestCase):
         self.assertEqual(self.profile.snapshot()['alignment']['value'], 78)     # judged, and their stand not moved by it
 
     def test_within_the_hour_a_fight_that_changed_little_is_judged_and_kept_to_themselves(self):
-        # The owner's rule: they do not start talking more than once an hour, unless something has just happened
+        # The rule: they do not start talking more than once an hour, unless something has just happened
         # that changed their view of the player substantially.
         Fighter.view = dict(AFTER, matters=2)
         self.run_for()

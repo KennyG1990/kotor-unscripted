@@ -69,7 +69,7 @@ KINDS = ('keep', 'follow', 'wait', 'approach', 'attack', 'interact', 'use_skill'
          'stealth', 'upgrade', 'shop', 'level_up', 'hand_back', 'duel', 'gift', 'pazaak')
 ITEM_ID = re.compile(r'[A-Za-z0-9_]{1,32}')   # an item's id as WHAT YOU CARRY gives it: what hand_back carries in "skill"
 PREP_SKILL = re.compile(r"[A-Za-z0-9 _'-]{1,48}")  # carried prep item id/name or known Force power name/id
-# Several actions in one reply (the owner's ruling, 2026-11-12): up to three, carried out in order, and only
+# Several actions in one reply (decided 2026-11-12): up to three, carried out in order, and only
 # these. An attack is always a single action, so that nothing violent is queued unattended.
 SAFE_KINDS = ('follow', 'wait', 'approach', 'interact', 'use_skill', 'use_item', 'use_power', 'stealth', 'upgrade', 'shop', 'hand_back')
 # Idea 3 of the approved list (2026-11-16): gifts that land.
@@ -155,7 +155,7 @@ def _how_lost(error):
 ACTION_SKILLS = ('computeruse', 'demolitions', 'repair', 'security')
 # A fault on the provider's side, not ours: how many times one call is sent again because of it, and the
 # words its error carries when Player2 has routed the request somewhere that refuses it (seen by the
-# owner's AiLive mod, which retries six times).
+# AiLive mod, which retries six times).
 UPSTREAM_TRIES = 6
 UPSTREAM_MARKS = ('user input rejected', 'Extra inputs are not permitted')
 
@@ -986,7 +986,7 @@ class Player2Client:
                 if ((upstream or error.code in (400,422)) and refusals < retry_limit) or (schema_downgrade and refusals == 0):
                     # Two different things answer 400. A model that refuses a schema or a temperature: asked again
                     # without them (the plain-words note still says what is wanted). And a fault on the provider's
-                    # side that comes and goes at random, which the owner's AiLive mod measured on a third to two
+                    # side that comes and goes at random, which the AiLive mod measured on a third to two
                     # thirds of calls on a bad day: the same request simply goes through on another try.
                     refusals+=1
                     if error.code in (400,422) and extras and not upstream:

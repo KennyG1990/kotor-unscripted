@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, combat, raids, crafting, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/{flashpoint.py,mmo_krayt.py,mmo_raids.py,mmo_transit.py,world_director/{catalog.py,world_events.py,combat_loop.py},crafting/{catalog.py,rules_forging.py,mgr_synthesis.py,mgr_repair.py}}; kotor-coop/engine/src/libs/game/{coopfree.cpp,object/creature.cpp,effect/{frightened.h,poison.cpp}}; docs/research/2026-12-10-sw5e-survey.md; docs/research/2026-12-10-krayt-raid-references.md; SW5e (sw5e.com) enhanced-item properties and resistances, numbers only; Ken's ruling, 2026-12-11
+source_ref: kotor-coop/kotor_player2/{flashpoint.py,mmo_krayt.py,mmo_raids.py,mmo_transit.py,world_director/{catalog.py,world_events.py,combat_loop.py},crafting/{catalog.py,rules_forging.py,mgr_synthesis.py,mgr_repair.py}}; kotor-coop/engine/src/libs/game/{coopfree.cpp,object/creature.cpp,effect/{frightened.h,poison.cpp}}; docs/research/2026-12-10-sw5e-survey.md; docs/research/2026-12-10-krayt-raid-references.md; SW5e (sw5e.com) enhanced-item properties and resistances, numbers only
 commits: -
 validation: Pending
 ---
@@ -57,9 +57,9 @@ Gaps this spec fills:
 5. **No boss has a gear check, and no boss tier names the gear it expects.** Leviathan and the Enclave flashpoint are not even level-gated.
 6. **Starter and vendor gear are not kept out of the checks.**
 
-## Decisions (Ken, 2026-12-11)
+## Decisions (2026-12-11)
 
-All five recommended options were accepted.
+All five recommended options are taken.
 
 1. **A failed check kills.** The check's attack kills an unprotected player outright. It is always telegraphed about 3 s ahead (a world cue, then a marking). Protected players take a small hit or none.
 2. **Only crafted gear passes.** Only properties forged from an essence, catalyst or core count. Retail, vendor and dropped items never pass a check, even with the same property. Starter kits can never pass.
@@ -69,7 +69,7 @@ All five recommended options were accepted.
    - the forge's item description names what a ward answers.
 4. **Each tier's wards drop from the tier below.** Their essences, catalysts or cores drop from the bosses one tier down, so players climb by crafting.
 5. **The Player2 companion follows the same rules.** Without the ward it dies to the check like anyone. Its feelings show only in talk, and it never refuses to fight or steers combat.
-6. **Two crafted immunities at most per character.** Ken's separate ruling; see Design & Contracts.
+6. **Two crafted immunities at most per character.** A separate decision; see Design & Contracts.
 
 ## Design & Contracts
 
@@ -107,11 +107,11 @@ Each check is one boss ability with a telegraph. It reads one gear stat per play
 - **Measured 2026-12-11** (`tools/gearcheck_resolve_measure.py`, hidden game): level-50 starter saves differ by class
   by 16 to 18 points on each save. Will runs from 17 (Soldier) to 35 (Consular); Fortitude from 16 (Scoundrel) to 32
   (Weapon Master). A forged item adds at most +4, and two forged items stack. No single threshold on the total is
-  above every starter save and within reach of every class, so the threshold rule waits for Ken's pick on #270:
+  above every starter save and within reach of every class, so the threshold rule is open on #270:
   read the crafted save bonus instead of the total, or set a threshold on the total.
 - **Each boss names its checks** in one table, so the ladder is data, not code.
 
-### Two crafted immunities at most (Ken's ruling, 2026-12-11)
+### Two crafted immunities at most (decided 2026-12-11)
 
 A character may carry at most two crafted immunities.
 
@@ -153,7 +153,7 @@ New essences in `crafting/catalog.py`, on the same forge path as Mind Ward:
   - The Thermal Weave waits until a boss checks cold, so no ward drops that no fight needs.
 - **Void-Warded Weave:** Force resistance 22. Armour and robes, from tier III materials.
   - Proposed as robes only. Every robe needs Jedi Defense (`baseitems.2da` reqfeat0 = 55 in both games), so a
-    robes-only weave would leave every non-Jedi without an answer to a Void check; it fits armour too (for Ken to
+    robes-only weave would leave every non-Jedi without an answer to a Void check; it fits armour too (to be
     confirm on #270).
   - Built 2026-12-11 as `void_weave`. Force resistance does not stack (the engine counts the best), so the weave's
     22 takes the place of a robe's own 18 rather than being refused, and it needs no extra property slot.

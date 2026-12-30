@@ -7,7 +7,7 @@ status: Done
 labels: ops, diagnostics, qa, dedicated-server
 source_ref: kotor-coop/kotor_player2/sandbox_cluster.py, kotor-coop/tools/{vps/dev_harness.py,vps/backup_remote_host.ps1,vps/setup_hetzner_ubuntu.sh,vps/kotor-unscripted-mmo.service.template,mmo_two_client_anim_sync_check.py}
 commits: kotor-coop Wave 21
-validation: VERIFIED locally (50 pytest passed incl. backup_remote_host.ps1 -DryRun + dev_harness non-loopback rejection; live 2-client mux + dev_harness + errors.jsonl + PNG verified, ORPHAN_ENGINE_COUNT=0). Remote Hetzner deploy awaits user execution.
+validation: VERIFIED locally (50 pytest passed incl. backup_remote_host.ps1 -DryRun + dev_harness non-loopback rejection; live 2-client mux + dev_harness + errors.jsonl + PNG verified, ORPHAN_ENGINE_COUNT=0). Remote Hetzner deploy still to be run.
 ---
 
 # [VPS-3] Remote Dev Diagnostic Harness, Persistent Error Stream, Backup Utility, and 2-Client Sync Check

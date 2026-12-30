@@ -1,4 +1,4 @@
-"""What goes into each Player2 call, traced (compiler.py, stage 1 of the owner's SPEC-912 for the companion)."""
+"""What goes into each Player2 call, traced (compiler.py, stage 1 of SPEC-912 for the companion)."""
 import io
 import json
 from pathlib import Path

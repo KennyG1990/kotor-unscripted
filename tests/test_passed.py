@@ -1,5 +1,5 @@
-"""What has passed between the companion and their partner, as the game recorded it, set against a claim (Ken,
-2026-11-22). Seen 2026-11-18: told "I gave you 500 credits" with no gift ever made, they believed it and said thanks."""
+"""What has passed between the companion and their partner, as the game recorded it, set against a claim
+(2026-11-22). Seen 2026-11-18: told "I gave you 500 credits" with no gift ever made, they believed it and said thanks."""
 from pathlib import Path
 import sys
 import tempfile

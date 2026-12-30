@@ -1,10 +1,10 @@
 """Force-Bond tiers between the player and a Force-using Player2 companion (BOND-1 Phase 1: Tiers 1-3).
 
-Phase 1 (cleared by Ken in #182 ruling #8) covers Tiers 1-3 — location sense,
+Phase 1 (cleared in #182 decision #8) covers Tiers 1-3 — location sense,
 distant voice across the bond distance, and emotion/condition/drift sense —
 plus willing vs. forced formation, play-time growth with low-loyalty and
 distance pauses, and check-in / break-save weakening. Combat-boon tiers
-(5, 7, 8, 10) wait on Ken settling North Star companion principle 2.
+(5, 7, 8, 10) wait on North Star companion principle 2 being settled.
 """
 import math
 import random

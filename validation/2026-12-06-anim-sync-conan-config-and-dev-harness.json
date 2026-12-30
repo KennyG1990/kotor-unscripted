@@ -57,7 +57,7 @@
     }
   },
   "remote_boundary_notes": [
-    "External Hetzner `ubuntu-4gb-nbg1-2` deploy, backup of existing Discord bot files, and over-internet WAN `dev_harness.py` / `wan_client_probe.py` checks await user execution because this sandbox blocks outbound HTTPS TLS and lacks Hetzner SSH authorization.",
+    "External Hetzner `ubuntu-4gb-nbg1-2` deploy, backup of existing Discord bot files, and over-internet WAN `dev_harness.py` / `wan_client_probe.py` checks are still to be run because this sandbox blocks outbound HTTPS TLS and lacks Hetzner SSH authorization.",
     "No third-party external game binaries were read or modified."
   ]
 }

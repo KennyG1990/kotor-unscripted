@@ -1,6 +1,6 @@
 """Multi-game profile definitions for the unified KotOR: Unscripted Setup & Launcher.
 
-Ken's ruling (2026-11-25): build one unified setup + pre-launch verifier + daily launcher for Knights of the Old
+Decided 2026-11-25: one unified setup + pre-launch verifier + daily launcher for Knights of the Old
 Republic ('k1', active today) structured around game profiles so Knights of the Old Republic II: The Sith Lords ('k2')
 slots into the exact same launcher later without rewriting setup or verification.
 """

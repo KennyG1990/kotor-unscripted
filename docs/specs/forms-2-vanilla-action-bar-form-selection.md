@@ -14,7 +14,7 @@ validation: validation/2026-12-10-forms2-action-bar-form-selection.json
 
 ## Problem
 
-Ken wants lightsaber and Force forms picked the normal way, not with F2/F3. Until Wave 3 (`fcf6dfb`, HOTBAR-1) the forms a character knew were listed in the action-bar slot that holds personal Force powers (`ActionBar::update`, slot 0), and the active form carried a `*` badge (`actionbar.cpp:201`, from MMO-BUG-5). This was upstream kotor-coop's behaviour, and FORMS-1 (`65d63fe`) kept it. HOTBAR-1 deleted that loop and moved form selection to F2/F3 hotkeys with a `[F2/F3] <form>` label drawn above the action bar.
+Goal: lightsaber and Force forms are picked the normal way, not with F2/F3. Until Wave 3 (`fcf6dfb`, HOTBAR-1) the forms a character knew were listed in the action-bar slot that holds personal Force powers (`ActionBar::update`, slot 0), and the active form carried a `*` badge (`actionbar.cpp:201`, from MMO-BUG-5). This was upstream kotor-coop's behaviour, and FORMS-1 (`65d63fe`) kept it. HOTBAR-1 deleted that loop and moved form selection to F2/F3 hotkeys with a `[F2/F3] <form>` label drawn above the action bar.
 
 ## Scope & Target Functions
 

@@ -151,7 +151,7 @@ class InPlay(unittest.TestCase):
         self.assertEqual(len(Talker.asked), 1)
 
     def test_no_more_than_once_an_hour(self):
-        # The owner's rule: they do not start talking more than once an hour.
+        # The rule: they do not start talking more than once an hour.
         self.assertEqual(UNPROMPTED_SECONDS, 3600)
         self.here()
         self.arrive()

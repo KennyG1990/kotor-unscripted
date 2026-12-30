@@ -172,7 +172,7 @@ class WhatTheyCarry(unittest.TestCase):
 
 
 class HandingItBack(unittest.TestCase):
-    """The owner, 2026-11-15: asked for a thing back, they hand it over at once; the item itself moves, with
+    """2026-11-15: asked for a thing back, they hand it over at once; the item itself moves, with
     whatever was done to it (the engine fork's cooptakeback)."""
     def test_a_reply_may_hand_a_thing_back_by_its_id(self):
         from kotor_player2.player2 import soften_decision as sanitize_decision, validate_decision

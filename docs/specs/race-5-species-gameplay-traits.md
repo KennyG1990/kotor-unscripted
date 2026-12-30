@@ -12,7 +12,7 @@ validation: Phase 1 host option + Phase 2 C++ speciesTraits, 4 ownSpells rows (3
 
 # [RACE-5] Gameplay Traits for the 23 Playable Species (SW5e Species Traits, Host Option)
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -62,9 +62,9 @@ Conversions are COMBAT-2's: advantage and disadvantage are SW5e's two-dice rule;
 
 Dropped, with reason: darkvision, climb, swim, amphibious, breath, terrain (KotOR has no such rules); languages, tools, Lore, Insight, Piloting, Survival, Performance (no KotOR skill); Echani Art and other information-only traits; Powerful Build (no encumbrance); Rakata Cannibalize; Miraluka Force-Sensitive and Force Sight (the Force comes through play: North Star; `jedi.py`); conditional senses KotOR cannot tell apart (hearing or smell only).
 
-Co-op: the host decides every proc and holds the pools; guests see results through existing replication. Companions: traits are game rules and apply to any creature with a species, including a companion that has one (most companions are human, Ken 2026-12-10). The engine's own combat AI decides whether a companion uses an activated row, as it does for COMBAT-1 rows; `kotor_player2/` never steers it.
+Co-op: the host decides every proc and holds the pools; guests see results through existing replication. Companions: traits are game rules and apply to any creature with a species, including a companion that has one (most companions are human, 2026-12-10). The engine's own combat AI decides whether a companion uses an activated row, as it does for COMBAT-1 rows; `kotor_player2/` never steers it.
 
-## Open Decisions (Ken)
+## Open Decisions
 
 1. Ability score increases (SW5e +2/+1 per species): apply at character creation, or leave out.
 2. Drawbacks: Rakata Force-Insensitive and Tusken Tech-Impaired (survey question 2), and Bith Sonic Sensitivity.

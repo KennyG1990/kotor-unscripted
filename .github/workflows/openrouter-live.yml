@@ -1,6 +1,6 @@
 # The companion's no-game live checks, run in GitHub's cloud through OpenRouter with the repository secret
 # OPENROUTER_API_KEY. No game is needed for these: the companion program and the model only. The hidden-game checks
-# (stress, explorer, two companions) need the game and stay on the owner's PC.
+# (stress, explorer, two companions) need the game and stay on a local PC.
 #
 # Started by pushing a tag openrouter-check-* (tools/github_check.py does it, waits and fetches the results), or by
 # hand from the Actions page once this file is on the default branch. One job per model, side by side. The key is

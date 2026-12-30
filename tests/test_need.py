@@ -1,5 +1,4 @@
-"""Need and time, the fourth and fifth of the forces that move people (the owner, 2026-11-14: "desperation is not even
-a value that we roll"). Both are read from the game and never guessed: how hurt they are, how hurt their partner is,
+"""Need and time, the fourth and fifth of the forces that move people (2026-11-14). Both are read from the game and never guessed: how hurt they are, how hurt their partner is,
 whether a fight is on. Someone badly hurt gives way more easily; someone hurried takes worse terms and remembers it."""
 from pathlib import Path
 import sys

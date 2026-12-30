@@ -1,4 +1,4 @@
-"""What goes into each Player2 call, and why (the owner's AiLive SPEC-912, translated for one companion).
+"""What goes into each Player2 call, and why (AiLive SPEC-912, translated for one companion).
 
 Stage 1 (2026-11-23): every call is traced, nothing changes. A call's messages are cut into their sections by the
 headings the prompts already use ("WHO YOU ARE", "OBSERVED NOW (...)", "WHAT JUST HAPPENED"), and each section's size is

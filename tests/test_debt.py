@@ -1,5 +1,5 @@
-"""What moves people, the first two forces (the owner, 2026-11-14: "desperation is not even a value that we roll...
-there needs to be more factors involved here that change the landscape of a conversation").
+"""What moves people, the first two forces (2026-11-14). More than the rolled values has to shape how a
+conversation goes.
 
 Debt: what each has done for the other is kept with its cause, and people repay what was done for them. The size
 of an ask: a trifle and a sacrifice are not the same thing to be asked, and a yes makes the next yes easier for a

@@ -1,6 +1,5 @@
-"""Two companions in one game (the owner, 2026-11-16: "an ability to have two companions ... each companion gets its
-own generation, faithful to the original system ... see if we can get them to fight each other, to learn from each
-other"). Each is a whole companion of its own (its own sheet, record and controller); this is only what they share:
+"""Two companions in one game (2026-11-16): each has its own generation, faithful to the original system, and they can
+fight each other and learn from each other. Each is a whole companion of its own (its own sheet, record and controller); this is only what they share:
 
   who answers   a line of the player's that names one of them is theirs to answer; one that names neither goes to
                 the one the player last spoke to (the first, to begin with). The other hears it.

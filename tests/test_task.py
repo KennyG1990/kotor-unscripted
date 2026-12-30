@@ -1,4 +1,4 @@
-"""A job they have taken on (the owner's ruling, 2026-11-12: lists first, tasks after). A goal in their own words
+"""A job they have taken on (decided 2026-11-12: lists first, tasks after). A goal in their own words
 and what they have done toward it, kept by code in their profile and shown in the panel. It is carried forward a
 set of steps at a time: after each set they are told what came of it and set the next. It ends when they say it
 is done, when a step fails, when their partner has them stop or gives a new order, when the area changes, and in

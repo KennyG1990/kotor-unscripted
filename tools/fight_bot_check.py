@@ -279,8 +279,8 @@ def main():
                   told is not None and len([r for r in reports if 'a fight began' in r]) == 1 and controller.step is None,
                   dict(list_began_after=began, first_step=listed, fight=row, told_after=told, told=[r[:220] for r in reports][-2:],
                        turns=len(profile.snapshot()['history']) - turns))
-        # Stuck, and set down beside their partner (the owner, 2026-11-14: "stuck inside a door and she never is able
-        # to get out of it"). They are told to stay; their partner walks off; the rescue itself is then asked for.
+        # Stuck, and set down beside their partner (seen in play 2026-11-14: stuck inside a door, never getting out).
+        # They are told to stay; their partner walks off; the rescue itself is then asked for.
         def gap():
             leader, me = (context().get('leader') or {}).get('pos'), own().get('pos')
             return math.dist(leader[:2], me[:2]) if leader and me else None

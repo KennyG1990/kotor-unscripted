@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: enhancement, world, raid, combat, multiplayer, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/{mmo_krayt.py,mmo_director.py,mmo_events.py,mmo_raids.py,mmo_crafting.py,mmo_economy.py,flashpoint.py,sandbox_cluster.py,sandbox_server.py,factions.py}; kotor-coop/engine/src/libs/game/coopfree.cpp; kotor-coop/docs/research/2026-12-10-krayt-raid-references.md; SW5e (sw5e.com), Monster Manual: Krayt Dragon, Adult, Greater and Juvenile (mechanics and numbers, no text copied); Ken's requests, 2026-12-10
+source_ref: kotor-coop/kotor_player2/{mmo_krayt.py,mmo_director.py,mmo_events.py,mmo_raids.py,mmo_crafting.py,mmo_economy.py,flashpoint.py,sandbox_cluster.py,sandbox_server.py,factions.py}; kotor-coop/engine/src/libs/game/coopfree.cpp; kotor-coop/docs/research/2026-12-10-krayt-raid-references.md; SW5e (sw5e.com), Monster Manual: Krayt Dragon, Adult, Greater and Juvenile (mechanics and numbers, no text copied)
 commits: db301e8 (#209), 498e787 (engine commands), c89bf21 (hunt machinery and loot)
 validation: Partial (Phase 1 engine work and hunt machinery, 2026-12-10; live hunt pending)
 ---
@@ -14,12 +14,12 @@ validation: Partial (Phase 1 engine work and hunt machinery, 2026-12-10; live hu
 
 ## Problem
 
-Ken (2026-12-10) wants a recurring krayt dragon fight that is a serious server event, far stronger than Darth Malak. His requirements:
+Planned (2026-12-10): a recurring krayt dragon fight that is a serious server event, far stronger than Darth Malak. Requirements:
 
 - **Players fight it.** In KotOR's own story the krayt is killed with a trap and explosives, and never fought. Here the group beats it in a straight fight.
-- **Phases**, the way the project's other raids follow World of Warcraft's multi-phase fights. Whether it should be a stat check or a mechanics fight is put to Ken as proposals below.
+- **Phases**, the way the project's other raids follow World of Warcraft's multi-phase fights. Whether it should be a stat check or a mechanics fight is covered by the proposals below.
 - **Built for level-50 groups.** SW5e's numbers may be used, but they are not required. The boss must scale for a multi-person raid at level 50. A mid-game version is offered as an option.
-- **Design every part:** the boss's stats, phases, attacks and effects, who it is for, and loot that is worth having at that level ("you're not dropping things for people to make shitty gear").
+- **Design every part:** the boss's stats, phases, attacks and effects, who it is for, and loot that is worth having at that level, never filler gear.
 
 Today's krayt is an ordinary world boss:
 
@@ -91,15 +91,15 @@ Runs: `local/player2-engine-runs/*-krayt-probe` (four runs; frames looked at).
   - a live hidden-game hunt with Player2 test clients, start to kill and the escape, which also measures real damage to set the shares;
   - the world cues (below): Tatooine's tremors and NPC talk about the coming hunt.
 
-## Proposals for Ken
+## Proposals
 
-**Ken's ruling (2026-12-10): he took the recommended answers, 1a plus 1b, with fight B.** The options are kept below for the record.
+**Decided 2026-12-10: the recommended answers, 1a plus 1b, with fight B.** The options are kept below for the record.
 
 ### 1. Who is it for?
 
 | | Option | What it means | Verdict |
 |---|---|---|---|
-| a | **Level-50 raid** | Fixed level 50. Built for 8 players, tuned for 4-12, open to anyone in the Dune Sea up to 32. Loot is endgame materials, and players under 45 get no gear materials. | **Recommended**: Ken's stated intent |
+| a | **Level-50 raid** | Fixed level 50. Built for 8 players, tuned for 4-12, open to anyone in the Dune Sea up to 32. Loot is endgame materials, and players under 45 get no gear materials. | **Recommended**: matches the goal |
 | b | a, plus a **mid-game Adult Krayt** | A separate, smaller world boss in the Dune Sea between hunts: level 25, a single phase, SW5e's Adult Krayt numbers used as they are (they fit KotOR at levels 20-25), and mid-tier loot. It teaches the big fight's moves. | **Recommended add-on** |
 | c | One krayt that scales to any level | It matches whoever shows up. | Not recommended: a mixed group breaks it. Scaled to the top player, the low players are one-shot; scaled to the average, the top players faceroll it |
 
@@ -113,7 +113,7 @@ Runs: `local/player2-engine-runs/*-krayt-probe` (four runs; frames looked at).
 
 ## Design & Contracts
 
-Ken's picks (2026-12-10): 1a with 1b, and fight 2B.
+Picks (2026-12-10): 1a with 1b, and fight 2B.
 
 ### Who comes, and how strong
 
@@ -180,7 +180,7 @@ Between dives, P1's kit continues.
 
 **Wipes.** A wipe does not reset the hunt. Players respawn and run back, and the krayt keeps its damage until the window ends. If no engaged player is within 60 m for 60 s, it dives back to its anchor and only the current layer refills.
 
-**Optional extras from the references** (`docs/research/2026-12-10-krayt-raid-references.md`, section 7). Ken may add any of them to B:
+**Optional extras from the references** (`docs/research/2026-12-10-krayt-raid-references.md`, section 7). Any of them may be added to B:
 
 - **Swallow Whole** (SWGoH): it swallows a non-tank player and gains Defiance stacks. Stuns, fears and Force powers from the group strip the stacks. Clearing them spits the player out; if its next Saliva lands first, the swallowed player is downed. This makes crowd control a raid tool against a boss that otherwise shrugs it off.
 - **Melee leash** (Ouro): if nobody is in melee for 6 s, it dives early or spits at the back line, so nobody can kite it from range.
@@ -231,7 +231,7 @@ Personal loot: each eligible participant gets their own, with no rolls and nothi
   - The krayt surfaces at the boss anchor when the window opens and a player is in the Dune Sea.
   - The window lasts `krayt_hunt_window_sec` (1,800 s). Only one hunt runs at a time.
   - If nobody enters the Dune Sea before the window closes, the hunt is skipped. RCON `krayt start|status|stop` is for server admins only.
-- **World cues, not commands (Ken, 2026-12-10):** players learn about the hunt from the world, never from a chat command.
+- **World cues, not commands (2026-12-10):** players learn about the hunt from the world, never from a chat command.
   The cues: tremors across Tatooine as the window nears, NPCs in Anchorhead and the Sand People camps talking about the krayt stirring,
   the krayt's roar as it erupts, and the boss health bar when a player is near it. A first-draft `!krayt` status command was removed.
 - **Hide layers:**

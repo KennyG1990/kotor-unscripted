@@ -1,4 +1,4 @@
-"""The mod's own settings, shared by every companion, apart from each companion's own (the owner, 2026-11-16)."""
+"""The mod's own settings, shared by every companion, apart from each companion's own (2026-11-16)."""
 import base64
 from datetime import date
 import json

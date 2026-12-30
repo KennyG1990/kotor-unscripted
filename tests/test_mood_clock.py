@@ -1,4 +1,4 @@
-"""Two more of the owner's rulings on mood (2026-11-12). A hurt also fades by the clock, minutes with them in the
+"""Two more rules on mood (2026-11-12). A hurt also fades by the clock, minutes with them in the
 game, whichever comes first; and a good mood lingers half as long as a hurt of the same depth would, is ended by
 any new hurt, and earns the player nothing by itself. Both are scaled by temperament as the exchanges are. How
 they play out with the controller is in test_mood."""
@@ -69,7 +69,7 @@ class ByTheClock(unittest.TestCase):
 class AGoodMood(unittest.TestCase):
     def test_it_stays_half_as_long_as_a_hurt_would(self):
         table = {name: [glad_lasts(depth, nature(name)) for depth in (1, 2, 3)] for name in TEMPERAMENTS}
-        # The owner's ruling (2026-11-12): holding a grudge does not lengthen a good mood, and letting go does not
+        # Decided 2026-11-12: holding a grudge does not lengthen a good mood, and letting go does not
         # shorten it. Only how easily they are moved counts, so each row of three is alike.
         self.assertEqual(table, dict(
             stoic=[0, 1, 2], steady=[0, 1, 2], proud=[0, 1, 2],

@@ -151,9 +151,9 @@ def _journey_turn(self,happened,branch,played,now,*,point=None):
         found,body=timeline.at(lineage,played),timeline.body_at(lineage,played)
     again=False
     if (not found or not found[0].get('sheet')) and happened=='load':   # nothing kept from then, or kept as nobody yet
-        # The game stands before they existed on this journey. The owner's ruling, 2026-11-14: the same person
-        # comes back ("the player expects Dessa to walk in, she is now tied to the save file"): they are as
-        # they were when they first existed, and meet their partner again.
+        # The game stands before they existed on this journey. Decided 2026-11-14: the same person comes back, since
+        # they are now tied to the save file and the player expects them to walk in. They are as they were when they
+        # first existed, and meet their partner again.
         whole=record.journey_branches()
         first=timeline.first_person(whole)
         if first:

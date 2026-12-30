@@ -3,7 +3,7 @@ were just told: yes, unsure, or no. "No" is for something that goes against what
 and they say what. Code does the rest: a statement they did not believe costs trust by a fixed step, once, with
 what it went against kept as the cause and written into their record so it can be brought up again.
 
-The owner's rules for lies: the first one caught costs 6 trust, the second 8, each one after that 10. Owning up
+The rules for lies: the first one caught costs 6 trust, the second 8, each one after that 10. Owning up
 to a lie they had already caught gives back 3, once for each lie. Below trust 20 they start no conversations
 (test_speak_first), keep what they tell only to the trusted to themselves, and may refuse favours that cost them."""
 import copy
@@ -404,7 +404,7 @@ class HeldAgainstWhatTheyKnow(unittest.TestCase):
         self.assertIsNone(settled(None, claim, None, recalled))
 
     def test_with_nothing_recalled_the_verdict_begun_beside_the_reading_stands(self):
-        # Asked with the very same things, so the reply does not ask a second time (Ken, 2026-11-22: claim lines slow).
+        # Asked with the very same things, so the reply does not ask a second time (2026-11-22: claim lines slow).
         from concurrent.futures import Future
         import threading
         settled = Controller._held_settled

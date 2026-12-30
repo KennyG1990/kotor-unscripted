@@ -12,7 +12,7 @@ validation: Phase 1 (pure-Python gadget chassis verified in K1+K2 chitin.key g_i
 
 # [GEAR-1] Tech Gadget Framework for Non-Force Classes
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -61,7 +61,7 @@ Dropped as already covered:
   - **Overload** (level 1, hostile, target menu, centred on self): a 4.5 m radius with a Reflex save. It deals 2d6 ion damage, +1d6 per level above 1, and pushes 3 m on a failed save. A successful save halves the damage, and Evasion applies (`k2feats::reflexAdjustedDamage`). It reuses Force Repulse's (row 306) push.
   - **Kolto Dispenser** (level 2, slot 1, concentration): a 1.5 m healing zone shown with `addCombatFlashRing`. It lasts 30 s and heals 1d6 (+1d6 per level above 2) each 3 s round to each living non-droid ally standing in it. It heals 1 + Int modifier times (minimum 2). The zone is host-held state, not a placeable, because NET-5 never culls placeables. Each caster has one zone.
   - **Target Lock** (level 1, hostile, target menu, concentration): marks one target for up to 30 minutes. SW5e's 1-hour concentration is shortened because Persistent Galaxy sessions have no scene breaks; this is our number. The caster's weapon hits on the target deal +1d6 damage.
-- **Phase 2 candidates** for Ken:
+- **Phase 2 candidates**:
   - **Carbonite** (level 6, concentration): the target is restrained (COND-1: Entangle plus 4 slowed levels). It repeats its Fortitude save each round: three successes end the effect, three failures paralyse it for the rest of the 30 s. COND-1's diminishing returns apply.
   - **Squad Shield** (level 7, COMBAT-2 reaction, concentration): the vanilla energy-shield effect on allies within 3 m.
 - **Cooldowns** stay per row in `cooldownSeconds` (6-12 s), on top of the point cost.

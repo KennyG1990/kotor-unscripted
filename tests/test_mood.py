@@ -217,7 +217,7 @@ class InPlay(unittest.TestCase):
         self.assertNotIn('sore', Moody.sent[-1])
         self.assertIn('You are still glad of what they said a moment ago: "That was unfair of me. I am sorry."', Moody.sent[-1])
 
-    # A good mood lingers too (the owner's ruling, 2026-11-12): half as long, and it earns nothing by itself.
+    # A good mood lingers too (decided 2026-11-12): half as long, and it earns nothing by itself.
 
     def test_a_good_mood_reaches_the_next_line_and_earns_the_player_nothing_by_itself(self):
         data = self.say('You fought well back there.', attempt='tell', landed='warmed', trust='more')

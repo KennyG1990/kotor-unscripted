@@ -12,7 +12,7 @@ validation: "Phase 1 & Phase 2 VERIFIED (validation/2026-12-22-prog2-phase2-veri
 
 # [PROG-2] Destiny and Destiny Points for Player Characters (SW5e Destiny, Earned Through STORY-1 Deeds)
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -46,7 +46,7 @@ STORY-1 records what a Persistent Galaxy character does (deeds, traits, acts, ne
 - **Who:** player characters, each with their own point (friend-seat players included). Companions have no destiny (Open Decision 1).
 - **Host authority:** the server owns the point; the engine only applies a spend the server allowed, and reports it.
 
-## Open Decisions (Ken)
+## Open Decisions
 
 1. Companions: no destiny (SW5e frames it as the heroes'), or the companion may receive one from its own life; and whether companion moments may give the player a point (the survey's idea, decided by code, never by the model).
 2. The 10 FP spend: a second row, or a context rule (self-target while out of combat).

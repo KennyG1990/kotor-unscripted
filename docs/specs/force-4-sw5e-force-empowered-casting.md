@@ -12,7 +12,7 @@ validation: VERIFIED on codex/galaxy-stability (GTest 4343 passed / 13 skipped /
 
 # [FORCE-4] SW5e Force-Empowered Casting for Consulars
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -38,7 +38,7 @@ SW5E-17 verdict: **NEW**, built into the existing cost path:
 
 ## Design & Contracts
 
-**Who (SW5e Consular table).** Jedi Consular: 2 options known at level 2, 3 at 9, 4 at 17. **Flag for Ken:** do Jedi Master / Sith Lord prestige levels count? Options are feat picks in the vanilla level-up screen.
+**Who (SW5e Consular table).** Jedi Consular: 2 options known at level 2, 3 at 9, 4 at 17. **Open question:** do Jedi Master / Sith Lord prestige levels count? Options are feat picks in the vanilla level-up screen.
 
 **Use.** Each known option is a toggle row in the vanilla action bar. While it is armed, the next Force power that qualifies pays the surcharge and gets the option, and the toggle then disarms. One option per cast (SW5e), except Seeking and Refocused, which SW5e lets combine with another. Not enough FP for power plus surcharge: the vanilla "not enough Force points" refusal, and nothing is spent.
 
@@ -57,7 +57,7 @@ SW5E-17 verdict: **NEW**, built into the existing cost path:
 
 **Vanilla powers.** Their effects come from NWScript impact scripts. Range, the instant path and second-target queuing are engine-side and safe. Extended and Heightened depend on tagging the cast's effects and saves, and must be proved on the vanilla powers Stun, Choke, Drain Life, Fear and Affliction before release.
 
-**Companion and co-op.** Host-authoritative. The guest's toggles are commands to the host, like other action-bar uses. The companion's build skips these feats by default, because arming toggles would mean the mod steering its combat. **Flag for Ken.** The friend co-op path gets no new commands beyond the ordinary spell use.
+**Companion and co-op.** Host-authoritative. The guest's toggles are commands to the host, like other action-bar uses. The companion's build skips these feats by default, because arming toggles would mean the mod steering its combat. **Open question.** The friend co-op path gets no new commands beyond the ordinary spell use.
 
 ## Acceptance Criteria
 

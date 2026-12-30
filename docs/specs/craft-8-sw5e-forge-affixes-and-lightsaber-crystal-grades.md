@@ -12,7 +12,7 @@ validation: Phase 1 (pure-Python crystal grades Novice..Ancient, composite AUGME
 
 # [CRAFT-8] SW5e Forge Affixes and Lightsaber Crystal Grades
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -74,7 +74,7 @@ The vanilla bench (`UpgradeBench::assemble`) destroys upgrade items and keeps on
   - **Bright** (fire): on a failed Reflex save, the target takes fire damage 3 s later. The damage equals the wielder's Strength modifier (Dexterity with Weapon Finesse), minimum 1.
   - **Corruption** (dark side): on a failed Will save, the target regains no HP for 3 s, until the start of the wielder's next turn.
 - **Conversions** use the COMBAT-2 units and edge:
-  - Disadvantage is COMBAT-2's two-dice edge. If Ken chooses the flat ±4 there, this rider follows that choice.
+  - Disadvantage is COMBAT-2's two-dice edge. If the flat ±4 is chosen there, this rider follows that choice.
   - "Until the end of its next turn" is 6 s; "until the start of your next turn" is 3 s.
   - Con saves map to Fortitude, Dex saves to Reflex, Wis saves to Will.
   - Necrotic damage becomes dark-side damage.

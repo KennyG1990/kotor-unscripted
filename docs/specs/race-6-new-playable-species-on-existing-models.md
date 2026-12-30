@@ -12,7 +12,7 @@ validation: VERIFIED (Phase 1): ENGINE_SHA256 a52b9888be304df6e5b2ba8573974e7b91
 
 # [RACE-6] New Playable Species on Existing Game Models (Selkath, Ithorian, Jawa, Gamorrean; Droids Researched)
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted. Phase 0 empirical gate results are now complete below to settle Open Decisions 1-3 before Phase 1 implementation.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted. Phase 0 empirical gate results are now complete below to settle Open Decisions 1-3 before Phase 1 implementation.
 
 ## Problem
 
@@ -61,7 +61,7 @@ SW5e lists many species KotOR's world already shows as NPCs: Selkath on Manaan, 
 ## Acceptance Criteria
 
 - Phase 0 produces, per candidate, a concrete binary audit (`chitin.key` / `appearance.2da` / `models.bif`) + live hidden-game OpenGL captures testing weapons (`melee+armor`, `blaster`, `lightsaber`), animations (`listanim` / `playanim`), height lineup, and camera framing (`DONE`).
-- Phase 1 (after Ken rulings): each approved species is pickable in chargen and by `set_species`, renders identically on host and guest, has a portrait, and gets its RACE-5 traits when that option is on.
+- Phase 1 (after the open decisions): each chosen species is pickable in chargen and by `set_species`, renders identically on host and guest, has a portrait, and gets its RACE-5 traits when that option is on.
 
 ## Negative & Edge-Case Checks
 

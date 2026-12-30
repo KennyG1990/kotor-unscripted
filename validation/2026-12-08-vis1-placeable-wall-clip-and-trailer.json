@@ -104,6 +104,6 @@
     "export_zip_mb": 321,
     "export_zip_name": "kotor-unscripted-official-persistent-gal-20261209-003752.zip",
     "youtube_upload_executed": false,
-    "youtube_upload_note": "YouTube Studio reauth stalled at Processing inside embedded Chromium; awaiting user choice across Option A (YouTube Data API v3), Option B (Chrome DevTools MCP --autoConnect), or Option C (dedicated automation Chrome profile)."
+    "youtube_upload_note": "YouTube Studio reauth stalled at Processing inside embedded Chromium; open choice across Option A (YouTube Data API v3), Option B (Chrome DevTools MCP --autoConnect), or Option C (dedicated automation Chrome profile)."
   }
 }

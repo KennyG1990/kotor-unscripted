@@ -1,5 +1,5 @@
-"""Making the companion in the game (the owner's ruling, 2026-11-14: "there's no in game way to choose how the player2
-npc is generated, I want a UI element where I get to pick"). A few questions on the game's own conversation screen
+"""Making the companion in the game (2026-11-14): how the Player2 companion is generated is picked in the game, through
+its own UI. A few questions on the game's own conversation screen
 before they exist; any of them, and all that follow, may be left to chance; then they are written and walk in."""
 import base64
 import json

@@ -1,5 +1,5 @@
 """A limit on Player2 calls shared by every companion in the game, so that two of them cost no more than the player
-allows (the owner, 2026-11-16: two companions, limit model requests for multiple companions).
+allows. With two companions, model requests are limited (2026-11-16).
 
 Calls are of two kinds:
 
@@ -35,8 +35,8 @@ from .player2 import Player2Error
 
 PER_MINUTE = 6           # calls a minute for each companion in play (20 before the day's allowance, 2026-11-16)
 # With two, 6 a minute between them crowded out what the player was waiting on (seen 2026-11-17 on GPT-6 Luna: a talk
-# aboard never began, 16 and 12 calls refused in one run, and a reply waited 30 s for room and was dropped). The owner,
-# 2026-11-17: increase the allowance for two companions. The day's allowance is the same for any number of them.
+# aboard never began, 16 and 12 calls refused in one run, and a reply waited 30 s for room and was dropped). The
+# allowance for two companions was raised on 2026-11-17. The day's allowance is the same for any number of them.
 ACTIVE_SECONDS = 300     # a companion who has asked for a call within this long counts as in play
 DAILY_JOULES = 200       # joules a calendar day for every companion together; KOTOR_PLAYER2_JOULES_PER_DAY overrides it
 CALL_JOULES = 0.5        # what a call is counted as at least: measured over 1,380 calls on 2026-11-16, 0.49 on average

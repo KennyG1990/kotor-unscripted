@@ -14,7 +14,7 @@ validation: Phase A VERIFIED (validation/2026-12-10-chaos-1-phase-a-soak.json: 8
 
 ## Problem
 
-Point-in-time feature tests verify individual systems in short bursts, but multi-player sessions surface ordering races, state-desync drift, Null-RHI memory growth, reconnect edge cases, economy concurrency bugs, and visual HUD/portrait regressions only under sustained multi-client pressure. Because Ken has limited time for manual multi-player testing before advertising, the mod needs a repeatable automated 8-client chaos, concurrency, and visual-regression harness that stresses every active gameplay loop end-to-end.
+Point-in-time feature tests verify individual systems in short bursts, but multi-player sessions surface ordering races, state-desync drift, Null-RHI memory growth, reconnect edge cases, economy concurrency bugs, and visual HUD/portrait regressions only under sustained multi-client pressure. Because manual multi-player testing before advertising does not scale, the mod needs a repeatable automated 8-client chaos, concurrency, and visual-regression harness that stresses every active gameplay loop end-to-end.
 
 ## Scope & Target Functions
 
@@ -25,7 +25,7 @@ Point-in-time feature tests verify individual systems in short bursts, but multi
 
 ## Design & Contracts
 
-- **Owner:** Antigravity (zero overlap with Claude's C++ engine/combat files; purely Python test & harness code consuming the staged `play/fork/engine.exe` binary).
+- **Lane:** Antigravity (zero overlap with Claude's C++ engine/combat files; purely Python test & harness code consuming the staged `play/fork/engine.exe` binary).
 - **Host Isolation Contract:** Every spawned shard and client MUST run with `visible=False`, ephemeral UDP ports (`!= 27015`), `REONE_COOP_LOOPBACK=1`, isolated `ProfileStore`/`SettingsPage` run directories, and guarantee `ORPHAN_ENGINE_COUNT == 0` in `finally` teardown.
 - **Phase A (Baseline Endurance — runs in parallel with Claude, zero mount/form-UI dependencies):**
   - Spin up a multi-zone Null-RHI dedicated cluster (`tar_m02aa`, `tat_m17aa`, `ebo_m12aa`, and `ARENA-1` Combat Holodeck) with up to 8 concurrent clients.

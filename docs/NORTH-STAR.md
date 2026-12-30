@@ -4,10 +4,9 @@
 > should feel and what the mod must and must not be, not how the code is laid out or how far along it is.
 > It is the one long-lived document in this repo: status, plans, handoffs and after-action reviews are entries on
 > [Project #9](https://github.com/users/KennyG1990/projects/9), and each feature is a spec in `docs/specs/`.
-> Changes to this file need Ken's OK, recorded on the board.
 >
 > Written 2026-12-10 from the 2026-11-11 North Star in Notion ("KotOR Player2 Companion — North Star Design"),
-> the README, the specs, and Ken's standing decisions.
+> the README, the specs, and standing design decisions.
 
 ## The north star
 
@@ -17,16 +16,15 @@
 > more, the same galaxy can be shared by a whole server of players. It is still KotOR throughout: its d20 rules,
 > its worlds, its look.
 
-The companion should feel like a real Star Wars NPC, with an entire personality that can be changed
-with enough persuasion, that follows the same rules as the vanilla NPCs, and adds to the game in a way that feels
-dramatic and engaging.
+Target: a companion that feels like a real Star Wars NPC. It has a whole personality that enough persuasion can
+change, follows the same rules as the vanilla NPCs, and adds drama to the game.
 
 ## Pillars, in priority order
 
 1. **The Persistent Galaxy.** A self-hosted persistent world for a server of players — the primary active focus
-   (Ken, 2026-12-13).
-2. **The companion as its own person.** Complete and in maintenance (Ken, 2026-12-13); the original founding intent of
-   the project (Ken, 2026-11-11).
+   (2026-12-13).
+2. **The companion as its own person.** Complete and in maintenance (2026-12-13); the original founding intent of
+   the project (2026-11-11).
 3. **Friends at your side.** Story Co-op (friends take over your party, up to 3) and Free Co-op (everyone brings a
    hero, up to 8).
 4. **One Old Republic.** KotOR I and KotOR II as one game.
@@ -42,7 +40,7 @@ dramatic and engaging.
    equipment limits, the party of three, falling in combat, staying quiet in cutscenes. They get no power the game
    would not give Carth. This vanilla parity rule applies to the single-player companion; Persistent Galaxy hired
    companions are not bound by single-player lore parity and may gain group-scaled combat power (such as Force-Bond
-   Tiers 5–10; Ken, 2026-12-13).
+   Tiers 5–10; 2026-12-13).
 3. **Words have weight.** Anything they say they will do, they do through a real game action, or they don't say it.
    What you say to them is remembered and can move them.
 4. **Changeable, but not cheap.** Beliefs shift through persuasion and through what they watch you do. Change is
@@ -55,10 +53,10 @@ dramatic and engaging.
 ### The journey
 
 - **Choosing them.** Gender, class, name and personality, each optional. "Surprise me" fills all four. The full
-  character is written once, before play, and saved with the campaign. Companions are mostly human (Ken,
-  2026-12-10).
+  character is written once, before play, and saved with the campaign. Companions are mostly human
+  (2026-12-10).
 - **Meeting them.** They present themselves in the Taris hideout after the crash, as another survivor Carth pulled
-  from the wreck (Ken, 2026-11-11). It is a real first conversation, written from their character, so no two
+  from the wreck (2026-11-11). It is a real first conversation, written from their character, so no two
   campaigns open with the same lines.
 - **Travelling together.** They follow, fight, heal and loot like a vanilla companion. They speak up sparingly, hear
   your conversations with others and comment afterwards, and take plain-word orders that they carry out with real
@@ -75,7 +73,7 @@ dramatic and engaging.
   The same want never becomes the same quest every time.
 - **They can become a Jedi through play.** About one in four is secretly Force-sensitive from creation, which even
   they don't know. Talking through close calls and uncanny moments across many conversations uncovers it. Once you
-  walk a Jedi path, a trial awakens them and they take a Jedi class (owner ruling #8, 2026-11-24;
+  walk a Jedi path, a trial awakens them and they take a Jedi class (design decision #8, 2026-11-24;
   `kotor_player2/jedi.py`).
 - **The model reads intent.** There are no hand-written command lists or weighted keyword rules. The model
   understands what you meant, and memory is found by meaning plus exact words.
@@ -92,9 +90,9 @@ dramatic and engaging.
   panel is a developer's tool, never something a player needs.
 - **Cheap to run.** By default the companion stays under 200 Player2 joules a day.
 - **Private sheet.** The hidden parts of the companion's sheet (their secret, personal story, and underlying numbers)
-  stay hidden from the player (Ken, 2026-12-13).
+  stay hidden from the player (2026-12-13).
 - **Mind tricks carry a price.** Mind tricks can work on the companion now, at a heavy trust and reactance cost later
-  (Ken, 2026-12-13).
+  (2026-12-13).
 
 ### What the companion must never do
 
@@ -104,7 +102,7 @@ dramatic and engaging.
 - Speak as a modern person, or mention being an AI, a model, a mod or a game.
 - Break the rating of the game it lives in.
 - Block the story: refuse to board the ship or hold an area exit.
-- Leave the party on their own (ruling, 2026-11-12). Only the player can part ways with them, in a safe port or
+- Leave the party on their own (decided 2026-11-12). Only the player can part ways with them, in a safe port or
   aboard the Ebon Hawk and out of combat (`kotor_player2/retire.py`).
 
 ## 2. The Persistent Galaxy
@@ -137,12 +135,12 @@ dramatic and engaging.
 
 ## What it is not
 
-These are Ken's decisions. Reopen one only by asking him on the board.
+These are settled. Reopen one only through the board.
 
 - Not a remaster and not a theme-park MMO.
 - No swoop mounts (retired by MOUNT-2, 2026-12-10).
 - No Trakata or Aqinos lightsaber forms (FORMS-4).
-- No 6-DoF space flight or starfighter dogfighting (Ken, 2026-12-13).
+- No 6-DoF space flight or starfighter dogfighting (2026-12-13).
 - No game files shipped or downloaded. It needs the player's own copy and never touches their original install or
   saves.
 - Free and open source.
@@ -175,5 +173,5 @@ Each of these is a scene we can run and watch.
 
 ## Open calls
 
-None currently open (Ken settled both companion calls on 2026-12-13: hidden sheet stays private; mind tricks work at a
+None currently open (both companion calls were settled on 2026-12-13: hidden sheet stays private; mind tricks work at a
 heavy trust and reactance cost later).

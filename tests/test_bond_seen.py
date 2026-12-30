@@ -1,4 +1,4 @@
-"""What the panel shows of trust and regard (the owner's ruling, 2026-11-12): words and the last thing that moved
+"""What the panel shows of trust and regard (decided 2026-11-12): words and the last thing that moved
 it. The numbers are behind a switch that is off."""
 from pathlib import Path
 import re

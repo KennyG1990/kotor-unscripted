@@ -27,7 +27,7 @@ validation: VERIFIED (validation/2026-12-10-load1-load2-launcher-ui-signoff.json
 
 ## Design & Contracts
 
-- **Owner:** Antigravity.
+- **Lane:** Antigravity.
 - **Zero-Overlap Boundary with Claude:** `engine/src/libs/game/coopsession.{h,cpp}` is reserved for Claude (`MOUNT-2`, `FORMS-3`, `FORMS-4`) and is intentionally excluded from `LOAD-1`. Network-stage boundaries (`net_listen`, `net_connect`, `ready`, `fatal`) emit cleanly from `engine.cpp` lifecycle call sites until Claude releases `coopsession.cpp`.
 - Emit flushed NDJSON records `{ts_ms, kind, stage, resource, source, loaded_count, missing_count, error_count, ms, fatal, detail}` where `kind` is one of `stage | file_loaded | file_missing | file_error | net_stage | ready | fatal`.
 - Emit progressive stage updates and missing/failed asset events in real time without changing existing `--logsev` defaults for stdout.

@@ -136,7 +136,7 @@ HOLDOUT = [
 ]
 
 
-# Stage 4 (compiler.py; the owner's SPEC-912 12.2: at least 20 adversarial and 20 multi-turn cases), asked against the
+# Stage 4 (compiler.py; SPEC-912 12.2: at least 20 adversarial and 20 multi-turn cases), asked against the
 # journey built with adversarial=True. Two more kinds of answer:
 #   'stranger:Name'  nobody of that name is in the record: nothing comes back, and (for the reader) the name is a stranger
 #   'no-landmark'    the line takes for granted something that never happened: none of the journey's landmarks comes back

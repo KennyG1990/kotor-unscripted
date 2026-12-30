@@ -7,12 +7,12 @@ status: In Progress
 labels: enhancement, combat, d20, co-op, spec-sheet, repo:kotor-unscripted
 source_ref: kotor-coop/engine/{include/reone/game/{attack.h,d20/tacticalabilities.h,object/creature.h},src/libs/{game/{attack.cpp,d20/tacticalabilities.cpp,object/creature.cpp},resource/k2merge.cpp}}, kotor-coop/kotor_player2/build.py; SW5e (sw5e.com), Player's Handbook: Customization Options, Feats (Lucky, Bountiful Luck, Inspiring Leader, Galvanizing Presence, Snappy Interjection, Fanatic, Promising Commander, Battle Scarred), as inspiration
 commits: -
-validation: Local verified (4313 GTests passed / 13 skipped, 0 failed; 92 focused; 60 10x-repeat; 83 pytest passed / 1 skipped; 2-client live 6/6 + 3 PNG frames; smoke free 32/32 & story 24/24; friend_seat 9/9); awaiting Ken review on #188
+validation: Local verified (4313 GTests passed / 13 skipped, 0 failed; 92 focused; 60 10x-repeat; 83 pytest passed / 1 skipped; 2-client live 6/6 + 3 PNG frames; smoke free 32/32 & story 24/24; friend_seat 9/9); review open on #188
 ---
 
 # [COMBAT-5] SW5e Luck and Leadership Feats
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -39,14 +39,14 @@ SW5E-10 verdict: **PARTIAL**. Existing, reused or kept apart:
 
 **Feats (SW5e mechanics, paraphrased; 30 ft = 9 m):**
 
-- **Lucky** (level 4). 3 luck points, all regained on a long rest. One point adds an extra d20 to the user's attack or save, and the better die is kept. One point also adds a d20 to an attack against the user, and the attacker keeps the worse die. KotOR is real time and the player cannot choose mid-roll, so the conversion spends automatically: on a failed save against a hostile effect, and on an incoming hit that is a critical threat. **Flag for Ken:** confirm this auto-spend policy.
+- **Lucky** (level 4). 3 luck points, all regained on a long rest. One point adds an extra d20 to the user's attack or save, and the better die is kept. One point also adds a d20 to an attack against the user, and the attacker keeps the worse die. KotOR is real time and the player cannot choose mid-roll, so the conversion spends automatically: on a failed save against a hostile effect, and on an incoming hit that is a critical threat. **Open question:** confirm this auto-spend policy.
 - **Bountiful Luck** (level 4, needs Lucky). When an ally within 9 m rolls a natural 1 on an attack or save, the user's reaction and 1 luck point make the ally re-roll and use the new roll. The user then cannot spend luck until 6 s have passed. Triggers automatically while a point and a reaction are free.
 - **Inspiring Leader** (Cha 13). SW5e's 10-minute speech becomes an instant row usable only out of combat (no hostile within 30 m, the COMBAT-2 short-rest test). Up to six allies within 9 m, the user included, gain temp HP equal to the user's level + Cha modifier. Each ally can gain it again only after a short or long rest.
 - **Galvanizing Presence.** An instant row, once per short or long rest. It ends Frightened, Horrified and Confused on the user and on as many allies within 10 m (COMBAT-1 Rally's radius) as the user's Cha modifier (minimum 1).
-- **Snappy Interjection.** Once per short or long rest, the user's reaction gives an ally within 10 m advantage on one roll. Converted to trigger automatically on the first save that ally makes against a COND-1 crowd-control effect. **Flag for Ken.**
+- **Snappy Interjection.** Once per short or long rest, the user's reaction gives an ally within 10 m advantage on one roll. Converted to trigger automatically on the first save that ally makes against a COND-1 crowd-control effect. **Open question.**
 - **Fanatic** (level 4). A critical hit or a kill grants one extra weapon attack that round, through the shared hook. Whenever a creature within 9 m drops to 0 HP, the user gains temp HP of 1d4 + Con modifier.
 
-**SW5e's half-feat +1 ability increases** (Galvanizing Presence, Snappy Interjection) are dropped, because KotOR feats never raise ability scores. **Flag for Ken.**
+**SW5e's half-feat +1 ability increases** (Galvanizing Presence, Snappy Interjection) are dropped, because KotOR feats never raise ability scores. **Open question.**
 
 **Stacking.** Temp HP never stack (5e). Inspiring Leader, COMBAT-1 Rally, FORCE-3 Vigor and Fanatic keep the highest single pool. Only one luck-type re-roll applies to any one die. The shared crit/kill extra attack fires at most once per round, even with both Fanatic and Great Weapon Mastery.
 

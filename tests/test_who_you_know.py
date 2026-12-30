@@ -1,4 +1,4 @@
-"""Who-you-know (compiler.py stage 3, from the owner's SPEC-912): for each person around them who is not travelling with
+"""Who-you-know (compiler.py stage 3, from SPEC-912): for each person around them who is not travelling with
 them, and each person the line names, what their own record holds of them and how they know it, or that it holds
 nothing. Seen 2026-11-23 in the explorer on gpt-oss-120b: of a Duros miner they had never met, "probably looking for work
 or a shipment", and "I've heard nothing special about him" with nothing in the record."""

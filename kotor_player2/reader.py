@@ -2,7 +2,7 @@
 
 Nothing here matches words or phrases to guess a meaning. The model is asked for its own reading of
 the line; code only checks the shape of the answer and turns it into a plan for the memory search.
-Design source: the owner's AiLive INTENT-1 (interpret the intent behind player actions).
+Design source: the AiLive INTENT-1 (interpret the intent behind player actions).
 
 ACTIVE MODULE: `HOT_GATE_FIELDS`, `READING_SCHEMA`, `post_turn_schema`, and helpers are used by `player2.py`
 (`read_line`, `read_and_answer`, `post_turn`) as well as `tools/reader_test_bed.py`.
@@ -137,8 +137,8 @@ def check_reading(value):
     threat = value.get('threat') is True
     return dict(reading=text('reading', 300), attempt='pressure' if threat and value['attempt'] == 'direct' else value['attempt'],
                 threat=threat,
-                # left out or unreadable: not taken as a claim. And what is said in play is not a claim at all (the
-                # owner's go-ahead, 2026-11-13: tall tales and jokes are not lies), whatever it states.
+                # left out or unreadable: not taken as a claim. And what is said in play is not a claim at all
+                # (2026-11-13: tall tales and jokes are not lies), whatever it states.
                 claim=value.get('claim') is True and value.get('in_play') is not True,
                 in_play=value.get('in_play') is True,
                 ask=value.get('ask') if value.get('ask') in ASKS else 'none',   # left out or unreadable: nothing asked

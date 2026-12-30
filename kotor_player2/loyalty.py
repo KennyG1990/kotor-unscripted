@@ -6,7 +6,7 @@ back. Theirs to say, once each time trust carries them into one of those bands, 
 before every reply while they are in that band, so it shows in what they say. Out of the band, it is over and their
 record says so.
 
-The owner's rulings stand: the companion cannot leave the party (2026-11-12), and the mod does not steer who fights
+Two rules hold: the companion cannot leave the party (2026-11-12), and the mod does not steer who fights
 whom (2026-11-17). Whatever they think of their partner, they fight at their side: the game's own combat AI does the
 fighting, and nothing here holds them back or picks their target.
 """

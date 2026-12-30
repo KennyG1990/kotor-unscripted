@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: Todo
 labels: enhancement, combat, raids, world-events, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/{sandbox.py (ZONE_LEVEL_BANDS_K1, ZONE_LEVEL_BANDS_COMBINED),world_director/catalog.py (BOSS_BY_ZONE),world_director/world_events.py,leads.py,dynamic_quests.py}; docs/specs/gearcheck-1-boss-gear-checks-keyed-on-crafted-stats.md; docs/specs/event-1-timed-galaxy-invasion-alerts-and-wave-chests.md; Ken, 2026-12-11
+source_ref: kotor-coop/kotor_player2/{sandbox.py (ZONE_LEVEL_BANDS_K1, ZONE_LEVEL_BANDS_COMBINED),world_director/catalog.py (BOSS_BY_ZONE),world_director/world_events.py,leads.py,dynamic_quests.py}; docs/specs/gearcheck-1-boss-gear-checks-keyed-on-crafted-stats.md; docs/specs/event-1-timed-galaxy-invasion-alerts-and-wave-chests.md
 commits: -
 validation: Pending
 ---
@@ -40,7 +40,7 @@ What already exists (2026-12-11):
 
 So the bosses exist. Two things are missing: a ramp that teaches checks band by band, and a way for bosses to appear other than a fixed 10-minute respawn.
 
-## Proposals for Ken
+## Proposals
 
 **1. The teaching ramp:**
 
@@ -52,7 +52,7 @@ So the bosses exist. Two things are missing: a ramp that teaches checks band by 
 | 31-40 | II | Two checks per fight. |
 | 41-50 | II-IV | The raids, with 2-4 checks. The two-immunity cap makes groups split wards. |
 
-Each band gets 2-3 bosses, one picked at random each time, so the same fight doesn't come back every time. The non-lethal checks at levels 1-10 differ from GEARCHECK-1's decision 1, so they need Ken's yes.
+Each band gets 2-3 bosses, one picked at random each time, so the same fight doesn't come back every time. The non-lethal checks at levels 1-10 differ from GEARCHECK-1's decision 1, so they are still open.
 
 **2. How a boss shows up.** Options:
 - **A. Roaming appearance.** At a random time (every 20-60 min), the band's boss appears at one of several spots in its zone. The world's voice warns first: tremors, a gang's horns, a Sith shuttle overhead. This is the "didn't expect it" moment, built on EVENT-1's alerts.
@@ -72,7 +72,7 @@ Recommended: **A and B together, with D**. A gives the surprise, B gives control
 
 ## Design & Contracts
 
-Waits on Ken's picks. Engine needs are the ones GEARCHECK-1 Phase 0 already built (`check:<kind>`, `gear_profile`, the immunity cap). The work is in Python:
+Waits on the open picks above. Engine needs are the ones GEARCHECK-1 Phase 0 already built (`check:<kind>`, `gear_profile`, the immunity cap). The work is in Python:
 - the band table and its boss pools (`boss_checks.py`);
 - appearance and summoning (`world_events.py`, a lure recipe in `crafting/`);
 - the world-voice cues (GUIDE-4).
@@ -80,7 +80,7 @@ Waits on Ken's picks. Engine needs are the ones GEARCHECK-1 Phase 0 already buil
 ## Acceptance Criteria
 
 - Every band in the combined galaxy, and both K1 bands, has at least 2 bosses with the band's checks.
-- A level 1-10 boss has telegraphed checks that no gear answers, and a failure there does not kill (if Ken agrees).
+- A level 1-10 boss has telegraphed checks that no gear answers, and a failure there does not kill (if that option is taken).
 - A level 11-20 boss drops the materials for its band's first ward, and its check kills a player without that ward.
 - Bosses appear in the chosen way. A hidden-game run shows a boss appearing (or being summoned), its warning cue, and a check resolving, with Player2 evidence.
 

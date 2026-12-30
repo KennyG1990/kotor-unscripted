@@ -182,7 +182,7 @@ def engine_set(root, *, os_name: str | None = None):
     """Which prepared engines the companion runs: host folder, join folder, expected hash.
 
     Default: the pinned upstream release. When play/fork/engine.json exists, the build of the
-    owner's engine fork that it describes is used instead (owner's decision, 2026-11-11).
+    project's engine fork that it describes is used instead (decided 2026-11-11).
     Delete or rename that file to go back. Host and guest must be the same build, so a set
     always covers both. The manifest can only name a hash and known options; it cannot add
     arbitrary command-line arguments.
@@ -252,8 +252,8 @@ def verify_engine(path,sha256=ENGINE_SHA256):
             raise RuntimeError('Engine differs from the expected build; refusing to run it.')
 
 
-# A test run's own copy of the engine is thrown away when the tool that made it ends (the owner's instruction,
-# 2026-11-13: each run left about 60 MB behind, 13 GB after 219 runs). Only a copy inside a test run's folder; what
+# A test run's own copy of the engine is thrown away when the tool that made it ends
+# (2026-11-13: each run left about 60 MB behind, 13 GB after 219 runs). Only a copy inside a test run's folder; what
 # play runs from is never touched. The engine's logs and any pictures it took stay: they are the record of the run.
 # KOTOR_KEEP_TEST_ENGINES=1 keeps the whole copy, for looking into a fault.
 TEST_RUN_FOLDERS=('player2-engine-runs','reone-runs')
@@ -336,8 +336,8 @@ def desktop_size():
 
 
 def window_arguments(setting=None, desktop=None, *, refresh_rate=None, display_mode=None):
-    """How the game you watch is shown. The whole screen, as a borderless window over the desktop (the owner,
-    2026-11-13: a fixed 1024 by 768 window read as handle display mode limitations). KOTOR_PLAYER2_WINDOW set
+    """How the game you watch is shown. The whole screen, as a borderless window over the desktop
+    (2026-11-13: a fixed 1024 by 768 window did not handle display modes). KOTOR_PLAYER2_WINDOW set
     to a size such as 1280x720 gives a window of that size instead. Supports 4K (3840x2160), 2K (2560x1440), ultrawide
     (3440x1440), and --refresh-rate (0 = max supported by the display)."""
     setting = os.environ.get(WINDOW, '') if setting is None else setting
@@ -1329,7 +1329,7 @@ class GameBridge:
         """Have the chat on the player's screen be readable: lines stay so many seconds and more for each character
         (the engine's own is 8 for any line), and the chat and the box to type in are drawn at about the size of
         the game's own text (seen in a captured frame, 2026-11-14: they are drawn at about a third of it, and the
-        owner could not find the box at all). False on an engine that cannot do the first."""
+        box could not be found at all). False on an engine that cannot do the first."""
         try:
             self.host.cmd(f'coopchattime {seconds} {each}')
         except RuntimeError:

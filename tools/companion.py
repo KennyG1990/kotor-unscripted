@@ -53,7 +53,7 @@ def main():
     url='http://127.0.0.1:'+str(server.server_port)+'/'
     (private/'server.json').write_text(json.dumps(dict(url=url,pid=__import__('os').getpid()),indent=2))
     if args.play:
-        # The owner's ruling (2026-11-13): the companion starts with the game, and the panel is for whoever goes
+        # Decided 2026-11-13: the companion starts with the game, and the panel is for whoever goes
         # looking for it. The game is started here; they are chosen in it if there is nobody yet, and walk in.
         if game_id:
             say_if_unreachable(game_id, ROOT, controller=controller)

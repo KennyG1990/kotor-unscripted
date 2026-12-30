@@ -10,7 +10,7 @@ from ..mmo_server import admission, profile_refresh
 
 # The only `!` lines the server answers: chat channels between players, and the replies the game's own menu
 # screens send. Any other `!word` is ordinary speech. Players are guided by the galaxy, not by commands
-# (GUIDE-1, Ken 2026-12-10).
+# (GUIDE-1, 2026-12-10).
 _CHAT_VERBS = frozenset({'!_menu', '!_startzone', '!g', '!gchat', '!w', '!tell', '!whisper', '!r', '!o', '!opschat'})
 # Server-admin tools typed in game chat, answered only for config.admin_players. They stay until the RCON console
 # offers them (sandbox_cluster.execute_rcon has no time or spawn command yet). Players never get them.

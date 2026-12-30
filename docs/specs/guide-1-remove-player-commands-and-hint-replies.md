@@ -5,7 +5,7 @@ repo: kotor-unscripted
 milestone: v0.9.0-mmo-pillars
 status: In Progress
 labels: ux, immersion, multiplayer, cleanup, spec-sheet, repo:kotor-unscripted
-source_ref: kotor-coop/kotor_player2/mmo_chat/dispatch.py, kotor-coop/kotor_player2/mmo_server/config.py, kotor-coop/kotor_player2/crafting/commands.py, kotor-coop/kotor_player2/world_director/world_events.py, kotor-coop/tests; Ken's requests, 2026-12-10 (#246)
+source_ref: kotor-coop/kotor_player2/mmo_chat/dispatch.py, kotor-coop/kotor_player2/mmo_server/config.py, kotor-coop/kotor_player2/crafting/commands.py, kotor-coop/kotor_player2/world_director/world_events.py, kotor-coop/tests; #246
 commits: cc1f751 (dispatcher, switch, tests), stage 2 (player-facing text)
 validation: Partial (pytest 2,303 passed, 3 known CRLF failures; hidden-game typed-command run pending)
 ---

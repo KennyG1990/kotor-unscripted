@@ -634,7 +634,7 @@ def run_harness(*, live=False, fresh_sheet=False, ai_profile=None):
         wait_ready(60)
         record_check('act2_warped_to_starboard_section', arrived_ab, dict(module=ctx().get('module')))
 
-        # Feed the exact Carth communicator & Security Terminal dialog sequence from Ken's real playtest
+        # Feed the exact Carth communicator & Security Terminal dialog sequence from a real playtest
         # through Witness.see() to test end-to-end witness + _maybe_find_out!
         controller._memory()
         carth_comm_place = dict(

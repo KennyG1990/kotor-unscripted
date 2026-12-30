@@ -1,4 +1,4 @@
-"""The rebalance (the owner's go-ahead of 2026-11-13, on review findings E1 to E3).
+"""The rebalance (2026-11-13, on review findings E1 to E3).
 
 Trust can be earned: by time together with no cause for doubt, and by a fight come through side by side; in the
 first hour it does not fall below the point where they go quiet; and what is said in play is not a lie. Regard is

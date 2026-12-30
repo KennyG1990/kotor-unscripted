@@ -7,7 +7,7 @@ status: Deferred
 labels: enhancement, graphics, low-priority, spec-sheet, repo:kotor-coop-player2
 source_ref: kjk-engine/kjk docs/RAGDOLLS.md, crates/ragdoll (MIT)
 commits: Deferred (no C++ JoltPhysics dependency integrated)
-validation: Deferred pending explicit physics-library dependency approval
+validation: Deferred until a physics-library dependency is decided
 ---
 
 # [KJK-T2-7] Client-Side View-Only Active Ragdolls & Seeded Saber Dismemberment

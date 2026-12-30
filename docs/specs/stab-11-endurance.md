@@ -34,7 +34,7 @@ A resource stop makes unfinished scenarios partial. Inject a slow shard and acco
 
 ## Validation
 
-Isolated headless loopback runs only under approved hardware limits. Record digests, duration, headroom and zero orphan processes.
+Isolated headless loopback runs only under set hardware limits. Record digests, duration, headroom and zero orphan processes.
 
 ## Diagnostic evidence
 

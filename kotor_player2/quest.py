@@ -9,7 +9,7 @@ it. Then they say, once, what knowing it has changed in them, and keep that.
 
 The limits are the hidden answer's: it ends in knowing what happened, never in meeting anyone, and no person in the
 game is made to have said what they did not. The game says where they stood; the piece found there was already
-written. Nothing is given as an item (the owner's ruling on wants, 2026-11-12: no item rewards). A quest left with no
+written. Nothing is given as an item (decided on wants, 2026-11-12: no item rewards). A quest left with no
 lead done for a long stretch of play lapses, and pieces come at the game's moments again.
 """
 from .goal import REACH_PLACES, WORLDS, _many

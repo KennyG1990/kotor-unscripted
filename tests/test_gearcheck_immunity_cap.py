@@ -1,4 +1,4 @@
-"""GEARCHECK-1 (#270): a crafted item carries two immunities at most (Ken's ruling, 2026-12-11)."""
+"""GEARCHECK-1 (#270): a crafted item carries two immunities at most (decided 2026-12-11)."""
 from __future__ import annotations
 
 import unittest

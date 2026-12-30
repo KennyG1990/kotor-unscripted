@@ -1,5 +1,5 @@
 """What the player says to the companion counts for the player, as a choice counts in any of the game's own
-conversations (the owner's rule: threats of murder incur dark-side points). The reader's first reading of the line is the trigger: only a line read as pressure or as an offer
+conversations (threats of murder incur dark-side points). The reader's first reading of the line is the trigger: only a line read as pressure or as an offer
 is weighed. A small call of its own weighs it. For a threat or a kindness, code runs the game's own script for
 such a choice on the host: no more than once in five minutes for each side, never the game's largest step, never
 for anything but the player's own words, and not for a threat they laughed at."""
@@ -32,7 +32,7 @@ class TheWeighing(unittest.TestCase):
     def test_one_line_is_weighed_by_a_call_of_its_own_with_what_was_said_before(self):
         system, user = (m['content'] for m in weigh_messages(THREAT, ['Kaela: Which way?', 'Dessa: The docks.']))
         self.assertIn('death_threat: the speaker means to kill or maim them, and says it in earnest.', system)
-        # The owner's ruling (2026-11-12): a joke worded as a threat counts unless they took it well. So the
+        # Decided 2026-11-12: a joke worded as a threat counts unless they took it well. So the
         # weigher does not judge whether it was a joke; how it landed with them does (TALK_DEED_LAUGHED).
         self.assertIn('- threat: the speaker means to hurt them, or is forcing them to something by a threat, and says it in earnest.', system)
         self.assertIn('- jest: a threat against them, even to kill, that is said lightly, as a joke or in banter.', system)

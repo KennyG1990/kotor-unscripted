@@ -45,7 +45,7 @@ REVIEW:
 - No secrets, PATs, passwords, or machine paths in `validation/` or code.
 
 CLOSE:
-- Remaining authorization ask: All changes remain uncommitted locally (per Git policy); offer to commit, push to `main`, and cut `v0.6.0-rc2` for the Mini PC if the user confirms.
+- Next step: all changes remain uncommitted locally (per Git policy); commit, push to `main` and cut `v0.6.0-rc2` for the Mini PC.
 - Suggested commit title: `fix(server): harden mini-pc dedicated boot and add sanitized github crash diagnostics`
 
 AAR:

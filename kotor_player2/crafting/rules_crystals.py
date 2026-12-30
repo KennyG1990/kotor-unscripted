@@ -54,7 +54,7 @@ def essence_properties(essence_id: str | None, *, grade_dc: int = 0) -> list[dic
     return out
 
 
-# GEARCHECK-1 (Ken's ruling, 2026-12-11): a character benefits from at most two kinds of immunity from crafted
+# GEARCHECK-1 (decided 2026-12-11): a character benefits from at most two kinds of immunity from crafted
 # items (the engine applies this in Creature::hasEffectImmunity), so no crafted item carries more than two.
 MAX_CRAFTED_IMMUNITIES = 2
 MAX_IMMUNITIES_PER_CRAFTED_ITEM = MAX_CRAFTED_IMMUNITIES
@@ -93,7 +93,7 @@ def check_essence_fit_cap(
             continue
         to_add.append(p)
 
-    # GEARCHECK-1 (Ken, 2026-12-11): two crafted immunities count at most, so one item carries two at most.
+    # GEARCHECK-1 (2026-12-11): two crafted immunities count at most, so one item carries two at most.
     immunities = sum(1 for p in list(base_props or ()) + to_add if p.get('kind') == 'immunity')
     if immunities > MAX_IMMUNITIES_PER_CRAFTED_ITEM:
         return (

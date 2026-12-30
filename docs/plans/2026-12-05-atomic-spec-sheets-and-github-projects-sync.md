@@ -50,7 +50,7 @@ CLOSE:
 - Suggested commit title: docs(projects): split monolithic roadmap into 37 atomic spec sheets & GitHub Projects v2 sync
 
 AAR:
-- Triggers: (1) user caught rule violation (monolithic bundled docs kept on G: drive); (2) first Windows PowerShell 5.1 dry-run failed due to $PSScriptRoot inside param(); (3) outbound GitHub push/API blocked by sandbox TLS/keyring.
+- Triggers: (1) a rule violation was found (monolithic bundled docs kept locally); (2) first Windows PowerShell 5.1 dry-run failed due to $PSScriptRoot inside param(); (3) outbound GitHub push/API blocked by sandbox TLS/keyring.
 - Sustain: testing both Windows PowerShell 5.1 and PowerShell 7 caught the $PSScriptRoot param bug before commit.
 - Improve approach: never summarize multiple features/phases/functions into one doc—write atomic docs/specs/<id>-<slug>.md immediately on proposal.
 - Improve tools: tests/test_spec_sheets.py now enforces retired-monolith and frontmatter invariants permanently in pytest.

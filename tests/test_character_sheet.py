@@ -42,8 +42,8 @@ def sheet(name='Dessa'):
 
 
 def temp_dir():
-    """A throwaway folder for one test, on the project's own drive (the owner's instruction, 2026-11-13: nothing of
-    this project is written to the system drive)."""
+    """A throwaway folder for one test, on the project's own drive (2026-11-13: nothing of this project is written to
+    the system drive)."""
     home = Path(__file__).resolve().parents[1] / 'local/unit-tests'
     home.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(dir=home, ignore_cleanup_errors=True)

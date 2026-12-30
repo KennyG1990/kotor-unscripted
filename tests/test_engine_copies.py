@@ -1,4 +1,4 @@
-"""A test run's own copy of the engine is thrown away when the run ends (the owner's instruction, 2026-11-13: 219
+"""A test run's own copy of the engine is thrown away when the run ends (2026-11-13: 219
 runs had left 13 GB behind). Only a copy inside a test run's folder is ever removed, its logs and pictures stay, and
 what the game is played from is never touched."""
 from pathlib import Path

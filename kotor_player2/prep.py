@@ -12,7 +12,7 @@ from .persona import looks
 
 PREP_USES = ('guard', 'heal')
 HEAL_POWERS = ('heal', 'cure')
-FORCE_HEAL_HURT = 0.75      # owner ruling (2026-11-23): out of combat, Force heal at <= 75% before spending medpacs
+FORCE_HEAL_HURT = 0.75      # decided 2026-11-23: out of combat, Force heal at <= 75% before spending medpacs
 FORCE_HEAL_MIN_FP = 5       # enough Force points for a basic Cure without spamming an empty pool
 FORCE_HEAL_AGAIN = 10       # seconds before automatic Force recovery tries again
 STEP_SECONDS = 2.2          # seconds a prep item or power step runs before the next step in "then" clears the queue

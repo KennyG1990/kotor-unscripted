@@ -159,7 +159,7 @@ def resolve_creation(choices, rng=None, past=()):
     """Turn the player's creation choices into fixed values. Anything left to chance is rolled here, once.
 
     choices: gender 'random'|'male'|'female', class_name 'random'|one of CLASSES, name ''|str, notes ''|str,
-    temperament 'own'|one of TEMPERAMENTS. A temperament is never rolled: left on 'own' (the owner's ruling,
+    temperament 'own'|one of TEMPERAMENTS. A temperament is never rolled: left on 'own' (decided
     2026-11-12), they say which is theirs once they exist, and the result carries None.
     """
     allowed = {'gender', 'class_name', 'name', 'notes', 'temperament', 'arms'}
@@ -498,8 +498,8 @@ def sheet_schema():
     return dict(type='object', additionalProperties=False, required=list(properties), properties=properties)
 
 
-# The frame a character is written in, rolled for each one so that no two are written from the same prompt (Ken,
-# 2026-11-22: use separate prompts to prevent recycled character ideas). Each asks for the same sheet; each comes at the person
+# The frame a character is written in, rolled for each one so that no two are written from the same prompt
+# (2026-11-22: separate prompts prevent recycled character ideas). Each asks for the same sheet; each comes at the person
 # from somewhere else.
 BRIEFS = (
     'You are a novelist casting one person who will travel beside the main character for the whole book and keep '
@@ -1163,7 +1163,7 @@ REGARD_BANDS = (
     (101, 'You care about them a great deal.'))
 
 
-# The same bands as the player is shown them on the panel (the owner's ruling, 2026-11-12: words and the last cause;
+# The same bands as the player is shown them on the panel (decided 2026-11-12: words and the last cause;
 # the numbers are behind a switch that is off). They are for reading, and decide nothing.
 TRUST_SEEN = ((20, 'does not trust you'), (40, 'is not sure of you yet'), (TRUST_TO_TELL, 'is starting to rely on you'),
               (80, 'trusts you'), (101, 'trusts you with their life'))

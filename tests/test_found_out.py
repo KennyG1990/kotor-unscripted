@@ -1,4 +1,4 @@
-"""A lie found out later (the owner's ruling, 2026-11-12). What the player tells them about themselves or about
+"""A lie found out later (decided 2026-11-12). What the player tells them about themselves or about
 what happened, and they take at their word because they cannot check it, is kept. When the game later shows them
 something that goes against it (what the player says to someone else, a fight, someone falling), a small call of
 its own sets the one against the other. A thing shown to be untrue costs trust as any caught lie does (6, then 8,
@@ -234,7 +234,7 @@ class InPlay(unittest.TestCase):
 
     def trusted_a_little(self):
         """Not a stranger any more: a stranger who is lied to once no longer trusts enough to start a conversation
-        (25 less 6 is under 20), and that rule of the owner's stands here too."""
+        (25 less 6 is under 20), and that rule stands here too."""
         for _ in range(2):
             self.profile.move_bond('trust', 10, 'They kept their word to you.')
 
@@ -277,7 +277,7 @@ class InPlay(unittest.TestCase):
         self.witness()
         self.look(3)
         self.assertEqual(self.trust(), BOND_START['trust'] - LIE_STEPS[0])
-        self.assertLess(self.trust(), LOW_TRUST)                              # the owner's rule: below this they start nothing
+        self.assertLess(self.trust(), LOW_TRUST)                              # the rule: below this they start nothing
         self.assertEqual(Finder.openings, [])
 
 

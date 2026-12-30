@@ -12,7 +12,7 @@ validation: "Phase 1 VERIFIED (1c4cd20, validation/2026-12-10-sw5e-host-rules-la
 
 # [ALIGN-1] Light-Side Visual Stages and SW5e Force Alignment Boons (Benevolence and Corruption Tiers)
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -55,7 +55,7 @@ Conversions are COMBAT-2's: advantage and disadvantage are SW5e's two-dice rule;
 - **Tier V boons kept:** Lightbringer / Deathbringer (SW5e's +10 force points = +50 maximum FP at COMBAT-2's 1:5 ratio), Protection (an ally within 9 m: a hit of 25% or more of its maximum HP becomes 0; short-rest `ChargePool`), Invincibility (the same for yourself), Irresistible Offense (your attacks ignore damage resistance effects), Lay On Hands (action-bar row: an ally regains half its maximum HP; long-rest `ChargePool`), Recovery (the same for yourself), Power Mastery (one known first-tier dark power, chosen by the host's roll, costs 0 FP). Dropped: Immutable Defense (nothing in KotOR ignores resistance), Quick Casting (no bonus actions), Healer (no Hit Dice rests). The roll is over the kept boons only (3 light, 5 dark).
 - **Who:** any creature with an alignment, including the companion (whose alignment already drifts through `profile.py`), because these are game rules. Host decides every trigger.
 
-## Open Decisions (Ken)
+## Open Decisions
 
 1. Confirm Lightbringer / Deathbringer at +50 FP (COMBAT-2's 1:5 force-point ratio applied to SW5e's +10).
 2. Benevolence I: drop, or a flat +2 Persuade.

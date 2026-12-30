@@ -1,6 +1,6 @@
 """GEARCHECK-1 (#270): boss checks keyed on crafted stats.
 
-Ken's decisions (2026-12-11), recorded in docs/specs/gearcheck-1-boss-gear-checks-keyed-on-crafted-stats.md:
+Decisions (2026-12-11), recorded in docs/specs/gearcheck-1-boss-gear-checks-keyed-on-crafted-stats.md:
 
 1. A failed check kills. It is always telegraphed about 3 s ahead.
 2. Only crafted gear passes. The engine's `aoe_resolve check:<kind>` counts a crafted ward (one of the two
@@ -68,7 +68,7 @@ BOSS_CHECKS: dict[str, dict] = {
 
 # Decision 4: a ward drops from the bosses one tier below the first boss that checks it. World bosses at level 30
 # and up are tier II, below the krayt (tier III), so they drop its wards. GEARCHECK-2 (#271) reshapes this ladder
-# into 10-level bands once Ken picks.
+# into 10-level bands once its open picks are settled.
 WARD_DROP_MIN_BOSS_LEVEL: dict[str, int] = {
     'antitoxin_filter': 30,
     'steadfast_core': 30,

@@ -296,8 +296,8 @@ def _goal_given(self,chosen,why,born='',facts=None):
     profile=self.profile.snapshot()
     given=self.profile.set_goal(goals.first_goal(chosen,why,profile.get('played') or 0,born,facts))
     if given:
-        # The player is told only that something is on their mind, and learns what by talking to them (the
-        # owner agreed, 2026-11-14). They are given the opening to say it themselves.
+        # The player is told only that something is on their mind, and learns what by talking to them
+        # (2026-11-14). They are given the opening to say it themselves.
         self._tell(goals.mind_notice(profile['name']))
         partner=(self.state['context'].get('leader') or {}).get('name') or ''
         self.goal_to_say.append(dict(occasion=goals.want_occasion(given,partner),kind='want',partner=partner,after=max(time.monotonic(),(getattr(self,'last_spoken',0) or 0)+60.0)))

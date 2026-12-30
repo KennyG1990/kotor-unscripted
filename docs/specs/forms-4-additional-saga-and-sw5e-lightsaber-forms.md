@@ -12,11 +12,11 @@ validation: Pending
 
 # [FORMS-4] Additional Lightsaber Forms From Star Wars Saga Edition and SW5e
 
-> **SW5e additions approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): Phase 2 is Vonil and Drallig, and Drallig's automatic 3 m hop is accepted. Phase 1 rank perks and the registry rows are approved as drafted.
+> **SW5e additions decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): Phase 2 is Vonil and Drallig, and Drallig's automatic 3 m hop is in. Phase 1 rank perks and the registry rows stand as drafted.
 
 ## Problem
 
-The mod has KotOR II's seven lightsaber forms (Shii-Cho, Makashi, Soresu, Ataru, Shien, Niman, Juyo) and four Force forms. The Star Wars d20 books and the SW5e rules (the reference Ken named) have more. Ken wants extra forms added, learned through FORMS-3 training. Trakata is excluded by Ken's decision.
+The mod has KotOR II's seven lightsaber forms (Shii-Cho, Makashi, Soresu, Ataru, Shien, Niman, Juyo) and four Force forms. The Star Wars d20 books and the SW5e rules have more. Planned: extra forms, learned through FORMS-3 training. Trakata is excluded.
 
 ## Scope & Target Functions
 
@@ -44,7 +44,7 @@ The mod has KotOR II's seven lightsaber forms (Shii-Cho, Makashi, Soresu, Ataru,
 | Jar'Kai | Eye of the Storm: a melee critical restores one use of COMBAT-6's Guardian "Channel for Force points" pool if the character has that pool; otherwise nothing (KotOR has no Channel the Force) | Rising Whirlwind: action-bar row (COMBAT-2 registry); dash up to 9 m along the walkmesh with `stepWalkmeshPath` (`tacticalabilities.cpp`, the Force Step path), stopped by closed doors (`closedDoorBlocksSegment`); each hostile within 1.5 m of the path makes a Reflex save at COMBAT-2's DC or takes normal weapon damage, half on a success |
 | Sokan | Unwavering Self: reroll one failed Fortitude or Reflex save (SW5e's Str, Dex and Con saves) through COMBAT-2's roll hook; once per long rest | Unwavering Self twice per long rest (SW5e's 15th level), plus Unhindered Charge: moving at least 3 m before a melee attack adds the Strength modifier to its damage |
 
-**Phase 2: SW5e candidates, for Ken to choose.** Paraphrased from SW5e, to be adapted:
+**Phase 2: SW5e candidates, to choose from.** Paraphrased from SW5e, to be adapted:
 
 - **Drallig:** reposition (leap away) when an enemy closes in.
 - **Ishu:** free movement to stay beside an ally (fits co-op).
@@ -53,9 +53,9 @@ The mod has KotOR II's seven lightsaber forms (Shii-Cho, Makashi, Soresu, Ataru,
 - **Twilight:** briefly hidden from one adjacent enemy.
 - **Trispzest:** advantage against frightened enemies.
 - **Bakuuni Hand:** unarmed strikes and shoves alongside the blade.
-- Aqinos is left out because it needs SW5e "tech powers", which KotOR does not have. Trakata is left out by Ken's decision.
+- Aqinos is left out because it needs SW5e "tech powers", which KotOR does not have. Trakata is left out by decision.
 
-**Overlaps found by the SW5e combat reconciliation (for Ken's Phase 2 choice):**
+**Overlaps found by the SW5e combat reconciliation (for the Phase 2 choice):**
 
 - **Vonil** is the same move as COMBAT-3's Commander's Strike (an ally makes an immediate attack). Both use COMBAT-3's `grantAllyFreeAttack`, and the ally's attack spends the ally's reaction.
 - **Ysannanite** ("no close-range blaster penalty") duplicates K2 Close Combat (`k2feats::closeCombatAttackBonus`, `closeProximityRangedBonus`). COMBAT-4 dropped Snapshot Style's same clause for this reason. Ysannanite needs a different effect or should be dropped.
@@ -63,12 +63,12 @@ The mod has KotOR II's seven lightsaber forms (Shii-Cho, Makashi, Soresu, Ataru,
 - **Trispzest** (advantage against frightened enemies) uses COMBAT-2's advantage rule and COND-1's Frightened mapping.
 - **Ishu** (stay beside an ally) pairs with FORCE-3's aura radius. There is no interaction rule beyond normal movement.
 
-**Phase 2 decision record (SW5E-24).** SW5e's base effect of each candidate, in KotOR terms, with what it would reuse. Ken chooses; this replaces nothing until he does.
+**Phase 2 decision record (SW5E-24).** SW5e's base effect of each candidate, in KotOR terms, with what it would reuse. The choice is open; this replaces nothing until it is made.
 
 | Candidate | SW5e base effect (paraphrased) | KotOR form and reuse | Fit |
 |---|---|---|---|
 | Vonil | after an attack, an ally within 1.5 m of the creature hit makes one weapon attack with its reaction | COMBAT-3 `grantAllyFreeAttack` (Overlaps list above) | recommended |
-| Drallig | special reaction: when a creature enters or moves within reach, leap up to 3 m away | reaction hop of 3 m via `stepWalkmeshPath` (Overlaps list above). This moves the character without input, which Vaapad's row rules out; Ken decides whether an automatic hop is acceptable before Drallig is picked | recommended |
+| Drallig | special reaction: when a creature enters or moves within reach, leap up to 3 m away | reaction hop of 3 m via `stepWalkmeshPath` (Overlaps list above). This moves the character without input, which Vaapad's row rules out; whether an automatic hop is acceptable is settled before Drallig is picked | recommended |
 | Trispzest | once per round, advantage on a melee attack against a frightened creature | COMBAT-2 advantage plus COND-1 Frightened; no new mechanics | cheap third choice |
 | Ishu | near an ally (4.5 m), move 3 m without provoking, ending beside the ally | KotOR has no opportunity attacks, so the base does almost nothing; its SW5e archetype's value is Amplified Auras, which needs FORCE-3 auras | only if FORCE-3 lands |
 | Ysannanite | two-weapon fighting with a blaster; no penalty shooting next to an enemy | the second half duplicates K2 Close Combat (Overlaps list above); its archetype offers +1d8 on one ranged hit per round (11th level) and Phasestorm (strike up to six creatures within 9 m) | only if redesigned around the archetype |

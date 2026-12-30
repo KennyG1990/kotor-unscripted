@@ -26,7 +26,7 @@ namespace game {
 namespace gearcheck {
 
 /**
- * GEARCHECK-1 (Ken's ruling, 2026-12-11): a character benefits from at
+ * GEARCHECK-1 (decided 2026-12-11): a character benefits from at
  * most two kinds of immunity from crafted items. Immunity from Force
  * powers, feats and vanilla items is not capped.
  */

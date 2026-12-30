@@ -1,4 +1,4 @@
-# Apply only after the user approves the separately prepared hosting rule.
+# Apply only after deciding to use the separately prepared hosting rule.
 # Does not elevate itself, disable protection, change profiles, or configure a router.
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
@@ -34,6 +34,6 @@ if ($existing) {
     return
 }
 New-NetFirewallRule -Name $ruleName -DisplayName 'KotOR Co-op isolated Free Mode host' `
-    -Description 'User-approved isolated KotOR co-op host; UDP 27015 only.' `
+    -Description 'Isolated KotOR co-op host; UDP 27015 only.' `
     -Direction Inbound -Action Allow -Program $engine -Protocol UDP -LocalPort 27015 `
     -Profile Private,Public -Enabled True | Select-Object Name,Enabled,Direction,Action,Profile

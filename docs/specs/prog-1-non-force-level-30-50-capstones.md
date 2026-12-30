@@ -12,7 +12,7 @@ validation: GTest focused 47/47 + 10x repeat 120/120 + full suite 4355 passed (1
 
 # [PROG-1] Non-Force Level 30-50 Capstones (SW5e Class Capstones and Ability Capstone Feats)
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -55,7 +55,7 @@ SW5e's 20th-level capstones map to level 30, where FORCE-1 puts its first capsto
 
 **Who:** any non-Force character in the party, including companions, because it is a game rule ("no power the game would not give Carth" holds: the companion gets exactly what any character gets). The host grants and validates; guests receive feats through the character sheet.
 
-## Open Decisions (Ken)
+## Open Decisions
 
 1. Whether ability capstone feats are also open to Force users (SW5e allows any character), or stay the non-Force milestone.
 2. Stroke of Luck overlaps PROG-2 Destiny and COMBAT-5 luck feats: keep all, or let one replace another.

@@ -1,6 +1,6 @@
 """Duels: a companion may choose to fight someone travelling with them, the other companion or the player, to the
-first one to yield (the owner, 2026-11-16: "go hostile on friendly targets if they choose to, they converse after
-one loses. They learn something from each fight, something they take with them for the rest of the game").
+first one to yield (2026-11-16). They may turn on a friendly target if they choose to, they talk after one
+loses, and each takes something from the fight for the rest of the game.
 
 The engine's coopduel command (off unless called) makes the two of them enemies to each other alone and holds both
 at one hit point at the least, so nobody dies: whoever is brought down to it has yielded. The companion program
@@ -15,8 +15,8 @@ LESSONS_KEPT = 12         # the lessons a companion carries; the oldest goes whe
 LESSON_LENGTH = 220
 ABOUT = ('myself', 'them', 'fighting')
 
-# Made more willing on the owner's word (2026-11-16, "make them more willing to duel each other"): asked to, all four
-# companions on both models had refused, as if a duel were a grudge match and not what fighters do.
+# Made more willing to duel each other (2026-11-16): asked to, all four companions on both models had refused, as if a
+# duel were a grudge match and not what fighters do.
 RULE = ('- duel: you fight someone travelling with you (the other companion, or your partner; target_id is theirs: '
         'your partner\'s "id" under "leader", or another\'s under "travellers", by name) '
         'until one of you yields. Nobody dies of it and nobody is hurt past a few bruises. Among people who fight '

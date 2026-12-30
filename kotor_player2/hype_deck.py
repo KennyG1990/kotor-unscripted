@@ -1,8 +1,7 @@
 """16-Slide Convention Hype Deck (`kotor_player2/hype_deck.py`).
 
-Ken's direction (2026-11-25): 10–20 slow-cycling slides with smooth transitions and theme-appropriate stage-hype text
-("like a hype man at a gaming convention talking on a stage, like 'are you ready to get lost in a new adventure every
-playthrough'"), pairing custom Old Republic painterly concept art with verified real OpenGL gameplay screenshots so
+Design (2026-11-25): 10–20 slow-cycling slides with smooth transitions and theme-appropriate stage-hype text,
+in the voice of a presenter at a gaming convention, pairing custom Old Republic painterly concept art with verified real OpenGL gameplay screenshots so
 new players immediately see what they are stepping into while unpacking or preparing to launch.
 """
 from pathlib import Path

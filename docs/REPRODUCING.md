@@ -45,7 +45,7 @@ python tools/play.py join 'HOST_ADDRESS:27015' --name GuestPlayer
 
 The launcher checks the prepared engine against `local/package-review.json`, selects Free Mode, enables host admission, and leaves debug control ports off. `Play-KotOR-Coop.cmd` starts the host. The [friend guide](../FRIEND-SETUP.md) also documents launching the official package directly with the friend's own game paths.
 
-Firewall authorization is specific to each executable path. Preparing or cloning this project does not apply a firewall rule. The existing approved host rule does not establish router forwarding or outside reachability.
+Firewall authorization is specific to each executable path. Preparing or cloning this project does not apply a firewall rule. The existing host rule does not establish router forwarding or outside reachability.
 
 ## Recorded harnesses
 

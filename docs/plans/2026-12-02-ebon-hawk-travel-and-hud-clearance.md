@@ -51,7 +51,7 @@ REVIEW:
 - Same-planet travel allowed via local surface transit / spaceport hatch without cross-planet teleporting -> done (evidenced).
 
 CLOSE:
-- All checks passed (`29/29` live, `434/434` GTests, `38/38` pytest). Remaining work is user-authorized Git commit/push when desired.
+- All checks passed (`29/29` live, `434/434` GTests, `38/38` pytest). Remaining work is the Git commit/push.
 - Suggested commit title: `feat(mmo): require Ebon Hawk for interplanetary travel and clear top-right HUD toolbar`
 
 AAR:

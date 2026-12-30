@@ -12,7 +12,7 @@ validation: "Phase 1 & Phase 2 VERIFIED (validation/2026-12-19-origin1-phase2-ve
 
 # [ORIGIN-1] Character Backgrounds at the Persistent Galaxy Origin Step (SW5e Backgrounds)
 
-> **Approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): greenlit as drafted. Each "Flag for Ken" and Open Decision below is settled as listed in #182's ruling comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
+> **Decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): in scope as drafted. Each open question and Open Decision below is settled as listed in #182's decision comment: the drafted or recommended option, or SW5e's rule as written where none was drafted.
 
 ## Problem
 
@@ -56,7 +56,7 @@ A new Persistent Galaxy character picks a class (vanilla chargen), a species (RA
 - **Force backgrounds are flavour only:** Jedi, Sith and Force Adept grant no Force power, no Force sensitivity and no induction step. The Force still comes through play (North Star; `jedi.py` for the companion, faction inductions for players).
 - **Galaxy mode only:** server modes K1, K2 and combined all offer the page; the background is chosen once, like the world, and is shown in `!story`.
 
-## Open Decisions (Ken)
+## Open Decisions
 
 1. Local co-op and single-player story mode: no background (vanilla chargen has no page for it), or a remote-menu step there too.
 2. Noble's head start: extra credits (how many), or nothing beyond skills.

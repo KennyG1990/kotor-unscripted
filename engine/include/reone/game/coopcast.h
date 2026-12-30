@@ -96,7 +96,7 @@ const std::vector<CoopClash> &coopClashes();
 
 /**
  * The character of the place, for when no companion fits: the same man in
- * every area, John Shepard (the owner's joke: "that guy again"; the name is
+ * every area, John Shepard (the name is
  * a nod, nothing else). His identity is this one record; each area row gives
  * only his class, outfit and gear, and his level follows the party's.
  * buildCoopShepard (coopstandin.h) makes him for any other use too.

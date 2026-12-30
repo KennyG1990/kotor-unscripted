@@ -1,4 +1,4 @@
-"""Reactance, and a debt that shows (the owner's forces of 2026-11-14, the third, and the first made visible).
+"""Reactance, and a debt that shows (the forces of 2026-11-14, the third, and the first made visible).
 
 Made to do something, people do the least that satisfies it and hold a score, which is settled once, by refusing
 their partner something later. And when they owe their partner enough to matter, the partner is offered a row to

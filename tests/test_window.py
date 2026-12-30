@@ -1,5 +1,5 @@
 """How the game you watch is shown: the whole screen as a borderless window, unless a window size is asked for.
-(The owner, 2026-11-13, of the fixed 1024 by 768 window it used to open in: "the game doesn't support full screen".)"""
+(2026-11-13: the fixed 1024 by 768 window it used to open in did not support full screen.)"""
 import unittest
 
 from kotor_player2.engine import window_arguments

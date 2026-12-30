@@ -1,5 +1,5 @@
-"""Bot check, in a hidden game, with no Player2 call: a new companion is chosen in the game and walks in (the owner's
-rulings of 2026-11-13 and 2026-11-14: they start with the game, and how they are made is chosen in the game).
+"""Bot check, in a hidden game, with no Player2 call: a new companion is chosen in the game and walks in (decisions of
+2026-11-13 and 2026-11-14: they start with the game, and how they are made is chosen in the game).
 
 The game runs hidden, on a free UDP port, in disposable copies, at the start of the Endar Spire, with nobody made
 yet. The questions must appear on the game's own conversation screen once the game is in play; the rows are

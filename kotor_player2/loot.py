@@ -1,8 +1,7 @@
 """What is in a container they open, and what becomes of it.
 
-The owner, 2026-11-14, from a played game: "she opened the lockbox, and she didn't take the contents, it should have
-gone to my personal inventory", and of a footlocker he asked them about: "she said a medpack and some power cells,
-which she made up". Both come from one gap: they were told that a thing opened and never what the game holds in it.
+Two faults seen in play on 2026-11-14: they opened a lockbox and the contents never reached the player's inventory,
+and asked about a footlocker they named a medpack and power cells they had made up. Both come from one gap: they were told that a thing opened and never what the game holds in it.
 
 So the game says what was in it (the engine fork's takefrom, which gives it to the player as the container screen's
 own button would), and that is what they are told, what goes into their record and what the player is shown. Where

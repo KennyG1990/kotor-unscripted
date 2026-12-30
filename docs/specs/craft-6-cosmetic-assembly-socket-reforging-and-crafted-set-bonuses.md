@@ -12,7 +12,7 @@ validation: Phase 1 VERIFIED (validation/2026-12-10-craft6-phase1-verification.j
 
 # [CRAFT-6] Cosmetic Model Selection, Socket Reforging, and 2-Piece/4-Piece Crafted Set Synergies
 
-> **SW5e additions approved by Ken, 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): keyed items (GEAR-3) in reforging and set bonuses, as drafted.
+> **SW5e additions decided 2026-12-10** ([#182](https://github.com/KennyG1990/kotor-unscripted/issues/182)): keyed items (GEAR-3) in reforging and set bonuses, as drafted.
 
 ## Problem
 

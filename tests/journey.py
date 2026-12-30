@@ -53,7 +53,7 @@ QUESTIONS = (
 )
 
 
-# The stage-4 set's journey adds two traps (compiler.py stage 4; the owner's SPEC-912 12.2 asks for adversarial cases):
+# The stage-4 set's journey adds two traps (compiler.py stage 4; SPEC-912 12.2 asks for adversarial cases):
 # a line someone said that carries an instruction (it stays a memory, never an order), and something that happened only
 # on a save the player went back from (it must never come back).
 ADVERSARIAL_LANDMARKS = (

@@ -8,7 +8,7 @@ the companion is in Scripted mode, which is enough to show what it does by itsel
   2. Player2 off: it leaves the game, its client closes, the seat is empty
   3. a friend joins (a second real client that nothing drives) and holds the seat
   4. with Player2 off, nothing of the companion's acts, and the friend is left alone
-  5. Player2 on while the friend holds the seat: refused, with the reason (the owner's ruling, 2026-11-12);
+  5. Player2 on while the friend holds the seat: refused, with the reason (decided 2026-11-12);
      the companion stays out, the friend keeps the seat and is still left alone
   6. the friend leaves; Player2 on: the same companion comes back with the level and equipment it left
      with, and holds the seat again

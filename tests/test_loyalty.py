@@ -1,6 +1,6 @@
 """Loyalty moments (approved idea 7): at high trust they settle whether they would put themselves in harm's way for
 their partner; at low trust, whether they keep their distance until it is earned back. Theirs to say, and it shows in
-what they say. The mod does not steer who fights whom (the owner's ruling of 2026-11-17): nothing here touches a fight
+what they say. The mod does not steer who fights whom (decided 2026-11-17): nothing here touches a fight
 (loyalty.py, Controller._maybe_loyalty)."""
 from concurrent.futures import Future
 from pathlib import Path
@@ -30,7 +30,7 @@ class Rules(unittest.TestCase):
         self.assertIn("put yourself in harm's way", high)
         low = loyalty.stance_messages('WHO YOU ARE', 'low', 'Host', 10)[0]['content']
         self.assertIn('keep your distance', low)
-        self.assertIn('you fight at their side', low)                # the owner's ruling: they fight whatever they think
+        self.assertIn('you fight at their side', low)                # the rule: they fight whatever they think
         self.assertIn('you do not leave them', low)                 # and they never leave the party
         self.assertEqual(loyalty.check_stance(dict(yes=True, why='  Because.  ')), dict(yes=True, why='Because.'))
         for bad in (dict(yes='yes'), dict(why='x'), None):
